@@ -300,6 +300,41 @@ for disabled_setting in platformConfig.auth.enabled=false api.enabled=false plat
   fi
 done
 
+# Workload identity auth auto-generates an RSA signing key Secret, protects upgrades,
+# and supports mounting a pre-existing Secret without generating one.
+token_signing_secret=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --show-only templates/token-signing-secret.yaml)
+grep -Fq 'name: nemo-helix-token-signing' <<<"${token_signing_secret}"
+grep -Eq '^  private-key\.pem: "[A-Za-z0-9+/=]+"$' <<<"${token_signing_secret}"
+
+token_signing_upgrade_error=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg 2>&1) && {
+  echo "Token signing accepted missing Secret on upgrade" >&2
+  exit 1
+}
+grep -Fq "token signing Secret" <<<"${token_signing_upgrade_error}"
+
+token_signing_existing=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/38-token-signing-existing-secret.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg)
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_existing}"; then
+  echo "Unexpected generated token signing Secret with secrets.tokenSigning.existingSecret.name" >&2
+  exit 1
+fi
+test "$(grep -c 'secretName: "pre-existing-token-signing"' <<<"${token_signing_existing}")" = 3
+test "$(grep -c 'key: "signing.pem"' <<<"${token_signing_existing}")" = 3
+
+token_signing_manual=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/21-api-extra-volumes.yaml")
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_manual}"; then
+  echo "Unexpected generated token signing Secret when workload.token_private_key_file is manually configured" >&2
+  exit 1
+fi
+
 # Validate the Helm chart by rendering templates with all values files in ci/ directory
 VAP_API_VERSION=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 shopt -s nullglob

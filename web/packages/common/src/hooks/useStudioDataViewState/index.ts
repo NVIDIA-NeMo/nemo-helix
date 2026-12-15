@@ -2,16 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { DEFAULT_DEBOUNCE_MS } from '@nemo/common/src/constants';
 import { DEFAULT_PAGE, DEFAULT_PAGE_SIZE } from '@nemo/common/src/constants/pagination';
 import {
-  DATA_VIEW_SEARCH_PARAMS,
+  DATA_VIEW_SEARCH_PARAMS as PARAMS,
   decodeColumnFiltersParam,
-  FILTERS_SEARCH_PARAM,
+  encodeColumnFiltersParam,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { useDebounce } from 'use-debounce';
 
 const DEFAULT_COLUMN_PINNING = {
   left: ['row-selection'],
@@ -25,7 +23,7 @@ type DataViewStateOptions = NonNullable<Parameters<typeof DataView.useDataViewSt
 
 /**
  * Options for useStudioDataViewState hook.
- * Accepts the same options as DataView.useDataViewState, plus URL sync defaults.
+ * Accepts the same options as DataView.useDataViewState, plus URL defaults.
  * Note: `pagination` and `sorting` are read from URL params, not from options.
  */
 export interface UseStudioDataViewStateOptions extends Omit<
@@ -51,6 +49,7 @@ export interface UseStudioDataViewStateOptions extends Omit<
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
+  /** Default tab. When set, the active tab lives in the URL `tab` param. */
   defaultTab?: string;
 }
 
@@ -108,12 +107,8 @@ export interface StudioDataViewState<FilterType = Record<string, unknown>>
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Debounced search bar value (300ms). Use this for API queries. */
-  debouncedSearchBar: string;
-  /** Debounced column filters (300ms). Use this for API queries. */
-  debouncedColumnFilters: DataView.TanstackTable.ColumnFiltersState;
   /**
-   * Convention-mapped API filter object built from debounced columnFilters and searchBar.
+   * Convention-mapped API filter object built from columnFilters and searchBar.
    * - `columnFilters` entries map to `filter` keys: `{id, value}` → `filter[id] = value`,
    *   unless a `filterFieldMap` entry remaps the id to a different API key.
    * - `searchBar` is exposed as `searchText` when non-empty. Consumers are responsible for
@@ -125,27 +120,24 @@ export interface StudioDataViewState<FilterType = Record<string, unknown>>
   resetFilters: () => void;
 }
 
+type Updater<T> = T | ((prev: T) => T);
+const resolve = <T>(next: Updater<T>, prev: T): T =>
+  typeof next === 'function' ? (next as (prev: T) => T)(prev) : next;
+
+const parsePositive = (value: string | null, fallback: number): number => {
+  const parsed = parseInt(value ?? '', 10);
+  return Number.isNaN(parsed) || parsed < 1 ? fallback : parsed;
+};
+
+/** Set `key` to `value`; delete it when the value is null or equals the default. */
+const putParam = (params: URLSearchParams, key: string, value: string | null, dflt?: string) =>
+  value === null || value === dflt ? params.delete(key) : params.set(key, value);
+
 /**
- * Opinionated React hook that wraps {@link DataView.useDataViewState} to synchronize
- * table state (pagination and sorting) with URL search parameters.
+ * Derives DataView table state (pagination, sorting, search, column filters, tab) from the URL
+ * search params. Setters write the URL; there are no Effects mirroring DataView state.
  *
- * Ensures DataView's pagination and sorting state and the URL's query params are always in sync,
- * so that users can share/bookmark current view state, and can use browser navigation
- * controls (back/forward) seamlessly.
- *
- * @param {UseStudioDataViewStateOptions} [options] - Accepts all options for DataView's useDataViewState
- *   except `pagination` and `sorting`, plus `defaultPage`, `defaultPageSize`, and `defaultSort`
- *   for setting fallback URL values.
- *
- * @returns {StudioDataViewState} - Extended DataView state object with URL sync and helper functions.
- *
- * @remarks
- * - Page numbers in the URL are 1-based, while DataView expects 0-based pageIndex.
- * - Sort in URL uses string format: "field" for ascending, "-field" for descending.
- * - defaultSort uses DataView's object format: { id: 'field', desc: boolean }.
- * - Pagination automatically resets to page 1 when sorting changes.
- * - Use `resetPagination()` when search/filter criteria change.
- * - Intended for table/data grid views where browser-driven navigation is desirable.
+ * Sort, search and filter changes reset the page in the same write.
  */
 export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   options?: UseStudioDataViewStateOptions
@@ -160,427 +152,215 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     ...dataViewOptions
   } = options ?? {};
 
-  const [searchParams, setSearchParams] = useSearchParams();
-  const unappliedSearchParamsRef = useRef<URLSearchParams | null>(null);
-
-  useEffect(() => {
-    unappliedSearchParamsRef.current = null;
-  }, [searchParams]);
-
-  // Parse pagination from URL
-  const parsePageParam = (value: string | null, defaultValue: number): number => {
-    if (!value) {
-      return defaultValue;
-    }
-    const parsed = parseInt(value, 10);
-    return isNaN(parsed) || parsed < 1 ? defaultValue : parsed;
-  };
-
-  const urlPage = parsePageParam(searchParams.get(DATA_VIEW_SEARCH_PARAMS.page), defaultPage);
-  const urlPageSize = parsePageParam(
-    searchParams.get(DATA_VIEW_SEARCH_PARAMS.pageSize),
-    defaultPageSize
-  );
-
-  // Parse sort from URL, falling back to defaultSort
-  const sortParam = searchParams.get(DATA_VIEW_SEARCH_PARAMS.sort);
-  const defaultSortEntries = defaultSort ?? EMPTY_SORT;
-  const urlSorting = useMemo(() => {
-    const decoded = decodeSorting(sortParam, multiSort);
-    return decoded.length ? decoded : defaultSortEntries;
-  }, [sortParam, defaultSortEntries, multiSort]);
-
-  // Convert sorting object to URL string format
-  const defaultSortString = defaultSortEntries.length
-    ? encodeSorting(defaultSortEntries, multiSort)
-    : null;
-
-  // Update URL params helper
-  const updateUrlParams = useCallback(
-    ({
-      page,
-      pageSize,
-      sort,
-      search,
-      filters,
-      tab,
-    }: {
-      page?: number;
-      pageSize?: number;
-      sort?: string | null;
-      search?: string;
-      filters?: string | null;
-      tab?: string | null;
-    }) => {
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(unappliedSearchParamsRef.current ?? prev);
-
-          // Handle page
-          if (page !== undefined) {
-            if (page === defaultPage) {
-              next.delete(DATA_VIEW_SEARCH_PARAMS.page);
-            } else {
-              next.set(DATA_VIEW_SEARCH_PARAMS.page, String(page));
-            }
-          }
-
-          // Handle page_size
-          if (pageSize !== undefined) {
-            if (pageSize === defaultPageSize) {
-              next.delete(DATA_VIEW_SEARCH_PARAMS.pageSize);
-            } else {
-              next.set(DATA_VIEW_SEARCH_PARAMS.pageSize, String(pageSize));
-            }
-          }
-
-          // Handle sort
-          if (sort !== undefined) {
-            if (sort === null || sort === defaultSortString) {
-              next.delete(DATA_VIEW_SEARCH_PARAMS.sort);
-            } else {
-              next.set(DATA_VIEW_SEARCH_PARAMS.sort, sort);
-            }
-          }
-
-          // Handle search
-          if (search !== undefined) {
-            if (search === '') {
-              next.delete(DATA_VIEW_SEARCH_PARAMS.search);
-            } else {
-              next.set(DATA_VIEW_SEARCH_PARAMS.search, search);
-            }
-          }
-
-          // Handle filters
-          if (filters !== undefined) {
-            if (filters === null) {
-              next.delete(FILTERS_SEARCH_PARAM);
-            } else {
-              next.set(FILTERS_SEARCH_PARAM, encodeURIComponent(filters));
-            }
-          }
-
-          if (tab !== undefined) {
-            if (tab === null || tab === defaultTab) {
-              next.delete(DATA_VIEW_SEARCH_PARAMS.tab);
-            } else {
-              next.set(DATA_VIEW_SEARCH_PARAMS.tab, tab);
-            }
-          }
-
-          unappliedSearchParamsRef.current = next;
-          return next;
-        },
-        { replace: true }
-      );
-    },
-    [setSearchParams, defaultPage, defaultPageSize, defaultSortString, defaultTab]
-  );
-
-  // Parse search and filters from URL
-  const urlSearch = searchParams.get(DATA_VIEW_SEARCH_PARAMS.search) ?? '';
-  const urlFiltersParam = searchParams.get(FILTERS_SEARCH_PARAM);
-  const urlColumnFilters = useMemo<DataView.TanstackTable.ColumnFiltersState>(
-    () => decodeColumnFiltersParam(urlFiltersParam),
-    [urlFiltersParam]
-  );
-  const syncsTab = defaultTab !== undefined;
-  const urlTab = syncsTab
-    ? (searchParams.get(DATA_VIEW_SEARCH_PARAMS.tab) ?? defaultTab)
-    : undefined;
-
-  // Initialize DataView with pagination, sorting, search, and filters from URL.
-  // Default column pinning is set first so consumers can override via options.
-  const dataViewState = DataView.useDataViewState({
+  // Only the slices the URL doesn't own are read from here.
+  const base = DataView.useDataViewState({
     columnPinning: DEFAULT_COLUMN_PINNING,
     ...dataViewOptions,
-    pagination: {
-      pageIndex: urlPage - 1,
-      pageSize: urlPageSize,
-    },
-    sorting: urlSorting,
-    searchBar: urlSearch,
-    columnFilters: urlColumnFilters,
-    tab: syncsTab ? urlTab : dataViewOptions.tab,
   });
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  // Track previous DataView state to detect internal changes
-  const prevPaginationRef = useRef(dataViewState.pagination.state);
-  const prevSortingRef = useRef(dataViewState.sorting.state);
+  const defaultSortString = encodeSorting(defaultSort ?? EMPTY_SORT, multiSort);
 
-  // Track pending URL updates to avoid reverting changes before URL has updated
-  // This prevents the race condition where pagination.set() triggers a re-render
-  // before searchParams has updated, causing the old URL values to sync back.
-  const pendingSortRef = useRef<string | null | undefined>(undefined);
-  const pendingPageRef = useRef<number | undefined>(undefined);
+  const pageIndex = parsePositive(searchParams.get(PARAMS.page), defaultPage) - 1;
+  const pageSize = parsePositive(searchParams.get(PARAMS.pageSize), defaultPageSize);
+  const sortParam = searchParams.get(PARAMS.sort);
+  const search = searchParams.get(PARAMS.search) ?? '';
+  const filtersParam = searchParams.get(PARAMS.filters);
+  const syncsTab = defaultTab !== undefined;
+  const urlTab = syncsTab ? (searchParams.get(PARAMS.tab) ?? defaultTab) : undefined;
 
-  /**
-   * Resets pagination to page 1 and clears row selection.
-   * Use this when search/filter criteria change.
-   */
-  const resetPagination = useCallback(() => {
-    const { pageIndex, pageSize } = dataViewState.pagination.state;
-
-    // Only reset if not already on page 0
-    if (pageIndex !== 0) {
-      prevPaginationRef.current = { pageIndex: 0, pageSize };
-      dataViewState.pagination.set((prev: { pageIndex: number; pageSize: number }) => ({
-        ...prev,
-        pageIndex: 0,
-      }));
+  const paginationState = useMemo(() => ({ pageIndex, pageSize }), [pageIndex, pageSize]);
+  const sortingState = useMemo(() => {
+    if (sortParam === '') {
+      return EMPTY_SORT;
     }
+    const decoded = decodeSorting(sortParam, multiSort);
+    return decoded.length ? decoded : decodeSorting(defaultSortString, multiSort);
+  }, [sortParam, defaultSortString, multiSort]);
+  const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
 
-    // Clear row selection
-    dataViewState.rowSelection.set({});
-  }, [dataViewState.pagination, dataViewState.rowSelection]);
-
-  // Bidirectional pagination sync: DataView ↔ URL
-  // Priority: DataView changes sync to URL first. Only if DataView didn't change,
-  // then URL changes sync to DataView (e.g., browser back/forward).
-  // This prevents infinite loops by checking which side changed first.
-  useEffect(() => {
-    const { pageIndex, pageSize } = dataViewState.pagination.state;
-    const prev = prevPaginationRef.current;
-
-    const dataViewChanged = pageIndex !== prev.pageIndex || pageSize !== prev.pageSize;
-
-    if (dataViewChanged) {
-      // DataView changed → sync to URL
-      prevPaginationRef.current = { pageIndex, pageSize };
-      pendingPageRef.current = pageIndex + 1;
-      updateUrlParams({ page: pageIndex + 1, pageSize });
-    } else {
-      // Clear pending if URL has caught up
-      if (pendingPageRef.current === urlPage) {
-        pendingPageRef.current = undefined;
-      }
-
-      // DataView didn't change → check if URL changed (e.g., browser back/forward)
-      // Skip if we have a pending update that hasn't been reflected in URL yet
-      if (pendingPageRef.current !== undefined) {
-        return;
-      }
-
-      const targetPageIndex = urlPage - 1;
-      const urlDiffersFromDataView = targetPageIndex !== pageIndex || urlPageSize !== pageSize;
-
-      if (urlDiffersFromDataView) {
-        // URL changed externally → sync to DataView
-        prevPaginationRef.current = { pageIndex: targetPageIndex, pageSize: urlPageSize };
-        dataViewState.pagination.set({ pageIndex: targetPageIndex, pageSize: urlPageSize });
-      }
+  // setSearchParams reads render-time params, so writes in one tick build on this instead. Refs
+  // sync after commit so a discarded render cannot leak into them, and latestParams only follows
+  // the router once the URL changes so an urgent render cannot reset a pending write.
+  const setParams = useRef(setSearchParams);
+  const latestParams = useRef(searchParams);
+  const committedUrl = useRef(searchParams.toString());
+  useLayoutEffect(() => {
+    setParams.current = setSearchParams;
+    const url = searchParams.toString();
+    if (committedUrl.current !== url) {
+      committedUrl.current = url;
+      latestParams.current = searchParams;
     }
-  }, [dataViewState.pagination, urlPage, urlPageSize, updateUrlParams]);
-
-  // Bidirectional sorting sync: DataView ↔ URL
-  // Same priority logic as pagination.
-  // Also resets pagination to page 1 when sorting changes (common UX pattern).
-  useEffect(() => {
-    const sortingState = dataViewState.sorting.state;
-    // Compare via the encoded URL string: with multiSort=false this collapses to the primary column
-    // exactly as before; with multiSort=true it tracks the full ordered list.
-    const currentSortString = encodeSorting(sortingState, multiSort);
-    const prevSortString = encodeSorting(prevSortingRef.current, multiSort);
-
-    const dataViewSortChanged = currentSortString !== prevSortString;
-
-    if (dataViewSortChanged) {
-      // DataView sorting changed → sync to URL
-      prevSortingRef.current = [...sortingState];
-      pendingSortRef.current = currentSortString;
-
-      // Reset pagination to page 1 when sorting changes (common UX pattern)
-      // Update both sort AND page in a single URL update to avoid race conditions
-      const { pageIndex, pageSize } = dataViewState.pagination.state;
-      const needsPageReset = pageIndex !== 0;
-
-      if (needsPageReset) {
-        prevPaginationRef.current = { pageIndex: 0, pageSize };
-        pendingPageRef.current = 1;
-        updateUrlParams({ sort: currentSortString, page: 1 });
-        dataViewState.pagination.set((prev: { pageIndex: number; pageSize: number }) => ({
-          ...prev,
-          pageIndex: 0,
-        }));
-      } else {
-        updateUrlParams({ sort: currentSortString });
-      }
-    } else {
-      // Clear pending if URL has caught up
-      const urlSortString = encodeSorting(urlSorting, multiSort);
-      if (pendingSortRef.current === urlSortString) {
-        pendingSortRef.current = undefined;
-      }
-
-      // DataView didn't change → check if URL sorting changed
-      // Skip if we have a pending update that hasn't been reflected in URL yet
-      if (pendingSortRef.current !== undefined) {
-        return;
-      }
-
-      if (urlSortString !== currentSortString) {
-        // URL sorting changed externally → sync to DataView
-        prevSortingRef.current = [...urlSorting];
-        dataViewState.sorting.set([...urlSorting]);
-      }
-    }
-  }, [dataViewState.sorting, dataViewState.pagination, urlSorting, updateUrlParams, multiSort]);
-
-  // Debounced search bar and column filters for API queries
-  const [debouncedSearchBar] = useDebounce(dataViewState.searchBar.state, DEFAULT_DEBOUNCE_MS);
-  const [debouncedColumnFilters] = useDebounce(
-    dataViewState.columnFiltering.state,
-    DEFAULT_DEBOUNCE_MS
+  }, [searchParams, setSearchParams]);
+  const write = useCallback((mutate: (next: URLSearchParams) => void) => {
+    const next = new URLSearchParams(latestParams.current);
+    mutate(next);
+    latestParams.current = next;
+    setParams.current(next, { replace: true });
+  }, []);
+  const setPage = useCallback(
+    (params: URLSearchParams, index: number) =>
+      putParam(params, PARAMS.page, String(index + 1), String(defaultPage)),
+    [defaultPage]
+  );
+  const { set: setRowSelection } = base.rowSelection;
+  // Returning prev when already empty skips the render of every DataView child.
+  const clearSelection = useCallback(
+    () => setRowSelection((prev) => (Object.keys(prev).length ? {} : prev)),
+    [setRowSelection]
   );
 
-  // Track previous debounced values to detect changes for pagination reset
-  const prevDebouncedSearchRef = useRef(debouncedSearchBar);
-  const prevDebouncedFiltersRef = useRef(debouncedColumnFilters);
+  // Selection belongs to one search/filter/tab combination, however the URL came to change.
+  const selectionScope = JSON.stringify([search, filtersParam, urlTab]);
+  const [clearedScope, setClearedScope] = useState(selectionScope);
+  if (clearedScope !== selectionScope) {
+    setClearedScope(selectionScope);
+    clearSelection();
+  }
 
-  // Auto-reset pagination when search or filters change
-  useEffect(() => {
-    const searchChanged = prevDebouncedSearchRef.current !== debouncedSearchBar;
-    const filtersChanged = prevDebouncedFiltersRef.current !== debouncedColumnFilters;
+  const setPagination = useCallback(
+    (next: Updater<DataView.TanstackTable.PaginationState>) =>
+      write((params) => {
+        const prev = {
+          pageIndex: parsePositive(params.get(PARAMS.page), defaultPage) - 1,
+          pageSize: parsePositive(params.get(PARAMS.pageSize), defaultPageSize),
+        };
+        const value = resolve(next, prev);
+        setPage(params, value.pageIndex);
+        putParam(params, PARAMS.pageSize, String(value.pageSize), String(defaultPageSize));
+      }),
+    [write, setPage, defaultPage, defaultPageSize]
+  );
+  const goToFirstPage = useCallback(() => write((params) => setPage(params, 0)), [write, setPage]);
 
-    prevDebouncedSearchRef.current = debouncedSearchBar;
-    prevDebouncedFiltersRef.current = debouncedColumnFilters;
+  const setSorting = useCallback(
+    (next: Updater<SortEntry[]>) =>
+      write((params) => {
+        const current = params.get(PARAMS.sort);
+        const decoded = decodeSorting(current, multiSort);
+        const value = resolve(
+          next,
+          current === ''
+            ? []
+            : decoded.length
+              ? decoded
+              : decodeSorting(defaultSortString, multiSort)
+        );
+        const encoded = encodeSorting(value, multiSort);
+        if (encoded === null && defaultSortString !== null) {
+          params.set(PARAMS.sort, '');
+        } else {
+          putParam(params, PARAMS.sort, encoded, defaultSortString ?? undefined);
+        }
+        setPage(params, 0);
+      }),
+    [write, setPage, multiSort, defaultSortString]
+  );
+  const setSearch = useCallback(
+    (next: Updater<string>) => {
+      write((params) => {
+        putParam(params, PARAMS.search, resolve(next, params.get(PARAMS.search) ?? '') || null);
+        setPage(params, 0);
+      });
+    },
+    [write, setPage]
+  );
+  const setColumnFilters = useCallback(
+    (next: Updater<DataView.TanstackTable.ColumnFiltersState>) => {
+      write((params) => {
+        const value = resolve(next, decodeColumnFiltersParam(params.get(PARAMS.filters)));
+        putParam(params, PARAMS.filters, value.length ? encodeColumnFiltersParam(value) : null);
+        setPage(params, 0);
+      });
+    },
+    [write, setPage]
+  );
 
-    if (searchChanged || filtersChanged) {
-      resetPagination();
-    }
-  }, [debouncedSearchBar, debouncedColumnFilters, resetPagination]);
-
-  // Bidirectional search bar sync: DataView ↔ URL
-  const prevSearchBarRef = useRef(dataViewState.searchBar.state);
-  const pendingSearchRef = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    const currentSearch = dataViewState.searchBar.state;
-    const dataViewChanged = currentSearch !== prevSearchBarRef.current;
-
-    if (dataViewChanged) {
-      prevSearchBarRef.current = currentSearch;
-      pendingSearchRef.current = currentSearch;
-      updateUrlParams({ search: currentSearch });
-    } else {
-      if (pendingSearchRef.current === urlSearch) {
-        pendingSearchRef.current = undefined;
-      }
-      if (pendingSearchRef.current !== undefined) {
-        return;
-      }
-
-      if (urlSearch !== currentSearch) {
-        prevSearchBarRef.current = urlSearch;
-        dataViewState.searchBar.set(urlSearch);
-      }
-    }
-  }, [dataViewState.searchBar, urlSearch, updateUrlParams]);
-
-  // Bidirectional column filters sync: DataView ↔ URL
-  const prevColumnFiltersRef = useRef(dataViewState.columnFiltering.state);
-  const pendingFiltersRef = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    const currentFilters = dataViewState.columnFiltering.state;
-    const dataViewChanged = currentFilters !== prevColumnFiltersRef.current;
-
-    if (dataViewChanged) {
-      prevColumnFiltersRef.current = currentFilters;
-      const filtersJson = currentFilters.length > 0 ? JSON.stringify(currentFilters) : null;
-      pendingFiltersRef.current = filtersJson ?? undefined;
-      updateUrlParams({ filters: filtersJson });
-    } else {
-      const currentUrlFiltersJson = urlFiltersParam
-        ? decodeURIComponent(urlFiltersParam)
-        : undefined;
-      if (pendingFiltersRef.current === currentUrlFiltersJson) {
-        pendingFiltersRef.current = undefined;
-      }
-      if (pendingFiltersRef.current !== undefined) {
-        return;
-      }
-
-      const urlDiffersFromDataView =
-        JSON.stringify(currentFilters) !== JSON.stringify(urlColumnFilters);
-
-      if (urlDiffersFromDataView) {
-        prevColumnFiltersRef.current = urlColumnFilters;
-        dataViewState.columnFiltering.set(urlColumnFilters);
-      }
-    }
-  }, [dataViewState.columnFiltering, urlColumnFilters, urlFiltersParam, updateUrlParams]);
-
-  const prevTabRef = useRef(dataViewState.tab.state);
-  const pendingTabRef = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    const currentTab = dataViewState.tab.state;
-    const dataViewChanged = currentTab !== prevTabRef.current;
-
-    if (!syncsTab) {
-      if (dataViewChanged) {
-        prevTabRef.current = currentTab;
-        dataViewState.rowSelection.set({});
-      }
-      return;
-    }
-
-    if (dataViewChanged) {
-      prevTabRef.current = currentTab;
-      pendingTabRef.current = currentTab;
-      dataViewState.rowSelection.set({});
-
-      const { pageIndex, pageSize } = dataViewState.pagination.state;
-      if (pageIndex !== 0) {
-        prevPaginationRef.current = { pageIndex: 0, pageSize };
-        pendingPageRef.current = 1;
-        updateUrlParams({ tab: currentTab ?? null, page: 1 });
-        dataViewState.pagination.set((prev: { pageIndex: number; pageSize: number }) => ({
-          ...prev,
-          pageIndex: 0,
-        }));
+  const { set: setBaseTab } = base.tab;
+  const setTab = useCallback(
+    (next: Updater<string | undefined>) => {
+      if (syncsTab) {
+        write((params) => {
+          const value = resolve(next, params.get(PARAMS.tab) ?? defaultTab);
+          putParam(params, PARAMS.tab, value ?? null, defaultTab);
+          setPage(params, 0);
+        });
       } else {
-        updateUrlParams({ tab: currentTab ?? null });
+        setBaseTab(next);
+        clearSelection();
       }
-    } else {
-      if (pendingTabRef.current === urlTab) {
-        pendingTabRef.current = undefined;
-      }
-      if (pendingTabRef.current !== undefined) {
-        return;
-      }
+    },
+    [syncsTab, defaultTab, write, setPage, setBaseTab, clearSelection]
+  );
 
-      if (urlTab !== currentTab) {
-        prevTabRef.current = urlTab;
-        dataViewState.tab.set(urlTab);
-        dataViewState.rowSelection.set({});
-      }
-    }
-  }, [
-    syncsTab,
-    dataViewState.tab,
-    dataViewState.pagination,
-    dataViewState.rowSelection,
-    urlTab,
-    updateUrlParams,
-  ]);
+  const resetPagination = useCallback(() => {
+    goToFirstPage();
+    clearSelection();
+  }, [goToFirstPage, clearSelection]);
 
-  // Convention-mapped API filter object.
-  // The narrowing from TanStack's untyped `ColumnFiltersState` ({id: string, value: unknown}[])
-  // to `Partial<FilterType>` happens here in one place, so call sites get a typed
-  // `apiFilter.filter` and don't need their own `as` casts.
+  const resetFilters = useCallback(() => {
+    write((params) => {
+      params.delete(PARAMS.search);
+      params.delete(PARAMS.filters);
+      setPage(params, 0);
+    });
+    clearSelection();
+  }, [write, setPage, clearSelection]);
+
+  const pagination = useMemo(
+    () => ({
+      state: paginationState,
+      set: setPagination as DataView.DataViewState['pagination']['set'],
+      goToFirstPage,
+      isPageIndexDirty: pageIndex !== defaultPage - 1,
+      isPageSizeDirty: pageSize !== defaultPageSize,
+    }),
+    [
+      paginationState,
+      setPagination,
+      goToFirstPage,
+      pageIndex,
+      pageSize,
+      defaultPage,
+      defaultPageSize,
+    ]
+  );
+  const sorting = useMemo(
+    () => ({ state: sortingState, set: setSorting as DataView.DataViewState['sorting']['set'] }),
+    [sortingState, setSorting]
+  );
+  const searchBar = useMemo(
+    () => ({ state: search, set: setSearch as DataView.DataViewState['searchBar']['set'] }),
+    [search, setSearch]
+  );
+  const columnFiltering = useMemo(
+    () => ({
+      state: columnFiltersState,
+      set: setColumnFilters as DataView.DataViewState['columnFiltering']['set'],
+    }),
+    [columnFiltersState, setColumnFilters]
+  );
+
+  const tab = useMemo(
+    () => ({
+      state: syncsTab ? urlTab : base.tab.state,
+      set: setTab as DataView.DataViewState['tab']['set'],
+    }),
+    [syncsTab, urlTab, base.tab.state, setTab]
+  );
+
+  // The one place TanStack's untyped filter state is narrowed to `Partial<FilterType>`.
   const apiFilter = useMemo<ApiFilter<FilterType>>(() => {
     const result: ApiFilter<FilterType> = {};
 
-    if (debouncedSearchBar) {
-      result.searchText = debouncedSearchBar;
+    if (search) {
+      result.searchText = search;
     }
 
-    if (debouncedColumnFilters.length > 0) {
+    if (columnFiltersState.length > 0) {
       result.filter = Object.fromEntries(
-        debouncedColumnFilters
+        columnFiltersState
           .filter((f) => {
             if (f.value === undefined || f.value === '') {
               return false;
@@ -603,20 +383,16 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     }
 
     return result;
-  }, [debouncedSearchBar, debouncedColumnFilters, filterFieldMap]);
-
-  // Reset all filters and search
-  const resetFilters = useCallback(() => {
-    dataViewState.searchBar.set('');
-    dataViewState.columnFiltering.set([]);
-    resetPagination();
-  }, [dataViewState.searchBar, dataViewState.columnFiltering, resetPagination]);
+  }, [search, columnFiltersState, filterFieldMap]);
 
   return {
-    ...dataViewState,
+    ...base,
+    pagination,
+    sorting,
+    searchBar,
+    columnFiltering,
+    tab,
     resetPagination,
-    debouncedSearchBar,
-    debouncedColumnFilters,
     apiFilter,
     resetFilters,
   };

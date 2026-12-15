@@ -86,9 +86,14 @@ class UpdateInsightRequest(_InsightWriteRequest):
 class InsightListItem(Insight, entity_type="insights_insight"):
     """Insight representation used only in the paginated list response."""
 
+    experiment_count: int | None = Field(
+        default=None,
+        description="Number of live Experiments linked to this insight.",
+    )
     experiment_group_count: int | None = Field(
         default=None,
-        description="Number of live experiment groups linked to this insight.",
+        deprecated="Use `experiment_count`. Kept, with the same value, for clients that predate the rename.",
+        description="Deprecated alias of `experiment_count`.",
     )
     last_seen_at: datetime | None = Field(
         default=None,

@@ -76,6 +76,16 @@ Successfully installed {{ .Chart.Name }}-{{ .Chart.Version }}, named {{ .Release
   for key {{ $defaultEncryptionKeySecretKey }} for secure backup:
 
     kubectl get secret -n {{ $namespace }} {{ $apiEnvSecretName }} -o go-template='{{ "{{" }} index .data {{ $defaultEncryptionKeySecretKey | quote }} {{ "}}" }}{{ "{{" }} "\n" {{ "}}" }}'
+{{- if include "nemo-helix.tokenSigningGenerateSecret" . }}
+{{- $tokenSigningSecretName := include "nemo-helix.tokenSigningSecretName" . }}
+{{- $tokenSigningSecretKey := include "nemo-helix.tokenSigningSecretKey" . }}
+
+  Back up the {{ $tokenSigningSecretName }} Secret. Replacing this RSA signing
+  key invalidates active platform-minted tokens and Scoped Access Keys. To
+  retrieve the PEM key for secure backup:
+
+    kubectl get secret -n {{ $namespace }} {{ $tokenSigningSecretName }} -o go-template='{{ "{{" }} index .data {{ $tokenSigningSecretKey | quote }} | base64decode {{ "}}" }}'
+{{- end }}
 
 {{- if .Values.postgresql.enabled }}
 

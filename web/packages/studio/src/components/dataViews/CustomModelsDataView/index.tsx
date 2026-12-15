@@ -48,10 +48,11 @@ import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModels
 import { FinetuningTypeFilterField } from '@studio/components/dataViews/CustomModelsDataView/FinetuningTypeFilterField';
 import { KindTag } from '@studio/components/dataViews/CustomModelsDataView/KindTag';
 import { BaseModelSearchFilterField } from '@studio/components/FilterFields';
-import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { DELETE_ADAPTER_DESCRIPTION, DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { useCustomizationJobsForModels } from '@studio/hooks/useCustomizationJobsForModels';
 import { useModelDeploymentStatuses } from '@studio/hooks/useModelDeploymentStatuses';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getNewCustomizationJobRoute,
   getWorkspaceCustomizationJobDetailsRoute,
@@ -148,15 +149,15 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
   });
 
   const filterQuery = useMemo(() => {
-    const filterMap = new Map(dataViewState.debouncedColumnFilters.map((f) => [f.id, f.value]));
+    const filterMap = new Map(dataViewState.columnFiltering.state.map((f) => [f.id, f.value]));
     return buildCustomModelsFilter({
-      name: dataViewState.debouncedSearchBar || undefined,
+      name: dataViewState.searchBar.state || undefined,
       base_model: filterMap.get('base_model') as string | undefined,
       finetuning_type: toSelectedFinetuningTypes(filterMap.get('finetuning_type')),
       created_at: filterMap.get('created_at') as DatetimeFilter | undefined,
       updated_at: filterMap.get('updated_at') as DatetimeFilter | undefined,
     });
-  }, [dataViewState.debouncedSearchBar, dataViewState.debouncedColumnFilters]);
+  }, [dataViewState.searchBar.state, dataViewState.columnFiltering.state]);
 
   const {
     data: modelsResponse,
@@ -418,7 +419,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                         label: 'Model details',
                         onSelect: () => {
                           const adapter = adapterMap.get(parentModel.id)?.get(row.name);
-                          onRowClick?.(parentModel, 'model-details', adapter);
+                          onRowClick?.(parentModel, ModelDetailTab.Details, adapter);
                         },
                       },
                       ...jobEntries,
@@ -438,11 +439,11 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                     actions: [
                       {
                         label: 'Model details',
-                        onSelect: () => onRowClick?.(row, 'model-details'),
+                        onSelect: () => onRowClick?.(row, ModelDetailTab.Details),
                       },
                       {
                         label: 'Chat Playground',
-                        onSelect: () => onRowClick?.(row, 'chat-playground'),
+                        onSelect: () => onRowClick?.(row, ModelDetailTab.Chat),
                       },
                       ...jobEntries,
                       ...deployEntries,
@@ -468,7 +469,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
     );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   return (
     <>
@@ -486,9 +487,9 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
         onRowClick={(row: ModelTableRow) => {
           if (row._parentModel) {
             const adapter = adapterMap.get(row._parentModel.id)?.get(row.name);
-            onRowClick?.(row._parentModel, 'model-details', adapter);
+            onRowClick?.(row._parentModel, ModelDetailTab.Details, adapter);
           } else {
-            onRowClick?.(row, 'model-details');
+            onRowClick?.(row, ModelDetailTab.Details);
           }
         }}
         attributes={{

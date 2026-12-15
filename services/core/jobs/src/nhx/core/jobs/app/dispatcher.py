@@ -269,6 +269,7 @@ def create_platform_job_response(job: HelixJob, attempt: HelixJobAttempt | None)
     if hasattr(ownership, "model_dump"):
         ownership = ownership.model_dump()  # type: ignore
     return HelixJobResponse(
+        created_by=job.created_by,
         id=job.id,
         attempt_id=attempt.id if attempt is not None else None,
         name=job.name,

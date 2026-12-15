@@ -30,6 +30,8 @@ from nhx_evals_sdk.agent_eval.scores import (
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 from nhx_evals_sdk.values.evidence import (
@@ -515,6 +517,47 @@ def test_fabric_trial_evaluator_invokes_agent_evaluator(
     trace_map = json.loads((tmp_path / "out" / "trial_trace_map.json").read_text(encoding="utf-8"))
     assert trace_map[0]["experiment_id"] == "exp-test"
     assert trace_map[0]["row_id"] == "1"
+
+
+def test_fabric_trial_evaluator_fails_the_candidate_when_a_judge_exhausts_its_tokens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dataset = tmp_path / "rows.json"
+    dataset.write_text('[{"id": "1", "question": "q?", "answer": "a"}]\n', encoding="utf-8")
+    errors: list[Exception] = []
+
+    class FakeRuntime:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+    class FakeAgentEvaluator:
+        def run_sync(self, *, tasks, target, config):  # noqa: ANN001
+            raise errors[0]
+
+    monkeypatch.setattr("nemo_optimization.fabric_evaluator.FabricAgentRuntime", FakeRuntime)
+    monkeypatch.setattr("nemo_optimization.fabric_evaluator.AgentEvaluator", FakeAgentEvaluator)
+    evaluator = FabricCandidateEvaluator(
+        payload=_payload(dataset),
+        metric_names=["average_score"],
+        output_dir=tmp_path / "out",
+        experiment_id="exp-test",
+    )
+
+    def evaluate() -> CandidateEvaluationResult:
+        return evaluator.evaluate(
+            trial_number=1, suggestions={"models.default.temperature": 0.2}, trial_overlay={}, rep=0
+        )
+
+    budget_error = EvaluationError(0, "increase max_tokens", phase=EvaluationPhase.METRIC_SCORING)
+    budget_error.__cause__ = TokenBudgetExhaustedError("increase max_tokens")
+    errors.append(budget_error)
+    with pytest.raises(CandidateEvaluationError, match="increase max_tokens"):
+        evaluate()
+
+    # Any other evaluation error still stops the study.
+    errors[0] = EvaluationError(0, "bad dataset", phase=EvaluationPhase.METRIC_SCORING)
+    with pytest.raises(EvaluationError, match="bad dataset"):
+        evaluate()
 
 
 def test_fabric_trial_evaluator_rejects_a_removed_run_hook(tmp_path: Path) -> None:

@@ -12331,6 +12331,15 @@ components:
           nullable: true
           type: string
           pattern: ^ak_[0-9a-f]{32}$
+        allowed_workspaces:
+          title: Allowed Workspaces
+          description: Workspace names that limit where this key can be used. This
+            option grants no memberships.
+          nullable: true
+          items:
+            type: string
+          type: array
+          minItems: 1
         workspaces:
           title: Workspaces
           description: Optional workspace memberships to grant to the newly created
@@ -14343,6 +14352,10 @@ components:
         memory:
           title: Memory
           description: Memory specification (e.g., '128Mi', '1Gi', '512M').
+          type: string
+        ephemeral-storage:
+          title: Ephemeral-Storage
+          description: Ephemeral storage specification (e.g., '10Gi').
           type: string
       type: object
       title: ComputeResourceSpec
@@ -18006,8 +18019,9 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/GatewayInjectionProfile'
           type: object
-          minProperties: 1
           title: Profiles
+          description: Approved injection profiles for secret bindings. May be empty
+            when platform_profile is set.
         renewal_mode:
           type: string
           enum:
@@ -18025,6 +18039,19 @@ components:
           description: Minimum time between Helix provider updates; allow controller
             polling and propagation within the configured driver cache lifetime.
           default: 10
+        platform_profile:
+          title: Platform Profile
+          description: Endpointless gateway profile with one bearer credential, NHX_PLATFORM_ACCESS_TOKEN,
+            that carries the workload creator's delegated Helix access token. Required
+            for workloads when auth.oidc.workload is set.
+          type: string
+          minLength: 1
+        platform_profile_workspace:
+          type: string
+          title: Platform Profile Workspace
+          description: Gateway workspace that owns platform_profile; empty for a global
+            profile.
+          default: ''
         credential_refresh_verified:
           type: boolean
           title: Credential Refresh Verified
@@ -18037,7 +18064,6 @@ components:
       required:
       - gateway_id
       - registration_key_file
-      - profiles
       title: GatewayCredentialConfig
       description: 'Configure backend provider registration: gateway identity, signing
         key and profiles.'
@@ -19209,6 +19235,10 @@ components:
       title: HelixJobLogPage
     HelixJobResponse:
       properties:
+        created_by:
+          title: Created By
+          description: Authenticated principal that created the job
+          type: string
         id:
           type: string
           title: Id
@@ -20040,6 +20070,12 @@ components:
       additionalProperties: false
       description: Filter options for listing platform jobs.
       properties:
+        created_by:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Authenticated principal that created the job.
+          title: Created By
         workspace:
           description: Workspace of the job.
           title: Workspace

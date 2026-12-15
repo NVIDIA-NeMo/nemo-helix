@@ -365,10 +365,12 @@ class ModelEntityService:
         ids: list[str],
         model_name_map: dict[str, str] | None = None,
         schema: bool = True,
+        *,
+        workspace_only: bool = False,
     ) -> dict[str, list[Adapter]] | dict[str, list[AdapterSchema]]:
         """Resolve adapters parented to the given model entity ``ids``.
 
-        Adapters are queried with ``ALL_WORKSPACES`` because cross-workspace
+        Unrestricted callers query ``ALL_WORKSPACES`` because cross-workspace
         adapters can be parented to a base model in a different workspace.
         Constraining the entity-store query to a single
         ``workspace`` would silently drop those rows from the response, so the
@@ -387,7 +389,8 @@ class ModelEntityService:
             return {}
 
         adapter_filter = json.dumps({"parent": {"$in": ids}})
-        all_adapters = await self._fetch_all_entities(Adapter, ALL_WORKSPACES, filter_str=adapter_filter)
+        adapter_workspace = workspace if workspace_only else ALL_WORKSPACES
+        all_adapters = await self._fetch_all_entities(Adapter, adapter_workspace, filter_str=adapter_filter)
 
         adapter_map = defaultdict(list)
         for a in all_adapters:
@@ -474,7 +477,9 @@ class ModelEntityService:
             logger.warning(f"Model already exists: {workspace}/{request.name}")
             raise ValueError(f"Model with name '{request.name}' already exists in workspace '{workspace}'") from e
 
-    async def get_model_entity(self, workspace: str, name: str, verbose: bool = True) -> ModelEntity | None:
+    async def get_model_entity(
+        self, workspace: str, name: str, verbose: bool = True, *, workspace_only: bool = False
+    ) -> ModelEntity | None:
         """Get a model entity by workspace and name."""
         logger.debug(f"Getting model entity: {workspace}/{name}")
 
@@ -487,6 +492,7 @@ class ModelEntityService:
                 [model.id],
                 model_name_map=model_name_map,
                 schema=True,
+                workspace_only=workspace_only,
             )
             return _model_to_model_entity(model, adapters_map, verbose)
         except EntityNotFoundError:
@@ -501,6 +507,8 @@ class ModelEntityService:
         page_size: int = 100,
         sort: str = "created_at",
         verbose: bool = True,
+        *,
+        workspace_only: bool = False,
     ) -> Page[ModelEntity]:
         """List model entities with filtering and pagination."""
         logger.debug(f"Listing model entities: page={page}, page_size={page_size}, sort={sort}")
@@ -559,6 +567,7 @@ class ModelEntityService:
             [r.id for r in result.data],
             model_name_map=model_name_map,
             schema=True,
+            workspace_only=workspace_only,
         )
 
         # Convert to ModelEntity

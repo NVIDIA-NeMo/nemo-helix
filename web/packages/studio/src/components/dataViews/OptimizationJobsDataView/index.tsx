@@ -151,12 +151,12 @@ export const TrialsDataView: FC<TrialsDataViewProps> = memo(({ results, onDeploy
     ],
   });
 
-  const { debouncedSearchBar } = dataViewState;
+  const { state: searchBar } = dataViewState.searchBar;
   const sorting = dataViewState.sorting.state;
   const { pageIndex, pageSize } = dataViewState.pagination.state;
 
   const processedTrials = useMemo(() => {
-    const search = debouncedSearchBar.trim().toLowerCase();
+    const search = searchBar.trim().toLowerCase();
     const filtered = search
       ? trials.filter((trial) => searchableText(trial).includes(search))
       : trials;
@@ -172,7 +172,7 @@ export const TrialsDataView: FC<TrialsDataViewProps> = memo(({ results, onDeploy
         !!sort.desc
       )
     );
-  }, [trials, debouncedSearchBar, sorting, numericParams]);
+  }, [trials, searchBar, sorting, numericParams]);
 
   const lastPageIndex = Math.max(0, Math.ceil(processedTrials.length / pageSize) - 1);
   const safePageIndex = Math.min(pageIndex, lastPageIndex);

@@ -4,6 +4,7 @@
 import {
   computeCompletionMetrics,
   getReasoningDelta,
+  getStepDelta,
   getUsageCompletionTokens,
 } from '@nemo/common/src/components/AssistantChat/completionMetrics';
 
@@ -20,6 +21,37 @@ describe('getReasoningDelta', () => {
     expect(getReasoningDelta({ choices: [{ delta: { content: 'hi' } }] })).toBe('');
     expect(getReasoningDelta({ choices: [] })).toBe('');
     expect(getReasoningDelta(null)).toBe('');
+  });
+});
+
+describe('getStepDelta', () => {
+  const chunk = (step: unknown) => ({ choices: [{ delta: { nemo_step: step } }] });
+
+  it('reads only the nemo_step fields that name a step, never its payload', () => {
+    const step = { id: 't1', kind: 'tool', name: 'search', status: 'running', agent: 7 };
+    const payload = { arguments: '{"q":"x"}', result: 'secret', text: 'thought' };
+
+    const error = { error_type: 'ToolException', http_status: '404' };
+
+    expect(
+      getStepDelta(chunk({ ...step, ...payload, ...error, agent_id: 'sub', duration_ms: 5 }))
+    ).toEqual({
+      id: 't1',
+      kind: 'tool',
+      name: 'search',
+      status: 'running',
+      agent_id: 'sub',
+      duration_ms: 5,
+      error_type: 'ToolException',
+    });
+  });
+
+  it.each([
+    { id: 't1', kind: 'tool', name: 'search', status: 'paused' },
+    { id: 't1', kind: 'thought', name: 'search', status: 'running' },
+    { kind: 'tool', name: 'search', status: 'running' },
+  ])('ignores an invalid step: %j', (step) => {
+    expect(getStepDelta(chunk(step))).toBeUndefined();
   });
 });
 

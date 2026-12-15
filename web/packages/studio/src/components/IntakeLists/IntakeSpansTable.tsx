@@ -175,7 +175,7 @@ const SeededIntakeSpansTable: FC<
 
   // The seeded started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) =>
       defaultStartedAtFilter === null || !isDefaultStartedAtFilter(filter, defaultStartedAtFilter)
   );
