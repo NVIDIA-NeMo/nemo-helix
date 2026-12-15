@@ -9,45 +9,47 @@ import type { HelixJobStepWithContext, HelixJobStatus } from '@nemo/sdk/generate
 import { Anchor, Button, Stack, Text } from '@nvidia/foundations-react-core';
 import { skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
+import { z } from 'zod';
+
+const linkFields = z.object({ label: z.string().regex(/\S/), url: z.string() });
 
 interface BackendLink {
   label: string;
   url: string;
+  host: string;
 }
 
-function isBackendLink(value: unknown): value is BackendLink {
-  if (
-    typeof value !== 'object' ||
-    value === null ||
-    !('label' in value) ||
-    typeof value.label !== 'string' ||
-    !value.label.trim() ||
-    !('url' in value) ||
-    typeof value.url !== 'string'
-  ) {
-    return false;
+interface StepLink extends BackendLink {
+  stepId: string;
+  stepName: string;
+}
+
+function parseBackendLink(value: unknown): BackendLink | undefined {
+  const fields = linkFields.safeParse(value);
+  if (!fields.success) {
+    return;
   }
   try {
-    const url = new URL(value.url);
-    return (
-      (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
-    );
+    const url = new URL(fields.data.url);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
+      return { label: fields.data.label, url: url.href, host: url.host };
+    }
   } catch {
-    return false;
+    // Ignore malformed URLs without hiding valid links from the same step.
   }
 }
 
-const resolveJobBackendLinks = (steps: ReadonlyArray<HelixJobStepWithContext>) =>
+const resolveJobBackendLinks = (steps: ReadonlyArray<HelixJobStepWithContext>): StepLink[] =>
   steps.flatMap((step) => {
     const links: unknown = step.status_details?.links;
     if (!Array.isArray(links)) {
       return [];
     }
     const unique = new Map<string, BackendLink>();
-    for (const link of links) {
-      if (isBackendLink(link)) {
-        const url = new URL(link.url).href;
-        unique.set(JSON.stringify([link.label, url]), { label: link.label, url });
+    for (const entry of links) {
+      const link = parseBackendLink(entry);
+      if (link) {
+        unique.set(JSON.stringify([link.label, link.url]), link);
       }
     }
     return Array.from(unique.values(), (link) => ({
@@ -62,7 +64,7 @@ async function fetchAttemptLinks(
   jobId: string,
   attempt: string,
   signal: AbortSignal
-) {
+): Promise<StepLink[]> {
   const steps = await fetchAllPages((page, page_size) =>
     jobsListAttemptSteps(workspace, jobId, attempt, { page, page_size }, signal)
   );
@@ -173,7 +175,7 @@ export function JobBackendLinks({
               href={link.url}
               external
             >
-              {link.label}: {link.stepName} ({new URL(link.url).host})
+              {link.label}: {link.stepName} ({link.host})
             </Anchor>
           ))}
         </Stack>
