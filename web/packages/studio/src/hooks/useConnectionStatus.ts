@@ -1,8 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { checkPlatformHealth, PLATFORM_HEALTH_RETRY_INTERVAL_MS } from '@studio/api/platformHealth';
-import { onlineManager, useQueryClient } from '@tanstack/react-query';
+import {
+  checkPlatformHealth,
+  PLATFORM_HEALTH_QUERY_KEY,
+  PLATFORM_HEALTH_RETRY_INTERVAL_MS,
+} from '@studio/api/platformHealth';
+import {
+  onlineManager,
+  useQueryClient,
+  type MutationCacheNotifyEvent,
+  type QueryCacheNotifyEvent,
+} from '@tanstack/react-query';
 import axios from 'axios';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
@@ -14,13 +23,12 @@ const PROBE_KEY = ['connection-probe'] as const;
 const isNetworkError = (error: unknown): boolean =>
   axios.isAxiosError(error) && !error.response && error.code !== 'ERR_CANCELED';
 
-type Failable = { state: { status: string; error: unknown } };
+const subscribeOnline = onlineManager.subscribe;
+const getOnline = () => onlineManager.isOnline();
 
 export const useConnectionStatus = (): ConnectionStatus => {
   const queryClient = useQueryClient();
-  const offline = !useSyncExternalStore(onlineManager.subscribe.bind(onlineManager), () =>
-    onlineManager.isOnline()
-  );
+  const offline = !useSyncExternalStore(subscribeOnline, getOnline);
   // State rather than observing the probe query: TanStack defers observer notifications on a timer.
   const [unreachable, setUnreachable] = useState(false);
   const wasUnreachable = useRef(false);
@@ -44,17 +52,21 @@ export const useConnectionStatus = (): ConnectionStatus => {
     wasUnreachable.current = nowUnreachable;
     setUnreachable(nowUnreachable);
     if (recovered) {
-      void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== PROBE_KEY[0] });
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey: [root] }) =>
+          // PlatformGuard keeps platform-health active; an unreachable refetch would block the app.
+          root !== PROBE_KEY[0] && root !== PLATFORM_HEALTH_QUERY_KEY[0],
+      });
     }
   }, [queryClient]);
 
   useEffect(() => {
-    const onEvent = (event: { type: string; query?: Failable; mutation?: Failable }) => {
-      const failed = event.query ?? event.mutation;
+    const onEvent = (event: QueryCacheNotifyEvent | MutationCacheNotifyEvent) => {
+      // Only failure actions: fetch/invalidate updates also carry the previous error state.
       if (
         event.type === 'updated' &&
-        failed?.state.status === 'error' &&
-        isNetworkError(failed.state.error)
+        (event.action.type === 'failed' || event.action.type === 'error') &&
+        isNetworkError(event.action.error)
       ) {
         void probe();
       }
@@ -66,6 +78,14 @@ export const useConnectionStatus = (): ConnectionStatus => {
       unsubMutations();
     };
   }, [queryClient, probe]);
+
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (wasOffline.current && !offline && wasUnreachable.current) {
+      void probe();
+    }
+    wasOffline.current = offline;
+  }, [offline, probe]);
 
   useEffect(() => {
     if (!unreachable) {
