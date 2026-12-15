@@ -31,7 +31,7 @@ from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
     generate_online_sample_agent,
 )
-from nhx_evals_sdk.execution.pipeline import run_pipeline_workers
+from nhx_evals_sdk.execution.pipeline import run_pipeline_workers, wait_for_workers
 from nhx_evals_sdk.execution.samples import build_metric_input, build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
     corpus_output_spec,
@@ -58,10 +58,10 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
     validate_metric_result,
 )
-from nhx_evals_sdk.resilience.api import use_resilience_session
 from nhx_evals_sdk.resilience.errors import first_failure_cause, iter_leaf_causes
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.values import (
     Agent,
     AgentBase,
@@ -584,9 +584,9 @@ async def evaluate_benchmark(
         client = new_agent_inference_client()
         client_close_fn = client.aclose
 
-    async with use_resilience_session():
+    async with begin_evaluation_session(params):
         try:
-            await _run_streaming_pipeline(
+            workers = _run_streaming_pipeline(
                 items=rows,
                 target=target,
                 inference_fn=inference_fn,
@@ -603,6 +603,7 @@ async def evaluate_benchmark(
                 progress=progress,
                 logger=log,
             )
+            await wait_for_workers(workers)
         except Exception as exc:
             if benchmark_error := _benchmark_error_from_exception(exc):
                 # TaskGroup wraps worker failures in ExceptionGroup. Re-raise

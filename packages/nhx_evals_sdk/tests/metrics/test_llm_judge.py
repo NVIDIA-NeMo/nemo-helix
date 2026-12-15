@@ -15,6 +15,8 @@ import respx
 from jsonschema.exceptions import SchemaError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.execution.values import EvaluationError
 from nhx_evals_sdk.inference import (
     AddInferenceParameter,
     ClientInferenceError,
@@ -32,7 +34,6 @@ from nhx_evals_sdk.metrics.llm_judge import (
     generate_structured_output,
 )
 from nhx_evals_sdk.metrics.protocol import MetricOutput, MetricResult
-from nhx_evals_sdk.resilience.api import use_resilience_session
 from nhx_evals_sdk.structured_output import InferenceStructuredOutput, StructuredOutputMode
 from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
 from nhx_evals_sdk.values.models import Model, ModelRef
@@ -1864,8 +1865,6 @@ async def test_judge_retries_per_probe_format_and_scoring_request(mocker: Mocker
         scores=[_make_metric_score()],
         probe_max_retries=2,
         scoring_max_retries=1,
-        backoff_initial_ms=10,
-        backoff_cap_ms=15,
     )
     jitter = mocker.patch("nhx_evals_sdk.resilience.policy.uniform", return_value=0)
     mocker.patch("nhx_evals_sdk.resilience.scheduler.cooldown_for_failure_class", return_value=0)
@@ -1884,9 +1883,12 @@ async def test_judge_retries_per_probe_format_and_scoring_request(mocker: Mocker
             rate_limited,
         ]
     )
-    async with use_resilience_session(), metric.client:
-        with pytest.raises(RuntimeError, match="Unexpected error making completion request"):
-            await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+    with pytest.raises(EvaluationError, match="Unexpected error making completion request"):
+        await Evaluator().run(
+            [metric],
+            [{"prompt": "hello", "output_text": "world"}],
+            config=RunConfig(backoff_initial_ms=10, backoff_cap_ms=15),
+        )
 
     requests = [json.loads(call.request.content) for call in route.calls]
     assert ["response_format" in request for request in requests] == [True] * 3 + [False] * 4

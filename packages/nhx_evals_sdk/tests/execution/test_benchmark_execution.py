@@ -992,7 +992,7 @@ async def test_cancelled_producer_stops_stalled_benchmark_scorer(mocker):
         "nhx_evals_sdk.execution.benchmark_execution.generate_online_sample",
         side_effect=[{"output_text": "ok"}] * 3 + [asyncio.CancelledError()],
     )
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly"):
         await asyncio.wait_for(
             evaluate_benchmark(
                 metrics=[("a", metric)],

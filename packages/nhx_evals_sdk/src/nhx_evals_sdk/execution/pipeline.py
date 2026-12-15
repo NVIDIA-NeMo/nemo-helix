@@ -15,6 +15,17 @@ from nhx_evals_sdk.metrics.protocol import MetricResult
 from nhx_evals_sdk.values.results import RowScore
 
 
+async def wait_for_workers[T](work: Coroutine[Any, Any, T]) -> T:
+    """Propagate caller cancellation and report a cancelled worker after its siblings stop."""
+    # gather returns child cancellation as a result, but raises if its caller cancels it.
+    (result,) = await asyncio.gather(work, return_exceptions=True)
+    if isinstance(result, asyncio.CancelledError):
+        raise RuntimeError("pipeline worker was cancelled unexpectedly") from result
+    if isinstance(result, BaseException):
+        raise result
+    return result
+
+
 async def run_pipeline_workers(workers: Iterable[Coroutine[Any, Any, None]]) -> None:
     """Stop the pipeline if any worker fails or is cancelled independently."""
     async with asyncio.TaskGroup() as group:

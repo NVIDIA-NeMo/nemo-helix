@@ -9464,6 +9464,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
       additionalProperties: false
       type: object
       title: RunConfig
@@ -9483,6 +9493,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9518,6 +9538,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure

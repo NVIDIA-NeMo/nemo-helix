@@ -85,15 +85,13 @@
           "scoring_timeout_seconds": 120.0,
           "probe_max_retries": 1,
           "scoring_max_retries": 3,
-          "backoff_initial_ms": null,
-          "backoff_cap_ms": null,
           "inference": null,
           "system_prompt": null,
           "reasoning": null,
           "ignore_request_failure": false,
           "job_type": "online"
         },
-        "digest": "ab89ede416295e1305f50c440f7f413a923835b1ca9506b15e8252bd8c8f51af",
+        "digest": "d25086e4144774f14f4bd1666b58f305933fdd4618fc4b84912efc7bf20ef50d",
         "kind": "inline"
       }
     }

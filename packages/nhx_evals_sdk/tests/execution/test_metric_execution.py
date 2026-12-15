@@ -8,7 +8,6 @@ import contextvars
 import json
 import logging
 import math
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 from unittest.mock import AsyncMock, Mock
@@ -1518,7 +1517,7 @@ class TestRunGeneratedSampleScoringPipeline:
         expected = (
             pytest.RaisesGroup(TimeoutError)
             if isinstance(error, TimeoutError)
-            else pytest.raises(asyncio.CancelledError)
+            else pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly")
         )
         run = asyncio.create_task(run_generated_sample_scoring_pipeline(pipeline))
         try:
@@ -1543,17 +1542,9 @@ class TestRunGeneratedSampleScoringPipeline:
 
     @pytest.mark.asyncio
     async def test_raises_when_pipeline_finishes_with_missing_completed_rows(self, mocker: MockerFixture):
-        @asynccontextmanager
-        async def _noop_resilience_session():
-            yield
-
         pipeline = mocker.Mock()
         pipeline.rows = [{"input": "row"}]
         pipeline.parallelism = 1
-        mocker.patch(
-            "nhx_evals_sdk.execution.metric_execution.use_resilience_session",
-            side_effect=_noop_resilience_session,
-        )
         mocker.patch(
             "nhx_evals_sdk.execution.metric_execution.run_indexed_tasks",
             new_callable=AsyncMock,

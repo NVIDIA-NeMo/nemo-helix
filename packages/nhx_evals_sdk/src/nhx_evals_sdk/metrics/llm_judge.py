@@ -27,7 +27,6 @@ from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     sample_template_payload,
 )
-from nhx_evals_sdk.resilience.policy import use_retry_backoff
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
@@ -226,14 +225,13 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
     @asynccontextmanager
     async def _request_budget(self, phase: str, seconds: float) -> AsyncGenerator[None, None]:
         deadline = asyncio.timeout(seconds)
-        with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
-            try:
-                async with deadline:
-                    yield
-            except TimeoutError as error:
-                if deadline.expired():
-                    raise _JudgeDeadlineExceeded(f"LLM judge {phase} exceeded its {seconds:g}s deadline") from error
-                raise
+        try:
+            async with deadline:
+                yield
+        except TimeoutError as error:
+            if deadline.expired():
+                raise _JudgeDeadlineExceeded(f"LLM judge {phase} exceeded its {seconds:g}s deadline") from error
+            raise
 
     async def preflight(self) -> None:
         """Resolve structured-output mode once before parallel inference starts."""
