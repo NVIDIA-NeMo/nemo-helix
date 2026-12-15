@@ -11,7 +11,7 @@ from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
@@ -19,6 +19,7 @@ from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.file_manager import TmpDirPath
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultCreateRequest
 from nemo_helix_plugin.jobs.types import HelixJobStatusUpdateRequest, HelixJobTaskUpdate, UpdateHelixJobRequest
+from nhx.common.api.parsed_filter import make_filter_dep
 from nhx.common.auth.models import Principal
 from nhx.common.entities import ALL_WORKSPACES, DEFAULT_WORKSPACE, SYSTEM_WORKSPACE, EntityClient
 from nhx.common.entities.client import EntityConflictError, EntityValidationError
@@ -34,6 +35,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
     CreateHelixJobRequest,
     HelixJobAttemptResponse,
     HelixJobResponse,
+    HelixJobsListFilter,
     HelixJobSortField,
     HelixJobStepsListFilter,
 )
@@ -2374,3 +2376,20 @@ async def test_job_reads_preserve_attempt_lookup_failures(
     assert not any(record.getMessage() == "Invalid current Attempt reference" for record in caplog.records)
     current = await mock_store.get_by_id(HelixJob, owner.id)
     assert current.current_attempt_id == owner.current_attempt_id and current.db_version == owner.db_version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        b"filter[created_by]=alice@example.com",
+        b"filter[created_by][$eq]=alice@example.com",
+    ],
+)
+async def test_creator_filter_targets_entity_metadata(query):
+    request = Request({"type": "http", "query_string": query})
+
+    parsed = await make_filter_dep(HelixJobsListFilter)(request)
+
+    assert parsed.operation.field == "created_by"
+    assert parsed.operation.value == "alice@example.com"
