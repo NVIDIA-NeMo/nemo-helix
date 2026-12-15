@@ -101,6 +101,44 @@ def _sandbox_reported_error(body: str) -> str | None:
     return render_host_error(decoded["error"])
 
 
+def _json_bytes(value: Any) -> bytes:
+    """``value`` as a UTF-8 JSON request body."""
+    return json.dumps(value).encode("utf-8")
+
+
+def _async_http_error(url: str, exc: urllib.error.HTTPError, *, submit: bool) -> RolloutTransportError:
+    """Classify an HTTP error from an async rollout route.
+
+    Every async request is safe to resend, so anything that might pass is retryable; only what the host
+    itself refused, or a host without the API, fails the chunk at once.
+    """
+    detail = exc.read().decode("utf-8", errors="replace")
+    if submit and exc.code == 404:
+        return RolloutTransportError(
+            f"the Gym host at {url} has no async rollout API (HTTP 404): its image predates it. Use a newer "
+            f"host image, or set sandbox.rollout_protocol to sync",
+            retryable=False,
+            origin="sandbox",
+        )
+    reported = _sandbox_reported_error(detail)
+    # 429: too many unacknowledged batches on the host, which clears as results are collected. A 503 the host
+    # did not write comes from something in between; the host's own 503 is a failed bootstrap, which won't pass.
+    if exc.code == 429 or (exc.code == 503 and reported is None):
+        return RolloutTransportError(
+            f"the Gym host at {url} is not taking rollouts yet (HTTP {exc.code}): {detail[:512]}",
+            retryable=True,
+            origin="sandbox" if exc.code == 429 else "proxy",
+        )
+    if reported is not None:
+        # The host refused the request itself, so sending it again gets the same answer.
+        return RolloutTransportError(
+            f"the Gym host refused {url} (HTTP {exc.code}): {reported}", retryable=False, origin="sandbox"
+        )
+    return RolloutTransportError(
+        f"{url} was rejected in transit with HTTP {exc.code}: {detail[:512]}", retryable=True, origin="proxy"
+    )
+
+
 def _proxy_reported_error(body: str) -> str | None:
     """The sandbox proxy's own error from a response body, or None.
 
@@ -535,8 +573,8 @@ class SandboxedGymSession:
             return results
         raise AssertionError("unreachable: the loop either returns or raises")
 
-    def _post_chunk(self, chunk: list[dict[str, Any]]) -> list[Any]:
-        body = json.dumps({"examples": chunk}).encode("utf-8")
+    def _ensure_request_fits(self, body: bytes) -> None:
+        """Refuse a request the host would refuse anyway, before it is sent."""
         if len(body) > self._max_request_bytes:
             raise RolloutTransportError(
                 f"rollout request exceeds max_request_bytes ({len(body)} > {self._max_request_bytes}); "
@@ -544,6 +582,10 @@ class SandboxedGymSession:
                 retryable=False,
                 origin="client",
             )
+
+    def _post_chunk(self, chunk: list[dict[str, Any]]) -> list[Any]:
+        body = _json_bytes({"examples": chunk})
+        self._ensure_request_fits(body)
         started = time.monotonic()
         try:
             with open_host(
@@ -588,33 +630,33 @@ class SandboxedGymSession:
         connection that drops, at any point, is retried rather than failing the chunk, and a retry of the whole
         chunk (same id) picks up the batch already running instead of starting a second one.
         """
-        body = json.dumps({"request_id": request_id, "examples": chunk}).encode("utf-8")
-        if len(body) > self._max_request_bytes:
-            raise RolloutTransportError(
-                f"rollout request exceeds max_request_bytes ({len(body)} > {self._max_request_bytes}); "
-                f"lower sandbox.rollout_chunk_size",
-                retryable=False,
-                origin="client",
-            )
+        body = _json_bytes({"request_id": request_id, "examples": chunk})
+        self._ensure_request_fits(body)
         submit_url, results_url = self._async_urls()
         started = time.monotonic()
         self._async_call(submit_url, body, timeout=60, submit=True)
+        response, size = self._wait_for_result(results_url, request_id, started)
+        self._acknowledge(results_url, request_id)
+        if size > self._max_response_bytes:
+            raise RolloutTransportError(
+                f"rollout response exceeds max_response_bytes ({size} > {self._max_response_bytes})",
+                retryable=False,
+                origin="client",
+            )
+        return self._results_from(response)
 
+    def _wait_for_result(self, results_url: str, request_id: str, started: float) -> tuple[Any, int]:
+        """Ask for the batch's result until it arrives. Returns the decoded response and the answer's size."""
         # The host gives up on the batch at rollout_timeout_s and reports it as deadline_exceeded; the extra
         # wait leaves room for that report to arrive before this side stops asking.
         give_up_at = started + self._rollout_timeout_s + 2 * self._results_wait_s
-        poll = json.dumps({"ids": [request_id], "ack": [], "wait_s": self._results_wait_s}).encode("utf-8")
+        poll = _json_bytes({"ids": [request_id], "ack": [], "wait_s": self._results_wait_s})
+        # Consecutive failures only: a batch can run for hours, and an occasional dropped poll over that time is
+        # expected, not a sign the host is gone.
         failures = 0
-        while True:
-            if time.monotonic() > give_up_at:
-                raise RolloutTransportError(
-                    f"rollout {request_id} reported no result within {self._rollout_timeout_s:g}s although the host "
-                    f"should have ended it as deadline_exceeded by then; its deadline is likely set longer than "
-                    f"sandbox.rollout_timeout_s",
-                    retryable=False,
-                    origin="sandbox",
-                )
+        while time.monotonic() <= give_up_at:
             try:
+                # The timeout covers the host's wait plus the round trip.
                 raw = self._async_call(results_url, poll, timeout=self._results_wait_s + 30)
             except RolloutTransportError as exc:
                 failures += 1
@@ -624,18 +666,16 @@ class SandboxedGymSession:
                 time.sleep(self._retry_backoff_s * failures)
                 continue
             failures = 0
-            found = self._result_for(raw, request_id)
-            if found is not None:
-                break
-
-        self._acknowledge(results_url, request_id)
-        if len(raw) > self._max_response_bytes:
-            raise RolloutTransportError(
-                f"rollout response exceeds max_response_bytes ({len(raw)} > {self._max_response_bytes})",
-                retryable=False,
-                origin="client",
-            )
-        return self._results_from(found[0])
+            response = self._result_for(raw, request_id)
+            if response is not None:
+                return response, len(raw)
+        raise RolloutTransportError(
+            f"rollout {request_id} reported no result within {self._rollout_timeout_s:g}s although the host "
+            f"should have ended it as deadline_exceeded by then; its deadline is likely set longer than "
+            f"sandbox.rollout_timeout_s",
+            retryable=False,
+            origin="sandbox",
+        )
 
     def _async_urls(self) -> tuple[str, str]:
         """``/rollouts/submit`` and ``/rollouts/results`` beside the host's ``/rollouts/run``.
@@ -651,7 +691,7 @@ class SandboxedGymSession:
                 retryable=False,
                 origin="client",
             )
-        base = url[: -len(suffix)]
+        base = url.removesuffix(suffix)
         return f"{base}/rollouts/submit", f"{base}/rollouts/results"
 
     def _async_call(self, url: str, body: bytes, *, timeout: float, submit: bool = False) -> bytes:
@@ -665,41 +705,17 @@ class SandboxedGymSession:
             ) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            if submit and exc.code == 404:
-                raise RolloutTransportError(
-                    f"the Gym host at {url} has no async rollout API (HTTP 404): its image predates it. Use a newer "
-                    f"host image, or set sandbox.rollout_protocol to sync",
-                    retryable=False,
-                    origin="sandbox",
-                ) from exc
-            reported = _sandbox_reported_error(detail)
-            # Too many unacknowledged batches on the host, or a 503 from something other than the host (the host's
-            # own 503 is a failed bootstrap, which does not pass): both are worth asking again.
-            if exc.code == 429 or (exc.code == 503 and reported is None):
-                raise RolloutTransportError(
-                    f"the Gym host at {url} is not taking rollouts yet (HTTP {exc.code}): {detail[:512]}",
-                    retryable=True,
-                    origin="sandbox" if exc.code == 429 else "proxy",
-                ) from exc
-            if reported is not None:
-                # The host refused the request itself, so sending it again gets the same answer.
-                raise RolloutTransportError(
-                    f"the Gym host refused {url} (HTTP {exc.code}): {reported}", retryable=False, origin="sandbox"
-                ) from exc
-            raise RolloutTransportError(
-                f"{url} was rejected in transit with HTTP {exc.code}: {detail[:512]}", retryable=True, origin="proxy"
-            ) from exc
+            raise _async_http_error(url, exc, submit=submit) from exc
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise RolloutTransportError(
                 f"{url} failed in transit: {type(exc).__name__}: {exc}", retryable=True, origin="proxy"
             ) from exc
 
     @staticmethod
-    def _result_for(raw: bytes, request_id: str) -> tuple[Any] | None:
-        """The finished batch's decoded response, wrapped in a 1-tuple, or None while it is still running.
+    def _result_for(raw: bytes, request_id: str) -> Any | None:
+        """The finished batch's decoded response from a results answer, or None while it is still running.
 
-        Wrapped so a response that is itself ``None`` is not mistaken for "still running".
+        The host always sends the response as a JSON object, so None never stands for a finished batch.
         """
         try:
             answer = json.loads(raw.decode("utf-8"))
@@ -712,7 +728,7 @@ class SandboxedGymSession:
             ) from exc
         for item in results:
             if isinstance(item, dict) and item.get("request_id") == request_id:
-                return (item.get("response"),)
+                return item.get("response")
         if request_id in unknown:
             # Only an acknowledgement or a restart removes a batch, and this side has not acknowledged it.
             raise RolloutTransportError(
@@ -723,17 +739,14 @@ class SandboxedGymSession:
         return None
 
     def _acknowledge(self, results_url: str, request_id: str) -> None:
-        """Tell the host it can drop the batch's result. Best effort: an unacknowledged result only uses memory."""
-        body = json.dumps({"ids": [], "ack": [request_id], "wait_s": 0}).encode("utf-8")
-        for attempt in range(1, self._max_attempts + 1):
-            try:
-                self._async_call(results_url, body, timeout=30)
-                return
-            except RolloutTransportError as exc:
-                if not exc.retryable or attempt == self._max_attempts:
-                    LOGGER.warning("rollout %s: could not acknowledge its result: %s", request_id, exc)
-                    return
-                time.sleep(self._retry_backoff_s * attempt)
+        """Tell the host it can drop the batch's result.
+
+        One attempt, logged on failure: an unacknowledged result only holds memory on the host until the job ends.
+        """
+        try:
+            self._async_call(results_url, _json_bytes({"ids": [], "ack": [request_id], "wait_s": 0}), timeout=30)
+        except RolloutTransportError as exc:
+            LOGGER.warning("rollout %s: could not acknowledge its result: %s", request_id, exc)
 
     def _in_transit_error(
         self, detail: str, chunk: list[dict[str, Any]], started: float, *, retryable: bool

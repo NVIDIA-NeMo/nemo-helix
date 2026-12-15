@@ -270,17 +270,6 @@ def test_a_cancelled_entry_reports_an_error_rather_than_raising() -> None:
     assert json.loads(body)["error"]["code"] == "internal"
 
 
-def test_results_larger_than_one_response_are_left_for_the_next_call() -> None:
-    rollouts = runtime.AsyncRollouts(max_entries=4)
-    for request_id in ("a", "b"):
-        future: concurrent.futures.Future[list[dict]] = concurrent.futures.Future()
-        future.set_result([{"blob": "x" * 300}])
-        rollouts.submit(request_id, request_id, lambda future=future: future)
-    found = rollouts.results(["a", "b"], [], 0, deadline_s=60, max_response_bytes=600)
-    assert [request_id for request_id, _ in found["results"]] == ["a"]
-    assert found["running"] == ["b"]
-
-
 def test_a_results_call_for_unknown_ids_answers_at_once(host: str) -> None:
     """A host that restarted has nothing to wait for, so it says so without holding the caller for the wait."""
     started = time.monotonic()

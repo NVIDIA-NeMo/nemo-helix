@@ -1472,6 +1472,26 @@ def run_rollouts_sync(
     ).result()
 
 
+def _json_bytes(value: Any) -> bytes:
+    """``value`` as a UTF-8 JSON body."""
+    return json.dumps(value).encode("utf-8")
+
+
+def _error_bytes(code: str, message: str) -> bytes:
+    """The host's error envelope as a body: ``{"error": {"code", "message", ...}}``."""
+    return _json_bytes(_runtime_error(code, message))
+
+
+def _route(path: str) -> str:
+    """The request path without its query string, which no route uses."""
+    return path.split("?", 1)[0]
+
+
+def _host_ready() -> bool:
+    """Whether bootstrap finished and the helpers a rollout needs are in place."""
+    return _READY and _HEAD_SERVER_CONFIG is not None and _ROLLOUT_HELPER is not None
+
+
 def encode_rollout_results(results: list[dict], max_response_bytes: int) -> bytes:
     """The response body for a finished batch: the results envelope, or an error envelope.
 
@@ -1486,22 +1506,20 @@ def encode_rollout_results(results: list[dict], max_response_bytes: int) -> byte
         "work_path": os.environ.get("NHX_WORK_PATH", ""),
     }
     try:
-        body = json.dumps(envelope).encode("utf-8")
+        body = _json_bytes(envelope)
     except (TypeError, ValueError) as exc:
         # A Gym result is an arbitrary object, so encoding it is part of running the
         # batch and not a detail of the framing: a single value the environment left
         # unencodable would otherwise take down the whole response.
         detail = f"rollout results are not JSON-serializable: {exc}"
         print(f"gym-host: rollouts failed: {detail}", flush=True)
-        return json.dumps(_runtime_error("internal", detail)).encode("utf-8")
+        return _error_bytes("internal", detail)
     if len(body) > max_response_bytes:
-        return json.dumps(
-            _runtime_error(
-                "payload_too_large",
-                f"response body {len(body)} exceeds max {max_response_bytes}; "
-                f"lower sandbox.rollout_chunk_size or raise sandbox.max_response_bytes",
-            )
-        ).encode("utf-8")
+        return _error_bytes(
+            "payload_too_large",
+            f"response body {len(body)} exceeds max {max_response_bytes}; "
+            f"lower sandbox.rollout_chunk_size or raise sandbox.max_response_bytes",
+        )
     return body
 
 
@@ -1515,6 +1533,34 @@ _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MAX_RESULTS_WAIT_S = 60.0
 MAX_PENDING_ROLLOUTS_ENV_KEY = "NHX_MAX_PENDING_ROLLOUTS"
 DEFAULT_MAX_PENDING_ROLLOUTS = 256
+
+
+def _examples_digest(examples: list) -> str:
+    """A fingerprint of a batch's examples, to tell a resend of the same batch from a different one.
+
+    Keys are sorted so the same examples match however the caller ordered each row's fields.
+    """
+    return hashlib.sha256(json.dumps(examples, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _is_id_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _results_body(found: dict[str, list]) -> bytes:
+    """The ``/rollouts/results`` answer: ``{"results": [{"request_id", "response"}], "running", "unknown"}``.
+
+    Each response is spliced in as the bytes already encoded for it, so a large batch is not decoded and
+    encoded again on every poll.
+    """
+    items = b",".join(
+        b'{"request_id":%s,"response":%s}' % (_json_bytes(request_id), body) for request_id, body in found["results"]
+    )
+    return b'{"results":[%s],"running":%s,"unknown":%s}' % (
+        items,
+        _json_bytes(found["running"]),
+        _json_bytes(found["unknown"]),
+    )
 
 
 @dataclass
@@ -1587,11 +1633,15 @@ class AsyncRollouts:
         Returns ``{"results": [(request_id, body)], "running": [...], "unknown": [...]}``. An id is unknown
         when it was never submitted, was already acknowledged, or the host restarted since. Acknowledging a
         batch that is still running abandons it: its future is cancelled.
+
+        Every finished batch asked for is returned, each body within ``max_response_bytes``. Callers ask for one
+        or a few ids at a time, so the answer as a whole is not split further.
         """
         until = time.monotonic() + wait_s
         with self._changed:
             for request_id in ack:
                 entry = self._entries.pop(request_id, None)
+                # Acknowledging a batch that is still running means the caller gave up on it.
                 if entry is not None and not entry.future.done():
                     entry.future.cancel()
             while True:
@@ -1608,16 +1658,9 @@ class AsyncRollouts:
             running = [i for i in ids if i in self._entries and i not in entries]
             unknown = [i for i in ids if i not in self._entries]
 
-        results: list[tuple[str, bytes]] = []
-        size = 0
-        for request_id, entry in entries.items():
-            body = self._body(entry, deadline_s, max_response_bytes)
-            if results and size + len(body) > max_response_bytes:
-                # The rest stay on the host for the next call.
-                running.append(request_id)
-                continue
-            results.append((request_id, body))
-            size += len(body)
+        # Encoded after releasing the lock: a large batch takes a while to serialize, and other callers'
+        # submits and polls should not wait on it.
+        results = [(i, self._body(entry, deadline_s, max_response_bytes)) for i, entry in entries.items()]
         return {"results": results, "running": running, "unknown": unknown}
 
     def _notify(self) -> None:
@@ -1630,25 +1673,25 @@ class AsyncRollouts:
 
     @staticmethod
     def _body(entry: _SubmittedRollout, deadline_s: float, max_response_bytes: int) -> bytes:
-        """Encode a finished batch once, outside the lock: a large batch takes a while to serialize."""
+        """The batch's response body, encoded the first time it is asked for and kept after that."""
         if entry.body is not None:
             return entry.body
         if not entry.future.done():
+            # Only reached past the deadline (see _finished): stop the batch and report why.
             entry.future.cancel()
             detail = f"rollout exceeded the host deadline of {deadline_s:g}s and was abandoned"
             print(f"gym-host: rollouts failed: {detail}", flush=True)
-            body = json.dumps(_runtime_error("deadline_exceeded", detail)).encode("utf-8")
+            body = _error_bytes("deadline_exceeded", detail)
         elif entry.future.cancelled():
-            body = json.dumps(_runtime_error("internal", "rollout was cancelled before it finished")).encode("utf-8")
+            body = _error_bytes("internal", "rollout was cancelled before it finished")
         else:
             try:
                 results = entry.future.result()
             except Exception as exc:
+                # The batch itself failed: return the failure as its result, as /rollouts/run does in its body.
                 detail = "".join(traceback.format_exception(exc, limit=_TRACEBACK_FRAMES))
                 print(f"gym-host: rollouts failed: {detail}", flush=True)
-                body = json.dumps(
-                    _runtime_error("internal", f"{type(exc).__name__}: {exc}\n{detail[-_MAX_TRACEBACK_CHARS:]}")
-                ).encode("utf-8")
+                body = _error_bytes("internal", f"{type(exc).__name__}: {exc}\n{detail[-_MAX_TRACEBACK_CHARS:]}")
             else:
                 print(
                     f"gym-host: rollouts -> {len(results)} result(s) collected "
@@ -1681,7 +1724,7 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self) -> bool:
         parsed = super().parse_request()
         # A request line too malformed to parse leaves no path, and the parent has already chosen to close.
-        if parsed and not self.path.split("?", 1)[0].startswith(_KEEP_ALIVE_PATHS):
+        if parsed and not _route(self.path).startswith(_KEEP_ALIVE_PATHS):
             self.close_connection = True
         return parsed
 
@@ -1689,7 +1732,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
             # A GET body is never read, so it would be parsed as the next request on a kept-alive connection.
             self.close_connection = True
-        path = self.path.split("?", 1)[0]
+        path = _route(self.path)
         if path == "/entries":
             if _BOOTSTRAP_ERROR is not None:
                 self._send_json(503, {"status": "failed", **_BOOTSTRAP_ERROR})
@@ -1705,13 +1748,13 @@ class Handler(BaseHTTPRequestHandler):
         # invisible to wait_ready.
         if _BOOTSTRAP_ERROR is not None:
             self._send_json(503, {"status": "failed", **_BOOTSTRAP_ERROR})
-        elif not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
+        elif not _host_ready():
             self._send_json(503, {"status": "starting"})
         else:
             self._send_json(200, {"status": "ready", "features": [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]})
 
     def do_POST(self) -> None:
-        path = self.path.split("?", 1)[0]
+        path = _route(self.path)
         if path == "/rollouts/submit":
             self._submit()
             return
@@ -1723,7 +1766,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._send_empty(404)
             return
-        if not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
+        if not _host_ready():
             self._send_json(503, _BOOTSTRAP_ERROR or _runtime_error("bootstrap_failed", "Gym host not ready"))
             return
 
@@ -1903,7 +1946,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _submit(self) -> None:
         """``POST /rollouts/submit``: start a batch under the caller's request id and answer at once."""
-        if not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
+        if not _host_ready():
+            # Answered before reading the body, so the connection cannot be reused.
             self.close_connection = True
             self._send_json(503, _BOOTSTRAP_ERROR or _runtime_error("bootstrap_failed", "Gym host not ready"))
             return
@@ -1920,10 +1964,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(examples, list):
             self._send_json(400, _runtime_error("internal", "examples must be a list"))
             return
-        # The digest is of the examples as received, so a resend of the same batch matches exactly and any
-        # change to it is caught as a conflict rather than silently ignored.
-        digest = hashlib.sha256(json.dumps(examples, sort_keys=True).encode("utf-8")).hexdigest()
 
+        # Called by the registry only when this id is new, so a resend never starts a second batch.
         def start() -> concurrent.futures.Future[list[dict]]:
             print(f"gym-host: rollouts/submit {request_id} <- {len(examples)} example(s)", flush=True)
             return submit_rollouts(
@@ -1937,7 +1979,7 @@ class Handler(BaseHTTPRequestHandler):
                 route_failures_to_sidecar=_route_failures_to_sidecar(),
             )
 
-        status, payload = _ASYNC_ROLLOUTS.submit(request_id, digest, start)
+        status, payload = _ASYNC_ROLLOUTS.submit(request_id, _examples_digest(examples), start)
         self._send_json(status, payload)
 
     def _results(self) -> None:
@@ -1950,9 +1992,10 @@ class Handler(BaseHTTPRequestHandler):
         if request is None:
             return
         ids, ack, wait_s = request.get("ids", []), request.get("ack", []), request.get("wait_s", 0)
-        if not all(isinstance(value, list) and all(isinstance(i, str) for i in value) for value in (ids, ack)):
+        if not (_is_id_list(ids) and _is_id_list(ack)):
             self._send_json(400, _runtime_error("internal", "ids and ack must be lists of request ids"))
             return
+        # bool is an int to Python, and NaN or infinity would never end the wait.
         if not isinstance(wait_s, (int, float)) or isinstance(wait_s, bool) or not 0 <= wait_s < math.inf:
             self._send_json(400, _runtime_error("internal", "wait_s must be a number of seconds >= 0"))
             return
@@ -1963,20 +2006,10 @@ class Handler(BaseHTTPRequestHandler):
             deadline_s=self.rollout_deadline_s,
             max_response_bytes=self.max_response_bytes,
         )
-        # Each result is inserted as already-encoded JSON, so a large batch is not decoded and encoded again.
-        items = b",".join(
-            b'{"request_id":%s,"response":%s}' % (json.dumps(request_id).encode("utf-8"), body)
-            for request_id, body in found["results"]
-        )
-        body = b'{"results":[%s],"running":%s,"unknown":%s}' % (
-            items,
-            json.dumps(found["running"]).encode("utf-8"),
-            json.dumps(found["unknown"]).encode("utf-8"),
-        )
-        self._send_body(200, body)
+        self._send_body(200, _results_body(found))
 
     def _error_body(self, code: str, message: str) -> bytes:
-        return json.dumps(_runtime_error(code, message)).encode("utf-8")
+        return _error_bytes(code, message)
 
     def _write_chunk(self, data: bytes) -> None:
         if not data:
