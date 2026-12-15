@@ -13,10 +13,11 @@
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { suppressConsoleError } from '@nemo/testing/utils/suppress-console';
 import { ROUTES } from '@studio/constants/routes';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 
 const mockNavigate = vi.fn();
 const mockEnvironment = vi.hoisted(() => ({
@@ -187,7 +188,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
           <button type="button" onClick={() => onOpenChange?.(false)}>
             Close panel
           </button>
-          <button type="button" onClick={() => onTabChange?.('chat-playground')}>
+          <button type="button" onClick={() => onTabChange?.(ModelDetailTab.Chat)}>
             Open chat tab
           </button>
         </>
@@ -195,6 +196,11 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
     </div>
   ),
 }));
+
+const LocationProbe = () => {
+  const location = useLocation();
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+};
 
 const TestWrapper = ({
   initialEntry,
@@ -213,6 +219,7 @@ const TestWrapper = ({
           <Route path={ROUTES.workspace.baseModels} element={children} />
           <Route path={ROUTES.workspace.baseModelsModel} element={children} />
         </Routes>
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -245,10 +252,10 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
       expect(panel).toHaveAttribute('data-open', 'true');
     });
     expect(panel).toHaveAttribute('data-model-name', 'my-model');
-    expect(panel).toHaveAttribute('data-default-tab', 'chat-playground');
+    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Chat);
   });
 
-  it('opens model panel with model-details tab when the tab segment is details', async () => {
+  it('opens model panel with the details tab when the tab segment is details', async () => {
     render(
       <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model/details">
         <WorkspaceBaseModelsRoute />
@@ -260,7 +267,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
       expect(panel).toHaveAttribute('data-open', 'true');
     });
     expect(panel).toHaveAttribute('data-model-name', 'my-model');
-    expect(panel).toHaveAttribute('data-default-tab', 'model-details');
+    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Details);
   });
 
   it('redirects a model path without a tab segment to /details', async () => {
@@ -269,15 +276,16 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
-    const panel = screen.getByTestId('model-panel');
 
     await waitFor(() => {
-      expect(panel).toHaveAttribute('data-open', 'true');
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/workspaces/ws1/base-models/my-model/details'
+      );
     });
-    expect(panel).toHaveAttribute('data-default-tab', 'model-details');
-    expect(mockNavigate).toHaveBeenCalledWith('/workspaces/ws1/base-models/my-model/details', {
-      replace: true,
-    });
+    const panel = screen.getByTestId('model-panel');
+    expect(panel).toHaveAttribute('data-open', 'true');
+    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Details);
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('redirects an unknown tab segment to /details and keeps list query params', async () => {
@@ -290,11 +298,14 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     );
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith(
-        `/workspaces/ws1/base-models/my-model/details?${listQueryParams}`,
-        { replace: true }
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        `/workspaces/ws1/base-models/my-model/details?${listQueryParams}`
       );
     });
+    expect(screen.getByTestId('model-panel')).toHaveAttribute(
+      'data-default-tab',
+      ModelDetailTab.Details
+    );
   });
 
   it.each(['details', 'chat'])('does not redirect when the tab segment is %s', async (tab) => {
@@ -399,11 +410,11 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     });
   });
 
-  it('writes the selected panel tab to the path and keeps list query params', async () => {
+  it('pushes the selected panel tab to the path and keeps list query params', async () => {
     const listQueryParams = new URLSearchParams({ s: 'llama' }).toString();
 
     render(
-      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model?${listQueryParams}`}>
+      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model/details?${listQueryParams}`}>
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -414,8 +425,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open chat tab' }));
 
     expect(mockNavigate).toHaveBeenCalledWith(
-      `/workspaces/ws1/base-models/my-model/chat?${listQueryParams}`,
-      { replace: true }
+      `/workspaces/ws1/base-models/my-model/chat?${listQueryParams}`
     );
   });
 });

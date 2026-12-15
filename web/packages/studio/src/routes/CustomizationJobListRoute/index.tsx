@@ -9,15 +9,15 @@ import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { CustomModelsDataView } from '@studio/components/dataViews/CustomModelsDataView';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import { InProgressCustomizationsTable } from '@studio/components/dataViews/InProgressCustomizationsTable';
+import { ModelPanel } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
 import {
-  ModelPanel,
+  MODEL_PANEL_DEFAULT_TAB,
   type ModelPanelTab,
-} from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useCustomizationJobForModel } from '@studio/hooks/useCustomizationJobForModel';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getEvaluationResultsRoute,
   getModelDetailRoute,
@@ -31,9 +31,7 @@ export const CustomizationJobListRoute: FC = () => {
   const navigate = useNavigate();
   const [selectedModel, setSelectedModel] = useState<ModelEntity | null>(null);
   const [selectedAdapter, setSelectedAdapter] = useState<Adapter | null>(null);
-  const [selectedTab, setSelectedTab] = useState<'model-details' | 'chat-playground'>(
-    'model-details'
-  );
+  const [selectedTab, setSelectedTab] = useState<ModelPanelTab>(MODEL_PANEL_DEFAULT_TAB);
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Fine-tuning' }],
@@ -76,7 +74,7 @@ export const CustomizationJobListRoute: FC = () => {
               navigate(
                 getModelDetailRoute(workspace, model.name, {
                   adapterName: adapter?.name,
-                  tab: tab === 'chat-playground' ? ModelDetailTab.Chat : undefined,
+                  tab,
                 })
               );
               return;

@@ -3,6 +3,10 @@
 
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
+  MODEL_PANEL_DEFAULT_TAB,
+  type ModelPanelTab,
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
+import {
   ANONYMIZER_ENABLED,
   ASSISTANT_STUDIO_ENABLED,
   CUSTOMIZER_ENABLED,
@@ -135,13 +139,13 @@ export const getWorkspaceJobDetailRoute = (workspace: string, jobName: string) =
 
 export const getWorkspaceBaseModelsRoute = (
   workspace: string,
-  options?: { model?: string; tab?: ModelDetailTab; searchParams?: URLSearchParams }
+  options?: { model?: string; tab?: ModelPanelTab; searchParams?: URLSearchParams }
 ): string => {
   const path = options?.model
     ? generatePath(ROUTES.workspace.baseModelsModel, {
         workspace,
         modelName: options.model,
-        modelTab: options.tab,
+        modelTab: options.tab ?? MODEL_PANEL_DEFAULT_TAB,
       })
     : generatePath(ROUTES.workspace.baseModels, { workspace });
 

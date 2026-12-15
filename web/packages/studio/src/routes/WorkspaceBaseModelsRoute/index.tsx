@@ -24,17 +24,17 @@ import {
   isSupportedFilter,
   toModelEntityFilter,
 } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
+import { ModelPanel } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
 import {
-  ModelPanel,
-  type ModelPanelTab,
-} from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+  isModelPanelTab,
+  MODEL_PANEL_DEFAULT_TAB,
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useEffect, useMemo, useState, type FC } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -44,8 +44,6 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     modelName?: string;
     modelTab?: string;
   }>();
-  const tabFromUrl: ModelPanelTab =
-    modelTab === ModelDetailTab.Chat ? 'chat-playground' : 'model-details';
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Model Catalog' }],
@@ -68,21 +66,6 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   // `useParams()` already returns decoded values; route helpers handle encoding.
   const modelNameFromPath = modelNameParam ?? '';
-  const hasPanelTab = modelTab === ModelDetailTab.Details || modelTab === ModelDetailTab.Chat;
-
-  useEffect(() => {
-    if (!modelNameFromPath || hasPanelTab) {
-      return;
-    }
-    navigate(
-      getWorkspaceBaseModelsRoute(workspace, {
-        model: modelNameFromPath,
-        tab: ModelDetailTab.Details,
-        searchParams,
-      }),
-      { replace: true }
-    );
-  }, [hasPanelTab, modelNameFromPath, navigate, searchParams, workspace]);
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
@@ -138,18 +121,13 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const handleOpenModel = (model: ModelEntity) => {
     if (MODEL_DETAILS_ENABLED) {
-      navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name }));
+      navigate(getBaseModelDetailRoute(workspace, model.name));
       return;
     }
     setSelectedModel(model);
-    navigate(
-      getWorkspaceBaseModelsRoute(workspace, {
-        model: model.name,
-        tab: ModelDetailTab.Details,
-        searchParams,
-      }),
-      { replace: true }
-    );
+    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }), {
+      replace: true,
+    });
   };
 
   const handleClosePanel = () => {
@@ -161,6 +139,19 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   /** Base models can only be deleted when no `model_providers` entries reference them. */
   const allowModelDelete = !!selectedModel && !(selectedModel.model_providers?.length ?? 0);
+
+  if ((modelNameFromPath || modelTab !== undefined) && !isModelPanelTab(modelTab)) {
+    return (
+      <Navigate
+        replace
+        to={getWorkspaceBaseModelsRoute(workspace, {
+          model: modelNameFromPath,
+          tab: MODEL_PANEL_DEFAULT_TAB,
+          searchParams,
+        })}
+      />
+    );
+  }
 
   return (
     <AccessibleTitle title="Model Catalog">
@@ -185,15 +176,14 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         }}
         model={selectedModel ?? undefined}
         showCustomizationDetails={CUSTOMIZER_ENABLED}
-        defaultTab={tabFromUrl}
+        defaultTab={modelTab}
         onTabChange={(tab) =>
           navigate(
             getWorkspaceBaseModelsRoute(workspace, {
               model: modelNameFromPath,
-              tab: tab === 'chat-playground' ? ModelDetailTab.Chat : ModelDetailTab.Details,
+              tab,
               searchParams,
-            }),
-            { replace: true }
+            })
           )
         }
         onOpenChange={(open) => !open && handleClosePanel()}

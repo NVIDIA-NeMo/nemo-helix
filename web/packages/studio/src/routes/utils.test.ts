@@ -126,7 +126,13 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
 
   it('encodes model names with special characters (e.g. slash) for the path', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'org/my-model' })).toBe(
-      '/workspaces/my-workspace/base-models/org%2Fmy-model'
+      '/workspaces/my-workspace/base-models/org%2Fmy-model/details'
+    );
+  });
+
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/base-models/my-model/details'
     );
   });
 
@@ -156,7 +162,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     });
 
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model', searchParams })).toBe(
-      `/workspaces/my-workspace/base-models/my-model?${searchParams.toString()}`
+      `/workspaces/my-workspace/base-models/my-model/details?${searchParams.toString()}`
     );
   });
 
