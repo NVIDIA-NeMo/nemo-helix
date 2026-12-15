@@ -8,7 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { Navigate } from 'react-router';
 
 const TABS = [
-  { value: 'new', label: 'Create', href: '/section/new' },
+  { value: 'new', label: 'Create', href: '/section/new', description: 'Start here.' },
   { value: 'jobs', label: 'Jobs', href: '/section/jobs' },
 ];
 
@@ -43,16 +43,19 @@ describe('SectionTabsLayout', () => {
     expect(screen.getByRole('tab', { name: 'Jobs' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('moves between tabs by link, under the same header', async () => {
+  it('moves between tabs by link, keeping the heading and swapping a tab description', async () => {
     renderSection('/section/new');
     await screen.findByText('create page');
     expect(screen.getByTestId('nv-page-header-heading')).toHaveTextContent('Section');
+    expect(screen.getByText('Start here.')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
 
     expect(await screen.findByText('jobs page')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Jobs' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('nv-page-header-heading')).toHaveTextContent('Section');
+    // Jobs sets no description of its own, so the section's shows.
     expect(screen.getByText('About it.')).toBeInTheDocument();
+    expect(screen.queryByText('Start here.')).not.toBeInTheDocument();
   });
 });

@@ -39,11 +39,6 @@ const CustomizationJobDetailsRoute = lazyRoute(() =>
     default: module.CustomizationJobDetailsRoute,
   }))
 );
-const LegacyJobDetailsRedirect = lazyRoute(() =>
-  import('@studio/routes/CustomizationJobDetailsRoute/LegacyJobDetailsRedirect').then((module) => ({
-    default: module.LegacyJobDetailsRedirect,
-  }))
-);
 const ModelDetailRoute = lazyRoute(() =>
   import('@studio/routes/ModelDetailRoute').then((module) => ({
     default: module.ModelDetailRoute,
@@ -89,10 +84,6 @@ export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
     path: ROUTES.workspace.customizationJobDetails,
     element: <CustomizationJobDetailsRoute />,
     errorElement: <RouteErrorPanel title="Fine-tuning" />,
-  },
-  {
-    path: ROUTES.workspace.customizationJobDetailsLegacy,
-    element: <LegacyJobDetailsRedirect />,
   },
   ...gateModelDetailsRoutes([
     {

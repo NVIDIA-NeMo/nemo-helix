@@ -6,6 +6,8 @@ export interface SectionTab {
   readonly label: string;
   /** The tab's own route. The tab stays selected on any path under it. */
   readonly href: string;
+  /** Replaces the section's description while this tab is open. */
+  readonly description?: string;
 }
 
 export interface SectionTabsLayoutProps {

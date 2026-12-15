@@ -14,8 +14,19 @@ export const CustomizationLayout: FC = () => {
       heading="Fine-tuning"
       description="Create, manage, and deploy fine-tuned models."
       tabs={[
-        { value: 'new', label: 'Create', href: getNewCustomizationJobRoute(workspace) },
-        { value: 'models', label: 'Models', href: getCustomizationJobListRoute(workspace) },
+        {
+          value: 'new',
+          label: 'Create',
+          href: getNewCustomizationJobRoute(workspace),
+          description:
+            'Train a model on your own data. Describe what you need and let AI draft the settings, pick a ready-made recipe, or set everything up yourself.',
+        },
+        {
+          value: 'models',
+          label: 'Models',
+          href: getCustomizationJobListRoute(workspace),
+          description: 'Create, manage, and deploy fine-tuned models.',
+        },
       ]}
     />
   );

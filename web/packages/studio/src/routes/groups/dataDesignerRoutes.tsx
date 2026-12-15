@@ -14,11 +14,6 @@ const DataDesignerLayout = lazyRoute(() =>
     default: m.DataDesignerLayout,
   }))
 );
-const LegacyJobDetailsRedirect = lazyRoute(() =>
-  import('@studio/routes/DataDesignerJobDetailsRoute/LegacyJobDetailsRedirect').then((m) => ({
-    default: m.LegacyJobDetailsRedirect,
-  }))
-);
 const DataDesignerJobListRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobListRoute').then((m) => ({
     default: m.DataDesignerJobListRoute,
@@ -37,11 +32,6 @@ const NewDataDesignerJobRoute = lazyRoute(() =>
 const DataDesignerJobBuildRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobBuildRoute').then((m) => ({
     default: m.DataDesignerJobBuildRoute,
-  }))
-);
-const LegacyNewDataDesignerJobRoute = lazyRoute(() =>
-  import('@studio/routes/LegacyNewDataDesignerJobRoute').then((m) => ({
-    default: m.LegacyNewDataDesignerJobRoute,
   }))
 );
 
@@ -71,17 +61,8 @@ export const dataDesignerRoutes: RouteObject[] = [
     errorElement: <RouteErrorPanel title="Data Designer" />,
   },
   {
-    path: ROUTES.workspace.dataDesignerJobDetailsLegacy,
-    element: <LegacyJobDetailsRedirect />,
-  },
-  {
     path: ROUTES.workspace.dataDesignerJobBuild,
     element: <DataDesignerJobBuildRoute />,
-    errorElement: <RouteErrorPanel title="Data Designer" />,
-  },
-  {
-    path: ROUTES.workspace.dataDesignerJobNewLegacy,
-    element: <LegacyNewDataDesignerJobRoute />,
     errorElement: <RouteErrorPanel title="Data Designer" />,
   },
 ];

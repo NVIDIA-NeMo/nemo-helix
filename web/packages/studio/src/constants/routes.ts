@@ -113,8 +113,6 @@ export const ROUTES = {
     customizationJobList: `/workspaces/:${P.workspace}/fine-tune/models`,
     /** Under `jobs` so no job name can be shadowed by a tab (`new`, `models`). */
     customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/jobs/:${P.customizationJobName}`,
-    /** Where job details lived before the tabs; redirects to `customizationJobDetails`. */
-    customizationJobDetailsLegacy: `/workspaces/:${P.workspace}/fine-tune/:${P.customizationJobName}`,
     /** Nested under fine-tune so the Fine-tuning nav item stays active. */
     modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/:${P.modelTab}?`,
     modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}/:${P.modelTab}?`,
@@ -164,12 +162,8 @@ export const ROUTES = {
     /** The Jobs tab. */
     dataDesignerJobList: `/workspaces/:${P.workspace}/data-designer/jobs`,
     dataDesignerJobDetails: `/workspaces/:${P.workspace}/data-designer/jobs/:${P.dataDesignerJobName}`,
-    /** Where job details lived before the Jobs tab; redirects to `dataDesignerJobDetails`. */
-    dataDesignerJobDetailsLegacy: `/workspaces/:${P.workspace}/data-designer/:${P.dataDesignerJobName}`,
     dataDesignerJobNew: `/workspaces/:${P.workspace}/data-designer/new`,
     dataDesignerJobBuild: `/workspaces/:${P.workspace}/data-designer/new/build`,
-    /** Legacy job-creation form, not linked from any UI — reachable only by typing the URL. */
-    dataDesignerJobNewLegacy: `/workspaces/:${P.workspace}/data-designer/new/legacy`,
     anonymizer: `/workspaces/:${P.workspace}/anonymizer`,
     anonymizerNew: `/workspaces/:${P.workspace}/anonymizer/new`,
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,

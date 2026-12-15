@@ -9,7 +9,7 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import type { FC } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 
-/** A section split into routed tabs, under one header shared by every tab. */
+/** A section split into routed tabs, under one heading; a tab may swap in its own description. */
 export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, description, tabs }) => {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -18,14 +18,14 @@ export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, descrip
 
   const selectedTab = tabs.find(
     (tab) => pathname === tab.href || pathname.startsWith(`${tab.href}/`)
-  )?.value;
+  );
 
   usePageCommands(
     tabs.map((tab) => ({
       id: `tab.${tab.value}`,
       title: `Go to ${tab.label} tab`,
       keywords: [heading, 'tab'],
-      enabled: tab.value !== selectedTab,
+      enabled: tab.value !== selectedTab?.value,
       perform: () => navigate(tab.href),
     }))
   );
@@ -33,11 +33,14 @@ export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, descrip
   return (
     <Stack className="h-full">
       <Stack gap="density-2xl" className="shrink-0 px-6 pt-6">
-        <PageHeader slotHeading={heading} slotDescription={description} />
+        <PageHeader
+          slotHeading={heading}
+          slotDescription={selectedTab?.description ?? description}
+        />
         <Tabs
           // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
           className="overflow-visible"
-          value={selectedTab}
+          value={selectedTab?.value}
           items={tabs.map((tab) => ({ value: tab.value, children: tab.label, href: tab.href }))}
           renderLink={(item) => <Link to={item.href!}>{item.children}</Link>}
         />

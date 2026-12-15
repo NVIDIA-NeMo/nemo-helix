@@ -63,7 +63,6 @@ const customizationRoutes = [
   ROUTES.workspace.customization,
   ROUTES.workspace.customizationJobList,
   ROUTES.workspace.customizationJobDetails,
-  ROUTES.workspace.customizationJobDetailsLegacy,
 ];
 
 const evalRoutes = [
@@ -125,10 +124,8 @@ describe('Routes', () => {
         ROUTES.workspace.dataDesigner,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
-        ROUTES.workspace.dataDesignerJobDetailsLegacy,
         ROUTES.workspace.dataDesignerJobNew,
         ROUTES.workspace.dataDesignerJobBuild,
-        ROUTES.workspace.dataDesignerJobNewLegacy,
         ROUTES.workspace.deployments,
         ROUTES.workspace.deploymentsNew,
         ROUTES.workspace.deploymentsDeployment,

@@ -5,10 +5,8 @@ import { ROUTES } from '@studio/constants/routes';
 import { matchRoutes } from 'react-router';
 
 /**
- * The tabs sit beside the redirect for old `/fine-tune/:customizationJobName` links, so they
- * are only reachable while their static segments out-rank the parameter. React Router does
- * rank them higher, but nothing in the route table says so — this is what would catch a
- * reordering, or a rename that turned a tab into a job of that name.
+ * Job details live under `jobs/` so a job can't be shadowed by a tab of the same name. This
+ * would catch a route move or rename that put the two back in each other's way.
  */
 describe('fine-tuning routes', () => {
   const table = [
@@ -23,16 +21,12 @@ describe('fine-tuning routes', () => {
     },
     { path: ROUTES.workspace.newCustomizationJobScratch, id: 'scratch' },
     { path: ROUTES.workspace.customizationJobDetails, id: 'details' },
-    { path: ROUTES.workspace.customizationJobDetailsLegacy, id: 'legacy-details' },
   ];
 
   const matchedId = (pathname: string) => matchRoutes(table, pathname)?.at(-1)?.route.id;
 
-  it('sends /fine-tune/new to the Create tab, not to an old-style job link', () => {
+  it('sends the tab paths to their tabs', () => {
     expect(matchedId('/workspaces/default/fine-tune/new')).toBe('new');
-  });
-
-  it('sends /fine-tune/models to the Models tab, not to an old-style job link', () => {
     expect(matchedId('/workspaces/default/fine-tune/models')).toBe('models');
   });
 
@@ -44,10 +38,6 @@ describe('fine-tuning routes', () => {
     expect(matchedId('/workspaces/default/fine-tune/jobs/my-job')).toBe('details');
     expect(matchedId('/workspaces/default/fine-tune/jobs/models')).toBe('details');
     expect(matchedId('/workspaces/default/fine-tune/jobs/new')).toBe('details');
-  });
-
-  it('sends an old-style job link to the redirect', () => {
-    expect(matchedId('/workspaces/default/fine-tune/my-job')).toBe('legacy-details');
   });
 
   it('sends the bare path to the section index, which picks a tab', () => {
@@ -68,12 +58,11 @@ describe('data designer routes', () => {
     },
     { path: ROUTES.workspace.dataDesignerJobBuild, id: 'build' },
     { path: ROUTES.workspace.dataDesignerJobDetails, id: 'details' },
-    { path: ROUTES.workspace.dataDesignerJobDetailsLegacy, id: 'legacy-details' },
   ];
 
   const matchedId = (pathname: string) => matchRoutes(table, pathname)?.at(-1)?.route.id;
 
-  it('sends the tab paths to their tabs, not to old-style job links', () => {
+  it('sends the tab paths to their tabs', () => {
     expect(matchedId('/workspaces/default/data-designer/new')).toBe('new');
     expect(matchedId('/workspaces/default/data-designer/jobs')).toBe('jobs');
   });
@@ -82,10 +71,6 @@ describe('data designer routes', () => {
     expect(matchedId('/workspaces/default/data-designer/jobs/my-job')).toBe('details');
     expect(matchedId('/workspaces/default/data-designer/jobs/jobs')).toBe('details');
     expect(matchedId('/workspaces/default/data-designer/jobs/new')).toBe('details');
-  });
-
-  it('sends an old-style job link to the redirect', () => {
-    expect(matchedId('/workspaces/default/data-designer/my-job')).toBe('legacy-details');
   });
 
   it('sends the bare path to the section index, which picks a tab', () => {
