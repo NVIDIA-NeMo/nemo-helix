@@ -90,6 +90,7 @@ class AuthClient(BaseModel):
             "scope claims, e.g. to prevent a scope-restricted access key from minting a broader one."
         ),
     )
+    access_key_workspace_id: str | None = Field(default=None, description="Immutable ID of the authorized workspace.")
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
@@ -388,6 +389,17 @@ class AuthClient(BaseModel):
         """Require a literal true decision from a single-shot PDP query."""
         result = await self._pdp_query(pdp_endpoint, auth_input, check_name)
         return result.get(result_key) is True
+
+    def scoped_workspace_id(self) -> str | None:
+        """Return the authorized workspace ID for a restricted key."""
+        from fastapi import HTTPException
+
+        token = self.resolved_bearer_token
+        if token is None or token.access_key_resources is None:
+            return None
+        if self.access_key_workspace_id is None:
+            raise HTTPException(403, detail="Access key workspace restriction")
+        return self.access_key_workspace_id
 
     async def has_permissions(self, workspace_id: str, permissions: List[str]) -> bool:
         """Check the OBO subject's permissions, or the actor's for direct calls.

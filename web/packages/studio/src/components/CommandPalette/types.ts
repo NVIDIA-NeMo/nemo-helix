@@ -12,7 +12,7 @@ export const WORKSPACE_COMMAND_PREFIX = 'workspace.';
 export const RECENT_COMMAND_PREFIX = 'recent.';
 
 /**
- * Sections commands register into, in display order. The palette adds two of its own
+ * Sections pages and plugins register into, in display order. The palette adds two of its own
  * around these: Recent (only before you type) and Resources (search results).
  */
 export const COMMAND_SECTIONS = [

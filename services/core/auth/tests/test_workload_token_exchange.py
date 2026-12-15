@@ -357,6 +357,46 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
     assert response.json() == {"keys": []}
 
 
+def test_auth_disabled_allows_workload_profile_without_key_and_disables_exchange_and_jwks(
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    config = AuthConfig(
+        enabled=False,
+        access_keys=AccessKeyConfig(enabled=True),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            workload=OIDCWorkloadConfig(client_id="nemo-helix-workload"),
+        ),
+    )
+    Configuration.set_override(config)
+    app = FastAPI()
+    app.dependency_overrides[exchange.get_workload_token_exchange_service] = lambda: exchange_service
+    app.dependency_overrides[exchange.get_entity_client] = lambda: entity_client
+    app.include_router(exchange.router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    jwks_response = client.get("/jwks")
+    assert jwks_response.status_code == 200
+    assert jwks_response.json() == {"keys": []}
+
+    token_response = client.post(
+        "/token",
+        data={
+            "grant_type": exchange.TOKEN_EXCHANGE_GRANT_TYPE,
+            "client_id": "nemo-helix-workload",
+            "subject_token": "unused",
+            "subject_token_type": exchange.JWT_TOKEN_TYPE,
+        },
+    )
+    assert token_response.status_code == 400
+    assert token_response.json() == {
+        "error": "invalid_request",
+        "error_description": "Token exchange is not enabled",
+    }
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:

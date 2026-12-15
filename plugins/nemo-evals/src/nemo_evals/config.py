@@ -436,6 +436,11 @@ class EvaluatorConfig(NemoConfig):
         "These overrides select execution mode only and do not bypass sandbox capability, credential "
         "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
+    gym_job_executor_profile: str = Field(
+        default="default",
+        min_length=1,
+        description="Execution profile for colocated Gym jobs submitted without one.",
+    )
     sandbox_cluster_capable: bool = Field(
         default=False,
         description="Assert that this cluster can actually provision sandboxes. A shared cluster fails "
@@ -545,6 +550,14 @@ class EvaluatorConfig(NemoConfig):
         if not normalized.startswith("/") or normalized in {"/", "//"}:
             raise ValueError(f"must be an absolute directory other than the filesystem root, got {value!r}")
         return normalized
+
+    @model_validator(mode="after")
+    def _gym_profile_runs_colocated(self) -> Self:
+        if self.sandboxed_gym_for_profile(self.gym_job_executor_profile) != self.sandboxed_gym_for_profile(None):
+            raise ValueError(
+                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must have the default profile's sandbox mode"
+            )
+        return self
 
     def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
         """Resolve administrator policy without changing the shared deployment configuration."""

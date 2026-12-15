@@ -24,6 +24,7 @@ from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.jobs.api_factory import JobRouteOption
 from nemo_helix_plugin.jobs.routes import (
     _adapt_compile,
+    _adapt_service_attributes,
     _adapt_store_spec,
     _adapt_to_spec,
     _derive_job_type,
@@ -587,6 +588,26 @@ class TestAddJobRoutes:
         assert calls == [("spec", "default", None, client)]
         # Without a stored schema, a job stores its canonical spec, and its spec can be updated.
         assert _adapt_store_spec(_WithInputJob) is None
+
+    def test_a_job_type_that_sets_service_attributes_supplies_them_to_the_factory(self) -> None:
+        class GrantedJob(_WidgetJob):
+            name = "granted"
+
+            @classmethod
+            def service_attributes(cls, spec, *, workspace, job_name):
+                return {"widget_grant": {"spec": spec, "workspace": workspace, "job": job_name}}
+
+        service_attributes = _adapt_service_attributes(GrantedJob)
+        assert service_attributes is not None
+        assert service_attributes("spec", "default", None) == {
+            "widget_grant": {"spec": "spec", "workspace": "default", "job": None}
+        }
+        assert isinstance(add_job_routes(GrantedJob, acting_service="widgets"), APIRouter)
+        # Its jobs are created by the plugin's service, so the routes need to know which one.
+        with pytest.raises(ValueError, match="service_attributes requires acting_service"):
+            add_job_routes(GrantedJob)
+        # A job type that doesn't override the hook passes none, and its jobs send no attributes.
+        assert _adapt_service_attributes(_WidgetJob) is None
 
     def test_respects_job_collection_path_override(self) -> None:
         class FlatCollectionJob(_WidgetJob):

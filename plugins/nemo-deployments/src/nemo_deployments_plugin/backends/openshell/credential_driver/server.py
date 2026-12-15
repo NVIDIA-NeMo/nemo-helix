@@ -20,8 +20,10 @@ from urllib.parse import urlsplit
 
 import grpc
 import httpx
+from nemo_helix_plugin.client.tls import httpx_tls_config_from_env
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
+from .delegated_access import DelegatedAccessExchange
 from .owned import OwnedCredentials
 from .registry import BindingRegistry, require_private_directory
 from .service import CredentialDriver
@@ -162,7 +164,11 @@ async def serve(args: argparse.Namespace) -> None:
     if not args.auth_disabled:
         auth = FileTokenProvider(args.helix_token_file)
         await auth.get_access_token_async()
-    async with AsyncSecretsClient(base_url=args.helix_url, auth=auth) as secrets_client:
+    # Proof exchanges go out on their own client so they never carry the driver's token.
+    async with (
+        AsyncSecretsClient(base_url=args.helix_url, auth=auth) as secrets_client,
+        httpx.AsyncClient(**httpx_tls_config_from_env()) as exchange_client,
+    ):
         workspace = await ensure_owned_workspace(
             secrets_client, auth_enabled=not args.auth_disabled, workspace=args.owned_secrets_workspace
         )
@@ -173,6 +179,7 @@ async def serve(args: argparse.Namespace) -> None:
             auth_enabled=not args.auth_disabled,
             cache_lifetime=args.cache_lifetime_seconds,
             owned=owned,
+            delegated_access=None if args.auth_disabled else DelegatedAccessExchange(args.helix_url, exchange_client),
         )
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()

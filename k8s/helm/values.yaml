@@ -19,7 +19,7 @@ env: {}
 # When set, the chart does not create or generate the default api-env Secret; use your own Secret (for example, from Vault or sealed-secrets).
 envFromSecret: ""
 
-# -- Secrets service configuration.
+# -- Platform secret material configuration.
 secrets:
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
@@ -65,6 +65,23 @@ secrets:
       affinity: {}
       # -- Tolerations for the key generation hook.
       tolerations: []
+  tokenSigning:
+    # -- Existing Kubernetes Secret containing an unencrypted PEM-encoded RSA private key for signing NeMo Helix JWTs
+    # (workload token exchange, Scoped Access Keys, and OIDC user token signing).
+    # When name is set, the chart mounts that Secret and sets auth.token_signing.private_key_file automatically instead of generating a Secret.
+    existingSecret:
+      # -- Name of an existing Kubernetes Secret containing the RSA signing key.
+      name: ""
+      # -- Key inside existingSecret containing the PEM-encoded RSA private key.
+      key: private-key.pem
+    # -- Automatic RSA signing key generation used when auth requires token signing (such as auth.oidc.workload),
+    # no existingSecret is set, and no private_key_file is explicitly configured in platformConfig.
+    # Reuses the existing Secret on upgrade via Helm lookup rather than rotating the key.
+    generated:
+      # -- Automatically generate a 4096-bit RSA private key Secret when token signing is needed.
+      enabled: true
+    # -- Directory where the chart mounts the token signing Secret on pods that sign platform tokens.
+    mountPath: /etc/nhx/token-signing
 
 # -- You can use an existing Kubernetes secret for communicating with the NGC API for downloading models. The chart uses the `ngcAPIKey` value to generate the secret if you set this to an empty string.
 existingSecret: ngc-api
@@ -83,6 +100,22 @@ evals:
   # submit Evals jobs is trusted to run code as the platform. Sets both the API setting
   # (`evals.allow_insecure_cloudpickle_metrics`) and the Kubernetes and Volcano job environment.
   allowInsecureCloudpickleMetrics: false
+  # -- A `cpu/gym` Jobs profile for colocated Gym evaluations, which install each Gym server's dependencies at
+  # startup and need more CPU and disk than other CPU jobs. It copies `platformConfig.jobs.executor_defaults.kubernetes_job`
+  # and replaces its resources. A `cpu/gym` entry in `platformConfig.jobs.executors` replaces it.
+  gymProfile:
+    # -- Render the profile and set `evals.gym_job_executor_profile` to it.
+    enabled: true
+    # -- The profile's container resources.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
 
 # -- Connection settings for an already-installed OpenSandbox server.
 # Used when sandboxClusterCapable is true. Copy the API-key Secret into the Helm
@@ -837,6 +870,9 @@ baseHelixConfig: |
   # -- evals is the configuration specific to the Evals service
   evals:
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
+    {{- if (.Values.evals.gymProfile | default dict).enabled }}
+    gym_job_executor_profile: gym
+    {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
     runs:
