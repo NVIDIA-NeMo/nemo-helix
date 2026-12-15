@@ -34,6 +34,15 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   const toast = useToast();
   const [loadStatus, setLoadStatus] = useState<AssistantChatLoadStatus>('idle');
   const requestedSessionIdRef = useRef<string | null>(null);
+  // A provider that has unmounted must not publish a late restore into the workspace-scoped
+  // storage its successor now owns. Re-arms on remount so StrictMode's double effect is harmless.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const handleSessionIdChange = useCallback(
     (nextSessionId: string | null) => {
@@ -74,8 +83,8 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
 
       try {
         const history = await getAssistantSessionHistory(trimmedSessionId, workspace);
-        // Ignore a stale fetch if a newer session was requested meanwhile.
-        if (requestedSessionIdRef.current !== trimmedSessionId) {
+        // Ignore a stale fetch if a newer session was requested meanwhile, or we've unmounted.
+        if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
           return;
         }
 
@@ -86,7 +95,7 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         });
         setLoadStatus('idle');
       } catch (error: unknown) {
-        if (requestedSessionIdRef.current !== trimmedSessionId) {
+        if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
           return;
         }
         if (forgetIfMissing && error instanceof AssistantSessionNotFoundError) {

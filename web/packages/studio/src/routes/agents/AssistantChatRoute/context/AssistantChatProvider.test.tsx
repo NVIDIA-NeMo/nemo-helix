@@ -201,6 +201,31 @@ describe('AssistantChatProvider', () => {
     expect(localStorage.getItem(storageKey)).toBe('new-session');
   });
 
+  it('drops a pending restore that finishes after the provider unmounts', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    view.unmount();
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
   it('drops a pending restore when a send starts so it cannot replace the new thread', async () => {
     localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
     let resolveHistory: (value: unknown) => void = () => undefined;
