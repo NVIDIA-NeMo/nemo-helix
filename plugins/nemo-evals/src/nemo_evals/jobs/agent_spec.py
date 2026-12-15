@@ -749,7 +749,7 @@ class GymRunnerTarget(_EvalTarget):
         description="Concurrent rollouts for `gym eval run`.",
     )
     startup_timeout_s: float = Field(
-        default=240.0,
+        default=600.0,
         gt=0,
         description="Max wait for the Gym servers to report ready: `gym env start` colocated, the host's "
         "bootstrap when sandboxed. Excludes pulling a sandboxed host's image.",

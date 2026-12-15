@@ -3607,3 +3607,104 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
             async_sdk=_async_sdk(),
             profile="sandbox",
         )
+
+
+def _colocated_gym_target() -> GymRunnerTarget:
+    return GymRunnerTarget(
+        source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
+        resources_server="mcqa",
+    )
+
+
+def _k8s_profile(name: str) -> KubernetesJobExecutionProfile:
+    return KubernetesJobExecutionProfile(profile=name, config=KubernetesJobExecutionProfileConfig())
+
+
+def _use_gym_profile_settings(mocker: MockerFixture, **overrides: Any) -> EvaluatorConfig:
+    settings = EvaluatorConfig(gym_job_executor_profile="gym", **overrides)
+    mocker.patch("nemo_evals.jobs.agent_compiler.config", settings)
+    mocker.patch("nemo_evals.jobs.agent_evaluate.get_config", return_value=settings)
+    mocker.patch("nemo_evals.jobs.agent_compiler.get_qualified_image", return_value="registry.example.com/tasks:test")
+    return settings
+
+
+async def _compile_gym(target: GymRunnerTarget, *, profile: str | None) -> HelixJobSpec:
+    compiled = await AgentEvalJob.compile(
+        workspace="default",
+        spec=AgentEvalSpec(tasks=[_task_spec()], target=target),
+        entity_client=object(),
+        job_name=None,
+        async_sdk=_async_sdk(),
+        profile=profile,
+    )
+    return HelixJobSpec.model_validate(compiled)
+
+
+async def test_colocated_gym_without_a_profile_runs_on_the_gym_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    assert job_spec.steps[-1].executor.profile == "gym"
+
+
+async def test_a_named_profile_wins_over_the_gym_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile="default")
+
+    assert job_spec.steps[-1].executor.profile == "default"
+
+
+async def test_sandboxed_gym_keeps_the_default_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(
+        mocker,
+        sandboxed_gym_default=True,
+        sandbox_cluster_capable=True,
+        sandbox_host_provider="docker",
+        sandbox_job_storage_pvc_claim="job-storage",
+        sandbox_runtime_image="registry.example.com/gym-host:test",
+        sandbox_policy_base_urls=("https://integrate.api.nvidia.com/v1",),
+    )
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    env = {item.name for item in job_spec.steps[-1].environment or []}
+    assert GYM_SANDBOX_PLAN_ENVVAR in env
+    assert job_spec.steps[-1].executor.profile == "default"
+
+
+async def test_the_gym_profile_resolves_host_commands_when_it_is_a_subprocess_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [SubprocessJobExecutionProfile(profile="gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    executor = job_spec.steps[-1].executor
+    assert isinstance(executor, SubprocessExecutionProvider)
+    assert executor.profile == "gym"
+
+
+async def test_a_gym_profile_the_jobs_service_lacks_names_the_setting(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("default")])
+
+    with pytest.raises(HelixJobCompilationError, match="gym_job_executor_profile"):
+        await _compile_gym(_colocated_gym_target(), profile=None)
+
+
+async def test_a_gpu_only_gym_profile_names_the_setting(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    gpu_gym = KubernetesJobExecutionProfile(provider="gpu", profile="gym", config=KubernetesJobExecutionProfileConfig())
+    _patch_execution_profiles(mocker, [_k8s_profile("default"), gpu_gym])
+
+    with pytest.raises(HelixJobCompilationError, match="gym_job_executor_profile"):
+        await _compile_gym(_colocated_gym_target(), profile=None)
+
+
+def test_the_gym_profile_cannot_be_a_sandboxed_profile() -> None:
+    with pytest.raises(ValidationError, match="gym_job_executor_profile"):
+        EvaluatorConfig(gym_job_executor_profile="gym", sandboxed_gym_profiles={"gym": True})

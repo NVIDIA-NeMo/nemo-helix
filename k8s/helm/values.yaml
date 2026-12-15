@@ -83,6 +83,22 @@ evals:
   # submit Evals jobs is trusted to run code as the platform. Sets both the API setting
   # (`evals.allow_insecure_cloudpickle_metrics`) and the Kubernetes and Volcano job environment.
   allowInsecureCloudpickleMetrics: false
+  # -- A `cpu/gym` Jobs profile for colocated Gym evaluations, which install each Gym server's dependencies at
+  # startup and need more CPU and disk than other CPU jobs. It copies `platformConfig.jobs.executor_defaults.kubernetes_job`
+  # and replaces its resources. A `cpu/gym` entry in `platformConfig.jobs.executors` replaces it.
+  gymProfile:
+    # -- Render the profile and set `evals.gym_job_executor_profile` to it.
+    enabled: true
+    # -- The profile's container resources.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
 
 # -- Connection settings for an already-installed OpenSandbox server.
 # Used when sandboxClusterCapable is true. Copy the API-key Secret into the Helm
@@ -837,6 +853,9 @@ baseHelixConfig: |
   # -- evals is the configuration specific to the Evals service
   evals:
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
+    {{- if (.Values.evals.gymProfile | default dict).enabled }}
+    gym_job_executor_profile: gym
+    {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
     runs:

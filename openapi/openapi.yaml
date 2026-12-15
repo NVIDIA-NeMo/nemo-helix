@@ -14344,6 +14344,10 @@ components:
           title: Memory
           description: Memory specification (e.g., '128Mi', '1Gi', '512M').
           type: string
+        ephemeral-storage:
+          title: Ephemeral-Storage
+          description: Ephemeral storage specification (e.g., '10Gi').
+          type: string
       type: object
       title: ComputeResourceSpec
       description: Resource specification.

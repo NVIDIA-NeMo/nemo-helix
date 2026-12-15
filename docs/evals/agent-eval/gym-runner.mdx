@@ -222,7 +222,7 @@ Raising `parallelism` does not speed up collection, and it is deliberately not m
 `--concurrency`: scoring is SDK-side and cheap, while rollouts run against an endpoint with its own
 rate limits. Tune `concurrency` to that endpoint.
 
-Three timeouts bound the subprocess: `startup_timeout_s` (default 240s) for `gym env start`
+Three timeouts bound the subprocess: `startup_timeout_s` (default 600s) for `gym env start`
 readiness, `collection_timeout_s` (default `None`, unbounded) for the run itself, and
 `shutdown_grace_s` (default 30s) before the Gym process group is escalated from `SIGTERM` to
 `SIGKILL`. A collection timeout scales with dataset size x `num_repeats` / `concurrency`, so set one
@@ -460,6 +460,44 @@ On a sandbox-enabled deployment, the Evaluator step runs in `nhx-tasks` and call
 `nhx-gym-host`. On a deployment using the compatibility path, Evaluator and Gym run together in
 `nhx-gym-tasks`. A target with an `environment` FileSet is rejected on the compatibility path and
 adds `stage-environment` before `agent-evaluate` on a sandbox-enabled deployment.
+
+### Size the colocated Gym job
+
+On the compatibility path the job container runs Ray and every Gym server, and each server installs
+its own dependencies at startup. That startup is usually the job's peak use of CPU, memory and
+container disk. Other CPU jobs need far less, so the Helm chart gives Gym its own execution profile,
+`cpu/gym`, and sets `evals.gym_job_executor_profile` to it. The profile copies
+`platformConfig.jobs.executor_defaults.kubernetes_job`, so it gets the same service account,
+launcher image and storage as the chart's other Kubernetes profiles, and sets its own resources. If
+you override `cpu/default` in `platformConfig.jobs.executors`, the Gym profile doesn't inherit that
+override: add a `cpu/gym` entry with the same settings, which replaces the chart's profile. Change them with
+`evals.gymProfile.resources`:
+
+```yaml
+evals:
+  gymProfile:
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
+```
+
+These are the chart's defaults. Set `evals.gymProfile.enabled: false` to run colocated Gym on
+`cpu/default` instead.
+
+A colocated Gym job submitted without a profile runs on `gym`. A profile named at submission
+still wins, and a sandboxed job keeps its submitted profile. The Gym profile must run Gym in the same
+sandbox mode as `default`: sandboxed only if `default` is.
+
+These values are a starting point. If Gym jobs fail with out-of-memory errors, are evicted for using
+too much ephemeral storage, or time out while the servers start, measure a run of your environment and
+size the profile from its peak. A tighter CPU limit slows startup, so raise `startup_timeout_s` if
+you lower it. Only Kubernetes and Volcano executors apply `ephemeral-storage`.
 
 ## Run from a FileSet
 

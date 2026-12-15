@@ -1094,7 +1094,7 @@ def test_the_default_startup_timeout_survives_the_job_spec_round_trip() -> None:
         serve_config(round_tripped, capable_plan(), job_id="job-1", sandbox_id="job-1")["sandbox"][
             "bootstrap_timeout_s"
         ]
-        == 240
+        == 600
     )
 
 
