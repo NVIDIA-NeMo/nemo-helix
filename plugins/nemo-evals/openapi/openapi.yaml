@@ -6458,6 +6458,17 @@ components:
           title: Reward Key
           description: Key read from each rollout record.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
+          default: gym
       additionalProperties: false
       type: object
       required:

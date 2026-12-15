@@ -185,6 +185,8 @@ class AgentEvaluator:
         task_list = list(tasks)
         if not task_list:
             raise ValueError("at least one task is required")
+        # A runner's scoring hook may add a task's metrics, or drop declared ones that it leaves nothing to score.
+        declared = {task.id for task in task_list if task.metrics}
 
         run_id = resolved_config.run_id or _new_run_id()
         runtime_config = resolved_config.model_copy(update={"run_id": run_id})
@@ -226,6 +228,9 @@ class AgentEvaluator:
             else:
                 # Runners may need subclass fields to execute; scoring and results use base tasks.
                 task_list = [as_base_task(task) for task in task_list]
+            for task in task_list:
+                if not task.metrics and task.id not in declared:
+                    raise ValueError(f"task {task.id!r} does not declare any metrics")
             scores = await self._score_trials(
                 tasks=task_list,
                 trials=trial_list,
@@ -280,10 +285,6 @@ class AgentEvaluator:
         # validates direct callers of `_score_trials`; `run` separately rejects hook-side assignment
         # changes, including balanced swaps that regrouping alone cannot detect.
         trials_by_task = _trials_by_task(tasks, trials)
-
-        for task in tasks:
-            if not task.metrics:
-                raise ValueError(f"task {task.id!r} does not declare any metrics")
 
         await _preflight_task_metrics(tasks, trials_by_task)
 

@@ -15,7 +15,7 @@ import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from nhx_evals_sdk.values.common import SecretRef
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_REWARD_KEY = "reward"
+GymScoring = Literal["gym", "external"]
+SCORING_DESCRIPTION = (
+    "Who grades the run. `gym` scores the verifier's reward. `external` captures rollouts for grading outside "
+    "Helix: no reward is reported, a rollout that answered without failing counts as captured, and the run "
+    "fails only if none did."
+)
 #: Gym's CLI, expected on PATH. Not configurable: these runner configs become serialized job specs,
 #: and a path into somebody's venv is meaningless on the other side of that boundary. Note this name
 #: is only ever *resolved*, never executed: :func:`gym_executable` turns it into an absolute path
@@ -258,6 +264,7 @@ class GymRuntimeConfig(BaseModel):
         "before escalating to SIGKILL.",
     )
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("resources_server", mode="before")
     @classmethod
