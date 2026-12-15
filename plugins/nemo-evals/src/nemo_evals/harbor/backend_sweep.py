@@ -93,6 +93,8 @@ def delete_labelled_sandboxes(
     """
     if not labels:
         raise ValueError("a sandbox sweep needs labels, or it would delete every sandbox")
+    # The worker may still be running after the caller has moved on, so it gets its own copy to list and filter by.
+    labels = dict(labels)
 
     # The worker thread leaves its result, or its error, here, and deletes nothing once the caller stops waiting.
     outcome: list[list[str] | Exception] = []
