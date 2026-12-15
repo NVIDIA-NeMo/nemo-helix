@@ -132,10 +132,16 @@ type secretReference struct {
 	envVarName string
 	workspace  string
 	secretName string
+	// secretID is the ID the Secret had when the Job was authorized. Empty for the platform's environment-backed
+	// default NGC API key, which has no stored entity.
+	secretID string
 }
 
 // parseSecretReferences parses the NEMO_JOB_SECRETS environment variable
-// Format: ENV_VAR=workspace/secret_name,ENV_VAR2=workspace/secret_name2
+// Format: ENV_VAR=workspace/secret_name#secret_id,ENV_VAR2=workspace/secret_name2#secret_id2
+// The ID after '#' is the one the Jobs service recorded when it authorized the Job; it is empty for the
+// environment-backed default NGC API key. A reference without '#' was authorized before IDs were recorded and is
+// refused, because the launcher could not tell a Secret recreated under that name from the one the Job was given.
 // Returns a list of secret references
 func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	if secretsEnv == "" {
@@ -158,7 +164,9 @@ func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 		}
 
 		envVarName := strings.TrimSpace(eqParts[0])
-		secretRef := strings.TrimSpace(eqParts[1])
+		secretRef, secretID, bound := strings.Cut(strings.TrimSpace(eqParts[1]), "#")
+		secretRef = strings.TrimSpace(secretRef)
+		secretID = strings.TrimSpace(secretID)
 
 		if envVarName == "" {
 			return nil, fmt.Errorf("invalid secret reference: %s (environment variable name cannot be empty)", pair)
@@ -177,10 +185,16 @@ func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 			return nil, fmt.Errorf("invalid secret reference: %s (workspace and secret_name cannot be empty)", secretRef)
 		}
 
+		if !bound {
+			return nil, fmt.Errorf("secret %s for %s: no Secret ID was recorded when the job was authorized, so the "+
+				"launcher cannot confirm it is the Secret the job was given. Resubmit the job", secretRef, envVarName)
+		}
+
 		result = append(result, secretReference{
 			envVarName: envVarName,
 			workspace:  workspace,
 			secretName: secretName,
+			secretID:   secretID,
 		})
 	}
 
@@ -201,6 +215,12 @@ func fetchSecretsWithContext(ctx context.Context, client nhxclient.SecretClient,
 		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch secret %s/%s: %w", ref.workspace, ref.secretName, err)
+		}
+
+		// Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not.
+		if secret.ID != ref.secretID {
+			return nil, fmt.Errorf("secret %s/%s was replaced after the job was submitted: it no longer has the ID "+
+				"the job was authorized with. Resubmit the job to use the new Secret", ref.workspace, ref.secretName)
 		}
 
 		// Use the specified environment variable name

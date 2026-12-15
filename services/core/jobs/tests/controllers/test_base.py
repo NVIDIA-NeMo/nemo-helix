@@ -829,3 +829,27 @@ class TestResolveTaskImage:
         with patch("nemo_helix_plugin.jobs.image.get_platform_config") as mock_config:
             mock_config.return_value = MagicMock(image_registry="my-registry", image_tag="v1.0")
             assert resolve_task_image(None, None) == "my-registry/nhx-tasks:v1.0"
+
+
+def test_secrets_injection_env_carries_the_secret_id_recorded_at_authorization() -> None:
+    """Each from_secret entry names the Secret's ID, so the launcher can refuse a Secret recreated under the name."""
+    step_spec = HelixJobStepSpec(
+        name="test-step",
+        executor=CPUExecutionProvider(provider="cpu", profile="default", container=ContainerSpec(image="img")),
+        config={},
+        environment=[
+            HelixJobEnvironmentVariable(name="HF_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="hf")),
+            HelixJobEnvironmentVariable(
+                name="NGC_API_KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="system/ngc-api-key")
+            ),
+            HelixJobEnvironmentVariable(
+                name="LEGACY", from_secret=HelixJobSecretEnvironmentVariableRef(name="other/legacy")
+            ),
+        ],
+        secret_ids={"default/hf": "secret-abc", "system/ngc-api-key": None},
+    )
+
+    env = _make_backend().get_secrets_environment_variable_for_injection(_make_step(step_spec=step_spec))
+
+    # The env-backed default NGC key has no ID; a step authorized before IDs were recorded has no entry.
+    assert env == "HF_TOKEN=default/hf#secret-abc,NGC_API_KEY=system/ngc-api-key#,LEGACY=other/legacy"

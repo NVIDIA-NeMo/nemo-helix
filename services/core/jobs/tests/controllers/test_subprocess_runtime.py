@@ -38,12 +38,21 @@ from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 
 
 def test_parse_secret_references():
-    references = parse_secret_references("HF_TOKEN=default/hf-token, WANDB_API_KEY=shared/wandb-key")
+    references = parse_secret_references(
+        "HF_TOKEN=default/hf-token#secret-1, WANDB_API_KEY=shared/wandb-key#secret-2, NGC_API_KEY=system/ngc-api-key#"
+    )
 
-    assert [(ref.env_var_name, ref.workspace, ref.secret_name) for ref in references] == [
-        ("HF_TOKEN", "default", "hf-token"),
-        ("WANDB_API_KEY", "shared", "wandb-key"),
+    assert [(ref.env_var_name, ref.workspace, ref.secret_name, ref.secret_id) for ref in references] == [
+        ("HF_TOKEN", "default", "hf-token", "secret-1"),
+        ("WANDB_API_KEY", "shared", "wandb-key", "secret-2"),
+        ("NGC_API_KEY", "system", "ngc-api-key", None),
     ]
+
+
+def test_parse_secret_references_refuses_a_reference_without_a_recorded_secret_id():
+    """A step authorized before Jobs recorded Secret IDs cannot tell a recreated Secret from the one it was given."""
+    with pytest.raises(ValueError, match="no Secret ID was recorded.*Resubmit the job"):
+        parse_secret_references("HF_TOKEN=default/hf-token")
 
 
 def test_parse_secret_references_rejects_invalid_format():
@@ -63,13 +72,13 @@ def test_inject_secret_env_vars():
         authz_aliases=["legacy-creator", "creator@example.com"],
     )
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         NHX_PRINCIPAL_ENVVAR: principal.model_dump_json(exclude_none=True),
         "NHX_SECRETS_URL": "http://secrets.example",
     }
 
     response = MagicMock()
-    response.read.return_value = json.dumps({"value": "secret-value"}).encode("utf-8")
+    response.read.return_value = json.dumps({"id": "secret-1", "value": "secret-value"}).encode("utf-8")
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
@@ -98,13 +107,13 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
         authz_aliases=["creator@example.com"],
     )
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         NHX_PRINCIPAL_ENVVAR: principal.model_dump_json(exclude_none=True),
         "NHX_SECRETS_URL": "http://secrets.example",
     }
     auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object()))
     response = MagicMock()
-    response.read.return_value = json.dumps({"value": "secret-value"}).encode("utf-8")
+    response.read.return_value = json.dumps({"id": "secret-1", "value": "secret-value"}).encode("utf-8")
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
@@ -254,7 +263,7 @@ def test_task_access_token_refresh_interval_is_half_the_token_ttl():
 
 def test_inject_secret_env_vars_rejects_missing_value_field():
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         "NHX_SECRETS_URL": "http://secrets.example",
     }
     response = MagicMock()
@@ -267,9 +276,51 @@ def test_inject_secret_env_vars_rejects_missing_value_field():
             inject_secret_env_vars(env.copy())
 
 
+def _access_response(payload: dict[str, str | None]) -> MagicMock:
+    response = MagicMock()
+    response.read.return_value = json.dumps(payload).encode("utf-8")
+    response.__enter__.return_value = response
+    response.__exit__.return_value = None
+    return response
+
+
+def _inject(secrets_env: str, payload: dict[str, str | None]) -> dict[str, str]:
+    env = {NEMO_JOB_SECRETS_ENVVAR: secrets_env, "NHX_SECRETS_URL": "http://secrets.example"}
+    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=_access_response(payload)),
+    ):
+        return inject_secret_env_vars(env)
+
+
+def test_inject_secret_env_vars_refuses_a_secret_recreated_after_submission():
+    with pytest.raises(
+        RuntimeError, match="default/hf-token was replaced after the job was submitted.*Resubmit the job"
+    ):
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-2", "value": "attacker-value"})
+
+
+def test_inject_secret_env_vars_injects_a_rotated_value_of_the_same_secret():
+    env = _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": "rotated-value"})
+
+    assert env["HF_TOKEN"] == "rotated-value"
+
+
+def test_inject_secret_env_vars_injects_the_env_backed_default_ngc_key_by_name():
+    env = _inject("NGC_API_KEY=system/ngc-api-key#", {"id": None, "value": "ngc-value"})
+
+    assert env["NGC_API_KEY"] == "ngc-value"
+
+
+def test_inject_secret_env_vars_refuses_a_response_without_an_id_for_a_stored_secret():
+    with pytest.raises(RuntimeError, match="was replaced after the job was submitted"):
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"value": "secret-value"})
+
+
 def test_inject_secret_env_vars_rejects_non_http_secrets_url():
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         "NHX_SECRETS_URL": "file:///tmp/secrets",
     }
 

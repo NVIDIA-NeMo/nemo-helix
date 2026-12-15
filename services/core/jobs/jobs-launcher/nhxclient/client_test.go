@@ -25,6 +25,7 @@ func TestSecretClient_GetSecret(t *testing.T) {
 		expectError   bool
 		errorContains string
 		expectedData  string
+		expectedID    string
 	}{
 		{
 			name:         "success",
@@ -32,9 +33,10 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "my-secret",
 			principal:    &Principal{ID: "test-principal"},
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"mock-secret-data"}`,
+			responseBody: `{"id":"secret-abc","value":"mock-secret-data"}`,
 			expectError:  false,
 			expectedData: "mock-secret-data",
+			expectedID:   "secret-abc",
 		},
 		{
 			name:         "different_workspace_and_secret",
@@ -42,7 +44,7 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "api-key",
 			principal:    &Principal{ID: "test-principal"},
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"secret-value"}`,
+			responseBody: `{"id":null,"value":"secret-value"}`,
 			expectError:  false,
 			expectedData: "secret-value",
 		},
@@ -151,6 +153,10 @@ func TestSecretClient_GetSecret(t *testing.T) {
 
 			if secret.Value != tc.expectedData {
 				t.Errorf("Expected secret data '%s', got %s", tc.expectedData, secret.Value)
+			}
+
+			if secret.ID != tc.expectedID {
+				t.Errorf("Expected secret ID '%s', got %s", tc.expectedID, secret.ID)
 			}
 
 			if secret.Name != tc.secretName {

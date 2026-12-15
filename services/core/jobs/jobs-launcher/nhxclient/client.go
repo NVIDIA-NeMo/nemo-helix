@@ -20,6 +20,8 @@ import (
 )
 
 type HelixSecretAccessResponse struct {
+	// ID is the Secret's ID; empty for the platform's environment-backed default NGC API key.
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	WorkspaceID string `json:"workspace_id"`
 	Value       string `json:"value"`
@@ -125,6 +127,7 @@ func (c *secretClient) GetSecret(ctx context.Context, workspaceID, secretName st
 	}
 
 	return &HelixSecretAccessResponse{
+		ID:          secretData.ID,
 		Name:        secretName,
 		WorkspaceID: workspaceID,
 		Value:       secretData.Value,

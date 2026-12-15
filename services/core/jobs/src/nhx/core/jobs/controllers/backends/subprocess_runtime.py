@@ -41,6 +41,7 @@ from opentelemetry.sdk.environment_variables import (
     OTEL_BLRP_SCHEDULE_DELAY,
 )
 from opentelemetry.sdk.resources import Resource
+from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,15 @@ class SecretReference:
     env_var_name: str
     workspace: str
     secret_name: str
+    secret_id: str | None
+    """The ID the Secret had when the Job was authorized; ``None`` for the environment-backed default NGC API key."""
+
+
+class _SecretAccess(BaseModel):
+    """The fields of a Secrets ``/access`` response that injection uses."""
+
+    id: str | None = None
+    value: str
 
 
 @dataclass
@@ -172,16 +182,23 @@ def parse_secret_references(secrets_env: str) -> list[SecretReference]:
         env_var_name, sep, secret_ref = pair.partition("=")
         if sep != "=" or not env_var_name.strip():
             raise ValueError(f"invalid secret reference format: {pair} (expected ENV_VAR=workspace/secret_name)")
+        secret_ref, bound, secret_id = secret_ref.partition("#")
         workspace, slash, secret_name = secret_ref.strip().partition("/")
         workspace = workspace.strip()
         secret_name = secret_name.strip()
         if slash != "/" or not workspace or not secret_name:
             raise ValueError(f"invalid secret reference format: {secret_ref.strip()} (expected workspace/secret_name)")
+        if not bound:
+            raise ValueError(
+                f"secret {workspace}/{secret_name} for {env_var_name.strip()}: no Secret ID was recorded when the job "
+                "was authorized, so it cannot be confirmed as the Secret the job was given. Resubmit the job."
+            )
         references.append(
             SecretReference(
                 env_var_name=env_var_name.strip(),
                 workspace=workspace,
                 secret_name=secret_name,
+                secret_id=secret_id.strip() or None,
             )
         )
     return references
@@ -319,6 +336,7 @@ def inject_secret_env_vars(env: dict[str, str], *, secrets_url: str | None = Non
             access_token=_access_token_from_env(env),
             workspace=reference.workspace,
             secret_name=reference.secret_name,
+            secret_id=reference.secret_id,
         )
     return env
 
@@ -508,6 +526,7 @@ def _fetch_secret(
     access_token: str | None,
     workspace: str,
     secret_name: str,
+    secret_id: str | None,
 ) -> str:
     request = Request(
         url=f"{api_base_url}/apis/secrets/v2/workspaces/{quote(workspace, safe='')}/secrets/{quote(secret_name, safe='')}/access",
@@ -524,10 +543,17 @@ def _fetch_secret(
     except URLError as exc:
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: {exc.reason}") from exc
 
-    value = payload.get("value")
-    if not isinstance(value, str):
-        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field")
-    return value
+    try:
+        secret = _SecretAccess.model_validate(payload)
+    except ValidationError as exc:
+        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field") from exc
+    # Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not.
+    if (secret.id or None) != secret_id:
+        raise RuntimeError(
+            f"secret {workspace}/{secret_name} was replaced after the job was submitted: it no longer has the ID the "
+            "job was authorized with. Resubmit the job to use the new Secret."
+        )
+    return secret.value
 
 
 def _validate_http_url(url: str, field_name: str) -> None:
