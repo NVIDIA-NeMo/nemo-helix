@@ -33,6 +33,7 @@ class FakeHelix:
         self.requests: list[httpx.Request] = []
         self.status = 200
         self.subject = "service:openshell-credential-driver"
+        self.claims: dict[str, object] = {}
         self.expires_in = 300
         self.issued = 0
         self.token_endpoint = "https://helix.example/apis/auth/token"
@@ -57,7 +58,11 @@ class FakeHelix:
             return httpx.Response(self.status, json={"error": "invalid_request"})
         self.issued += 1
         return httpx.Response(
-            200, json={"access_token": _access_token(self.subject, n=self.issued), "expires_in": self.expires_in}
+            200,
+            json={
+                "access_token": _access_token(self.subject, n=self.issued, **self.claims),
+                "expires_in": self.expires_in,
+            },
         )
 
     def exchanges(self) -> list[dict[str, list[str]]]:
@@ -94,6 +99,17 @@ def _provider(path: Path, helix: FakeHelix, clock: Clock) -> ServiceAccountToken
     )
 
 
+async def test_projected_token_is_always_exchanged_as_a_jwt(tmp_path: Path) -> None:
+    helix = FakeHelix()
+    helix.status = 400
+    # The generic SDK infers a Docker proof from this prefix. The driver must not.
+    path = _projected_token(tmp_path, "nhx_obo_v1.not-a-projected-jwt")
+    with pytest.raises(ServiceAccountExchangeError, match="HTTP 400"):
+        await _provider(path, helix, Clock()).get_access_token_async()
+    assert helix.exchanges()[0]["subject_token_type"] == ["urn:ietf:params:oauth:token-type:jwt"]
+    assert all("authorization" not in request.headers for request in helix.requests)
+
+
 async def test_driver_reexchanges_before_expiry_and_rereads_the_rotated_token_file(tmp_path: Path) -> None:
     helix, clock = FakeHelix(), Clock()
     path = _projected_token(tmp_path, "sa-token-one")
@@ -125,7 +141,9 @@ async def test_driver_reexchanges_before_expiry_and_rereads_the_rotated_token_fi
         ("refused", "HTTP 400"),
         ("unmapped", "did not map this service account"),
         ("delegated", "did not map this service account"),
+        ("service-with-actor", "did not map this service account"),
         ("no-expiry", "unusable access token"),
+        ("huge-expiry", "unusable access token"),
     ],
 )
 async def test_driver_fails_closed_when_helix_does_not_return_its_service_token(
@@ -139,6 +157,10 @@ async def test_driver_fails_closed_when_helix_does_not_return_its_service_token(
         helix.subject = "system:serviceaccount:openshell:openshell"
     elif change == "delegated":
         helix.subject = "user-1"
+    elif change == "service-with-actor":
+        helix.claims["act"] = {"sub": "user-1"}
+    elif change == "huge-expiry":
+        helix.expires_in = 10**399
     else:
         helix.expires_in = 0
     provider = _provider(_projected_token(tmp_path, "sa-token"), helix, Clock())
@@ -170,7 +192,7 @@ async def test_driver_keeps_its_valid_token_through_a_failed_refresh_and_fails_o
 
 @pytest.mark.parametrize(
     "endpoint",
-    [".attacker.example/apis/auth/token", "apis/auth/token", ""],
+    [".attacker.example/apis/auth/token", "apis/auth/token", "", "https://[broken/token"],
 )
 async def test_driver_refuses_a_token_endpoint_that_could_leave_its_helix_url(tmp_path: Path, endpoint: str) -> None:
     helix = FakeHelix()

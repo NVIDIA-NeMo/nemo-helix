@@ -625,6 +625,29 @@ def read_subject_token_file(path: Path) -> str:
     return token
 
 
+def workload_token_exchange_form(
+    *,
+    client_id: str,
+    subject_token: str,
+    subject_token_type: str | None = None,
+    audience: str | None = None,
+    scope: str | None = None,
+) -> dict[str, str]:
+    """Build the RFC 8693 grant. Callers with a known proof type can pin it rather than infer it."""
+    data = {
+        "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
+        "client_id": client_id,
+        "subject_token": subject_token,
+        "subject_token_type": subject_token_type or subject_token_type_for_exchange(subject_token),
+        "requested_token_type": ACCESS_TOKEN_TYPE,
+    }
+    if audience:
+        data["audience"] = audience
+    if scope:
+        data["scope"] = scope
+    return data
+
+
 def token_exchange_grant(
     *,
     token_endpoint: str,
@@ -638,17 +661,9 @@ def token_exchange_grant(
     """Execute an OAuth 2.0 Token Exchange (RFC 8693) request."""
     # Backward-compatible argument: endpoint host controls HTTP allowance.
     _validate_token_endpoint(token_endpoint)
-    data: dict[str, str] = {
-        "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
-        "client_id": client_id,
-        "subject_token": subject_token,
-        "subject_token_type": subject_token_type_for_exchange(subject_token),
-        "requested_token_type": ACCESS_TOKEN_TYPE,
-    }
-    if audience:
-        data["audience"] = audience
-    if scope:
-        data["scope"] = scope
+    data = workload_token_exchange_form(
+        client_id=client_id, subject_token=subject_token, audience=audience, scope=scope
+    )
 
     response = post(token_endpoint, data=data, timeout=timeout, **httpx_tls_config_from_env())
     if response.status_code != 200:

@@ -18,8 +18,8 @@ from nemo_deployments_plugin.backends.openshell.credential_driver import wire
 from nemo_deployments_plugin.backends.openshell.credential_driver.delegated_access import (
     DelegatedAccessExchange,
     DelegatedAccessToken,
-    DelegatedAccessUnavailable,
 )
+from nemo_deployments_plugin.backends.openshell.credential_driver.exchange import ExchangeUnavailable
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
 from nemo_deployments_plugin.backends.openshell.credential_driver.tickets import (
@@ -197,7 +197,7 @@ async def test_resolution_exchanges_the_proof_and_returns_only_the_access_token(
     assert str(exchange.url) == f"{HELIX}/apis/auth/token"
     # Discovery is cached, and each resolution mints a fresh token.
     await harness.resolve(handle)
-    assert [call.url.path for call in harness.exchange_calls].count("/apis/auth/discovery") == 1
+    assert [call.method for call in harness.exchange_calls] == ["GET", "POST", "POST"]
 
 
 @pytest.mark.parametrize(
@@ -241,18 +241,25 @@ async def test_refused_exchange_is_denied_without_echoing_helix(harness: Harness
     with pytest.raises(RegistrationDenied) as error:
         await harness.resolve(handle)
 
-    assert PROOF not in str(error.value)
+    assert str(error.value) == "The workload delegation is not active."
 
 
-@pytest.mark.parametrize("failure", ["http-500", "transport", "bad-json", "no-token", "bad-expiry", "bad-endpoint"])
+@pytest.mark.parametrize(
+    "failure",
+    ["http-500", "transport", "bad-json", "no-token", "bad-expiry", "huge-expiry", "bad-endpoint", "malformed-url"],
+)
 async def test_exchange_outage_is_unavailable_not_denied(harness: Harness, failure: str) -> None:
     handle = harness.register()
     if failure == "http-500":
         harness.exchange_status = 500
     elif failure == "bad-expiry":
         harness.expires_in = True
+    elif failure == "huge-expiry":
+        harness.expires_in = 10**399
     elif failure == "bad-endpoint":
         harness.discovery["workload_token_endpoint"] = "token"
+    elif failure == "malformed-url":
+        harness.discovery["workload_token_endpoint"] = "https://[broken/token"
     else:
 
         def broken(request: httpx.Request) -> httpx.Response:
@@ -264,7 +271,7 @@ async def test_exchange_outage_is_unavailable_not_denied(harness: Harness, failu
 
         harness.exchange.http_client = httpx.AsyncClient(transport=httpx.MockTransport(broken))
 
-    with pytest.raises(DelegatedAccessUnavailable) as error:
+    with pytest.raises(ExchangeUnavailable) as error:
         await harness.resolve(handle)
 
     # ConnectionError maps to gRPC UNAVAILABLE in dispatch, so the gateway retries.
