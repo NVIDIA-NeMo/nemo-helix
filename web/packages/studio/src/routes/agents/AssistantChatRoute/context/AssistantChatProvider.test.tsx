@@ -14,7 +14,9 @@ const mocks = vi.hoisted(() => ({
   applySession: vi.fn(),
   handleReset: vi.fn(),
   getAssistantSessionHistory: vi.fn(),
+  hasActiveRun: false,
   isRunning: false,
+  runtimeOptions: null as { studioPathname?: string } | null,
   studioNavigationRequest: null as object | null,
   sessionId: null as string | null,
   toastError: vi.fn(),
@@ -34,7 +36,9 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/util', () => ({
 }));
 
 vi.mock('@studio/routes/agents/AssistantChatRoute/useAssistantChatRuntime', () => ({
-  useAssistantChatRuntime: () => ({
+  useAssistantChatRuntime: (options: { studioPathname?: string }) => ({
+    ...((mocks.runtimeOptions = options), {}),
+    hasActiveRun: () => mocks.hasActiveRun,
     loadSession: mocks.applySession,
     handleReset: mocks.handleReset,
     isRunning: mocks.isRunning,
@@ -72,6 +76,8 @@ describe('AssistantChatProvider', () => {
     localStorage.clear();
     mocks.sessionId = null;
     mocks.isRunning = false;
+    mocks.hasActiveRun = false;
+    mocks.runtimeOptions = null;
     mocks.studioNavigationRequest = null;
   });
 
@@ -260,6 +266,64 @@ describe('AssistantChatProvider', () => {
     });
 
     expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it('drops a restore that returns after a send claimed the run, before any render reflects it', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    // The runtime claimed the run synchronously; isRunning and the navigation request haven't
+    // rendered yet, so only the synchronous check can see the send.
+    mocks.hasActiveRun = true;
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it("reports idle once the composer's Reset cancels a pending restore", async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    mocks.getAssistantSessionHistory.mockReturnValue(new Promise(() => undefined));
+    const Probe = () => {
+      const { chat, loadStatus } = useAssistantChatContext();
+      return (
+        <button type="button" onClick={chat.handleReset}>
+          status:{loadStatus}
+        </button>
+      );
+    };
+
+    renderProvider(<Probe />);
+    await screen.findByText('status:loading');
+    await userEvent.click(screen.getByText('status:loading'));
+
+    expect(await screen.findByText('status:idle')).toBeInTheDocument();
+  });
+
+  it('shares only the pathname, not the query string, with the assistant', () => {
+    render(
+      <MemoryRouter initialEntries={[`/workspaces/${WORKSPACE}/jobs?token=abc&tab=x`]}>
+        <AssistantChatProvider workspace={WORKSPACE}>
+          <div />
+        </AssistantChatProvider>
+      </MemoryRouter>
+    );
+
+    expect(mocks.runtimeOptions?.studioPathname).toBe(`/workspaces/${WORKSPACE}/jobs`);
   });
 
   it('drops a pending restore when a send starts so it cannot replace the new thread', async () => {

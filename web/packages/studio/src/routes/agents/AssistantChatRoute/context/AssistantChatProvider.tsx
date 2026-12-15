@@ -56,11 +56,13 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   const chat = useAssistantChatRuntime({
     onError: handleError,
     onSessionIdChange: handleSessionIdChange,
-    studioPathname: `${location.pathname}${location.search}`,
+    // Path only: query values can carry data the assistant doesn't need and shouldn't be sent.
+    studioPathname: location.pathname,
     workspace,
   });
   const {
     handleReset,
+    hasActiveRun,
     isRunning,
     loadSession: applySession,
     sessionId,
@@ -96,6 +98,13 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
           return;
         }
+        // A send claims the thread synchronously, before isRunning or the navigation request
+        // render. Yield to it here so this restore can't replace the thread and cancel it.
+        if (hasActiveRun()) {
+          requestedSessionIdRef.current = null;
+          setLoadStatus('idle');
+          return;
+        }
 
         applySession({
           artifacts: history.chat_artifacts,
@@ -105,6 +114,11 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         setLoadStatus('idle');
       } catch (error: unknown) {
         if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
+          return;
+        }
+        if (hasActiveRun()) {
+          requestedSessionIdRef.current = null;
+          setLoadStatus('idle');
           return;
         }
         if (forgetIfMissing && error instanceof AssistantSessionNotFoundError) {
@@ -123,13 +137,14 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         );
       }
     },
-    [applySession, sessionId, toast, workspace]
+    [applySession, hasActiveRun, sessionId, toast, workspace]
   );
 
   // Starting a new chat must cancel any in-flight session load, otherwise a
   // late history response would rehydrate the previous session over the reset.
   const startNewChat = useCallback(() => {
     requestedSessionIdRef.current = null;
+    setLoadStatus('idle');
     handleReset();
   }, [handleReset]);
 

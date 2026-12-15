@@ -170,12 +170,18 @@ export const useCustomAssistantChatRuntime = ({
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
   const abortRef = useRef<AbortController | null>(null);
+  // True from the moment a send claims the run until it finishes or is superseded. Unlike
+  // isRunning (React state, only set once streaming starts) this is readable synchronously, so
+  // a restore can tell a prompt is already in the thread, e.g. while awaiting a navigation choice.
+  const activeRunRef = useRef(false);
+  const hasActiveRun = useCallback(() => activeRunRef.current, []);
   useEffect(
     () => () => {
       // Also drop the ref so a late session allocation sees its run as superseded and
       // cannot overwrite a successor provider's stored active session.
       abortRef.current?.abort();
       abortRef.current = null;
+      activeRunRef.current = false;
     },
     []
   );
@@ -234,6 +240,7 @@ export const useCustomAssistantChatRuntime = ({
       abortRef.current?.abort();
       const runController = new AbortController();
       abortRef.current = runController;
+      activeRunRef.current = true;
       const isCurrentRun = () => abortRef.current === runController;
 
       let assistantMessageId: string | null = null;
@@ -436,6 +443,7 @@ export const useCustomAssistantChatRuntime = ({
         onError?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
         if (isCurrentRun()) {
+          activeRunRef.current = false;
           setIsRunning(false);
         }
       }
@@ -504,6 +512,7 @@ export const useCustomAssistantChatRuntime = ({
   const supersedeActiveRun = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    activeRunRef.current = false;
   }, []);
 
   const handleCancel = useCallback(async () => {
@@ -548,6 +557,7 @@ export const useCustomAssistantChatRuntime = ({
   return {
     appendUserMessage,
     handleReset,
+    hasActiveRun,
     isRunning,
     messages,
     replaceMessages,
