@@ -14,7 +14,6 @@ import {
 import { ChatBubbleIcon } from '@studio/components/HelixAssistant/ChatBubbleIcon';
 import { useBubbleTail } from '@studio/components/HelixAssistant/useBubbleTail';
 import { useHelixPosition } from '@studio/components/HelixAssistant/useHelixPosition';
-import { ROUTES } from '@studio/constants/routes';
 import { ChatThreadErrorBoundary } from '@studio/routes/agents/AssistantChatRoute/ChatThreadErrorBoundary';
 import { useAssistantChatContext } from '@studio/routes/agents/AssistantChatRoute/context/useAssistantChatContext';
 import {
@@ -29,7 +28,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { matchPath, useLocation } from 'react-router';
 
 // Static import would pull the whole chat surface into the entry chunk, since
 // the launcher renders on every workspace page.
@@ -63,10 +61,6 @@ const chatThreadFallback = (
  */
 export const HelixAssistant: FC = () => {
   const { chat, startNewChat } = useAssistantChatContext();
-  const { pathname } = useLocation();
-  // The full-page assistant shares this runtime; showing both would let them fight over one session.
-  const isOnAssistantRoute =
-    matchPath({ path: ROUTES.workspace.assistantChat, end: true }, pathname) !== null;
   const { decisionRequest, inputRequest, isRunning } = chat;
   const [isOpen, setIsOpen] = useState(false);
   const [hasUnreadResponse, setHasUnreadResponse] = useState(false);
@@ -163,10 +157,6 @@ export const HelixAssistant: FC = () => {
       setIsOpen(false);
     }
   }, []);
-
-  if (isOnAssistantRoute) {
-    return null;
-  }
 
   return (
     <>
