@@ -264,7 +264,8 @@ def test_authenticate_rejects_revoked_access_key(tmp_path):
 
 @pytest.mark.parametrize("method", ["DELETE", "HEAD"])
 @pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
-def test_ext_authz_accepts_original_request_methods_and_returns_principal_headers(tmp_path, method: str, path: str):
+@pytest.mark.parametrize("restricted", [False, True])
+def test_ext_authz_preserves_the_credential_for_resource_checks(tmp_path, method: str, path: str, restricted: bool):
     config = AuthConfig(
         enabled=True,
         token_signing=TokenSigningConfig(private_key_file=str(tmp_path / "private.pem")),
@@ -278,6 +279,8 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
         scopes=["models:write"],
         raw_claims={"jti": "ak_writer", "nhx_token_type": "access_key"},
     )
+    if restricted:
+        claims.raw_claims["nhx_access_key"] = {"resources": {"workspace": ["workspace-123"]}}
     resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config) as client,
@@ -294,9 +297,12 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
 
     assert response.status_code == 200
     assert response.content == b""
-    assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
-    assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
-    assert response.headers["X-NHX-Scopes"] == "models:write"
+    if restricted:
+        _assert_no_principal_response_headers(response)
+    else:
+        assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
+        assert response.headers["X-NHX-Scopes"] == "models:write"
     resolver.assert_awaited_once()
 
 
