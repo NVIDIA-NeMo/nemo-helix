@@ -467,8 +467,10 @@ On the compatibility path the job container runs Ray and every Gym server, and e
 its own dependencies at startup. That startup is usually the job's peak use of CPU, memory and
 container disk. Other CPU jobs need far less, so the Helm chart gives Gym its own execution profile,
 `cpu/gym`, and sets `evals.gym_job_executor_profile` to it. The profile copies
-`platformConfig.jobs.executor_defaults.kubernetes_job`, so it runs with the same service account,
-launcher image and storage as `cpu/default`, and sets its own resources. Change them with
+`platformConfig.jobs.executor_defaults.kubernetes_job`, so it gets the same service account,
+launcher image and storage as the chart's other Kubernetes profiles, and sets its own resources. If
+you override `cpu/default` in `platformConfig.jobs.executors`, the Gym profile doesn't inherit that
+override: add a `cpu/gym` entry with the same settings, which replaces the chart's profile. Change them with
 `evals.gymProfile.resources`:
 
 ```yaml
