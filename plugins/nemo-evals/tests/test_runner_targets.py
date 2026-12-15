@@ -327,6 +327,7 @@ def _configured() -> GymRuntimeConfig:
         collection_timeout_s=3600.0,
         shutdown_grace_s=45.0,
         reward_key="score",
+        scoring="external",
     )
 
 
