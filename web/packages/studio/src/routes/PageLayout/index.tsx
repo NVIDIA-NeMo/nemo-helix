@@ -6,6 +6,7 @@ import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
+import { ConnectionBanner } from '@studio/components/Layouts/ConnectionBanner';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
@@ -137,6 +138,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     <>
       <GlobalNav sideNav={hideSideNav ? undefined : sideNav} />
       <div className="bg-surface-sunken transition-colors relative h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:content]">
+        <ConnectionBanner />
         <WorkspaceGuard>
           <SuspenseOutlet />
         </WorkspaceGuard>

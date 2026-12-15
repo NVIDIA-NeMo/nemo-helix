@@ -36,6 +36,7 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider'
   AssistantChatProvider: ({ children }: { children: ReactNode }) => children,
 }));
 
+vi.mock('@studio/components/Layouts/ConnectionBanner', () => ({ ConnectionBanner: () => null }));
 vi.mock('@studio/components/Layouts/GlobalNav', () => ({ GlobalNav: () => null }));
 vi.mock('@studio/components/Layouts/SuspenseOutlet', () => ({ SuspenseOutlet: () => null }));
 vi.mock('@studio/routes/RootLayout/WorkspaceGuard', () => ({
