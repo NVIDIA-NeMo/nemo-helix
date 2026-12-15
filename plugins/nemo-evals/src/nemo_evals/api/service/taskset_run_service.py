@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Caller-scoped run acceptance and stored-record reads without execution joins."""
+"""Caller-scoped run acceptance, stored-record reads and optional task telemetry."""
 
 import asyncio
 import logging
@@ -65,6 +65,7 @@ from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
 from nemo_evals.taskset_runs.entities import MemberPhase
 from nemo_evals.taskset_runs.identifiers import derive_run_id
+from nemo_evals.taskset_runs.model_usage import UsageSource, read_model_usage
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
@@ -86,6 +87,7 @@ from nemo_helix_plugin.config import NemoHelixConfig
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
+from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
@@ -341,6 +343,7 @@ class TasksetRunService:
         phase: MemberPhase | None,
         page: int,
         page_size: int,
+        include_model_usage: bool = False,
     ) -> Page[TasksetRunTask] | None:
         """Project one member page only after verifying its workspace-scoped parent.
 
@@ -348,6 +351,7 @@ class TasksetRunService:
             workspace: Workspace containing the run and its children.
             run_id: Public run name whose persisted entity ID scopes the members.
             phase: Optional member phase filter; None includes every phase.
+            include_model_usage: Read the accepted tasks' sandbox evidence and gateway calls as the caller.
             page: One-based page number.
             page_size: Maximum records on the requested page.
 
@@ -360,8 +364,11 @@ class TasksetRunService:
         if run is None:
             return None
         result = await self._store.list_members(run, phase=phase, page=page, page_size=page_size)
+        tasks = [to_task(member) for member in result.data]
+        if include_model_usage:
+            await self._add_model_usage(workspace, run_id, tasks)
         return Page(
-            data=[to_task(member) for member in result.data],
+            data=tasks,
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,
@@ -443,7 +450,27 @@ class TasksetRunService:
         wait = timedelta(seconds=harbor.agent_layer_wait_seconds)
         return PlannedAgentLayers(key=agent_layer_key(agent), wait_until=self._clock() + wait)
 
-    async def get_task(self, workspace: str, run_id: str, task_index: int) -> TasksetRunTaskDetail | None:
+    async def _add_model_usage(self, workspace: str, run_id: str, tasks: list[TasksetRunTask]) -> None:
+        sources = [
+            UsageSource(task.task_index, task.bundle_ref)
+            for task in tasks
+            if task.phase == MemberPhase.SUCCEEDED and task.bundle_ref
+        ]
+        if not sources:
+            return
+        snapshots = await read_model_usage(
+            files=AsyncFilesClient.from_client(self._async_client),
+            intake=AsyncIntakeClient.from_client(self._async_client),
+            workspace=workspace,
+            run_id=run_id,
+            sources=sources,
+        )
+        for task in tasks:
+            task.model_usage = snapshots.get(task.task_index)
+
+    async def get_task(
+        self, workspace: str, run_id: str, task_index: int, *, include_model_usage: bool = False
+    ) -> TasksetRunTaskDetail | None:
         """Read one task of a run, with its trials read from its task Job on this request.
 
         The Job is read as the caller. If the caller can't read it, the Job no longer exists or can't be reached,
@@ -462,6 +489,8 @@ class TasksetRunService:
             return None
 
         task = TasksetRunTaskDetail.model_validate(to_task(member).model_dump())
+        if include_model_usage:
+            await self._add_model_usage(workspace, run_id, [task])
         if member.task_job is None:
             return task
 

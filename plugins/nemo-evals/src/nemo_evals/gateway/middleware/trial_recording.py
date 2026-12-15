@@ -19,6 +19,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nemo_evals.gateway.recorder import CallRecorder, FinishedCall, intake_sink
+from nemo_evals.gateway.routing import (
+    JUDGE_SCORE,
+    JUDGE_THRESHOLD,
+    ROUTER_OUTCOME,
+    ROUTER_SESSION,
+    SELECTED_MODEL,
+    route_label,
+    router_session,
+)
 from nemo_evals.gateway.spans import CallerSpan, trial_trace_id
 from nemo_evals.gateway.tokens import TrialClaims, claims_a_trial, platform_token_reader
 from nemo_evals.gateway.usage import CallApi, TokenUsage, model_from_payload, usage_from_payload
@@ -76,6 +85,7 @@ class _ObservedCall:
         self.upstream_api = CallApi.from_path((ctx.proxied_request or request).path)
         self.usage = TokenUsage()
         self.response_model: str | None = None
+        self.routing: dict[str, object] = {}
         self.agent_headers = {
             name: value[:MAX_HEADER_VALUE_LENGTH] for name in AGENT_HEADERS if (value := request.headers.get(name))
         }
@@ -88,6 +98,28 @@ class _ObservedCall:
             self.usage.merge(usage)
         self.response_model = model_from_payload(payload) or self.response_model
 
+    def observe_route(self, response: InferenceResponse) -> None:
+        native = self.ctx.state("nemo-switchyard")
+        callback = self.ctx.provider_calls_back_as_caller
+        if callback:
+            # Switchyard server 0.3 reports the choice in a response header, also for SSE.
+            selected = next(
+                (value for key, value in response.headers.items() if key.lower() == "x-model-router-selected-model"),
+                None,
+            )
+        else:
+            selected = native.get("selected_model")
+        if not (model := route_label(selected)):
+            return
+        self.routing[SELECTED_MODEL] = model
+        if session := router_session(self.ctx.original_request.headers, native=not callback):
+            self.routing[ROUTER_SESSION] = session
+        if callback:
+            self.routing[ROUTER_OUTCOME] = True
+        elif native.has("judge_score") and native.has("judge_threshold"):
+            self.routing[JUDGE_SCORE] = native.get("judge_score")
+            self.routing[JUDGE_THRESHOLD] = native.get("judge_threshold")
+
     def finished(
         self, started_at: datetime, *, cancelled: bool, error: bool = False, routing_span: str | None = None
     ) -> FinishedCall:
@@ -98,6 +130,7 @@ class _ObservedCall:
             "nemo.inference.api": self.api.value,
             **{f"{AGENT_HEADER_ATTRIBUTE_PREFIX}{name}": value for name, value in self.agent_headers.items()},
             **self.usage.attributes(),
+            **self.routing,
         }
         if routing_span is None and (operation := self.upstream_api.gen_ai_operation) is not None:
             attributes["gen_ai.operation.name"] = operation
@@ -208,6 +241,7 @@ class TrialRecordingMiddleware(NemoInferenceMiddleware):
         if recorder is None or credential is None or not claims_a_trial(credential):
             return response
         call = _ObservedCall(ctx, credential, self._served_model_name)
+        call.observe_route(response)
         started_at = ctx.state(MIDDLEWARE_NAME).get(STARTED_AT_STATE_KEY) or datetime.now(UTC)
         routing_span: str | None = None
         if ctx.provider_calls_back_as_caller:

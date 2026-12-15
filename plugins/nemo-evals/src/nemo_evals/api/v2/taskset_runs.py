@@ -481,6 +481,7 @@ async def list_taskset_run_tasks(
     workspace: str,
     run_id: str,
     phase: MemberPhase | None = Query(default=None, description="Include only members in this stored phase."),
+    include_model_usage: bool = Query(default=False, description="Read per-model gateway usage for accepted tasks."),
     page_params: PageParams = Depends(make_page_dep()),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> Page[TasksetRunTask]:
@@ -490,6 +491,7 @@ async def list_taskset_run_tasks(
         workspace: Workspace containing the run and its children.
         run_id: Public run name whose persisted entity ID scopes the members.
         phase: Optional stored member phase filter.
+        include_model_usage: Read live gateway counts and routing decisions for tasks with accepted bundles.
         page: One-based page number, validated by FastAPI.
         page_size: Maximum page size, from 1 to 1000.
         service: Shared request-scoped run service.
@@ -504,7 +506,12 @@ async def list_taskset_run_tasks(
     """
     try:
         result = await service.list_tasks(
-            workspace, run_id, phase=phase, page=page_params.page, page_size=page_params.page_size
+            workspace,
+            run_id,
+            phase=phase,
+            page=page_params.page,
+            page_size=page_params.page_size,
+            include_model_usage=include_model_usage,
         )
     except PermissionDeniedError as exc:
         logger.warning(
@@ -541,6 +548,7 @@ async def get_taskset_run_task(
     workspace: str,
     run_id: str,
     task_index: int = Path(ge=0, description="Zero-based index of the task in the run's resolved task list."),
+    include_model_usage: bool = Query(default=False, description="Read per-model gateway usage for this task."),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunTaskDetail:
     """Read one task of a run with each of its trials, as its task Job reports them while it runs.
@@ -549,6 +557,7 @@ async def get_taskset_run_task(
         workspace: Workspace containing the run and its children.
         run_id: Public run name.
         task_index: Zero-based task index, as the run's task list gives it.
+        include_model_usage: Read live gateway counts and routing decisions for the accepted bundle.
         service: Shared request-scoped run service.
 
     Returns:
@@ -559,7 +568,7 @@ async def get_taskset_run_task(
         HTTPException: Permission denied (403), the run or task is absent (404), or an unexpected failure (500).
     """
     try:
-        result = await service.get_task(workspace, run_id, task_index)
+        result = await service.get_task(workspace, run_id, task_index, include_model_usage=include_model_usage)
     except PermissionDeniedError as exc:
         logger.warning(
             "Downstream permission denied while attempting to get taskset run task %s/%s/%s (status=%s, request_id=%s)",

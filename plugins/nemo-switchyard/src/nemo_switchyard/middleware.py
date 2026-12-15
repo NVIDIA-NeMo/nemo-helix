@@ -68,6 +68,7 @@ class SwitchyardMiddleware(NemoInferenceMiddleware):
                 headers=dict(request.headers),
                 transport=IgwJudgeTransport(self),
                 lock=binding.lock,
+                state=ctx.state(_MIDDLEWARE_NAME),
             )
         except InferenceMiddlewareError:
             raise

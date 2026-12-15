@@ -25,6 +25,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunPhase,
     TasksetRunProgress,
 )
+from nemo_evals.taskset_runs.model_usage import ModelUsage, TaskModelUsage, UsageSource
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
@@ -38,6 +39,7 @@ from nemo_helix_plugin.entities import ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
+from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx.core.entities.service import EntitiesService
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter
@@ -1125,3 +1127,47 @@ def test_the_wildcard_workspace_gives_nobody_the_controller_status(tmp_path, ser
             response = ctx.test_client.get(wildcard, headers={"X-NHX-Principal-Id": principal})
             assert response.status_code == 403, response.text
             assert "cycle_finished_at" not in response.text and "stale" not in response.text
+
+
+async def test_usage_is_opt_in_and_scoped_to_the_accepted_member(
+    read_client, seed_run, entity_store, async_client, monkeypatch
+):
+    run = await seed_run()
+    ref = "default/task-files#results/att/agent-eval-results"
+    await add_members(
+        entity_store,
+        run,
+        [
+            TasksetRunMemberEntity(
+                name="task-0",
+                workspace="default",
+                task_index=0,
+                phase=MemberPhase.SUCCEEDED,
+                task_job="run-selected-task-0",
+                bundle_ref=ref,
+            ),
+            TasksetRunMemberEntity(name="task-1", workspace="default", task_index=1, phase=MemberPhase.REGISTERED),
+        ],
+    )
+    lookup = AsyncMock(return_value={0: TaskModelUsage(status="observed", models={"served": ModelUsage(calls=3)})})
+    monkeypatch.setattr("nemo_evals.api.service.taskset_run_service.read_model_usage", lookup)
+    tasks = f"{PATH}/run-selected/tasks"
+    assert "model_usage" not in (await read_client.get(tasks)).json()["data"][0]
+    assert "model_usage" not in (await read_client.get(f"{tasks}/0")).json()
+    assert (await read_client.get(f"{tasks}/9?include_model_usage=true")).status_code == 404
+    assert (await read_client.get(f"{tasks}/1?include_model_usage=true")).status_code == 200
+    lookup.assert_not_awaited()
+    page = await read_client.get(tasks, params={"include_model_usage": True})
+    detail = await read_client.get(f"{tasks}/0", params={"include_model_usage": True})
+    assert page.status_code == detail.status_code == 200
+    first, pending = page.json()["data"]
+    assert "model_usage" not in pending
+    assert first["model_usage"] == detail.json()["model_usage"]
+    assert first["model_usage"]["models"]["served"]["calls"] == 3
+    assert lookup.await_count == 2
+    for entry in lookup.await_args_list:
+        args = entry.kwargs
+        assert args["workspace"] == "default" and args["run_id"] == run.name
+        assert args["sources"] == [UsageSource(0, ref)]
+        assert isinstance(args["files"], AsyncFilesClient) and isinstance(args["intake"], AsyncIntakeClient)
+        assert args["files"]._client is args["intake"]._client is async_client._client

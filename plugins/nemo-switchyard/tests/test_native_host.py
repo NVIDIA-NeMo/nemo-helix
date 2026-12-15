@@ -361,6 +361,20 @@ async def test_upsert_replaces_and_destroy_removes_per_vm_binding() -> None:
 
 
 @pytest.mark.asyncio
+async def test_routing_exposes_only_the_current_selection_in_request_state() -> None:
+    middleware = SwitchyardMiddleware()
+    with patch("nemo_switchyard.middleware.build_native_algorithm", return_value=FakeAlgorithm()):
+        await middleware.on_virtual_model_upserted(_vm(request_calls=[_random_call()]))
+    ctx = _ctx()
+    state = ctx.state("nemo-switchyard")
+    state.set("judge_score", 0.7)  # A previous middleware stage used a classifier.
+    request = await middleware.process_request(ctx, _request(), {"config_type": "random_routing"})
+    assert state.get("selected_model") == request.body["model"] == "ws/strong"
+    assert not state.has("judge_score")
+    assert set(request.body) == {"model", "messages"}
+
+
+@pytest.mark.asyncio
 async def test_binding_index_ignores_entity_id() -> None:
     middleware = SwitchyardMiddleware()
     with patch("nemo_switchyard.middleware.build_native_algorithm", return_value=FakeAlgorithm()):

@@ -715,8 +715,9 @@ The bundle:
 
 ```console
 agent-eval-results/
-  report.html     # summary and every score; open in a browser
-  summary.json    # the scores `runs results` shows
+  report.html       # summary and every score, viewable in a browser
+  summary.json      # the scores `runs results` shows
+  model_usage.json  # gateway usage and routing by task index at merge time
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
 ```
 
@@ -730,6 +731,52 @@ trials = read_trials("run-0123456789abcdef/agent-eval-results")
 
 - Each task Job also keeps its own bundle: `nemo jobs results download agent-eval-results --job <run-id>-task-<i> --workspace "$WS" --output-file task.tar.gz`.
 - See [Reading Results](/documentation/evaluate-models/agent-eval/reading-results) for the bundle format.
+
+### Read model usage and routing decisions
+
+Enable [trial recording](#optional-record-trials) on the agent's virtual model and each virtual model a router calls back through the gateway. Keep the `nemo-applied-egress-*.json` files in each task's evidence. You can read usage without publishing an Experiment.
+
+Using the [Python SDK client](#submit-and-track-with-the-python-sdk), request usage for the tasks whose bundles the run accepted.
+
+```python
+results = evaluator.taskset_runs.results(run_id, include_model_usage=True)
+for task in results.tasks:
+    usage = task.model_usage
+    if usage is None:
+        continue
+    print(task.name, usage.status, usage.unattributed)
+    for model, counts in usage.models.items():
+        print(model, counts.calls, counts.uncached_input_tokens,
+              counts.cached_input_tokens, counts.cache_write_input_tokens,
+              counts.output_tokens, counts.calls_missing_usage)
+    for session in usage.routing:
+        print(session.session_id, session.router_session_id, session.switches)
+        for decision in session.decisions:
+            print(decision.selected_model, decision.judge_verdict)
+```
+
+Both sync and async clients also accept `include_model_usage=True` on `taskset_runs.tasks()` for one page. For HTTP, append `?include_model_usage=true` to either task endpoint.
+
+- `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs/{run_id}/tasks`
+- `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs/{run_id}/tasks/{task_index}`
+
+The default response omits `model_usage`. With the flag, each accepted task includes the following fields.
+
+| Field | How to interpret it |
+| --- | --- |
+| `status` | `observed` means the read found gateway calls with no known gaps. `partial` means some counts, calls or sessions are missing or excluded. `unavailable` means no usable telemetry was read. |
+| `models` | Calls and provider token subtotals by served model across the task's trials. Cache reads and writes are separate from uncached input. An absent count is unknown. An explicit zero is a measured zero. `calls_missing_usage` counts calls with incomplete or inconsistent token data. |
+| `unattributed` | Counts of excluded gateway calls by reason, including `missing_ip`, `incomplete_lifetime`, `outside_lifetime`, `address_mismatch` and `ambiguous_sandbox`. |
+| `missing_sessions`, `incomplete_sessions` | Intake session IDs with no readable gateway calls or with a failed or truncated read, respectively. |
+| `routing` | Reported selections in request order and model switches within each trial's Intake session. A router session ID, when available, separates conversations within the trial. Native Switchyard classifiers can also report a `judge_verdict` with the score and threshold. |
+
+The trial credential identifies the Intake session. The whole call must fit inside exactly one matching agent sandbox's closed lifetime, including the endpoints. The record must have an IP. When the gateway also supplies `client.address`, it must match. Most trial spans lack this attribute. Missing stops, unreadable evidence and ambiguous matches leave calls unattributed. The reader never uses agent headers to assign a call to a trial.
+
+Only gateway model calls contribute tokens. A callback router's parent span can report a choice through the `x-model-router-selected-model` response header. Its downstream calls carry the usage. Native Switchyard reports its chosen model directly. Its provider-direct judge requests bypass gateway recording, so their tokens are unavailable. Routes that report no choice have no decision entry.
+
+The merged bundle's `model_usage.json` maps each accepted task's zero-based index (as a string) to the same fields at merge time. The bundle Job needs access to the task files and permission to list Intake spans in the run's workspace. Delegation to a workspace Viewer provides the span permission. The JobRunner role alone doesn't. Live reads use your permissions and can pick up later arrivals.
+
+Recording is best effort, so even an observed snapshot can miss calls. Each page or merge shares a 10-second budget for optional reads. The reader checks up to 16 sandbox records per trial (256 KiB each) and 50 pages of 100 spans per trial for each of calls and router outcomes. Live reads accept up to 16 MiB of trial rows per task. Large reads can be partial or unavailable. For a timeout, retry with a smaller page or a single task. Missing telemetry leaves the Harbor scores unchanged.
 
 ## Handle failures
 

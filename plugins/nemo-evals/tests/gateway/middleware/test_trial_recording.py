@@ -21,6 +21,7 @@ from nemo_evals.gateway.middleware.trial_recording import (
 )
 from nemo_evals.gateway.policy import ModelAccess
 from nemo_evals.gateway.recorder import CallRecorder
+from nemo_evals.gateway.routing import JUDGE_SCORE, JUDGE_THRESHOLD, ROUTER_OUTCOME, ROUTER_SESSION, SELECTED_MODEL
 from nemo_evals.gateway.spans import (
     GATEWAY_CALL_ATTRIBUTE,
     OPENINFERENCE_SPAN_KIND,
@@ -542,3 +543,45 @@ async def test_config_lists_the_virtual_models_a_router_routes_to() -> None:
 async def test_config_refuses_a_route_that_is_not_a_workspace_and_name(ref: str) -> None:
     with pytest.raises(ValueError, match="routes_to entry"):
         await TrialRecordingMiddleware().validate_middleware_config("trial_recording", {"routes_to": [ref]})
+
+
+async def test_native_choice_and_classifier_evidence_are_recorded_on_the_leaf() -> None:
+    sink = Sink()
+    middleware = _middleware(_reader(TOKEN), sink)
+    ctx = _ctx({"authorization": f"Bearer {TOKEN}", "x-switchyard-session-id": "native-1"})
+    native = ctx.state("nemo-switchyard")
+    native.set("selected_model", "ws/small")
+    native.set("judge_score", 0.0)
+    native.set("judge_threshold", 0.5)
+    native.set("reasoning", "private")
+    body = {"model": "provider-id", "switchyard": {"selected_model": "spoof"}}
+    assert await _call(middleware, ctx, body) is body
+    assert middleware._recorder is not None
+    await middleware._recorder.flush()
+    [(_, span)] = _spans(sink.sent)
+    attrs = _attributes(span)
+    assert attrs[GATEWAY_CALL_ATTRIBUTE] and ROUTER_OUTCOME not in attrs
+    assert attrs[SELECTED_MODEL] == "ws/small"
+    assert attrs[ROUTER_SESSION] == "native-1"
+    assert attrs[JUDGE_SCORE] == 0 and attrs[JUDGE_THRESHOLD] == 0.5
+    assert "private" not in str(attrs)
+
+
+async def test_callback_choice_comes_from_the_response_header_even_for_streams() -> None:
+    sink = Sink()
+    middleware = _middleware(_reader(TOKEN), sink, routed=True)
+    ctx = _ctx({"authorization": f"Bearer {TOKEN}", "x-codex-turn-metadata": '{"session_id":"codex-1"}'})
+    ctx.provider_calls_back_as_caller = True
+    chunks = [{"model": "router"}, {"usage": {"prompt_tokens": 40}}]
+    response = InferenceResponse(result=_stream(*chunks), headers={"X-Model-Router-Selected-Model": "small"})
+    await middleware.process_response(ctx, response, TrialRecordingConfig())
+    assert isinstance(response.result, AsyncIterator)
+    assert [chunk async for chunk in response.result] == chunks
+    assert middleware._recorder is not None
+    await middleware._recorder.flush()
+    [(_, span)] = _spans(sink.sent)
+    attrs = _attributes(span)
+    assert attrs[ROUTER_OUTCOME] and GATEWAY_CALL_ATTRIBUTE not in attrs
+    assert attrs[SELECTED_MODEL] == "small"
+    assert attrs[ROUTER_SESSION] == "codex-1"
+    assert JUDGE_SCORE not in attrs

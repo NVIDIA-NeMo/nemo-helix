@@ -3,7 +3,7 @@
 
 """Merge a run's task bundles into one bundle with the Docker (single agent-evaluate Job) layout.
 
-M2 story 0's slice of M5 story 7. Files only: the bundle Job never writes records; the run
+The bundle Job reads Files and Intake and never writes records; the run
 controller saves the run's result record from what this writes. The whole run is held in memory,
 which is fine for hundreds of trials. TODO(M5 story 7): stream one task at a time.
 """
@@ -18,9 +18,11 @@ from filesets import AsyncFilesetFileSystem, parse_fileset_ref
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.jobs.harbor_scoring import harbor_scoring_task
+from nemo_evals.taskset_runs.model_usage import UsageSource, read_model_usage
 from nemo_evals.taskset_runs.plan_storage import load_plan
 from nemo_evals.taskset_runs.specs import TASK_BUNDLE_FILES, AcceptedTaskOutput, TasksetBundleSpec, TasksetRunPlan
 from nemo_helix_plugin.files.client import AsyncFilesClient
+from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.file_manager import AsyncFilesetFileManager
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.harbor.scoring import harbor_scoring_metrics
@@ -112,13 +114,29 @@ def merge_task_bundles(spec: TasksetBundleSpec, plan: TasksetRunPlan, parts: lis
     )
 
 
-async def write_taskset_bundle(spec: TasksetBundleSpec, out_dir: Path, *, files: AsyncFilesClient) -> AgentEvalResult:
+async def write_taskset_bundle(
+    spec: TasksetBundleSpec, out_dir: Path, *, files: AsyncFilesClient, intake: AsyncIntakeClient
+) -> AgentEvalResult:
     """Read the plan and every accepted task bundle, then write the merged bundle to ``out_dir``."""
     plan = await load_plan(files, spec.plan_ref, expected_digest=spec.plan_digest)
     with tempfile.TemporaryDirectory(prefix="taskset-bundle-") as scratch:
         parts = [await read_task_bundle(files, accepted, Path(scratch)) for accepted in spec.accepted]
     result = merge_task_bundles(spec, plan, parts)
     result.persist(out_dir, write_dashboard=True)
+    # Trial names and native task names can repeat across task Jobs. The plan index is stable and unique.
+    snapshots = await read_model_usage(
+        files=files,
+        intake=intake,
+        workspace=spec.workspace,
+        run_id=spec.run_id,
+        sources=[UsageSource(part.accepted.task_index, part.accepted.bundle_ref, part.trials) for part in parts],
+    )
+    usage = {str(index): snapshot.model_dump(mode="json", exclude_none=True) for index, snapshot in snapshots.items()}
+    (out_dir / "model_usage.json").write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
+    manifest = out_dir / "run.json"
+    run = json.loads(manifest.read_text(encoding="utf-8"))
+    run["artifacts"]["model_usage"] = "model_usage.json"
+    manifest.write_text(json.dumps(run, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
 
 
