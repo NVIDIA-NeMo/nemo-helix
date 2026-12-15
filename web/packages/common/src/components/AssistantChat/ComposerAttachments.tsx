@@ -9,6 +9,7 @@ import {
 import { IconImage } from '@nemo/icons/icons';
 import { Attachment, type AttachmentProps, Tooltip } from '@nvidia/foundations-react-core';
 import { useEffect, useState } from 'react';
+
 const useImagePreviewUrl = (file?: File): string | undefined => {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
@@ -41,23 +42,19 @@ const ComposerAttachmentChip = ({ attachment }: { attachment: ComposerAttachment
   const status = ATTACHMENT_STATUS[attachment.status.type];
   return (
     <li>
-        <Tooltip slotContent={attachment.name}>
-          <Attachment
-            kind="media"
-            status={status}
-            slotMedia={
-              previewUrl ? (
-                <img src={previewUrl} alt="" draggable={false} />
-              ) : (
-                <IconImage size="18" />
-              )
-            }
-            slotDescription={status === 'error' ? 'Could not attach the image' : undefined}
-            onRemove={() => void attachmentRuntime.remove()}
-          >
-            {attachment.name}
-          </Attachment>
-        </Tooltip>
+      <Tooltip slotContent={attachment.name}>
+        <Attachment
+          kind="media"
+          status={status}
+          slotMedia={
+            previewUrl ? <img src={previewUrl} alt="" draggable={false} /> : <IconImage size="18" />
+          }
+          slotDescription={status === 'error' ? 'Could not attach the image' : undefined}
+          onRemove={() => void attachmentRuntime.remove()}
+        >
+          {attachment.name}
+        </Attachment>
+      </Tooltip>
     </li>
   );
 };

@@ -70,7 +70,12 @@ const ImagePart = ({ image, filename }: { image: string; filename?: string }) =>
   const name = filename ?? 'Attached image';
   if (isUserMessage) {
     return (
-      <Attachment kind="media" className="mt-density-xs" slotMedia={<img src={image} alt="" />}>
+      <Attachment
+        kind="media"
+        className="mt-density-xs"
+        slotMedia={<img src={image} alt="" />}
+        data-testid="assistant-chat-message-image"
+      >
         {name}
       </Attachment>
     );

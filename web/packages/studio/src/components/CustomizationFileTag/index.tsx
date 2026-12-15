@@ -43,9 +43,26 @@ export const CustomizationFileTag: FC<CustomizationFileTagProps> = ({
     );
   }
 
+  const hiddenCount = total - files.length;
+  if (files.length === 1 && hiddenCount <= 0) {
+    return (
+      <FileTag
+        {...fileTagProps}
+        fileName={files[0].path}
+        slotStart={CUSTOMIZATION_FILESET_FILE_ICONS[fileType]}
+        onRemove={onRemove}
+        disabled={disabled}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-density-md">
-      <ul role="list" className="flex flex-wrap gap-density-md">
+      <ul
+        role="list"
+        aria-label={CUSTOMIZATION_FILESET_FILE_LABELS[fileType]}
+        className="flex flex-wrap gap-density-md"
+      >
         {files.map((file) => (
           <li key={file.path}>
             <FileTag
@@ -58,7 +75,7 @@ export const CustomizationFileTag: FC<CustomizationFileTagProps> = ({
           </li>
         ))}
       </ul>
-      {total > files.length && <div>+{total - files.length} more</div>}
+      {hiddenCount > 0 && <div>+{hiddenCount} more</div>}
     </div>
   );
 };

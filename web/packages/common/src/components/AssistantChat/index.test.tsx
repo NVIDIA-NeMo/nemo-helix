@@ -1018,8 +1018,9 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     );
 
     expect(screen.getByText('Look at this')).toBeInTheDocument();
-    const attachment = screen.getByText('Attached image').closest('.nv-attachment-root');
-    expect(attachment?.querySelector('img')).toHaveAttribute('src', imageUrl);
+    const attachment = screen.getByTestId('assistant-chat-message-image');
+    expect(within(attachment).getByText('Attached image')).toBeInTheDocument();
+    expect(within(attachment).getByRole('presentation')).toHaveAttribute('src', imageUrl);
   });
 
   it('seeds the edit composer with the original image attachment', async () => {
@@ -1054,7 +1055,7 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     );
     const attachments = within(editComposer).getByRole('list', { name: 'Attachments' });
     expect(within(attachments).getAllByRole('listitem')).toHaveLength(1);
-    expect(attachments.querySelector('img')).toHaveAttribute('src', imageUrl);
+    expect(within(attachments).getByRole('presentation')).toHaveAttribute('src', imageUrl);
     expect(within(attachments).getByRole('button', { name: /Remove file/i })).toBeInTheDocument();
   });
 

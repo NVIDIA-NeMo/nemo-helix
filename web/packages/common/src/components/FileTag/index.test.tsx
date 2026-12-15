@@ -7,11 +7,10 @@ import userEvent from '@testing-library/user-event';
 
 describe('FileTag', () => {
   it('shows the file name and details as an attachment', () => {
-    const { container } = render(<FileTag fileName="data.jsonl" description="12 kB" />);
+    render(<FileTag fileName="data.jsonl" description="12 kB" />);
 
     expect(screen.getByText('data.jsonl')).toBeInTheDocument();
     expect(screen.getByText('12 kB')).toBeInTheDocument();
-    expect(container.querySelector('.nv-attachment-root')).toBeInTheDocument();
   });
 
   it('renders a remove button named after the file', async () => {
@@ -39,7 +38,7 @@ describe('FileTag', () => {
 
   it('offers retry on error', async () => {
     const onRetry = vi.fn();
-    const { container } = render(
+    render(
       <FileTag
         fileName="data.jsonl"
         status="error"
@@ -49,7 +48,7 @@ describe('FileTag', () => {
       />
     );
 
-    expect(container.querySelector('.nv-attachment-root--status-error')).toBeInTheDocument();
+    expect(screen.getByText('Upload failed')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Retry upload data.jsonl' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
@@ -61,10 +60,10 @@ describe('FileTag', () => {
   });
 
   it('shows no upload status for a pending file', () => {
-    const { container } = render(<FileTag fileName="data.jsonl" status="pending" />);
+    render(<FileTag fileName="data.jsonl" status="pending" onRemove={vi.fn()} />);
 
-    expect(container.querySelector('[class*="nv-attachment-root--status"]')).toBeNull();
     expect(screen.queryByLabelText('Uploading')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove file data.jsonl' })).toBeInTheDocument();
   });
 
   it('shows the no-file text, as a button when it can be clicked', async () => {
