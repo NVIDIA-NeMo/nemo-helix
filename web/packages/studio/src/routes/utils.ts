@@ -212,8 +212,41 @@ export const getBaseModelDetailRoute = (
     modelTab: toModelTabSegment(tab),
   });
 
-export const getWorkspaceCustomizationJobListRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.customizationJobList, { workspace });
+const getCustomizationJobListPath = (
+  workspace: string,
+  options?: { model?: string; adapter?: string; tab?: ModelPanelTab }
+): string => {
+  if (!options?.model) {
+    return generatePath(ROUTES.workspace.customizationJobList, { workspace });
+  }
+  const modelTab = options.tab ?? MODEL_PANEL_DEFAULT_TAB;
+  if (options.adapter) {
+    return generatePath(ROUTES.workspace.modelAdapterDetail, {
+      workspace,
+      modelName: options.model,
+      adapterName: options.adapter,
+      modelTab,
+    });
+  }
+  return generatePath(ROUTES.workspace.modelDetail, {
+    workspace,
+    modelName: options.model,
+    modelTab,
+  });
+};
+
+export const getWorkspaceCustomizationJobListRoute = (
+  workspace: string,
+  options?: {
+    model?: string;
+    adapter?: string;
+    tab?: ModelPanelTab;
+    searchParams?: URLSearchParams;
+  }
+): string => {
+  const path = getCustomizationJobListPath(workspace, options);
+  const query = options?.searchParams?.toString();
+  return query ? `${path}?${query}` : path;
 };
 
 export const getWorkspaceEvaluationRoute = (workspace: string) => {
