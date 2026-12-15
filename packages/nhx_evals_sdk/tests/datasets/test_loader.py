@@ -13,9 +13,25 @@ import pyarrow.feather as pa_feather
 import pyarrow.orc as pa_orc
 import pyarrow.parquet as pa_parquet
 import pytest
-from nhx_evals_sdk.datasets.loader import DatasetLoadError, load_file, prepare_dataset_rows
+from nhx_evals_sdk import load_dataset_as_dicts
+from nhx_evals_sdk.datasets.loader import DatasetLoadError, load_file, normalize_dataset, prepare_dataset_rows
 from nhx_evals_sdk.values.datasets import DatasetInput, DatasetRows
 from pytest_mock import MockerFixture
+
+
+def test_two_argument_loaders_default_to_all_rows(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\n{"x": 2}\n')
+
+    assert load_dataset_as_dicts(tmp_path, path.name) == [{"x": 1}, {"x": 2}]
+    assert normalize_dataset(path, None) == [{"x": 1}, {"x": 2}]
+
+
+def test_limit_counts_first_jsonl_object_with_utf8_bom(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\n{"x": 2}\n', encoding="utf-8-sig")
+
+    assert load_dataset_as_dicts(tmp_path, path.name, max_size=1) == [{"x": 1}]
 
 
 @pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.gz"])
@@ -104,6 +120,15 @@ def test_limit_skips_mixed_type_file_when_another_file_loads(tmp_path: Path) -> 
 
     assert prepare_dataset_rows(tmp_path, None, None) == [{"x": 3}, {"x": 4}, {"x": 5}]
     assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 3}, {"x": 4}]
+
+
+@pytest.mark.parametrize("non_object", ["null", "[1]"])
+def test_limit_skips_non_object_jsonl_when_another_file_loads(tmp_path: Path, non_object: str) -> None:
+    (tmp_path / "a.jsonl").write_text(non_object + '\n{"x": 1}\n')
+    (tmp_path / "b.csv").write_text("x\n2\n3\n")
+
+    assert prepare_dataset_rows(tmp_path, None, None) == [{"x": 2}, {"x": 3}]
+    assert prepare_dataset_rows(tmp_path, None, 1) == [{"x": 2}]
 
 
 def test_python_fallback_shares_the_limit_across_files(tmp_path: Path) -> None:

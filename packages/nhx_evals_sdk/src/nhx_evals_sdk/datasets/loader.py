@@ -62,7 +62,7 @@ def rows_from_dataset(dataset: DatasetInput) -> list[dict[str, Any]]:
 def normalize_dataset(
     dataset: DatasetInput | str | Path,
     pattern: str | None,
-    max_size: int | None,
+    max_size: int | None = None,
 ) -> DatasetInput:
     """Normalize dataset inputs into an in-memory evaluation payload.
 
@@ -116,9 +116,7 @@ def prepare_dataset_rows(
         The prepared row dictionaries used by local metric execution.
     """
     rows = rows_from_dataset(normalize_dataset(dataset, pattern, max_size))
-    if max_size is not None and not isinstance(dataset, (str, Path)):
-        rows = rows[:max_size]
-    return rows
+    return rows[:max_size]
 
 
 def is_glob_pattern(pattern: str) -> bool:
@@ -268,6 +266,10 @@ def _load_json_file(source: Path | io.BytesIO) -> pa.Table:
             raise ValueError("Expected JSON array")
         return pa.Table.from_pylist(data)
 
+    # PyArrow 24 can segfault instead of rejecting a leading JSONL null.
+    if text.startswith("null"):
+        raise ValueError("Expected a JSON object per line")
+
     if isinstance(source, io.BytesIO):
         source.seek(0)
         return pa_json.read_json(source)
@@ -386,7 +388,7 @@ def load_dataset(base_path: Path, pattern: str | None, *, max_size: int | None =
     return pa.concat_tables(tables, promote_options="default")
 
 
-def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | None) -> list[dict]:
+def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | None = None) -> list[dict]:
     """Load a dataset and return rows as dictionaries.
 
     Arrow infers the schema from the rows and files read. Later records can
@@ -414,8 +416,8 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
         raise
 
 
-def _read_json_prefix(path: Path, max_size: int) -> io.BytesIO | list[dict]:
-    """Bound the input to Arrow so its read-ahead cannot touch later JSONL rows."""
+def _read_json_prefix(path: Path, max_size: int, *, skip_non_objects: bool = False) -> io.BytesIO | list[dict]:
+    """Bound Arrow's read-ahead. Only the Python fallback skips non-object JSONL records."""
     with gzip.open(path, "rb") if _is_compressed(path) else path.open("rb") as stream:
         lines = (line for line in stream if line.strip())
         first = next(lines, None)
@@ -436,16 +438,23 @@ def _read_json_prefix(path: Path, max_size: int) -> io.BytesIO | list[dict]:
                 return _limited_json_array(json.loads(first + stream.read()), max_size)
             if any(isinstance(record, dict) for record in data):
                 return _limited_json_array(data, max_size)
-            first = next(lines, None)
-            if first is None:
+            second = next(lines, None)
+            if second is None:
                 return _limited_json_array(data, max_size)
+            # An array followed by another record is a JSONL line, not an array document.
+            lines = chain([second], lines)
 
         selected = io.BytesIO()
         count = 0
         for line in chain([first], lines):
             if not line.lstrip().startswith(b"{"):
-                json.loads(line)  # Validate non-object records before skipping them.
-                continue
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    if skip_non_objects:
+                        continue
+                    raise ValueError("Expected a JSON object per line")
+                # json.loads accepts a UTF-8 BOM. Give Arrow a plain JSON object.
+                line = json.dumps(record).encode("utf-8") + b"\n"
             selected.write(line)
             count += 1
             if count == max_size:
@@ -473,7 +482,7 @@ def _limited_json_array(data: list, max_size: int) -> list[dict]:
 def _load_json_file_as_dicts(path: Path, max_size: int | None) -> list[dict]:
     """Load JSON/JSONL files as list[dict] without pyarrow schema inference."""
     if max_size is not None:
-        prefix = _read_json_prefix(path, max_size)
+        prefix = _read_json_prefix(path, max_size, skip_non_objects=True)
         return prefix if isinstance(prefix, list) else [json.loads(line) for line in prefix]
 
     if _is_compressed(path):
