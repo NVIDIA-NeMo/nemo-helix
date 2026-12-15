@@ -357,15 +357,15 @@ Studio checks
 `GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission`
 before showing the action. This permission hint works for missing sessions; DELETE
 still enforces authorization and deletion eligibility. CLI API errors exit with
-code `3`. After a storage failure, retry with the same workspace and session ID
-even if session detail returns `404`.
+code `3`.
 
 ### Concurrency and recovery
 
 Uploads can continue while a deletion is in progress. The span and trace-index
 deletes use the same ingestion-time cutoff. Telemetry uploaded after the
-evaluation check can be included if it falls within that cutoff. Newer uploads
-can recreate the session.
+evaluation check can be included if it falls within that cutoff. Uploads after
+the cutoff with the same session ID add new traces and
+spans, so the session appears again with that newly uploaded telemetry.
 
 The two storage operations can fail independently. A retry with the same
 workspace and session ID can remove remaining index rows even when session

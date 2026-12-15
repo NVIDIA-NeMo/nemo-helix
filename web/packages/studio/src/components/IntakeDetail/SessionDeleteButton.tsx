@@ -16,6 +16,12 @@ import { isAxiosError } from 'axios';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
+const DELETION_ERROR_GUIDANCE: Record<number, string> = {
+  403: 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).',
+  409: 'Deletion is blocked by an evaluation association or conflicting trace-index ownership.',
+  503: 'Cleanup may be incomplete. Retry with this same workspace and session, even if the session can no longer be loaded.',
+};
+
 interface SessionDeleteButtonProps {
   workspace: string;
   sessionId: string;
@@ -38,7 +44,9 @@ export const SessionDeleteButton = ({
     query: { retry: false },
   });
 
-  if (!permission?.allowed) return null;
+  if (!permission?.allowed) {
+    return null;
+  }
 
   const finish = async (missing: boolean) => {
     toast.success(
@@ -47,6 +55,15 @@ export const SessionDeleteButton = ({
     navigate(getIntakeTracesRoute(workspace), { replace: true });
     await invalidateSessionDeletion(client, workspace);
   };
+
+  const description = [
+    `Workspace: ${workspace}. Session: ${sessionId}.`,
+    'Delete ALL current traces and spans in this session, including sibling traces of the selected trace.',
+    `Traces: ${traceCount ?? 'unavailable'}. Spans: ${spanCount ?? 'unavailable'}.`,
+    'Concurrent uploads may be deleted.',
+    'Later uploads with the same session ID add new traces and spans.',
+    'Annotations and evaluator results are retained.',
+  ].join(' ');
 
   return (
     <Stack gap="density-sm" className="max-w-sm">
@@ -60,7 +77,7 @@ export const SessionDeleteButton = ({
         title="Delete session telemetry?"
         entity="session telemetry"
         ids={[sessionId]}
-        description={`Workspace: ${workspace}. Session: ${sessionId}. Delete ALL current traces and spans in this session, including sibling traces of the selected trace. Traces: ${traceCount ?? 'unavailable'}. Spans: ${spanCount ?? 'unavailable'}. Concurrent uploads may be deleted. Later uploads can recreate telemetry. Annotations and evaluator results are retained.`}
+        description={description}
         suppressResultToasts
         onDelete={async () => {
           setFailure(undefined);
@@ -75,13 +92,8 @@ export const SessionDeleteButton = ({
               return true;
             }
             const guidance =
-              status === 503
-                ? 'Cleanup may be incomplete. Retry with this same workspace and session, even if the session can no longer be loaded.'
-                : status === 403
-                  ? 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).'
-                  : status === 409
-                    ? 'Deletion is blocked by an evaluation association or conflicting trace-index ownership.'
-                    : 'Deletion failed. You can retry with this same workspace and session.';
+              (status === undefined ? undefined : DELETION_ERROR_GUIDANCE[status]) ??
+              'Deletion failed. You can retry with this same workspace and session.';
             setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
             return false;
           }

@@ -12681,7 +12681,8 @@ nemo intake sessions get [OPTIONS] ID
 Delete one session's current telemetry (workspace Admin required).
 
 An evaluation association found before the deletion writes blocks the request.
-Concurrent uploads may be included, and later uploads may recreate telemetry.
+Concurrent uploads may be included. Later uploads with the same session ID
+add new traces and spans.
 Evaluations, annotations, and evaluator results are retained. Use `--yes` for
 explicit confirmation in scripts.
 

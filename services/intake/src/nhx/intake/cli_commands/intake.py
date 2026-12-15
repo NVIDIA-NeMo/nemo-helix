@@ -1311,7 +1311,8 @@ def delete_session(
     """Delete one session's current telemetry (workspace Admin required).
 
     An evaluation association found before the deletion writes blocks the request.
-    Concurrent uploads may be included, and later uploads may recreate telemetry.
+    Concurrent uploads may be included. Later uploads with the same session ID
+    add new traces and spans.
     Evaluations, annotations, and evaluator results are retained. Use --yes for
     explicit confirmation in scripts.
 
@@ -1328,7 +1329,7 @@ def delete_session(
         return
     confirm_destructive(
         f"Delete ALL current traces and spans in session '{id}' in workspace '{resolved_workspace}'? "
-        "Concurrent uploads may be deleted. Later uploads can recreate telemetry. "
+        "Concurrent uploads may be deleted. Later uploads with the same session ID add new traces and spans. "
         "Annotations and evaluator results are retained.",
         yes=yes,
     )
