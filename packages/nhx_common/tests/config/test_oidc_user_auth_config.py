@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import sys
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -156,7 +158,8 @@ def test_oidc_workload_profile_presence_enables_workload_configuration() -> None
     assert config.workload.audience == "nemo-helix"
 
 
-def test_oidc_workload_maps_kubernetes_service_accounts_to_service_names() -> None:
+def test_oidc_workload_accepts_mapping_without_platform_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "nhx.platform_runner.registry", None)
     config = OIDCWorkloadConfig(
         client_id="nemo-workload",
         kubernetes_service_accounts={"system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"},
@@ -168,17 +171,17 @@ def test_oidc_workload_maps_kubernetes_service_accounts_to_service_names() -> No
     assert OIDCWorkloadConfig(client_id="nemo-workload").kubernetes_service_accounts == {}
 
 
-def _plugin_service_name() -> str:
-    from nhx.common.auth.service_principals import HELIX_BUILT_IN_SERVICE_NAMES
-    from nhx.platform_runner.registry import get_available_services
+@pytest.mark.parametrize(
+    "service_name", ["jobs", "auth", "model-metadata", "platform-seed", "plugin-service", "plugin-middleware"]
+)
+def test_oidc_workload_rejects_reserved_name(service_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx.common.auth import service_principals
 
-    return sorted(set(get_available_services().keys()) - HELIX_BUILT_IN_SERVICE_NAMES)[0]
+    def discover(group: str) -> dict[str, EntryPoint]:
+        name = {"nemo.services": "plugin-service", "nemo.inference_middleware": "plugin-middleware"}[group]
+        return {name: EntryPoint(name=name, value="not_imported:Plugin", group=group)}
 
-
-@pytest.mark.parametrize("service_name", ["jobs", "auth", "model-metadata", "plugin-service"])
-def test_oidc_workload_refuses_mapping_to_a_helix_service_name(service_name: str) -> None:
-    if service_name == "plugin-service":
-        service_name = _plugin_service_name()
+    monkeypatch.setattr(service_principals, "discover_entry_points", discover)
     with pytest.raises(ValidationError, match=f"NeMo Helix itself uses cannot be mapped: {service_name}"):
         OIDCWorkloadConfig(
             client_id="nemo-workload",
@@ -186,15 +189,15 @@ def test_oidc_workload_refuses_mapping_to_a_helix_service_name(service_name: str
         )
 
 
-def test_oidc_workload_mapping_fails_closed_without_the_service_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    import nhx.platform_runner.registry as registry
+def test_oidc_workload_mapping_fails_closed_on_discovery_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx.common.auth import service_principals
 
-    def unavailable() -> None:
-        raise ImportError("registry unavailable")
+    def unavailable(group: str) -> None:
+        raise ImportError(f"cannot discover {group}")
 
-    monkeypatch.setattr(registry, "get_available_services", unavailable)
+    monkeypatch.setattr(service_principals, "discover_entry_points", unavailable)
 
-    with pytest.raises(ValidationError, match="cannot load the NeMo Helix service registry"):
+    with pytest.raises(ValidationError, match="cannot discover NeMo Helix service names"):
         OIDCWorkloadConfig(
             client_id="nemo-workload",
             kubernetes_service_accounts={"system:serviceaccount:aire-dev:openshell": "openshell-credential-driver"},

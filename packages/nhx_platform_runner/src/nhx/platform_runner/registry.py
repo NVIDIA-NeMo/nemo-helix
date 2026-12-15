@@ -15,24 +15,11 @@ from nemo_helix_plugin.discovery import discover_entry_points
 from nemo_helix_plugin.service import NemoService
 from nhx.common.controller.registry import BUILT_IN_CONTROLLERS
 from nhx.common.service import Service
+from nhx.common.service.registry import BUILT_IN_SERVICES as AVAILABLE_SERVICES
 from nhx.platform_runner.loader import ControllerRunFunc
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter, make_controller_run_func
 
 logger = logging.getLogger(__name__)
-
-AVAILABLE_SERVICES: dict[str, str] = {
-    "hello-world": "nhx.hello_world.main:service",
-    "studio": "nhx.studio.main:service",
-    "auth": "nhx.core.auth.main:service",
-    "jobs": "nhx.core.jobs.main:service",
-    "files": "nhx.core.files.main:service",
-    "guardrails": "nhx.guardrails.main:service",
-    "intake": "nhx.intake.main:service",
-    "entities": "nhx.core.entities.main:service",
-    "secrets": "nhx.core.secrets.main:service",
-    "models": "nhx.core.models.main:service",
-    "inference-gateway": "nhx.core.inference_gateway.main:service",
-}
 
 AVAILABLE_CONTROLLERS = {name: registration.run_target for name, registration in BUILT_IN_CONTROLLERS.items()}
 

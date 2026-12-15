@@ -227,10 +227,9 @@ class OIDCWorkloadConfig(BaseSettings):
             if not valid:
                 raise ValueError(f"{service_name!r} is not a service name; give the bare name without service:")
         try:
-            reserved = helix_service_names(strict=True)
+            reserved = helix_service_names()
         except Exception as exc:
-            # Fail closed: without the registry a mapping could impersonate a Helix service.
-            raise ValueError("cannot load the NeMo Helix service registry to check the mapped service names") from exc
+            raise ValueError("cannot discover NeMo Helix service names to check the mapping") from exc
         taken = sorted(set(accounts.values()) & reserved)
         if taken:
             raise ValueError(f"service names that NeMo Helix itself uses cannot be mapped: {', '.join(taken)}")
