@@ -9,7 +9,7 @@ import type {
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { flagDefinitions } from '@studio/constants/featureFlags/featureFlags';
 import { isValidElement } from 'react';
-import { matchRoutes, Navigate, resolvePath, type RouteObject } from 'react-router';
+import { matchRoutes, Navigate, type RouteObject } from 'react-router';
 import type { Mock } from 'vitest';
 
 // Every lazy page becomes an inert stand-in whose preload is a spy, keyed by the component the
@@ -51,29 +51,32 @@ const loadSideNav = async () => {
   return { routes, rows: linkedRows(getWorkspaceNavSections(WORKSPACE, true)) };
 };
 
+const pagePreloadOf = (route: RouteObject): Mock[] => {
+  const preload = isValidElement(route.element) ? preloads.get(route.element.type) : undefined;
+  return preload ? [preload] : [];
+};
+
 /**
- * The preloads of every lazy page the router renders for `href`, layouts included. An index
- * `<Navigate>` is followed, as the router would, so a section that lands on a tab counts that
- * tab's page too.
+ * The preloads of every lazy page the router renders for `href`, layouts included. When `href`
+ * is a tabbed section whose index redirects to a tab, every tab of that section counts: the
+ * user lands on one and is a click from the rest.
  */
 const routePagePreloadsAt = (routes: RouteObject[], href: string): Mock[] => {
   const matches = matchRoutes(routes, href) ?? [];
-  const pagePreloads = matches.flatMap(({ route }) => {
-    const preload = isValidElement(route.element) ? preloads.get(route.element.type) : undefined;
-    return preload ? [preload] : [];
-  });
-  const leaf = matches.at(-1)?.route.element;
-  if (isValidElement<{ to?: unknown }>(leaf) && leaf.type === Navigate) {
-    const target = resolvePath(String(leaf.props.to), href).pathname;
-    return [...new Set([...pagePreloads, ...routePagePreloadsAt(routes, target)])];
+  const pagePreloads = matches.flatMap(({ route }) => pagePreloadOf(route));
+  const leaf = matches.at(-1)?.route;
+  if (leaf?.index && isValidElement(leaf.element) && leaf.element.type === Navigate) {
+    const tabs = matches.at(-2)?.route.children ?? [];
+    return [...pagePreloads, ...tabs.flatMap(pagePreloadOf)];
   }
   return pagePreloads;
 };
 
 /**
- * Each row's prefetch must load exactly the lazy pages the router renders at its href: the same
- * lazy objects (so the router reuses the import), nothing more (so a row never loads a page its
- * route does not render), and nothing for a route the tree lacks (which would match only `*`).
+ * Each row's prefetch must load exactly the lazy pages the router renders at its href (plus a
+ * tabbed section's other tabs): the same lazy objects (so the router reuses the import), nothing
+ * more (so a row never loads a page outside its section), and nothing for a route the tree lacks
+ * (which would match only `*`).
  */
 const expectEveryRowToPrefetchItsRoutePages = async () => {
   const { routes, rows } = await loadSideNav();

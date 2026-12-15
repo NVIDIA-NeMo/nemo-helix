@@ -9,6 +9,7 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import type { FC } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 
+/** A section split into routed tabs, under one header shared by every tab. */
 export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, description, tabs }) => {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -31,8 +32,8 @@ export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, descrip
 
   return (
     <Stack className="h-full">
-      <Stack gap="density-xl" className="shrink-0 px-density-2xl pt-density-2xl">
-        <PageHeader className="p-0" slotHeading={heading} slotDescription={description} />
+      <Stack gap="density-2xl" className="shrink-0 px-6 pt-6">
+        <PageHeader slotHeading={heading} slotDescription={description} />
         <Tabs
           // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
           className="overflow-visible"

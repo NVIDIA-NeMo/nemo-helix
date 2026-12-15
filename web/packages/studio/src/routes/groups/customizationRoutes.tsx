@@ -108,8 +108,13 @@ export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
   ]),
 ]);
 
+// Every tab, not just the one the section lands on, so switching tabs never waits on a chunk.
 const preloadCustomizationPage = async () => {
-  await Promise.all([CustomizationLayout.preload(), NewCustomizationRoute.preload()]);
+  await Promise.all([
+    CustomizationLayout.preload(),
+    NewCustomizationRoute.preload(),
+    CustomizationJobListRoute.preload(),
+  ]);
 };
 
 const NavIcon = ENTITY_ICONS.customModels;

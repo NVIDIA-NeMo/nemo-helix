@@ -85,7 +85,7 @@ export const CustomizationJobListRoute: FC = () => {
 
   return (
     <AccessibleTitle title={`Fine-tuning for ${workspace}`}>
-      <Stack className="h-full overflow-auto" gap="density-2xl" padding="density-2xl">
+      <Stack className="h-full overflow-auto p-6" gap="density-2xl">
         {/*
           Above the catalogue, not merged into it: a run has no model entity until its
           last step, so these rows describe jobs rather than models and cannot share the

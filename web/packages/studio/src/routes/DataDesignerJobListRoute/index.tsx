@@ -28,7 +28,7 @@ export const DataDesignerJobListRoute: FC = () => {
 
   return (
     <AccessibleTitle title="Data Designer jobs">
-      <Stack className="h-full overflow-auto" gap="density-2xl" padding="density-2xl">
+      <Stack className="h-full overflow-auto p-6" gap="density-2xl">
         <DataDesignerJobsDataView />
       </Stack>
     </AccessibleTitle>

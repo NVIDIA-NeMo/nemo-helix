@@ -9,6 +9,7 @@ export interface SectionTab {
 }
 
 export interface SectionTabsLayoutProps {
+  /** The section's name: its heading on every tab, and its breadcrumb. */
   readonly heading: string;
   readonly description: string;
   readonly tabs: readonly SectionTab[];

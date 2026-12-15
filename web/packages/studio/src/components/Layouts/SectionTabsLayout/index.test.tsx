@@ -43,13 +43,16 @@ describe('SectionTabsLayout', () => {
     expect(screen.getByRole('tab', { name: 'Jobs' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('moves between tabs by link', async () => {
+  it('moves between tabs by link, under the same header', async () => {
     renderSection('/section/new');
     await screen.findByText('create page');
+    expect(screen.getByTestId('nv-page-header-heading')).toHaveTextContent('Section');
 
     await userEvent.click(screen.getByRole('tab', { name: 'Jobs' }));
 
     expect(await screen.findByText('jobs page')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Jobs' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('nv-page-header-heading')).toHaveTextContent('Section');
+    expect(screen.getByText('About it.')).toBeInTheDocument();
   });
 });

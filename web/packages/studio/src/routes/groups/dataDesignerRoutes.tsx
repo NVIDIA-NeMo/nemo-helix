@@ -86,8 +86,13 @@ export const dataDesignerRoutes: RouteObject[] = [
   },
 ];
 
+// Every tab, not just the one the section lands on, so switching tabs never waits on a chunk.
 const preloadDataDesignerPage = async () => {
-  await Promise.all([DataDesignerLayout.preload(), NewDataDesignerJobRoute.preload()]);
+  await Promise.all([
+    DataDesignerLayout.preload(),
+    NewDataDesignerJobRoute.preload(),
+    DataDesignerJobListRoute.preload(),
+  ]);
 };
 
 const NavIcon = ENTITY_ICONS.dataDesignerJobs;
