@@ -11,7 +11,7 @@ import base58
 import httpx
 import pytest
 from nemo_helix_plugin.client.errors import NotFoundError, UnprocessableEntityError
-from nhx.common.jobs.log_client import JobLogsClient
+from nhx.common.jobs.log_client import JobLogsClient, dep_job_logs_client
 from nhx.common.jobs.schemas import (
     HelixJobLog,
     HelixJobLogPage,
@@ -285,4 +285,16 @@ def test_files_client_built_from_given_client():
     with patch("nhx.common.jobs.log_client.AsyncFilesClient.from_client") as mock_from_client:
         client = JobLogsClient(client=platform_client)
     mock_from_client.assert_called_once_with(platform_client)
+    assert client._files_client is mock_from_client.return_value
+
+
+def test_dep_job_logs_client_uses_request_scoped_client():
+    request_client = MagicMock()
+    with (
+        patch("nhx.common.jobs.log_client.get_async_nemo_client") as mock_factory,
+        patch("nhx.common.jobs.log_client.AsyncFilesClient.from_client") as mock_from_client,
+    ):
+        client = dep_job_logs_client(request_client)
+    mock_factory.assert_not_called()
+    mock_from_client.assert_called_once_with(request_client)
     assert client._files_client is mock_from_client.return_value

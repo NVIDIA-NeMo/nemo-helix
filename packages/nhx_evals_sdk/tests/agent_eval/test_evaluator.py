@@ -570,6 +570,26 @@ class _DiagnosticMetric:
         )
 
 
+class _BlockingMetric:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    @property
+    def type(self) -> str:
+        return "blocking_metric"
+
+    def output_spec(self) -> list[MetricOutputSpec]:
+        return [MetricOutputSpec.continuous_score("score")]
+
+    async def compute_scores(self, input: MetricInput) -> MetricResult:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        raise AssertionError("unreachable")
+
+
 def _task(metric: Any | None = None, *, task_id: str = "task-1") -> AgentEvalTask:
     return AgentEvalTask(
         id=task_id,
@@ -1156,6 +1176,21 @@ async def test_metric_failure_can_fail_fast_for_development() -> None:
             trials=[_candidate_trial()],
             config=AgentEvalRunConfig(fail_fast=True),
         )
+
+
+@pytest.mark.asyncio
+async def test_fail_fast_cancels_metrics_still_scoring() -> None:
+    blocking = _BlockingMetric()
+    task = _task(metric=blocking).model_copy(update={"metrics": [blocking, _FailingMetric()]})
+
+    with pytest.raises(RuntimeError, match="missing final_state evidence"):
+        await AgentEvaluator().run(
+            tasks=[task],
+            trials=[_candidate_trial()],
+            config=AgentEvalRunConfig(fail_fast=True),
+        )
+
+    assert blocking.cancelled
 
 
 def test_summary_reports_coverage_and_merges_views_into_scores() -> None:

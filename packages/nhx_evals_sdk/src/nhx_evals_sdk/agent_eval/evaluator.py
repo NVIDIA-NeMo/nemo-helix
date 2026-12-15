@@ -334,13 +334,11 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await asyncio.gather(
-            *[
-                guarded_score(task, trial, metric)
-                for task in tasks
-                for trial in trials_by_task.get(task.id, [])
-                for metric in task.metrics
-            ]
+        return await gather_or_cancel(
+            guarded_score(task, trial, metric)
+            for task in tasks
+            for trial in trials_by_task.get(task.id, [])
+            for metric in task.metrics
         )
 
     async def _generate_trials(
