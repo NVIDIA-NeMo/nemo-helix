@@ -149,4 +149,85 @@ describe('useConnectionStatus', () => {
     act(() => onlineManager.setOnline(false));
     expect(result.current).toBe('offline');
   });
+
+  it('does not probe again when an errored query merely starts refetching', async () => {
+    probe.mockResolvedValue('live');
+    setup();
+    const queryFn = vi
+      .fn()
+      .mockResolvedValueOnce('ok')
+      .mockRejectedValueOnce(networkError())
+      .mockReturnValue(new Promise(() => {}));
+    await client.fetchQuery({ queryKey: ['a'], queryFn, retry: false });
+    await client.fetchQuery({ queryKey: ['a'], queryFn, retry: false }).catch(() => {});
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    // Refetch begins: state stays `error` (stale error, data kept) but nothing new has failed.
+    const refetch = client.fetchQuery({ queryKey: ['a'], queryFn, retry: false }).catch(() => {});
+    await settle();
+    expect(client.getQueryState(['a'])?.fetchStatus).toBe('fetching');
+    expect(probe).toHaveBeenCalledTimes(1);
+    client.clear();
+    await refetch;
+  });
+
+  it('probes on the first failure without waiting for retries to finish', async () => {
+    probe.mockResolvedValue('live');
+    setup();
+    const pending = client
+      .fetchQuery({
+        queryKey: ['a'],
+        queryFn: () => Promise.reject(networkError()),
+        retry: 2,
+        retryDelay: 1000,
+      })
+      .catch(() => {});
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+    client.clear();
+    await pending;
+  });
+
+  it('does not refetch the platform guard query on recovery', async () => {
+    probe.mockResolvedValue('unreachable');
+    const { result } = setup();
+    const guardFn = vi.fn().mockResolvedValue('live');
+    const otherFn = vi.fn().mockRejectedValueOnce(networkError()).mockResolvedValue('ok');
+    const unsubscribeGuard = new QueryObserver(client, {
+      queryKey: ['platform-health'],
+      queryFn: guardFn,
+      retry: false,
+    }).subscribe(() => {});
+    const unsubscribeOther = new QueryObserver(client, {
+      queryKey: ['other'],
+      queryFn: otherFn,
+      retry: false,
+    }).subscribe(() => {});
+    await settle();
+    expect(result.current).toBe('unreachable');
+    const guardCalls = guardFn.mock.calls.length;
+
+    probe.mockResolvedValue('live');
+    await act(() => vi.advanceTimersByTimeAsync(PLATFORM_HEALTH_RETRY_INTERVAL_MS));
+    expect(result.current).toBe('online');
+    expect(otherFn).toHaveBeenCalledTimes(2);
+    expect(guardFn).toHaveBeenCalledTimes(guardCalls);
+    unsubscribeGuard();
+    unsubscribeOther();
+  });
+
+  it('clears a stale unreachable state when the browser reconnects', async () => {
+    probe.mockResolvedValue('unreachable');
+    const { result } = setup();
+    await failQuery('a', networkError());
+    expect(result.current).toBe('unreachable');
+
+    act(() => onlineManager.setOnline(false));
+    expect(result.current).toBe('offline');
+    probe.mockResolvedValue('live');
+    act(() => onlineManager.setOnline(true));
+    await settle();
+    expect(result.current).toBe('online');
+  });
 });
