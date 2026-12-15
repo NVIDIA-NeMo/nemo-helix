@@ -16,6 +16,8 @@ platformConfig:
   evals:
     sandboxed_gym_default: true
     sandbox_cluster_capable: true
+    # Throwaway: run this lane with the async rollout protocol (PR #4958) to check it end to end.
+    sandbox_rollout_protocol: async
     # The claim the Jobs execution profiles stage onto; Evaluator refuses a FileSet-backed job when
     # the two differ. kind.yaml keeps it ReadWriteOnce, which one node can share between the job's
     # steps and the Gym host.
