@@ -1854,11 +1854,21 @@ def _delegating_trajectory(*, subagents: int = 1, root_user_step: bool = False) 
     )
 
 
-@pytest.mark.parametrize("in_an_evaluation", [True, False])
-def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(in_an_evaluation: bool) -> None:
+@pytest.mark.parametrize(
+    ("context", "stamped"),
+    [
+        (EVALUATION_CONTEXT, True),
+        ({"evaluation_name": EVALUATION_CONTEXT["evaluation_name"]}, False),
+        (None, False),
+    ],
+    ids=["test-case", "no-test-case", "no-evaluation"],
+)
+def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(
+    context: dict[str, Any] | None, stamped: bool
+) -> None:
     trajectory = _delegating_trajectory()
-    if in_an_evaluation:
-        trajectory.evaluation_context = EvaluationContext.model_validate(EVALUATION_CONTEXT)
+    if context is not None:
+        trajectory.evaluation_context = EvaluationContext.model_validate(context)
     trajectory.agent.extra = {EVAL_SESSION_ATTRIBUTE: "job-1:case-1#2"}
     assert trajectory.subagent_trajectories is not None
     trajectory.subagent_trajectories[0].agent.extra = {EVAL_SESSION_ATTRIBUTE: "not-a-root"}
@@ -1869,7 +1879,7 @@ def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(in_
 
     tagged = [span for span in spans if EVAL_SESSION_ATTRIBUTE in span.attributes_string]
     assert [(span.external_parent_span_id, span.attributes_string[EVAL_SESSION_ATTRIBUTE]) for span in tagged] == (
-        [("", "job-1:case-1#2")] if in_an_evaluation else []
+        [("", "job-1:case-1#2")] if stamped else []
     )
 
 

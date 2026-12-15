@@ -335,6 +335,7 @@ def _trajectory_to_span(
     if (
         include_evaluation_context
         and trajectory.evaluation_context is not None
+        and trajectory.evaluation_context.test_case_name
         and isinstance(eval_session_id, str)
         and eval_session_id
     ):
