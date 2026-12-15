@@ -74,6 +74,7 @@ from nhx.core.jobs.entities import (
     HelixJobTask,
     get_step_spec_name,
 )
+from nhx.core.jobs.eval_job_events import emit_eval_job_lifecycle
 from nhx.core.jobs.metrics import record_job_run_metrics
 from nhx.core.jobs.telemetry import (
     build_job_run_observation,
@@ -1639,7 +1640,8 @@ class JobDispatcher:
                 return
             job.status = attempt.status
             try:
-                await store.update(job)
+                job = await store.update(job)
+                emit_eval_job_lifecycle(job, attempt)
                 return
             except EntityConflictError:
                 if try_number > 0:
@@ -1911,6 +1913,7 @@ class JobDispatcher:
             except Exception:
                 logger.exception("Could not terminalize interrupted rerun", extra={"attempt": next_attempt.id})
             raise
+        emit_eval_job_lifecycle(job_entity, next_attempt)
         job_entity.with_auth_context(auth_context)
         await self._start_attempt(job_entity, next_attempt)
         operations_counter.add(1, attributes={"operation": "rerun_job"})
@@ -1988,6 +1991,7 @@ class JobDispatcher:
             job.status = attempt.status
             job.with_auth_context(auth_context)
             job = await self.store.update(job)
+            emit_eval_job_lifecycle(job, attempt)
         if attempt.status == HelixJobStatus.CREATED and not await self.has_first_attempt_step(attempt):
             await self._start_attempt(job, attempt, resume=True)
 
