@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
-# Gym starts each server by syncing that server's own uv.lock from a writable copy. Offline, uv can
-# only use the job's wheelhouse and this cache, so seed the cache from the lock of every image server
-# an offline GRPO package starts: the policy model, the math_with_judge resource server (wheels-v1)
-# and the verifiers agent (adapter-wheels-v1). Each entry is the server path and a module it imports.
+# Gym starts each server by syncing that server's own uv.lock from a writable copy. Offline,
+# `uv sync --locked` reads only this cache, so seed it from the lock of every image server a GRPO package
+# without server-wheels/ starts (packages built now vendor those locks; see server_locks.py): the policy
+# model, the math_with_judge resource server (wheels-v1) and the verifiers agent (adapter-wheels-v1).
+# Each entry is the server path and a module it imports.
 servers=(
     "responses_api_models/vllm_model pyarrow"
     "resources_servers/math_with_judge math_verify"

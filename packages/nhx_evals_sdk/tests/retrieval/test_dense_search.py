@@ -4,7 +4,7 @@
 import asyncio
 import json
 import math
-import time
+import threading
 from pathlib import Path
 
 import httpx
@@ -456,19 +456,14 @@ def test_score_top_k_matches_full_deterministic_sort() -> None:
 
 @pytest.mark.asyncio
 async def test_dense_search_scores_off_the_event_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Scoring must not starve a concurrently running dense search of its embedding turns."""
+    """The event loop can run callbacks while scoring is in flight."""
     dataset = _write_beir(tmp_path)
-    ticks = 0
-
-    async def tick() -> None:
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.005)
-            ticks += 1
-
+    loop = asyncio.get_running_loop()
+    loop_thread_id = threading.get_ident()
+    loop_responded = threading.Event()
     real_score = dense_search_module._score
 
-    def slow_score(
+    def score_with_loop_check(
         document_ids: list[str],
         document_vectors: list[list[float]],
         query_ids: list[str],
@@ -476,22 +471,20 @@ async def test_dense_search_scores_off_the_event_loop(tmp_path: Path, monkeypatc
         top_k: int | None,
         model_name: str,
     ) -> dict[str, dict[str, float]]:
-        time.sleep(0.2)
+        assert threading.get_ident() != loop_thread_id, "Scoring ran on the event-loop thread"
+        loop.call_soon_threadsafe(loop_responded.set)
+        assert loop_responded.wait(timeout=30), "The event loop did not respond during scoring"
         return real_score(document_ids, document_vectors, query_ids, query_vectors, top_k, model_name)
 
-    monkeypatch.setattr(dense_search_module, "_score", slow_score)
+    monkeypatch.setattr(dense_search_module, "_score", score_with_loop_check)
 
     def handler(request: httpx.Request) -> httpx.Response:
         return _response(request, [[1.0, 0.0] for _ in json.loads(request.content)["input"]])
 
-    ticker = asyncio.create_task(tick())
-    try:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await dense_search(dataset, NimEmbeddingClient(model=_model(), dimensions=2), client=client)
-    finally:
-        ticker.cancel()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await dense_search(dataset, NimEmbeddingClient(model=_model(), dimensions=2), client=client)
 
-    assert ticks > 5
+    assert loop_responded.is_set(), "Dense search did not call the scorer"
 
 
 def _write_beir(tmp_path: Path, *, title: str = "", text: str = "alpha") -> BeirDataset:

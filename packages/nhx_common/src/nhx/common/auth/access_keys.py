@@ -105,6 +105,39 @@ class _AccessKeyTokenPayload:
     scope: list[str] = field(default_factory=list)
 
 
+# The UUID version nibble distinguishes a key that needs protected
+# resource metadata while preserving the public ak_<32 hex> grammar.
+_RESOURCE_KEY_UUID_VERSION = "8"
+
+
+def is_resource_restricted_jti(jti: object) -> bool:
+    return (
+        isinstance(jti, str) and _ACCESS_KEY_JTI_RE.fullmatch(jti) is not None and jti[15] == _RESOURCE_KEY_UUID_VERSION
+    )
+
+
+type AccessKeyResources = dict[str, list[str]]
+
+
+def validate_access_key_resources(value: object) -> AccessKeyResources:
+    """Validate the resource restrictions understood by this issuer and verifier."""
+    if not isinstance(value, dict) or value.keys() != {"workspace"}:
+        raise AccessKeyValidationError("Access key resources must specify supported entity types")
+    ids = value["workspace"]
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or any(
+            not isinstance(item, str) or re.fullmatch(r"workspace-[1-9A-HJ-NP-Za-km-z]{1,22}", item) is None
+            for item in ids
+        )
+    ):
+        raise AccessKeyValidationError("Access key resources must contain immutable workspace IDs")
+    if len(set(ids)) != len(ids):
+        raise AccessKeyValidationError("Access key resources must not contain duplicate IDs")
+    return {"workspace": list(ids)}
+
+
 def clear_access_key_signing_key_cache() -> None:
     _ACCESS_KEY_SIGNING_KEY_CACHE.clear()
     _ACCESS_KEY_JWKS_CLIENTS.clear()
@@ -234,8 +267,11 @@ class AccessKeyIssuerService(AccessKeyIssuer):
         *,
         allow_service_account: bool = False,
         inherited_service_attributes: dict[str, dict[str, Any]] | None = None,
+        resources: AccessKeyResources | None = None,
     ) -> AccessKeyCreateResponse:
         self._ensure_enabled()
+        if request.allowed_workspaces is not None and resources is None:
+            raise AccessKeyValidationError("Workspace limits must be resolved by the access-key service")
         service_attributes = self._service_attributes(request, inherited_service_attributes)
         expires_in_seconds = _resolve_expires_in_seconds(self._config, request)
         principal, entity_type = self._target_principal(request, allow_service_account=allow_service_account)
@@ -247,6 +283,7 @@ class AccessKeyIssuerService(AccessKeyIssuer):
             description=request.description,
             scope=request.scope,
             service_attributes=service_attributes,
+            resources=resources,
             expires_in_seconds=expires_in_seconds,
             now=self._now(),
         )
@@ -257,8 +294,11 @@ class AccessKeyIssuerService(AccessKeyIssuer):
         *,
         allow_service_account: bool = False,
         inherited_service_attributes: dict[str, dict[str, Any]] | None = None,
+        resources: AccessKeyResources | None = None,
     ) -> AccessKeyCreateResponse:
         self._ensure_enabled()
+        if request.allowed_workspaces is not None and resources is None:
+            raise AccessKeyValidationError("Workspace limits must be resolved by the access-key service")
         service_attributes = self._service_attributes(request, inherited_service_attributes)
         expires_in_seconds = _resolve_expires_in_seconds(self._config, request)
         principal, entity_type = self._target_principal(request, allow_service_account=allow_service_account)
@@ -270,6 +310,7 @@ class AccessKeyIssuerService(AccessKeyIssuer):
             description=request.description,
             scope=request.scope,
             service_attributes=service_attributes,
+            resources=resources,
             expires_in_seconds=expires_in_seconds,
             now=self._now(),
         )
@@ -344,6 +385,7 @@ def _create_access_key_token(
     description: str | None = None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None = None,
     now: int,
 ) -> AccessKeyCreateResponse:
@@ -355,6 +397,7 @@ def _create_access_key_token(
         description=description,
         scope=scope,
         service_attributes=service_attributes,
+        resources=resources,
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
@@ -370,6 +413,7 @@ async def _create_access_key_token_async(
     description: str | None = None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None = None,
     now: int,
 ) -> AccessKeyCreateResponse:
@@ -381,6 +425,7 @@ async def _create_access_key_token_async(
         description=description,
         scope=scope,
         service_attributes=service_attributes,
+        resources=resources,
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
@@ -397,6 +442,7 @@ def _build_access_key_token_payload(
     description: str | None,
     scope: list[str] | None = None,
     service_attributes: dict[str, dict[str, Any]] | None = None,
+    resources: AccessKeyResources | None = None,
     expires_in_seconds: int | None,
     now: int,
 ) -> _AccessKeyTokenPayload:
@@ -406,10 +452,15 @@ def _build_access_key_token_payload(
         raise AccessKeyValidationError("Scoped Access Keys cannot be created for service principals")
 
     issued_at = now
-    jti = f"ak_{uuid.uuid4().hex}"
+    identifier = uuid.uuid4().hex
+    if resources is not None:
+        identifier = f"{identifier[:12]}{_RESOURCE_KEY_UUID_VERSION}{identifier[13:]}"
+    jti = f"ak_{identifier}"
     access_key_metadata: dict[str, Any] = {"version": ACCESS_KEY_METADATA_VERSION}
     if entity_type == "SERVICE_ACCOUNT":
         access_key_metadata["entity_type"] = entity_type
+    if resources is not None:
+        access_key_metadata["resources"] = validate_access_key_resources(resources)
     if name is not None:
         access_key_metadata["name"] = name
     issuer = access_key_issuer(config)
@@ -554,6 +605,13 @@ async def validate_access_key_token(
             return None
         if entity_type not in {"USER", "SERVICE_ACCOUNT"}:
             return None
+
+        if ("resources" in metadata) != is_resource_restricted_jti(claims.get("jti")):
+            return None
+        if "resources" in metadata:
+            if metadata.get("version") != ACCESS_KEY_METADATA_VERSION:
+                return None
+            validate_access_key_resources(metadata["resources"])
 
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")

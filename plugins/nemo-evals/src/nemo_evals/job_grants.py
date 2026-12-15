@@ -95,11 +95,12 @@ def admit_job(auth: RuntimeAuthClient) -> JobIdentity | None:
     """Admit a Job writing its own result, or raise 403; returns the Job and attempt its token names.
 
     ``None`` admits with nothing to check, as :func:`admit` does: auth off, or, with exchange off, the worker's
-    trusted headers (``service:evals`` acting for the submitter). Any other caller needs a token Auth minted for a
-    Job's pod, which names the Job and the attempt the pod runs for. No grant: both claims come from the delegation
-    the Jobs controller created, so a Job can name only itself and its current attempt. Docker and subprocess Job
-    tokens name neither, so they're refused. Which Job may write which record is decided after the route reads the
-    Job. Runs before any read, so a refused caller learns nothing about the Job.
+    trusted headers (``service:evals`` acting for the submitter). Any other caller needs a Job token that names the
+    Job and the attempt it runs for: Auth mints both for a Kubernetes or Docker Job, and the Jobs controller signs
+    both into a subprocess Job's token. No grant: both claims come from the Jobs controller, never the Job, so a
+    Job can name only itself and its current attempt. A token that names neither is refused. Which Job may write
+    which record is decided after the route reads the Job. Runs before any read, so a refused caller learns
+    nothing about the Job.
     """
     if not auth.auth_enabled:
         return None

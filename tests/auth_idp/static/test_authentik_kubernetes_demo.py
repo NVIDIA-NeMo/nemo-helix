@@ -334,7 +334,7 @@ def _load_rendered_authentik_envoy_config() -> dict:
     config_map = next(
         document
         for document in yaml.safe_load_all(rendered)
-        if document and document["kind"] == "ConfigMap" and document["metadata"]["name"] == "nemo-helix-envoy"
+        if document and document["kind"] == "ConfigMap" and "envoy.yaml" in document.get("data", {})
     )
     return yaml.safe_load(config_map["data"]["envoy.yaml"])
 

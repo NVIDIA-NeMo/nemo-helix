@@ -844,15 +844,17 @@ paths:
         \ A keyed replay returns the stored status. With ``dry_run``, 200 with what\
         \ submitting\n    would run (:class:`TasksetRunDryRunResponse`).\n\nRaises:\n\
         \    RequestValidationError: The execution budget exceeds the operator maximum.\n\
-        \    HTTPException: Source denial (403), conflicting key or Evaluation dataset\
-        \ (409), resolution rejection\n        (422), an unavailable image build service\
-        \ before acceptance (503, safe to resend), an Intake\n        Evaluation that\
-        \ couldn't be created before acceptance (503), an Intake Evaluation refused\n\
-        \        before acceptance (403, not retried), or a sanitized unexpected failure\
-        \ (500).\n        When the request omits idempotency_key, submit generates\
-        \ one. A 5xx then names it in the\n        detail and the ``x-idempotency-key``\
-        \ header and says not to retry automatically: the SDK\n        would resend\
-        \ the keyless request and accept a second run. Resubmit with that key instead."
+        \    HTTPException: Source denial (403), a restricted sandbox profile the\
+        \ caller wasn't granted (403,\n        ``restricted_sandbox_profile``, not\
+        \ retried), conflicting key or Evaluation dataset (409), resolution rejection\n\
+        \        (422), an unavailable image build service before acceptance (503,\
+        \ safe to resend), an Intake\n        Evaluation that couldn't be created\
+        \ before acceptance (503), an Intake Evaluation refused\n        before acceptance\
+        \ (403, not retried), or a sanitized unexpected failure (500).\n        When\
+        \ the request omits idempotency_key, submit generates one. A 5xx then names\
+        \ it in the\n        detail and the ``x-idempotency-key`` header and says\
+        \ not to retry automatically: the SDK\n        would resend the keyless request\
+        \ and accept a second run. Resubmit with that key instead."
       operationId: submit_taskset_run_apis_evals_v2_workspaces__workspace__agent_evaluate_runs_post
       parameters:
       - name: workspace
@@ -904,7 +906,9 @@ paths:
                 title: Response 200 Submit Taskset Run Apis Evals V2 Workspaces  Workspace  Agent
                   Evaluate Runs Post
         '403':
-          description: Caller lacks permission to access a source or run resource.
+          description: Caller lacks permission to access a source or run resource,
+            or the sandbox profile is restricted and the caller wasn't granted it
+            (`restricted_sandbox_profile`).
         '409':
           description: The idempotency key already belongs to a different request,
             or the run's Intake Evaluation exists with different dataset metadata.
@@ -1247,6 +1251,18 @@ paths:
         it names none. A ceiling the operator left unset is `null`.
 
 
+        A profile with `restricted` needs a permission to submit with, which a workspace
+        admin grants;
+
+        `can_use` says whether the caller passes that profile check in this workspace,
+        the same check submit
+
+        runs. It covers the profile only: submitting a run needs its own permission
+        as well. With
+
+        authentication off no restricted profile can be used.
+
+
         Each profile shows its rules, not what one task gets: a task''s own network
         policy can narrow its
 
@@ -1290,6 +1306,86 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles/{profile}/network:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: Preview Sandbox Network
+      description: "Preview the network each task of a taskset would get under a sandbox\
+        \ profile, before submitting a run.\n\nA profile's listing shows its configured\
+        \ rules. What one task's sandbox may reach also depends on the\nnetwork mode\
+        \ in its `task.toml`: a `public` task gets the profile's `egress_allow`, an\
+        \ `allowlist` task\nits own hosts plus the profile's `agent_channel`, and\
+        \ a `no-network` task the `agent_channel` only.\nThis combines them with the\
+        \ code task Jobs build each sandbox's policy with, for the deployment's\n\
+        current configuration, and writes nothing.\n\nEach task lists the sandboxes\
+        \ a trial creates, each with the one network it keeps: the agent's\nsandbox,\
+        \ and a verifier's own sandbox when the task gives its verifier a separate\
+        \ environment. A task\nis `refused`, with every reason in `refusals`, when\
+        \ its trials would fail:\n\n- a sandbox, or a phase that overrides its sandbox's\
+        \ policy, asks for allowlist hosts the profile\n  doesn't cover (`uncovered_hosts`);\n\
+        - `task.toml` gives the agent's run or the verifier a network policy that\
+        \ differs from the one its\n  sandbox starts with. A sandbox's network can't\
+        \ change after it starts, so such a trial is refused\n  whichever step sets\
+        \ it.\n\nA submit does not check either: they are reported here so they can\
+        \ be fixed first. A task that isn't\n`refused` passes these network checks\
+        \ only; it can still fail to run for other reasons, such as its\nimage build.\n\
+        \nOnly host names are reported. The policy a sandbox is sent also denies private\
+        \ address ranges,\nexcept addresses the profile allows and the cluster's DNS\
+        \ resolver addresses, which aren't listed, so\nthe preview doesn't show which\
+        \ private addresses a sandbox can reach. The one exception is a\n`no-network`\
+        \ task under a profile with no `agent_channel`: its sandbox is denied everything.\
+        \ When\n`enforced` is false the profile's rules are never read back from the\
+        \ sandbox, so treat the hosts as\nunenforced. With `egress_verification` `default_action`,\
+        \ a sandbox that allows more than the hosts\nlisted is only logged, so the\
+        \ list is what was requested, not a verified complete one.\n\nThe caller must\
+        \ be able to read the taskset and each of its tasks."
+      operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: profile
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Profile
+      - name: taskset
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+            optionally with `#revision` (a tag or content digest). Without a revision,
+            the latest.'
+          examples:
+          - default/sort-suite
+          title: Taskset
+        description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+          optionally with `#revision` (a tag or content digest). Without a revision,
+          the latest.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxNetworkPreview'
+        '400':
+          description: 'The workspace is `-`: name the workspace to preview in.'
+        '403':
+          description: Caller lacks permission to preview, or to read the taskset
+            or one of its tasks.
+        '404':
+          description: The deployment has no sandbox profile of that name.
+        '422':
+          description: Kubernetes taskset runs aren't configured, the taskset or one
+            of its tasks is missing or isn't a Harbor task, or a task's task.toml
+            config is invalid.
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -6342,7 +6438,7 @@ components:
           description: 'Max wait for the Gym servers to report ready: `gym env start`
             colocated, the host''s bootstrap when sandboxed. Excludes pulling a sandboxed
             host''s image.'
-          default: 240.0
+          default: 600.0
         collection_timeout_s:
           title: Collection Timeout S
           description: Max wait for rollout collection, measured from when it starts;
@@ -6362,6 +6458,17 @@ components:
           title: Reward Key
           description: Key read from each rollout record.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
+          default: gym
       additionalProperties: false
       type: object
       required:
@@ -6699,6 +6806,22 @@ components:
           type: boolean
           title: Is Default
           description: True for the one profile a run gets when it names none.
+        restricted:
+          type: boolean
+          title: Restricted
+          description: 'True when the operator limits who may use the profile: submitting
+            with it needs the permission evaluator.sandbox-profiles.restricted.admin
+            in the run''s workspace, which the workspace Admin role and the EvalsRestrictedSandbox
+            role grant.'
+        can_use:
+          type: boolean
+          title: Can Use
+          description: 'Whether the caller passes this profile''s access check in
+            this workspace, the check submit runs: always true for a profile that
+            isn''t restricted, and for a restricted one true only when the caller
+            holds the permission. It answers for the profile only: submitting a run
+            also needs the permission to create taskset runs. With authentication
+            off no restricted profile can be used.'
         egress_allow:
           items:
             type: string
@@ -6788,6 +6911,8 @@ components:
       required:
       - name
       - is_default
+      - restricted
+      - can_use
       - egress_allow
       - agent_channel
       - agent_setup_egress
@@ -7576,10 +7701,10 @@ components:
         built-in metric types.'
     IntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -7621,16 +7746,17 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: IntakePublicationSpec
       description: "Publish this run's trials and scores to Intake, under an Evaluation\
-        \ that already exists.\n\n``evaluation_id`` is the *name* of a ``client.evaluations``\
-        \ record. Intake stores that record as\nits ``Experiment`` entity and the\
-        \ SDK's ``publish_to_intake`` calls the argument\n``experiment_id``, but the\
-        \ value is the same one either way \u2014 the parent ``client.experiments``\n\
-        group is a different resource and is not what goes here. The job never creates\
-        \ the Evaluation: a\nmissing one is an error, because nothing in an eval spec\
-        \ can supply the dataset identity\n``evaluations.create`` requires."
+        \ that already exists.\n\n``evaluation_name`` is the *name* of a ``client.evaluations``\
+        \ record \u2014 not an entity id, and not\nthe parent ``client.experiments``\
+        \ group, which is a different resource. The job never creates\nthe Evaluation:\
+        \ a missing one is an error, because nothing in an eval spec can supply the\n\
+        dataset identity ``evaluations.create`` requires.\n\n``evaluation_id`` is\
+        \ the former name of this field and is still accepted on input as a\ndeprecated\
+        \ alias, because saved job specs and older clients send it. Output always\
+        \ uses\n``evaluation_name``."
     JobControl:
       properties:
         pause_ttl_seconds:
@@ -8345,6 +8471,51 @@ components:
       - format
       title: NemoAgentToolkitAgent
       description: NeMo Agent Toolkit target normalized to the shared streaming transport.
+    NetworkRefusal:
+      properties:
+        reason:
+          type: string
+          enum:
+          - uncovered_hosts
+          - unsupported_network_change
+          title: Reason
+          description: 'uncovered_hosts: a sandbox, or a phase that overrides its
+            sandbox''s policy, asks for allowlist hosts the profile doesn''t cover.
+            unsupported_network_change: task.toml gives the agent''s run or the verifier
+            a network policy that differs from the one its sandbox starts with, and
+            a sandbox''s network can''t change after it starts.'
+        step:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Step
+          description: The step whose phase sets the policy, for a multi-step task.
+            Null for a sandbox's own policy, and for a phase override of a task without
+            steps.
+        role:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Role
+          description: 'Whose policy it is: the agent''s or the verifier''s. For unsupported_network_change
+            it is the phase that asks for the change. For uncovered_hosts it is either
+            that role''s sandbox or that role''s phase override, and detail says which:
+            a verifier phase that overrides the agent''s sandbox, which it shares,
+            is reported as verifier.'
+        detail:
+          type: string
+          title: Detail
+          description: The reason in words, with the modes or hosts involved.
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      - step
+      - role
+      - detail
+      title: NetworkRefusal
+      description: One reason a task's trials would be refused under the profile.
     PaginationData:
       properties:
         page:
@@ -8459,10 +8630,10 @@ components:
           - $ref: '#/components/schemas/HelixJobStatus'
           description: 'Platform job status vocabulary: COMPLETED when everything
             published, ERROR otherwise. Only those two are ever emitted here.'
-        evaluation_id:
+        evaluation_name:
           type: string
-          title: Evaluation Id
-          description: Evaluation the results were published under.
+          title: Evaluation Name
+          description: Name of the Evaluation the results were published under.
         trial_count:
           type: integer
           title: Trial Count
@@ -8488,18 +8659,15 @@ components:
       type: object
       required:
       - status
-      - evaluation_id
+      - evaluation_name
       title: PublicationOutcome
       description: 'What publication did, as reported in the job output.
 
 
-        Deliberately not ``PublishReport``: that is the publisher''s internal shape
-        and names the
+        Deliberately not ``PublishReport``: that is the publisher''s internal shape.
+        This is the public
 
-        Evaluation ``experiment_id``, which contradicts the ``evaluation_id`` the
-        job API accepts. This
-
-        is the public contract, so it uses the API''s vocabulary and omits the rest.'
+        contract, so it carries only what the job API reports and omits the rest.'
     PublicationSpec:
       properties:
         intake:
@@ -9317,10 +9485,10 @@ components:
       title: RevisionsPage
     RowIntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -9373,7 +9541,7 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: RowIntakePublicationSpec
       description: Intake publication for a dataset-driven evaluation, where a trial
         is a dataset row.
@@ -9430,6 +9598,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
       additionalProperties: false
       type: object
       title: RunConfig
@@ -9449,6 +9627,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9484,6 +9672,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9522,6 +9720,72 @@ components:
       type: object
       title: RunConfigOnlineModel
       description: Job parameters for model online evaluation.
+    SandboxNetworkPreview:
+      properties:
+        profile:
+          type: string
+          title: Profile
+          description: The sandbox profile the preview is for.
+        taskset:
+          type: string
+          title: Taskset
+          description: The taskset revision previewed, pinned as workspace/name#digest.
+        egress_verification:
+          type: string
+          enum:
+          - strict
+          - default_action
+          - 'off'
+          title: Egress Verification
+          description: How the profile's rules are checked on each sandbox; see the
+            profile listing.
+        enforced:
+          type: boolean
+          title: Enforced
+          description: 'False when egress_verification is off: the rules are sent
+            to each sandbox but never read back, so nothing confirms them. True otherwise:
+            each sandbox''s policy is read back and must deny by default. True does
+            not mean the listed hosts were verified as complete: only strict fails
+            a trial whose sandbox allows a host that wasn''t requested, and default_action
+            only logs it.'
+        agent_setup_hosts:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Hosts
+          description: 'Hosts opened on top of the agent sandbox''s allowed_hosts
+            only while the agent installs itself, then removed. Empty when the profile
+            configures none or egress_verification is off. The preview doesn''t know
+            the run''s agent, so the hosts are listed even when a trial wouldn''t
+            open them: on an agent layer, for an agent loaded from agent_dir, or for
+            an agent that installs nothing, such as oracle.'
+        tasks:
+          items:
+            $ref: '#/components/schemas/TaskSandboxNetwork'
+          type: array
+          title: Tasks
+          description: Every task of the taskset, in taskset order.
+      additionalProperties: false
+      type: object
+      required:
+      - profile
+      - taskset
+      - egress_verification
+      - enforced
+      - agent_setup_hosts
+      - tasks
+      title: SandboxNetworkPreview
+      description: 'The network each task of a taskset would get under one sandbox
+        profile, as the deployment is configured now.
+
+
+        Host names only: the policy a sandbox is sent also denies private address
+        ranges, except addresses the
+
+        profile allows. Those rules depend on DNS answers inside the task Job and
+        aren''t reproduced here, so the
+
+        preview doesn''t show which private addresses a sandbox can reach.'
     SandboxSelection:
       properties:
         cpus:
@@ -9849,6 +10113,107 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskSandbox:
+      properties:
+        sandbox:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Sandbox
+          description: 'agent: the sandbox the agent is set up and runs in, and the
+            verifier too unless it has its own. verifier: a verifier''s own sandbox,
+            for a task that gives its verifier a separate environment.'
+        steps:
+          items:
+            type: string
+          type: array
+          title: Steps
+          description: For a verifier sandbox of a multi-step task, the steps whose
+            verifier starts with this network. Empty for the agent sandbox, which
+            every step shares, and for a task without steps.
+        network_mode:
+          type: string
+          enum:
+          - public
+          - allowlist
+          - no-network
+          title: Network Mode
+          description: The network mode task.toml gives the sandbox's environment.
+        allowed_hosts:
+          items:
+            type: string
+          type: array
+          title: Allowed Hosts
+          description: 'The hosts requested for the sandbox, with everything else
+            denied: the profile''s egress_allow for a public task, the task''s own
+            hosts plus the profile''s agent_channel for an allowlist task, and the
+            agent_channel alone for a no-network task. Empty means no host. Not listed:
+            the cluster''s DNS resolver addresses, which a sandbox may also reach
+            in every case but one: a no-network task under a profile with no agent_channel
+            is denied everything, the resolvers included. Whether a sandbox is checked
+            to allow exactly what was requested is egress_verification: only strict
+            fails a trial whose sandbox allows more.'
+        uncovered_hosts:
+          items:
+            type: string
+          type: array
+          title: Uncovered Hosts
+          description: 'Hosts an allowlist task asks for that no egress_allow entry
+            of the profile covers. Any entry here fails the trial: a task may narrow
+            the profile''s hosts, never extend them.'
+      additionalProperties: false
+      type: object
+      required:
+      - sandbox
+      - steps
+      - network_mode
+      - allowed_hosts
+      - uncovered_hosts
+      title: TaskSandbox
+      description: What one sandbox of a task's trials may reach under the profile,
+        from creation to the end of the trial.
+    TaskSandboxNetwork:
+      properties:
+        task:
+          type: string
+          title: Task
+          description: The stored task, as workspace/name.
+        task_index:
+          type: integer
+          title: Task Index
+          description: The task's position in the taskset, as a run numbers its tasks.
+        refused:
+          type: boolean
+          title: Refused
+          description: 'True when refusals isn''t empty, so the task''s trials would
+            fail. False means only that these network checks pass: a task can still
+            fail to run for other reasons, such as its image build.'
+        refusals:
+          items:
+            $ref: '#/components/schemas/NetworkRefusal'
+          type: array
+          title: Refusals
+          description: Every reason the task's trials would be refused, over all its
+            steps. Empty when none.
+        sandboxes:
+          items:
+            $ref: '#/components/schemas/TaskSandbox'
+          type: array
+          title: Sandboxes
+          description: The sandboxes a trial of the task creates, the agent's first,
+            each with the one network it keeps. Steps whose verifier sandboxes start
+            with the same network share an entry.
+      additionalProperties: false
+      type: object
+      required:
+      - task
+      - task_index
+      - refused
+      - refusals
+      - sandboxes
+      title: TaskSandboxNetwork
+      description: The network one task of the taskset gets under the profile.
     TaskSort:
       type: string
       enum:

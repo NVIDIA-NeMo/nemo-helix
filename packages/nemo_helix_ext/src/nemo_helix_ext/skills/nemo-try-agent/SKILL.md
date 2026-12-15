@@ -3,28 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-try-agent
-description: Invokes an existing NeMo Helix agent through a named deployment or directly from a local agent YAML config. Use to try, test, or query an agent and inspect its response.
-triggers:
-  - nemo-try-agent
-  - ask my agent
-  - ask my NeMo agent
-  - try the agent
-  - test it out
-  - test support agent with real question
-  - query my agent
-  - what does my agent say
-  - send to the agent
-  - try my nemo agent
-  - invoke deployed agent
-  - query running deployment
-  - invoke local agent config
-  - query local agent config
-  - invoke legacy NAT workflow
-  - test agent and show raw output
-not-for:
-  - nemo-build-agent (use to deploy an agent before querying)
-  - nemo-skill-selection (use to dispatch when intent is unclear)
-  - nemo-status (use for read-only platform health)
+description: Ask an existing NeMo Helix agent a question and inspect its response. Invoke a named deployment, a local Fabric agent.yaml, or a legacy NAT workflow YAML with sample input. Use for a one-shot test rather than building or editing the agent.
 preconditions:
   - nemo_setup_complete
   - workspace_exists
@@ -35,7 +14,7 @@ compatibility: nemo-helix >= 0.1.0; requires agents plugin and either a local ag
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---

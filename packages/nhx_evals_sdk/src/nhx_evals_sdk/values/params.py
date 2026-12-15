@@ -62,6 +62,20 @@ class RunConfig(BaseModel):
         ge=1,
         description="Limit number of evaluation samples, taking the first `limit` samples from the dataset.",
     )
+    backoff_initial_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+        description="Initial exponential backoff for retries in milliseconds.",
+    )
+    backoff_cap_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+        description="Cap on exponential backoff before jitter and endpoint adjustments.",
+    )
 
 
 class RunConfigOnline(RunConfig):

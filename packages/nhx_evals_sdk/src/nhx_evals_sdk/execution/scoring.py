@@ -25,6 +25,7 @@ from nhx_evals_sdk.metrics.protocol import (
     validate_metric_result,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import (
     EvaluationResult,
     RowScore,
@@ -182,7 +183,7 @@ async def score_row(
             ),
         )
     except Exception as e:
-        if fail_fast:
+        if fail_fast or isinstance(e, ResilienceCancelledError):
             raise EvaluationError(
                 index,
                 str(e),
