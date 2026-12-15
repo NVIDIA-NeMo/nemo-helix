@@ -71,9 +71,7 @@ export const CustomizationJobListRoute: FC = () => {
   const { jobName: adapterJobName } = useCustomizationJobForModel(selectedAdapter);
 
   const handleClosePanel = () => {
-    navigate(getWorkspaceCustomizationJobListRoute(workspace, { searchParams }), {
-      replace: true,
-    });
+    navigate(getWorkspaceCustomizationJobListRoute(workspace, { searchParams }));
   };
 
   if ((modelName || modelTab !== undefined) && !isValidTab) {
@@ -123,8 +121,7 @@ export const CustomizationJobListRoute: FC = () => {
                 adapter: adapter?.name,
                 tab,
                 searchParams,
-              }),
-              { replace: true }
+              })
             );
           }}
         />

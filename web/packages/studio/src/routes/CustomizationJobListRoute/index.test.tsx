@@ -163,14 +163,19 @@ describe('CustomizationJobListRoute panel URL', () => {
     );
   });
 
-  it('writes the model and the details tab to the path when a model row is opened', async () => {
+  it('pushes the model and the details tab to the path when a model row is opened', async () => {
     const user = userEvent.setup();
     const { router } = renderRouteUnderTest('/workspaces/ws/fine-tune?s=qwen');
 
     await user.click(await screen.findByText(fineTunedBase.name));
 
     await waitFor(() => expect(currentUrl(router)).toBe(`${modelPath}/details?s=qwen`));
+    expect(router.state.historyAction).toBe('PUSH');
     expect(await screen.findByRole('dialog')).toHaveTextContent(fineTunedBase.name);
+
+    await act(() => router.navigate(-1));
+    expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune?s=qwen');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it('writes the adapter to the path when an adapter row is opened', async () => {
@@ -222,7 +227,7 @@ describe('CustomizationJobListRoute panel URL', () => {
     expect(screen.getByRole('radio', { name: 'Model Details' })).toBeChecked();
   });
 
-  it('drops the model from the path and keeps list query params when the panel closes', async () => {
+  it('pushes the list path when the panel closes so Back reopens it', async () => {
     const user = userEvent.setup();
     const { router } = renderRouteUnderTest(`${modelPath}/chat?s=qwen`);
 
@@ -230,7 +235,11 @@ describe('CustomizationJobListRoute panel URL', () => {
     await user.click(within(dialog).getByRole('button', { name: /close/i }));
 
     await waitFor(() => expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune?s=qwen'));
-    expect(router.state.historyAction).toBe('REPLACE');
+    expect(router.state.historyAction).toBe('PUSH');
+
+    await act(() => router.navigate(-1));
+    expect(currentUrl(router)).toBe(`${modelPath}/chat?s=qwen`);
+    expect(await screen.findByRole('radio', { name: 'Chat Playground' })).toBeChecked();
   });
 
   it('keeps the panel closed when the adapter is not on the model', async () => {
