@@ -97,7 +97,7 @@
   "probe_type_column": "probe_type",
   "theme_column": "theme",
   "locale": "en_US",
-  "assets_dir": "/Users/ykagal/Documents/GitHub/usersim-fabric-spike/.venv-latest/lib/python3.12/site-packages/usersim/engine/assets",
+  "assets_dir": "/path/to/site-packages/usersim/engine/assets",
   "max_turns": 5,
   "max_steps": 10,
   "max_query_attempts": 3,

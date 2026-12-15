@@ -31,6 +31,7 @@ from nemo_user_sim_plugin.engine.atif import PERSONA_KEYS, row_to_atif
 from nemo_user_sim_plugin.engine.conversation import ConversationDeps, run_conversation
 from nemo_user_sim_plugin.engine.export import chat_messages
 from nemo_user_sim_plugin.engine.roles import RoleAnswerer, RoleModels
+from nemo_user_sim_plugin.engine.tool_bridge import ToolBridge
 from nemo_user_sim_plugin.gateway import GatewayEmbeddings
 from nemo_user_sim_plugin.intake import publish_conversation, register_run
 from nemo_user_sim_plugin.jobs._common import (
@@ -142,13 +143,15 @@ async def _converse(
     intake = AsyncIntakeClient.from_client(async_client) if spec.publish_to_intake else None
     roles = RoleAnswerer(RoleModels(config.user_model, config.judge_model, config.summary_model), gateway)
     fabric = FabricConfig.model_validate(spec.fabric_config) if spec.fabric_config else None
+
+    def make_assistant(bridge: ToolBridge) -> FabricAssistant | ModelAssistant:
+        if fabric:
+            return FabricAssistant(fabric, keep_own_tools=getattr(spec.target, "use_agent_tools", False))
+        return ModelAssistant(gateway, spec.assistant_model, bridge)
+
     deps = ConversationDeps(
         roles=roles,
-        assistant_factory=(
-            (lambda _bridge: FabricAssistant(fabric, keep_own_tools=getattr(spec.target, "use_agent_tools", False)))
-            if fabric
-            else (lambda bridge: ModelAssistant(gateway, spec.assistant_model, bridge))
-        ),
+        assistant_factory=make_assistant,
         assistant_model=spec.assistant_model,
         embeddings=GatewayEmbeddings(gateway, config.embedding_model),
     )
