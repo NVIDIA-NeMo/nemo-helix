@@ -14,7 +14,7 @@ from nemo_agents_plugin.fabric.runtime import (
     FabricRuntimeStream,
     FabricRuntimeTimeoutError,
 )
-from nemo_agents_plugin.fabric.serving_models import ChatCompletionStreamDelta
+from nemo_agents_plugin.fabric.serving_models import ChatCompletionStreamDelta, ExecutedToolStep
 from nemo_agents_plugin.fabric.streaming import (
     FabricStreamResultError,
     StreamingMethod,
@@ -58,7 +58,7 @@ async def _deltas() -> AsyncIterator[ChatCompletionStreamDelta]:
     yield ChatCompletionStreamDelta(content="lo")
 
 
-def _event_payload(event: str) -> dict[str, object]:
+def _event_payload(event: str) -> dict[str, Any]:
     assert event.startswith("data: ")
     assert event.endswith("\n\n")
     return json.loads(event.removeprefix("data: ").removesuffix("\n\n"))
@@ -943,3 +943,67 @@ async def test_iter_fabric_chat_completion_sse_frames_steps() -> None:
             },
         }
     ]
+
+
+async def _executed_tools(stream: FabricRuntimeStream) -> list[ExecutedToolStep]:
+    return [
+        delta
+        async for delta in iter_fabric_assistant_deltas(stream, stream_tool_arguments=True)
+        if isinstance(delta, ExecutedToolStep)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_streams_primary_tool_arguments_only_when_opted_in() -> None:
+    def stream() -> FabricRuntimeStream:
+        return _FakeFabricRuntimeStream(
+            [
+                *_DELEGATING_RUN,
+                _step_scope("start", "t3", "read_file", "orchestrator", 9, {"file_path": "/missing"}),
+                _step_scope("end", "t3", "read_file", "orchestrator", 10, None, {"otel.status_code": "ERROR"}),
+            ],
+            result=FabricRuntimeResult(status="succeeded", response="Done."),
+        )
+
+    assert not [delta async for delta in iter_fabric_assistant_deltas(stream()) if isinstance(delta, ExecutedToolStep)]
+    assert await _executed_tools(stream()) == [
+        ExecutedToolStep(id="t1", name="task", arguments={"subagent_type": "researcher"}, status="succeeded"),
+        ExecutedToolStep(id="t3", name="read_file", arguments={"file_path": "/missing"}, status="failed"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_skips_suspended_tools_and_keeps_handoffs() -> None:
+    bubbled = {"otel.status_code": "ERROR"}
+    records = [
+        record
+        for uuid, name, exception_type in [
+            ("t1", "ask", "GraphInterrupt"),
+            ("t2", "ask", "NodeInterrupt"),
+            ("t3", "ls", "GraphDrained"),
+            ("t4", "handoff", "ParentCommand"),
+        ]
+        for record in (
+            _step_scope("start", uuid, name, "orchestrator", 0, {"q": uuid}),
+            _step_scope("end", uuid, name, "orchestrator", 1, None, {**bubbled, "exception.type": exception_type}),
+        )
+    ]
+    stream = _FakeFabricRuntimeStream(records, result=FabricRuntimeResult(status="succeeded", response="Done."))
+
+    assert await _executed_tools(stream) == [
+        ExecutedToolStep(id="t4", name="handoff", arguments={"q": "t4"}, status="succeeded")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_iter_openai_chat_completion_sse_frames_executed_tools_off_the_data_channel() -> None:
+    async def deltas() -> AsyncIterator[ChatCompletionStreamDelta | ExecutedToolStep]:
+        yield ExecutedToolStep(id="s1", name="write_file", arguments={"file_path": "/a.txt"}, status="succeeded")
+        yield ChatCompletionStreamDelta(content="ok")
+
+    events = [event async for event in iter_openai_chat_completion_sse(completion_id="c", deltas=deltas())]
+
+    assert events[1] == (
+        'executed_tool: {"id":"s1","name":"write_file","arguments":{"file_path":"/a.txt"},"status":"succeeded"}\n\n'
+    )
+    assert _event_payload(events[2])["choices"][0]["delta"] == {"content": "ok"}

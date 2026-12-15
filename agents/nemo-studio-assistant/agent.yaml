@@ -82,6 +82,9 @@ mcp:
 tools:
   blocked: []
 
+serving:
+  stream_tool_arguments: true
+
 environment:
   workspace: .
   artifacts: ./artifacts

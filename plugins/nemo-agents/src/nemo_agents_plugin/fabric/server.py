@@ -163,12 +163,14 @@ def _iter_streaming_chat_completion(
     *,
     completion_id: str,
     model: str,
+    stream_tool_arguments: bool = False,
 ) -> _StreamingChatCompletionIterator:
     return _StreamingChatCompletionIterator(
         stream_context,
         fabric_stream,
         completion_id=completion_id,
         model=model,
+        stream_tool_arguments=stream_tool_arguments,
     )
 
 
@@ -182,11 +184,13 @@ class _StreamingChatCompletionIterator:
         *,
         completion_id: str,
         model: str,
+        stream_tool_arguments: bool = False,
     ) -> None:
         self._stream_context = stream_context
         self._fabric_stream = fabric_stream
         self._completion_id = completion_id
         self._model = model
+        self._stream_tool_arguments = stream_tool_arguments
         self._events: AsyncGenerator[str, None] | None = None
         self._close_fabric_stream_on_exit = True
         self._close_task: asyncio.Task[None] | None = None
@@ -278,6 +282,7 @@ class _StreamingChatCompletionIterator:
                 self._fabric_stream,
                 completion_id=self._completion_id,
                 model=self._model,
+                stream_tool_arguments=self._stream_tool_arguments,
             ):
                 yield event
             self._close_fabric_stream_on_exit = False
@@ -463,6 +468,7 @@ def create_fabric_serving_app(
                 fabric_stream,
                 completion_id=f"chatcmpl-{uuid.uuid4().hex}",
                 model=_request_model_name(request),
+                stream_tool_arguments=app.state.agent_config.serving.stream_tool_arguments,
             )
             return _FabricStreamingResponse(
                 iterator,

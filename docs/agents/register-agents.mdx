@@ -176,6 +176,7 @@ format retain the legacy `nat-workflow-v1` default.
 | `runtime` | `timeout_seconds` and `max_turns`. |
 | `environment` | Workspace and artifacts directories, and environment variables. |
 | `telemetry` | Relay telemetry settings. When unset, deployments and execute jobs export ATIF trajectories to Intake for every harness that supports it (not `remote-agent`); set `enabled: false` to opt out. |
+| `serving.stream_tool_arguments` | Off by default. When `true`, streaming chat completions add an `executed_tool:` SSE field for each tool the primary agent runs, with the tool's arguments. Turn it on only if every caller may see those arguments. |
 
 See the [examples directory](https://github.com/NVIDIA-NeMo/nemo-helix/tree/main/plugins/nemo-agents/examples/nemo-agent-config)
 for a config per harness.
