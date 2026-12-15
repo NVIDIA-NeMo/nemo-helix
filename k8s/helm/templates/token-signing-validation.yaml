@@ -19,5 +19,8 @@ SPDX-License-Identifier: Apache-2.0
 {{- if and $configuredKeyFile (ne $configuredKeyFile $managedKeyFile) -}}
 {{- fail (printf "platformConfig.auth.token_signing.private_key_file (%s) conflicts with secrets.tokenSigning.existingSecret.name (mounted at %s); omit private_key_file or set secrets.tokenSigning.mountPath to match" $configuredKeyFile $managedKeyFile) -}}
 {{- end -}}
+{{- if or (include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE")) (include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE")) -}}
+{{- fail (printf "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE in env or api.env conflicts with secrets.tokenSigning.existingSecret.name (mounted at %s); remove the env override and let the chart wire auth.token_signing.private_key_file" $managedKeyFile) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

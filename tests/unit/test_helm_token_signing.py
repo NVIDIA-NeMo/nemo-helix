@@ -286,16 +286,30 @@ def test_manual_workload_private_key_file_stays_hands_off() -> None:
         assert _token_signing_mount(pod_spec) is None
 
 
-def test_manual_platform_private_key_file_and_env_override_stay_hands_off(tmp_path: Path) -> None:
+def _container_env(pod_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    return pod_spec["containers"][0].get("env", [])
+
+
+def test_manual_platform_private_key_file_and_shared_env_override_stay_hands_off(tmp_path: Path) -> None:
     by_config = _workload_values()
     by_config["platformConfig"]["auth"]["token_signing"] = {
         "private_key_file": "/etc/nhx/workload-token/private-key.pem"
     }
-    by_env = _workload_values(
+    by_config_and_api_env = _workload_values(
         api={"env": {"NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/workload-token/private-key.pem"}}
     )
+    by_config_and_api_env["platformConfig"]["auth"]["token_signing"] = {
+        "private_key_file": "/etc/nhx/workload-token/private-key.pem"
+    }
+    by_shared_env = _workload_values(
+        env={"NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/workload-token/private-key.pem"}
+    )
 
-    for values in (by_config, by_env):
+    for values, expect_env_var in (
+        (by_config, False),
+        (by_config_and_api_env, False),
+        (by_shared_env, True),
+    ):
         documents = _render_values(tmp_path, values)
         assert _token_signing_secrets(documents) == []
         for kind, name in (
@@ -306,6 +320,82 @@ def test_manual_platform_private_key_file_and_env_override_stay_hands_off(tmp_pa
             pod_spec = _pod_spec(documents, kind, name)
             assert _token_signing_volume(pod_spec) is None
             assert _token_signing_mount(pod_spec) is None
+            if expect_env_var:
+                assert {
+                    "name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE",
+                    "value": "/etc/nhx/workload-token/private-key.pem",
+                } in _container_env(pod_spec)
+
+
+@pytest.mark.parametrize(
+    "api_env",
+    [
+        {"NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/workload-token/private-key.pem"},
+        {"NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE": "/etc/nhx/workload-token/private-key.pem"},
+        [
+            {
+                "name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE",
+                "valueFrom": {"configMapKeyRef": {"name": "custom", "key": "path"}},
+            }
+        ],
+    ],
+)
+@pytest.mark.parametrize(
+    "secrets_override",
+    [
+        {},
+        {"tokenSigning": {"existingSecret": {"name": "corp-signing-key"}}},
+    ],
+)
+def test_api_only_env_override_rejected_when_chart_manages_workload_signing(
+    tmp_path: Path, api_env: Any, secrets_override: dict[str, Any]
+) -> None:
+    extra: dict[str, Any] = {"api": {"env": api_env}}
+    if secrets_override:
+        extra["secrets"] = secrets_override
+    values = _workload_values(**extra)
+    stderr = _render_values_failure(tmp_path, values)
+    assert "api.env cannot set NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE" in stderr
+    assert "secrets.tokenSigning.existingSecret" in stderr
+
+
+def test_api_only_env_override_stays_hands_off_for_api_only_signing_features(tmp_path: Path) -> None:
+    values = {
+        "platformConfig": {
+            "auth": {
+                "enabled": True,
+                "access_keys": {"enabled": True},
+            }
+        },
+        "api": {
+            "env": {
+                "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/custom/private-key.pem",
+            }
+        },
+    }
+    documents = _render_values(tmp_path, values)
+    assert _token_signing_secrets(documents) == []
+    assert "token_signing" not in _platform_config(documents)["auth"]
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-api")) is None
+
+
+def test_existing_secret_rejects_conflicting_env_override_for_api_only_signing(tmp_path: Path) -> None:
+    values = {
+        "platformConfig": {
+            "auth": {
+                "enabled": True,
+                "access_keys": {"enabled": True},
+            }
+        },
+        "secrets": {"tokenSigning": {"existingSecret": {"name": "corp-signing-key"}}},
+        "api": {
+            "env": {
+                "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/custom/private-key.pem",
+            }
+        },
+    }
+    stderr = _render_values_failure(tmp_path, values)
+    assert "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE in env or api.env conflicts" in stderr
 
 
 def test_generated_disabled_renders_no_secret_or_mount(tmp_path: Path) -> None:
@@ -534,20 +624,30 @@ def test_empty_list_env_entry_does_not_suppress_generated_secret(tmp_path: Path)
 
 
 def test_list_env_entry_with_value_from_suppresses_generated_secret(tmp_path: Path) -> None:
-    values = _workload_values(
-        api={
+    workload_shared_env = _workload_values(
+        env=[
+            {
+                "name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE",
+                "valueFrom": {"configMapKeyRef": {"name": "custom", "key": "path"}},
+            }
+        ]
+    )
+    access_keys_api_env = {
+        "platformConfig": {"auth": {"enabled": True, "access_keys": {"enabled": True}}},
+        "api": {
             "env": [
                 {
                     "name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE",
                     "valueFrom": {"configMapKeyRef": {"name": "custom", "key": "path"}},
                 }
             ]
-        }
-    )
-    documents = _render_values(tmp_path, values)
+        },
+    }
 
-    assert _token_signing_secrets(documents) == []
-    assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})
+    for values in (workload_shared_env, access_keys_api_env):
+        documents = _render_values(tmp_path, values)
+        assert _token_signing_secrets(documents) == []
+        assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})
 
 
 def test_access_keys_toggle_off_and_on_preserves_signing_key_byte_for_byte(tmp_path: Path) -> None:
