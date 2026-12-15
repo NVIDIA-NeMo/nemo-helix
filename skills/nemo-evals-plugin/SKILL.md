@@ -235,6 +235,8 @@ Errors: <error messages>
   agent, remote metric, or durable submission.
 - Read [LLM Judge](references/llm-judge.md) before writing judge scores,
   prompts, or parsers.
+- Read [Decision Judge](references/decision-judge.md) before judging with a
+  decision model or escalating its unsure rows to an LLM judge.
 
 ## Troubleshooting
 
