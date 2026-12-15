@@ -13,6 +13,7 @@ from kubernetes.client.rest import ApiException
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.constants import (
     JOB_COMPLETION_INDEX_KEY,
+    JOB_EXECUTION_PROFILE_LABEL,
     NEMO_JOB_TASK_CONTAINER_NAME,
 )
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, DistributedGPUExecutionProvider
@@ -22,6 +23,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import KubernetesJobExecution
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     KubernetesJobStorageConfig,
     common_labels_for_step,
+    map_pod_to_pod_status,
     name_for_step,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
@@ -180,7 +182,9 @@ def _pod(index: int, phase: str, *, unschedulable: str | None = None, exit_code:
 def _indexed_job(step) -> client.V1Job:
     return client.V1Job(
         metadata=client.V1ObjectMeta(
-            name=name_for_step(step), namespace="test-namespace", labels=common_labels_for_step(step)
+            name=name_for_step(step),
+            namespace="test-namespace",
+            labels={**common_labels_for_step(step), JOB_EXECUTION_PROFILE_LABEL: "default"},
         ),
         spec=client.V1JobSpec(
             template=client.V1PodTemplateSpec(spec=client.V1PodSpec(containers=[])),
@@ -330,29 +334,86 @@ def test_job_with_waiting_workers_is_deleted_only_after_the_step_is_stored_as_te
     assert terminal.called == (completed_indexes is not None and "0" in completed_indexes.split(","))
 
 
-def test_finished_leader_job_gets_its_storage_cleaned_and_one_failed_lookup_does_not_stop_the_pass(
-    kai_backend, test_step_active
-):
+def _cleanup(backend, jobs, *, pods=(), terminal=True):
+    """Run one cleanup pass over ``jobs`` and return what it did, in order."""
+    calls: list[str] = []
+    with (
+        patch.object(backend, "get_kubernetes_job_list_by_labels", return_value=list(jobs)),
+        patch.object(backend, "cancelled_step_workloads", return_value=[]),
+        patch.object(backend, "check_step_is_terminal", return_value=terminal),
+        patch.object(backend, "check_job_persistent_storage_cleanup_allowed", return_value=True),
+        patch(f"{KUBE_JOB}.list_pod_status", return_value=[map_pod_to_pod_status(p) for p in pods]),
+        patch.object(backend, "suspend_job", side_effect=lambda job: calls.append(f"suspend {job.metadata.name}")),
+        patch(f"{KUBE_JOB}.cleanup_workload_persistent_storage", side_effect=lambda **_: calls.append("storage")),
+        patch.object(backend, "terminate_job", side_effect=lambda job: calls.append(f"delete {job.metadata.name}")),
+    ):
+        backend.cleanup_steps()
+    return calls
+
+
+@pytest.fixture
+def immediate_cleanup(kai_backend):
     kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
         update={"cleanup_completed_jobs_immediately": True}
     )
-    broken, done = _indexed_job(test_step_active), _indexed_job(test_step_active)
+
+
+def _leader_done_job(step) -> client.V1Job:
+    job = _indexed_job(step)
+    job.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
+    return job
+
+
+@pytest.mark.parametrize(
+    ("phases", "expected"),
+    [
+        # Ranks still hold the volume: stop them and look again on the next pass.
+        (["Running", "Running"], ["suspend {name}"]),
+        (["Running", "Succeeded"], ["suspend {name}"]),
+        # Every rank has stopped: clean the volume, then delete the Job.
+        (["Succeeded", "Failed"], ["storage", "delete {name}"]),
+        ([], ["storage", "delete {name}"]),
+    ],
+)
+def test_storage_of_a_finished_leader_job_is_cleaned_only_after_its_ranks_stop(
+    kai_backend, immediate_cleanup, test_step_active, phases, expected
+):
+    job = _leader_done_job(test_step_active)
+    pods = [_pod(i, phase) for i, phase in enumerate(phases)]
+
+    calls = _cleanup(kai_backend, [job], pods=pods)
+
+    assert calls == [c.format(name=job.metadata.name) for c in expected]
+
+
+def test_a_job_that_is_already_suspended_is_not_suspended_again(kai_backend, immediate_cleanup, test_step_active):
+    job = _leader_done_job(test_step_active)
+    job.spec.suspend = True
+
+    assert _cleanup(kai_backend, [job], pods=[_pod(1, "Running")]) == []
+
+
+def test_one_failed_lookup_does_not_stop_the_cleanup_pass(kai_backend, immediate_cleanup, test_step_active):
+    broken, done = _leader_done_job(test_step_active), _leader_done_job(test_step_active)
     broken.metadata.name = "broken"
-    broken.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
-    done.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
     calls: list[str] = []
 
     with (
         patch.object(kai_backend, "get_kubernetes_job_list_by_labels", return_value=[broken, done]),
         patch.object(kai_backend, "cancelled_step_workloads", return_value=[]),
         patch.object(kai_backend, "check_step_is_terminal", side_effect=[RuntimeError("API down"), True]),
-        patch.object(kai_backend, "check_job_persistent_storage_cleanup_allowed", return_value=True),
-        patch(f"{KUBE_JOB}.cleanup_workload_persistent_storage", side_effect=lambda **_: calls.append("storage")),
-        patch.object(kai_backend, "terminate_job", side_effect=lambda job: calls.append(f"delete {job.metadata.name}")),
+        patch.object(kai_backend, "terminate_job", side_effect=lambda job: calls.append(job.metadata.name)),
     ):
         kai_backend.cleanup_steps()
 
-    assert calls == ["storage", f"delete {name_for_step(test_step_active)}"]
+    assert calls == [name_for_step(test_step_active)]
+
+
+def test_a_job_of_another_profile_is_left_alone(kai_backend, immediate_cleanup, test_step_active):
+    job = _leader_done_job(test_step_active)
+    job.metadata.labels[JOB_EXECUTION_PROFILE_LABEL] = "other-profile"
+
+    assert _cleanup(kai_backend, [job]) == []
 
 
 @pytest.mark.parametrize(

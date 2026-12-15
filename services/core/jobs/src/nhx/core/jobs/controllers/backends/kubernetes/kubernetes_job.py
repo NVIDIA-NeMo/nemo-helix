@@ -783,6 +783,19 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         logger.info("Resuming Kubernetes Job", extra={"job_name": job_name, "namespace": self.namespace})
         self._batch_v1.patch_namespaced_job(name=job_name, namespace=self.namespace, body={"spec": {"suspend": False}})
 
+    def _ranks_released(self, job: V1Job) -> bool:
+        """Whether every pod of a multi-node Job whose leader finished has stopped, so its volume is free.
+
+        Suspending the Job makes Kubernetes stop the remaining ranks but keeps the Job, so the caller can clean up
+        persistent storage after they are gone and delete the Job last.
+        """
+        pods = list_pod_status(self._core_v1, self.namespace, {JOB_NAME_LABEL: job.metadata.name})
+        if all(pod.phase in ("Succeeded", "Failed") for pod in pods):
+            return True
+        if not self.is_suspended(job):
+            self.suspend_job(job)
+        return False
+
     def terminate_job(self, job: V1Job):
         job_name = job.metadata.name
         if job.metadata.labels.get(JOB_MANAGED_BY_LABEL) != JOB_MANAGED_BY_JOBS_CONTROLLER:  # type: ignore[union-attr]
@@ -855,8 +868,12 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         for job in jobs_by_name.values():
             # Workers wait on the leader, so when it finishes they keep the Job open. Treat that Job as completed:
             # it is deleted only once the step is stored as terminal, so a failed status write is retried while the
-            # Job is still there.
-            leader_done = _leader_completed(job) and not _kubernetes_job_has_finished(job)
+            # Job is still there. Only the profile that created the Job may do this: its PVC is the one to clean.
+            leader_done = (
+                _leader_completed(job)
+                and not _kubernetes_job_has_finished(job)
+                and job.metadata.labels.get(JOB_EXECUTION_PROFILE_LABEL) == self._profile_name
+            )
             # Cleanup completed jobs immediately if the config says to. Otherwise rely on k8s job TTL.
             if leader_done or (cleanup_immediately and job.status.completion_time is not None):
                 # Extract job_id and step_name from labels
@@ -912,6 +929,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                         workspace=workspace_id,
                         attempt_id=attempt_id,
                     ):
+                        if leader_done and not self._ranks_released(job):
+                            # Files may still be open in a rank. Retry on the next pass, once they have stopped.
+                            continue
                         logger.info(
                             "Cleaning up persistent storage for successful job",
                             extra={

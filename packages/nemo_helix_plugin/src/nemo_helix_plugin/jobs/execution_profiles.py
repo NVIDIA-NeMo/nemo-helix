@@ -417,7 +417,11 @@ class BaseKubernetesExecutionProfileConfig(JobExecutionProfileConfig):
 class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     """Configuration for Kubernetes execution environment."""
 
-    queue: str | None = Field(default=None, description="KAI Scheduler queue, set as the `kai.scheduler/queue` label.")
+    queue: str | None = Field(
+        default=None,
+        description="Name of the KAI Scheduler queue the job runs in. It is set as the `kai.scheduler/queue` label on "
+        "the Job and its pods. Unset adds no label. The Helm chart sets it from `scheduling.kai.queue`.",
+    )
 
     ttl_seconds_waiting_for_capacity: int | None = Field(
         default=None,
@@ -427,7 +431,10 @@ class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     )
 
     enable_multi_node_networking: bool = Field(
-        default=False, description="Set the annotations that trigger multi-node networking injection (Kyverno)."
+        default=False,
+        description="Annotate multi-node job pods so the Kyverno policies from the Helm chart inject the multi-node "
+        "networking resources, such as EFA or RDMA devices. Needs the `multinodeNetworking` policies installed; see "
+        "the Multinode Networking page of the Helm setup docs.",
     )
 
 

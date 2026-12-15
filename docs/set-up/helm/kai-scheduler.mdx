@@ -100,18 +100,37 @@ All pods of a multi-node job are scheduled together. If the cluster cannot fit t
 
 Multi-node NCCL injection still requires [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking).
 
-Ranks connect to each other directly, so the job pod network policy must allow pod-to-pod traffic inside the namespace. If `networkPolicies.jobs.enabled` is true (default), add:
+Ranks connect to each other directly. When network policies are on (`networkPolicies.enabled` and `networkPolicies.jobs.enabled`), the chart's job policy denies egress to private addresses, so ranks cannot reach each other until you allow it.
+
+Do not allow it through `networkPolicies.jobs.extraEgress`. That policy selects every managed job pod, so the rule would let each job pod reach every other managed job pod in the namespace. Apply your own policy that selects only the pods of multi-node Jobs. The Job controller labels them with `batch.kubernetes.io/job-completion-index`:
 
 ```yaml
-networkPolicies:
-  jobs:
-    extraEgress:
-      - to:
-          - podSelector:
-              matchLabels:
-                app: nemo-job
-                nhx.nvidia.com/managed_by: jobs-controller
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nemo-multi-node-ranks
+spec:
+  podSelector:
+    matchLabels:
+      app: nemo-job
+      nhx.nvidia.com/managed_by: jobs-controller
+    matchExpressions:
+      - key: batch.kubernetes.io/job-completion-index
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: nemo-job
+              nhx.nvidia.com/managed_by: jobs-controller
+            matchExpressions:
+              - key: batch.kubernetes.io/job-completion-index
+                operator: Exists
 ```
+
+A NetworkPolicy cannot tell one job from another, so this lets the ranks of any multi-node job reach the ranks of any other in the namespace, on any port. A step that declares `network` with `networkPolicies.jobSteps.enabled` still accepts ingress only from its own job and its declared peers.
 
 ### Autoscaling
 
