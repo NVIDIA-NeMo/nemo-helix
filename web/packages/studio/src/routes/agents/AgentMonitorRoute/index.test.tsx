@@ -21,7 +21,7 @@ const renderMonitor = () =>
 
 const openAgentFilter = async () => {
   await userEvent.click(await screen.findByRole('combobox', { name: 'Filter by agent' }));
-  return screen.findByRole('listbox');
+  return screen.findByRole('listbox', { name: 'Filter by agent' });
 };
 
 describe('AgentMonitorRoute', () => {

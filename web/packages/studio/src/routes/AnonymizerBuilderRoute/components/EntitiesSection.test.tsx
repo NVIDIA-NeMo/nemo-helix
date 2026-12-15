@@ -79,7 +79,7 @@ describe('EntitiesSection', () => {
       </TestWrapper>
     );
 
-    await userEvent.click(screen.getByRole('combobox', { name: 'Entity labels' }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Entity Labels' }));
 
     const listbox = await screen.findByRole('listbox');
     expect(listbox).toHaveAttribute('aria-busy', 'true');
@@ -94,7 +94,7 @@ describe('EntitiesSection', () => {
       </TestWrapper>
     );
 
-    await userEvent.click(screen.getByRole('combobox', { name: 'Entity labels' }));
+    await userEvent.click(screen.getByRole('combobox', { name: 'Entity Labels' }));
 
     expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
     expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
