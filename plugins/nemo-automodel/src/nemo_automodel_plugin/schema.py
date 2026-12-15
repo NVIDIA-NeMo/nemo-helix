@@ -51,6 +51,25 @@ class ValidationError(ValueError):
     """Raised when automodel job input validation fails."""
 
 
+def _check_deepep_layout(dispatcher: str | None, expert_parallel_size: int, num_gpus_per_node: int) -> None:
+    """Reject a DeepEP expert group that spans partial nodes.
+
+    DeepEP treats every 8 consecutive ranks as one NVLink domain, so an expert group larger
+    than one node works only on full 8-GPU nodes, in multiples of 8.
+    """
+    if dispatcher != "deepep" or expert_parallel_size <= num_gpus_per_node:
+        return
+    if num_gpus_per_node == 8 and expert_parallel_size % 8 == 0:
+        return
+    raise ValidationError(
+        f"dispatcher 'deepep' cannot split an expert group across nodes with {num_gpus_per_node} GPUs per node "
+        f"(expert_parallel_size={expert_parallel_size}). DeepEP treats every 8 consecutive ranks as one NVLink "
+        "domain, so across nodes it needs num_gpus_per_node=8 and expert_parallel_size a multiple of 8. Keep "
+        "expert_parallel_size within one node, use full 8-GPU nodes, or use dispatcher 'hybridep', which detects "
+        "the NVLink domain size."
+    )
+
+
 class AutomodelSchema(NamespacedModel):
     """Backend base: every Automodel-owned model emits an ``Automodel``-prefixed
     OpenAPI schema name (``TrainingSpec`` -> ``AutomodelTrainingSpec``), so it
@@ -269,7 +288,8 @@ class BackendSpec(AutomodelSchema):
         default=None,
         description="How MoE tokens are routed between expert-parallel ranks. Defaults to 'torch' for "
         "MoE models. 'deepep' and 'hybridep' are the high-throughput paths; the training image ships "
-        "both, and they need Hopper or Blackwell GPUs.",
+        "both, and they need Hopper or Blackwell GPUs. With expert_parallel_size larger than "
+        "num_gpus_per_node, 'deepep' needs 8 GPUs per node; use 'hybridep' for partial nodes.",
     )
     fake_balanced_gate: bool | None = Field(
         default=None,
@@ -746,3 +766,6 @@ class AutomodelJobOutput(AutomodelSchema):
                     f"Tensor parallelism (tensor_parallel_size={tp}) is not supported for MoE models "
                     f"when expert_parallel_size > 1 ({ep}); tensor_parallel_size must be 1."
                 )
+            _check_deepep_layout(
+                self.training.backend.dispatcher if self.training.backend else None, ep, num_gpus_per_node
+            )

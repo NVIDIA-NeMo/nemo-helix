@@ -3104,7 +3104,8 @@ components:
           description: How MoE tokens are routed between expert-parallel ranks. Defaults
             to 'torch' for MoE models. 'deepep' and 'hybridep' are the high-throughput
             paths; the training image ships both, and they need Hopper or Blackwell
-            GPUs.
+            GPUs. With expert_parallel_size larger than num_gpus_per_node, 'deepep'
+            needs 8 GPUs per node; use 'hybridep' for partial nodes.
           type: string
           enum:
           - torch
