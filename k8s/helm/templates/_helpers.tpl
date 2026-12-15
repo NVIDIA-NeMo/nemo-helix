@@ -426,6 +426,13 @@ Existing Secret name for the auth token signing RSA private key.
 {{- end -}}
 
 {{/*
+Default name of the chart-generated Kubernetes Secret holding the auth token signing RSA private key.
+*/}}
+{{- define "nemo-helix.tokenSigningGeneratedSecretName" -}}
+{{- printf "%s-token-signing" (include "nemo-helix.fullname" . | trunc 49 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/*
 Name of the Kubernetes Secret holding the auth token signing RSA private key.
 */}}
 {{- define "nemo-helix.tokenSigningSecretName" -}}
@@ -433,7 +440,7 @@ Name of the Kubernetes Secret holding the auth token signing RSA private key.
 {{- if $existing -}}
 {{- $existing -}}
 {{- else -}}
-{{- printf "%s-token-signing" (include "nemo-helix.fullname" . | trunc 49 | trimSuffix "-") -}}
+{{- include "nemo-helix.tokenSigningGeneratedSecretName" . -}}
 {{- end -}}
 {{- end -}}
 

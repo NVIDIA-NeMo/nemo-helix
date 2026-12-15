@@ -482,7 +482,8 @@ def _run_token_signing_secret_with_mock_lookup(
         f'{{{{- define "nemo-helix.tokenSigningGenerateSecret" -}}}}{generate_flag}{{{{- end -}}}}\n'
         f'{{{{- define "nemo-helix.tokenSigningWorkloadMountEnabled" -}}}}{workload_mount_flag}{{{{- end -}}}}\n'
         f'{{{{- define "nemo-helix.tokenSigningExistingSecretName" -}}}}{existing_secret_name}{{{{- end -}}}}\n'
-        '{{- define "nemo-helix.tokenSigningSecretName" -}}test-token-signing{{- end -}}\n'
+        '{{- define "nemo-helix.tokenSigningGeneratedSecretName" -}}test-token-signing{{- end -}}\n'
+        f'{{{{- define "nemo-helix.tokenSigningSecretName" -}}}}{existing_secret_name or "test-token-signing"}{{{{- end -}}}}\n'
         '{{- define "nemo-helix.tokenSigningSecretKey" -}}private-key.pem{{- end -}}\n'
         '{{- define "nemo-helix.tokenSigningPrivateKeyFile" -}}/etc/nhx/token-signing/private-key.pem{{- end -}}\n'
         '{{- define "nemo-helix.platform-configmap" -}}test-config{{- end -}}\n'
@@ -823,6 +824,48 @@ def test_upgrade_switching_to_existing_secret_drops_generated_secret(tmp_path: P
                     "app.kubernetes.io/managed-by": "Helm",
                 },
             },
+            "data": {"private-key.pem": stored_b64},
+        },
+        configmap_lookup={},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ""
+
+
+def test_upgrade_switching_to_existing_secret_with_generated_name_fails_when_owned(tmp_path: Path) -> None:
+    stored_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\nstored\n-----END RSA PRIVATE KEY-----\n").decode()
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        generate_secret=False,
+        existing_secret_name="test-token-signing",
+        secret_lookup={
+            "metadata": {
+                "name": "test-token-signing",
+                "labels": {
+                    "app.kubernetes.io/component": "token-signing",
+                    "app.kubernetes.io/instance": "token-signing-test",
+                    "app.kubernetes.io/managed-by": "Helm",
+                },
+            },
+            "data": {"private-key.pem": stored_b64},
+        },
+        configmap_lookup={},
+    )
+    assert result.returncode != 0
+    assert "matches the chart-managed Secret owned by this release" in result.stderr
+    assert "Copy the key into a Secret with a different name" in result.stderr
+
+
+def test_upgrade_with_external_secret_matching_generated_name_succeeds_when_unowned(tmp_path: Path) -> None:
+    stored_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\nstored\n-----END RSA PRIVATE KEY-----\n").decode()
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        generate_secret=False,
+        existing_secret_name="test-token-signing",
+        secret_lookup={
+            "metadata": {"name": "test-token-signing"},
             "data": {"private-key.pem": stored_b64},
         },
         configmap_lookup={},
