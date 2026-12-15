@@ -30,17 +30,15 @@ async def create_volume(
     vol_name = docker_volume_name(workspace, name)
     labels = volume_identity_labels(workspace, name, resource_scope=resource_scope)
 
-    def _create() -> bool:
-        """Create the volume if missing. Returns True if newly created."""
+    def _create() -> None:
+        """Create the volume if missing."""
         from docker.errors import NotFound
 
         try:
             existing = client.volumes.get(vol_name)
             existing.reload()
-            return False
         except NotFound:
             client.volumes.create(name=vol_name, driver=driver, labels=labels)
-            return True
 
     def _init_permissions() -> None:
         # Docker named volumes are created root-owned (0755). Run an init
@@ -67,10 +65,12 @@ async def create_volume(
         )
 
     try:
-        created = await asyncio.to_thread(_create)
-        # Only initialize permissions on a fresh create; an already-initialized
-        # volume does not need the init container re-run on every reconcile.
-        if created and init_chmod:
+        await asyncio.to_thread(_create)
+        # Also initialize a volume that already exists: the reconciler calls this only for
+        # PENDING volumes (BOUND ones go through read_volume_status), so an existing one here
+        # may be left over from a controller that stopped before the chmod finished. chmod is
+        # idempotent, so re-running it is safe.
+        if init_chmod:
             await asyncio.to_thread(_init_permissions)
         return VolumeStatusUpdate(status="BOUND", status_message=f"Volume {vol_name} is bound")
     except Exception as exc:

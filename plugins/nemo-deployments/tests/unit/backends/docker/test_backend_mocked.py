@@ -1497,12 +1497,12 @@ async def test_create_volume_without_init_chmod_skips_container(
 
 
 @pytest.mark.asyncio
-async def test_create_volume_skips_init_chmod_when_volume_exists(
+async def test_create_volume_reruns_init_chmod_when_volume_already_exists(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
 ) -> None:
-    """The init chmod container runs only on a fresh create, not when reusing an
-    already-initialized volume — otherwise every reconcile would spin one up.
+    """A PENDING volume that already exists may be left over from a controller that stopped
+    before the chmod finished, so the idempotent init container runs again without recreating it.
     """
     mock_docker_client.volumes.get.return_value = MagicMock(name="vol")  # already exists
 
@@ -1516,7 +1516,8 @@ async def test_create_volume_skips_init_chmod_when_volume_exists(
 
     assert update.status == "BOUND"
     mock_docker_client.volumes.create.assert_not_called()
-    mock_docker_client.containers.run.assert_not_called()
+    mock_docker_client.containers.run.assert_called_once()
+    assert mock_docker_client.containers.run.call_args.kwargs["command"] == ["0777", "/vol"]
 
 
 @pytest.mark.asyncio

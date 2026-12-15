@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import shlex
 import subprocess
 from dataclasses import replace
@@ -869,6 +870,18 @@ def test_lora_scratch_volume_is_writable_for_the_docker_sidecar_only_on_docker()
     assert docker_cfg.init_image == _busybox_image(config)
     assert k8s.scratch_volume is not None
     assert k8s.scratch_volume.backend_config.docker is None
+
+
+def test_non_lora_docker_scratch_volume_gets_no_init_chmod() -> None:
+    # Only the LoRA sidecar needs the 0777 scratch root; a chat-template scratch volume must not
+    # depend on an extra init container.
+    resolved = _model_free_resolved()
+    resolved.view.chat_template = "{{ messages }}"
+    resolved = dataclasses.replace(resolved, runtime=Runtime.DOCKER)
+    compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+    assert compiled.scratch_volume is not None
+    assert compiled.scratch_volume.backend_config.docker is None
 
 
 def test_lora_sidecar_rewrites_loopback_nhx_base_url_for_docker() -> None:

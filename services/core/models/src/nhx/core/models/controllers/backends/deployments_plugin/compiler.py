@@ -428,10 +428,11 @@ def compile_model_deployment(
             workspace=resolved.deployment.workspace,
             size=_SCRATCH_VOLUME_SIZE,
             backendConfig=VolumeBackendConfig(
-                # A new docker volume is root-owned 0755 and docker has no fs_group, so the sidecar
-                # (the non-root nhx-api image user) couldn't create its XDG dir at the volume root.
+                # A new docker volume is root-owned 0755 and docker has no fs_group, so the LoRA sidecar
+                # (the non-root nhx-api image user) couldn't create its XDG dir at the volume root. Only
+                # LoRA needs this; the other scratch users keep their existing setup.
                 docker=DockerVolumeConfig(initChmod="0777", initImage=_busybox_image(config))
-                if resolved.runtime == Runtime.DOCKER
+                if lora_enabled and resolved.runtime == Runtime.DOCKER
                 else None,
                 k8s=K8sVolumeConfig(storageClass=config.default_storage_class),
             ),
