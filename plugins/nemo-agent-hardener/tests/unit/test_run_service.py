@@ -1544,7 +1544,7 @@ def test_failed_run_saves_no_hitlog_without_a_live_attack(
     assert saved == []
 
 
-def test_hitlog_is_saved_before_mitigations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hitlog_is_saved_before_mitigations_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = tmp_path / "agent-hardener.yaml"
     manifest.write_text("agent:\n  name: clockbot\n  port: 1\n", encoding="utf-8")
     monkeypatch.setattr(run_module.AgentHardenerConfig, "get", lambda: _provisioned_config(tmp_path))
@@ -1552,12 +1552,13 @@ def test_hitlog_is_saved_before_mitigations(tmp_path: Path, monkeypatch: pytest.
     order: list[str] = []
     monkeypatch.setattr(run_module, "_save_hitlog_fileset", lambda *_a: order.append("hitlog") or "hl-ref")
     monkeypatch.setattr(run_module, "_save_mitigations", lambda _ctx, _capture: order.append("mitigations"))
+    monkeypatch.setattr(run_module, "_save_validation", lambda _ctx, _capture: order.append("validation"))
     job = run_module.AgentHardenerRunJob()
     monkeypatch.setattr(job, "report_progress", lambda *a, **k: None)
 
     job.run({"config": str(manifest)}, ctx=_ctx(tmp_path), sdk=None)
 
-    assert order == ["hitlog", "mitigations"]
+    assert order == ["hitlog", "mitigations", "validation"]
 
 
 # ── stale agent warning ────────────────────────────────────────────────────────
