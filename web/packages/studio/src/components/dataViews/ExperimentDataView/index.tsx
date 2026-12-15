@@ -293,7 +293,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     workspace,
     experimentId,
     filter: dataViewState.apiFilter.filter,
-    search: dataViewState.debouncedSearchBar,
+    search: dataViewState.searchBar.state,
     page,
     pageSize,
     sort: sortParam,
@@ -313,8 +313,8 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   // One score column per evaluator: the names found across the loaded rows, plus any evaluator
   // with an active filter (so its column survives a zero-result filter — see deriveEvaluatorNames).
   const evaluatorNames = useMemo(
-    () => deriveEvaluatorNames(orderedData, dataViewState.debouncedColumnFilters),
-    [orderedData, dataViewState.debouncedColumnFilters]
+    () => deriveEvaluatorNames(orderedData, dataViewState.columnFiltering.state),
+    [orderedData, dataViewState.columnFiltering.state]
   );
 
   // One column per metadata key: keys are lowercased so case variants (e.g. "status"
@@ -687,7 +687,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     group.evaluation_count != null &&
     group.evaluation_count <= pageSize &&
     page === 1 &&
-    !dataViewState.debouncedSearchBar &&
+    !dataViewState.searchBar.state &&
     !hasActiveFilter;
   const completeEvaluationSet = groupFitsOnePage && !isLoading ? orderedData : undefined;
   const preloadPending = groupFitsOnePage && isLoading;

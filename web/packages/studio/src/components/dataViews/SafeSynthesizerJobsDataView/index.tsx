@@ -187,7 +187,7 @@ export const GenerateJobsDataView: FC = () => {
   }, [jobsWithIds]);
 
   const hasActiveFilters =
-    !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
+    !!dataViewState.searchBar.state || dataViewState.columnFiltering.state.length > 0;
 
   // Column definitions
   const makeColumns: ComponentProps<typeof StudioDataView<GenerateJobWithId>>['makeColumns'] =

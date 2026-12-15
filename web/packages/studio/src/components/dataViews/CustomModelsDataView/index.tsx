@@ -149,15 +149,15 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
   });
 
   const filterQuery = useMemo(() => {
-    const filterMap = new Map(dataViewState.debouncedColumnFilters.map((f) => [f.id, f.value]));
+    const filterMap = new Map(dataViewState.columnFiltering.state.map((f) => [f.id, f.value]));
     return buildCustomModelsFilter({
-      name: dataViewState.debouncedSearchBar || undefined,
+      name: dataViewState.searchBar.state || undefined,
       base_model: filterMap.get('base_model') as string | undefined,
       finetuning_type: toSelectedFinetuningTypes(filterMap.get('finetuning_type')),
       created_at: filterMap.get('created_at') as DatetimeFilter | undefined,
       updated_at: filterMap.get('updated_at') as DatetimeFilter | undefined,
     });
-  }, [dataViewState.debouncedSearchBar, dataViewState.debouncedColumnFilters]);
+  }, [dataViewState.searchBar.state, dataViewState.columnFiltering.state]);
 
   const {
     data: modelsResponse,
@@ -469,7 +469,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
     );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   return (
     <>

@@ -75,8 +75,6 @@ vi.mock('@nemo/sdk/generated/platform/models', () => ({
 
 vi.mock('@nemo/common/src/hooks/useStudioDataViewState', () => ({
   useStudioDataViewState: () => ({
-    debouncedSearchBar: '',
-    debouncedColumnFilters: [],
     sorting: { state: [{ id: 'name', desc: false }], set: vi.fn() },
     searchBar: { state: '', set: vi.fn() },
     columnFiltering: { state: [], set: vi.fn() },
