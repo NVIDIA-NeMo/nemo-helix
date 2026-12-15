@@ -13,7 +13,9 @@ from .jwt import JWTValidator
 from .models import Principal
 from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
 
-ResolvedTokenKind = Literal["access_key", "oidc_access_token", "workload_access_token", "workload_subject_token"]
+ResolvedTokenKind = Literal[
+    "access_key", "oidc_access_token", "oidc_id_token", "workload_access_token", "workload_subject_token"
+]
 
 
 def _identity_aliases(subject: str, email: str | None) -> list[str]:
@@ -125,6 +127,12 @@ async def resolve_bearer_token(
         return None
 
     validator = jwt_validator or JWTValidator(config)
+    public = config.oidc.public_client
+    if public is not None and public.bearer_token_source == "id_token":
+        claims = await validator.validate_direct_id_token(token, client_id=public.client_id)
+        if claims is not None:
+            return ResolvedBearerToken(claims=claims, token_kind="oidc_id_token")
+
     oidc_claims = await validator.validate_token(token)
     if oidc_claims is None:
         return None

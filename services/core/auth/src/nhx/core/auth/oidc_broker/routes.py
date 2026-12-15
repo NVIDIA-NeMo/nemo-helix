@@ -22,7 +22,7 @@ import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from nhx.common.api.common import ErrorResponse
-from nhx.common.auth.token_resolver import resolve_bearer_token
+from nhx.common.auth.jwt import JWTValidator
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.config.base import OIDCConfidentialClientConfig, OIDCPublicClientConfig
 from nhx.core.auth.app.account_resolution import get_account_session_maker
@@ -224,17 +224,19 @@ async def _resolve_identity(
     bearer_token = tokens.get("access_token")
     if not isinstance(bearer_token, str):
         raise HTTPException(status_code=502, detail="Identity provider token response was incomplete")
-    resolved = await resolve_bearer_token(get_auth_config(), bearer_token, skip_access_key_check=True)
-    if resolved is None or resolved.token_kind != "oidc_access_token":
+    config = get_auth_config()
+    claims = None
+    if config.oidc.enabled or config.allow_unsigned_jwt:
+        claims = await JWTValidator(config).validate_token(bearer_token)
+    if claims is None:
         raise HTTPException(status_code=401, detail="Identity provider returned an invalid access_token")
 
-    claims = resolved.claims
     raw_claims = dict(claims.raw_claims)
     display_name = raw_claims.get("name")
     identity = await identity_store.resolve_or_materialize(
-        issuer=get_auth_config().oidc.issuer,
+        issuer=config.oidc.issuer,
         subject=claims.subject,
-        subject_claim=get_auth_config().oidc.subject_claim,
+        subject_claim=config.oidc.subject_claim,
         account_type="user",
         display_name=display_name if isinstance(display_name, str) else claims.email or claims.subject,
         primary_email=claims.email,

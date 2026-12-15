@@ -399,11 +399,11 @@ def _public_discovery_config(
     )
 
 
-@pytest.mark.parametrize("source", ["id_token", "refresh_token"])
+@pytest.mark.parametrize("source", ["", "refresh_token"])
 def test_sdk_rejects_unsupported_bearer_sources(source: object) -> None:
     from nemo_helix_plugin.client.oidc import parse_bearer_token_source
 
-    with pytest.raises(ValueError, match="ID-token API bearers are no longer supported"):
+    with pytest.raises(ValueError, match="OIDC bearer_token_source must be"):
         parse_bearer_token_source(source)
 
 
@@ -597,6 +597,63 @@ class TestOIDCTokenProvider:
 
         assert result == "opaque-access-token"
         assert provider.tokens.refresh_token == "rotated-refresh"
+
+    def test_refresh_uses_id_token_expiry_without_an_access_token(self):
+        now = int(time.time())
+        token = _make_jwt(exp=now + 600)
+        provider = OIDCTokenProvider(
+            token_endpoint="https://idp/token",
+            client_id="client",
+            tokens=TokenSet(access_token=_make_jwt(exp=now - 100), refresh_token="refresh-me", expires_at=now - 100),
+            bearer_token_source="id_token",
+        )
+        with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as grant:
+            grant.return_value = {"id_token": token, "expires_in": 3600}
+            assert provider.get_access_token() == token
+        assert provider.tokens.expires_at == TokenSet.from_access_token(token).expires_at
+
+    @pytest.mark.parametrize("returns_expired_id_token", [False, True])
+    def test_unusable_id_token_preserves_rotated_refresh_token(self, returns_expired_id_token: bool) -> None:
+        now = int(time.time())
+        original = TokenSet(
+            access_token=_make_jwt(exp=now - 100),
+            refresh_token="old-refresh",
+            expires_at=now - 100,
+        )
+        persisted: list[TokenSet] = []
+        provider = OIDCTokenProvider(
+            token_endpoint="https://idp/token",
+            client_id="client",
+            tokens=original,
+            bearer_token_source="id_token",
+            on_tokens_refreshed=persisted.append,
+        )
+        response = {"access_token": "different-bearer", "refresh_token": "new-refresh"}
+        error = "configured id_token"
+        if returns_expired_id_token:
+            response["id_token"] = _make_jwt(exp=now - 50)
+            error = "usable ID token"
+
+        with patch("nemo_helix_plugin.client.oidc.refresh_token_grant", return_value=response):
+            with pytest.raises(RuntimeError, match=error):
+                provider.get_access_token()
+
+        assert persisted == [TokenSet(original.access_token, "new-refresh", original.expires_at)]
+        assert provider.tokens == persisted[0]
+
+        restarted = OIDCTokenProvider(
+            token_endpoint="https://idp/token",
+            client_id="client",
+            tokens=persisted[0],
+            bearer_token_source="id_token",
+        )
+        valid_id_token = _make_jwt(exp=now + 600)
+        with patch(
+            "nemo_helix_plugin.client.oidc.refresh_token_grant", return_value={"id_token": valid_id_token}
+        ) as grant:
+            assert restarted.get_access_token() == valid_id_token
+
+        assert grant.call_args.kwargs["refresh_token"] == "new-refresh"
 
     @pytest.mark.parametrize("token_source", ["access_token"])
     def test_broker_refresh_consumes_canonical_bearer_and_persists_two_rotations(self, token_source):

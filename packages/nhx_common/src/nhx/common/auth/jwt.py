@@ -189,6 +189,44 @@ class JWTValidator:
         self._jwks_client = AsyncJWKSClient(jwks_uri, lifespan=_JWKS_CACHE_LIFESPAN)
         return self._jwks_client
 
+    async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
+        try:
+            header_type = get_unverified_header(token).get("typ")
+            if isinstance(header_type, str) and header_type.lower() in {"at+jwt", "application/at+jwt"}:
+                logger.debug("Skipping direct OIDC ID-token validation for an access-token JWT")
+                return None
+            jwks = await self._get_jwks_client()
+            signing_key = await jwks.get_signing_key_from_jwt(token)
+            claims = decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256", "ES256"],
+                audience=client_id,
+                options={"require": ["iss", "aud", "exp", "iat", "sub"]},
+                leeway=self.config.oidc.clock_skew_leeway_seconds,
+            )
+        except (jwt.PyJWTError, httpx.HTTPError, TypeError, ValueError) as exc:
+            logger.debug("Direct OIDC ID token validation failed (%s)", type(exc).__name__)
+            return None
+
+        if claims["iss"] not in (self.config.oidc.issuer, *self.config.oidc.additional_issuers):
+            logger.debug("Direct OIDC ID token rejected: issuer is not configured")
+            return None
+        if not claims["sub"] or ("azp" in claims and claims["azp"] != client_id):
+            logger.debug("Direct OIDC ID token rejected: empty subject or mismatched authorized party")
+            return None
+        audiences = claims["aud"]
+        if isinstance(audiences, list) and any(
+            audience not in (client_id, self.config.oidc.audience) for audience in audiences
+        ):
+            logger.debug("Direct OIDC ID token rejected: unexpected audience")
+            return None
+        if "scope" in claims or "scp" in claims:
+            logger.debug("Direct OIDC ID token rejected: scope claim present")
+            return None
+
+        return self._claims_extractor.extract(claims)
+
     async def validate_token(self, token: str) -> token_claims.TokenClaims | None:
         """Validate a JWT token and extract claims.
 

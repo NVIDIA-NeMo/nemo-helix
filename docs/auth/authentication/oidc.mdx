@@ -19,7 +19,7 @@ When OIDC is enabled:
 1. **Platform configuration** points to your IdP and defines independent public, confidential, and workload client profiles.
 2. **Discovery**: Clients and the platform discover token and device-auth endpoints from the IdP's `.well-known/openid-configuration` (or from NeMo Helix's aggregated discovery at `{BASE_URL}/apis/auth/discovery`).
 3. **Login**: Users obtain tokens via **device flow** (browser) or **password grant** (CI) using the CLI, or authorization code flow in Studio.
-4. **API calls**: Clients send the access token in the `Authorization: Bearer <token>` header. NeMo Helix validates signed JWTs (signature, issuer, audience, and expiry) and extracts the principal and configured groups for authorization.
+4. **API calls**: By default, clients send the access token in the `Authorization: Bearer <token>` header. NeMo Helix validates signed JWTs (signature, issuer, audience, and expiry) and extracts the principal and configured groups for authorization.
 
 OIDC provides the identity; workspace authorization comes from NeMo Helix role bindings. OAuth `scope` or `scp` values never become group principals or grant roles, but recognized NeMo Helix API scopes such as `platform:read` can narrow which APIs the bearer token can call.
 
@@ -63,6 +63,56 @@ Create the session encryption key and inject it before setting
 The environment variable must come from a deployment secret, not from the
 platform ConfigMap. Studio does not use the login broker yet, so deployments
 that serve Studio must leave this option disabled.
+
+### ID-token mode for direct public sign-in
+
+By default, Studio and the CLI send an access token to the Helix API. If your
+provider issues a usable ID token for sign-in, set
+`auth.oidc.public_client.bearer_token_source: id_token` to use it as the API
+bearer. Use direct public sign-in (`server_side_sessions: false`) and include
+`openid` in the public client's `default_scopes`.
+
+The ID token's `aud` claim must include the public client ID. It can also
+include the primary service audience configured in `auth.oidc.audience`.
+Keep the public client ID distinct from the service audience and out of
+`auth.oidc.additional_audiences`. Configure the provider to omit the `scope` and
+`scp` claims from ID tokens. The `openid` scope is still required in the sign-in
+request.
+
+Register a public client with your identity provider. For Studio, enable
+Authorization Code with Proof Key for Code Exchange (PKCE) and register the exact
+callback URL, such as `https://helix.example.com/studio/auth/success`. For the CLI,
+enable the device authorization grant. The provider must return an `id_token`
+from each grant you use.
+
+Use the public registration's client ID and issuer in your Helix platform
+configuration. Set a distinct service audience for access-token validation.
+
+```yaml
+auth:
+  enabled: true
+  admin_email: admin@example.com
+  oidc:
+    enabled: true
+    issuer: https://idp.example.com/realm
+    audience: helix-api
+    public_client:
+      client_id: helix-public
+      bearer_token_source: id_token
+      server_side_sessions: false
+      default_scopes: "openid profile email"
+```
+
+In ID-token mode, Helix treats a signed JWT that passes the ID-token checks
+as a login assertion and uses role bindings to authorize requests. A scope-free
+access JWT with the same claims can pass those checks. Access-token validation
+requires a configured service audience.
+
+After you deploy the configuration, sign in again. Run `nemo auth login` and
+`nemo workspaces list` for the CLI, or open Studio and check that your workspaces
+load. An empty API scope list is expected for ID tokens. Studio attempts to
+renew the ID token before it expires. If renewal fails or the provider returns
+no replacement ID token, sign in again when the current token expires.
 
 ## Step-by-Step Configuration
 
@@ -231,7 +281,7 @@ Regardless of IdP, ensure:
 3. The selected bearer token includes claims for email, subject, and groups (or you have configured `email_claim`, `subject_claim`, `groups_claim` to match your IdP's claim names).
 4. Any group or entitlement values that should grant NeMo roles are present in the configured `groups_claim`.
 5. If an interactive profile's `default_scopes` includes NeMo Helix API scopes, those scopes are exposed by the IdP application and consented according to the provider's model.
-6. The bearer token's `aud` claim matches `audience` or one of `additional_audiences`.
+6. For access tokens, `aud` includes `audience` or an entry in `additional_audiences`. For ID tokens, see [ID-token mode for direct public sign-in](#id-token-mode-for-direct-public-sign-in).
 
 When `device_authorization_requires_device_id` is enabled, the CLI stores a random installation identifier at
 `$XDG_STATE_HOME/nhx/oidc-device-id` (or `~/.local/state/nhx/oidc-device-id`) with mode `0600`. It reuses that value
