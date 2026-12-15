@@ -178,6 +178,8 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
     access_key_lifecycle_http_client: httpx.AsyncClient | None = None,
     sidecar_run_funcs: dict[str, ControllerRunFunc] | None = None,
+    *,
+    controllers_started: bool = False,
 ) -> FastAPI:
     """Create the FastAPI app from service instances."""
     services = services or []
@@ -361,7 +363,10 @@ def create_app(
 
     # Register last so even service-contributed middleware and public routes see sanitized input.
     if auth_config.direct_bearer_ingress:
-        if not any(service.name == "auth" for service in services):
+        # A separate controller pod serves runner health, not service APIs. Keep
+        # the ingress guard even there; do not require it to embed Auth to start.
+        controller_only = (bool(controller_run_funcs) or controllers_started) and not services
+        if not controller_only and not any(service.name == "auth" for service in services):
             raise ValueError("auth.direct_bearer_ingress requires the embedded auth service on the API listener")
         from nhx.core.auth.direct_ingress import DirectBearerIngressMiddleware
 
@@ -434,10 +439,12 @@ def run_server(
     port: int = 8080,
     socket_path: str | None = None,
     keep_alive_timeout_seconds: int = DEFAULT_UVICORN_KEEP_ALIVE_TIMEOUT_SECONDS,
+    *,
+    controllers_started: bool = False,
 ) -> None:
     """Run the platform API server."""
     preflight_embedded_auth_policy_wasm(get_auth_config())
-    app = create_app(services or [])
+    app = create_app(services or [], controllers_started=controllers_started)
     setup_fastapi_instrumentations(app)
     docker_host = docker_listener_host(host)
     if socket_path or docker_host or ":" in host:

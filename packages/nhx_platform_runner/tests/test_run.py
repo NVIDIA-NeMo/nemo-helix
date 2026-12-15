@@ -112,8 +112,13 @@ def test_run_platform_marks_loaded_services_local_before_starting_controllers(mo
     monkeypatch.setattr(
         runner,
         "run_server",
-        lambda services, host, port, socket_path=None, keep_alive_timeout_seconds=None: captured.update(
-            {"keep_alive_timeout_seconds": str(keep_alive_timeout_seconds)}
+        lambda services, host, port, socket_path=None, keep_alive_timeout_seconds=None, controllers_started=False: (
+            captured.update(
+                {
+                    "keep_alive_timeout_seconds": str(keep_alive_timeout_seconds),
+                    "controllers_started": str(controllers_started),
+                }
+            )
         ),
     )
     monkeypatch.setattr(runner, "signal", lambda *args: None)
@@ -134,3 +139,4 @@ def test_run_platform_marks_loaded_services_local_before_starting_controllers(mo
 
     assert captured["services"] == "entities,jobs"
     assert captured["keep_alive_timeout_seconds"] == "12"
+    assert captured["controllers_started"] == "True"

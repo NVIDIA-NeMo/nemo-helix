@@ -92,6 +92,15 @@ def test_direct_profile_requires_embedded_auth(direct_config):
         create_app()
 
 
+@pytest.mark.parametrize("already_started", [True, False], ids=["cli", "lifespan"])
+def test_controller_only_runner_keeps_direct_boundary_without_serving_auth(direct_config, already_started):
+    controllers = {} if already_started else {"deployments": lambda stop: stop.wait()}
+    client = TestClient(create_app(controller_run_funcs=controllers, controllers_started=already_started))
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/live", headers={"x-nhx-principal-id": "test"}).status_code == 400
+    assert client.get("/apis/auth/ext-authz").status_code == 404
+
+
 def test_direct_listener_checks_the_issuer_boundary(direct_config):
     direct_config.oidc.issuer = direct_config.token_signing.issuer
     client = TestClient(create_app([AuthService()]))
