@@ -65,9 +65,9 @@ def _names_a_location(path: str, value: Any) -> bool:
     these settings skip the check on their key's name. Both halves must hold:
 
     - The key ends in ``_file`` or ``_path``, such as a sandbox backend's ``token_file``.
-    - The value reads as a real path, and no segment of it reads as an issued token. A token pasted where the
-      path belongs (``/nvapi-...``) or after a directory (``/run/secrets/nvapi-...``) is still refused. A
-      segment with a dot is a file name, since issued tokens carry none, so a file merely named like a token
+    - The value reads as a real path, and no part of it reads as an issued token. Parts are split at slashes
+      and dots, since issued tokens carry neither, so a token pasted as a directory or file name is refused,
+      with an extension or without (``/run/secrets/nvapi-....txt``). A file merely named like a token
       (``/run/secrets/hf_access_token.txt``) is fine.
     """
     field = path.rpartition(".")[2].casefold()
@@ -76,7 +76,7 @@ def _names_a_location(path: str, value: Any) -> bool:
     if not isinstance(value, str) or _ABSOLUTE_PATH.fullmatch(value) is None:
         return False
 
-    return not any(is_credential_value(segment) for segment in value.split("/") if "." not in segment)
+    return not any(is_credential_value(part) for part in re.split(r"[/.]", value))
 
 
 def _names_a_variable(path: str, value: Any) -> bool:
@@ -189,12 +189,15 @@ def _exposed_paths(path: str, value: Any) -> list[str]:
 def _marks_a_credential(path: str) -> bool:
     """Whether a marker stands as a word somewhere in ``path``, token-budget segments set aside.
 
-    A camelCase key's words are split first, as ``clientSecret`` becomes ``client_secret``, or case-folding would
-    run them together and hide the marker.
+    The path is checked as written and with its camelCase words split. ``clientSecret`` shows its marker only
+    once split (``client_secret``), while ``passPhrase`` and ``APIkey`` show theirs only as written
+    (``passphrase``, ``apikey``).
     """
-    words = _CAMEL_CASE_BOUNDARY.sub("_", path).casefold()
-    segments = [segment for segment in words.split(".") if not _TOKEN_BUDGET_SEGMENT_RE.fullmatch(segment)]
-    return _SECRET_KEY_MARKER_RE.search(".".join(segments)) is not None
+    for words in (path.casefold(), _CAMEL_CASE_BOUNDARY.sub("_", path).casefold()):
+        segments = [segment for segment in words.split(".") if not _TOKEN_BUDGET_SEGMENT_RE.fullmatch(segment)]
+        if _SECRET_KEY_MARKER_RE.search(".".join(segments)) is not None:
+            return True
+    return False
 
 
 def is_credential_value(value: Any) -> bool:

@@ -270,6 +270,8 @@ def test_gym_redacts_credential_looking_hydra_params() -> None:
         ({"backend_options": {"token_file": "/etc/sandbox-backend/token"}}, []),
         ({"env": {"API_KEY_PATH": "/run/secrets/api-key"}}, []),
         ({"token_file": "/run/secrets/hf_access_token.txt"}, []),
+        ({"token_file": "/run/secrets/token.pem"}, []),
+        ({"api_key_file": "/run/secrets/api-key.txt"}, []),
         # Anything else under such a key is still caught: a token, a relative path, a token behind a
         # slash, a single segment, or a base64-looking value.
         ({"backend_options": {"token_file": "an-opaque-bearer-value-0123456789"}}, ["backend_options.token_file"]),
@@ -278,17 +280,21 @@ def test_gym_redacts_credential_looking_hydra_params() -> None:
         ({"env": {"CI_JOB_FILE": "glpat-not-a-real-token"}}, ["env.CI_JOB_FILE"]),
         ({"token_file": "/nvapi-not-a-real-key-0123456789"}, ["token_file"]),
         ({"token_file": "/run/secrets/nvapi-not-a-real-key-0123456789"}, ["token_file"]),
+        ({"token_file": "/run/secrets/nvapi-not-a-real-key-0123456789.txt"}, ["token_file"]),
         ({"api_key_path": "/home/user/ghp_notARealToken0123456789/key"}, ["api_key_path"]),
         ({"password_path": "/hunter2hunter2hunter2"}, ["password_path"]),
         ({"client_secret_file": "/AbCdEf+gh/IjKlMnOpQrStUv=="}, ["client_secret_file"]),
-        # A camelCase key's words count as words, so its marker isn't hidden by case-folding.
+        # A key is checked as written and with its camelCase words split; either form can show the marker.
         (
             {"backend_options": {"clientSecret": "opaque-value", "token_file": "/etc/sandbox-backend/token"}},
             ["backend_options.clientSecret"],
         ),
         ({"backend_options": {"auth": {"accessToken": "opaque-value"}}}, ["backend_options.auth.accessToken"]),
         ({"HFToken": "opaque-value"}, ["HFToken"]),
+        ({"passPhrase": "opaque-value"}, ["passPhrase"]),
+        ({"APIkey": "opaque-value"}, ["APIkey"]),
         ({"model": {"maxTokens": "4096"}}, []),
+        ({"model": {"maxOutputTokens": "4096"}}, []),
     ],
 )
 def test_credential_shaped_settings_covers_the_credentials_a_caller_can_forward(
