@@ -170,7 +170,15 @@ export const useCustomAssistantChatRuntime = ({
   const [isRunning, setIsRunning] = useState(false);
   const messagesRef = useRef<readonly ThreadMessageLike[]>(initialMessages);
   const abortRef = useRef<AbortController | null>(null);
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      // Also drop the ref so a late session allocation sees its run as superseded and
+      // cannot overwrite a successor provider's stored active session.
+      abortRef.current?.abort();
+      abortRef.current = null;
+    },
+    []
+  );
 
   const setThreadMessages = useCallback((nextMessages: readonly ThreadMessageLike[]) => {
     messagesRef.current = nextMessages;

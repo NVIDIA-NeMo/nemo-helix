@@ -92,6 +92,29 @@ describe('useCustomAssistantChatRuntime', () => {
     await act(async () => finishRun());
   });
 
+  it('stops treating a run as current once the provider unmounts', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result, unmount } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    unmount();
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    finishRun();
+  });
+
   it('stops treating a run as current once the user stops it', async () => {
     let finishRun!: () => void;
     const onRun = vi.fn(async () => {

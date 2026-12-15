@@ -62,11 +62,16 @@ const chatThreadFallback = (
  * thinking/awaiting-input state. It must render inside that provider.
  */
 export const HelixAssistant: FC = () => {
-  const { chat, startNewChat } = useAssistantChatContext();
   const { pathname } = useLocation();
   // The full-page assistant shares this runtime; showing both would let them fight over one session.
+  // The launcher is unmounted (not just hidden) there so it re-measures its button when it returns.
   const isOnAssistantRoute =
     matchPath({ path: ROUTES.workspace.assistantChat, end: true }, pathname) !== null;
+  return isOnAssistantRoute ? null : <HelixLauncher />;
+};
+
+const HelixLauncher: FC = () => {
+  const { chat, startNewChat } = useAssistantChatContext();
   const { decisionRequest, inputRequest, isRunning } = chat;
   const [isOpen, setIsOpen] = useState(false);
   const [hasUnreadResponse, setHasUnreadResponse] = useState(false);
@@ -163,10 +168,6 @@ export const HelixAssistant: FC = () => {
       setIsOpen(false);
     }
   }, []);
-
-  if (isOnAssistantRoute) {
-    return null;
-  }
 
   return (
     <>
