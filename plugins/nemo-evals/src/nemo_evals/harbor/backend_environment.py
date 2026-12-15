@@ -27,13 +27,13 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from pathlib import Path
 from typing import Any, override
 
 from harbor.models.task.config import NetworkMode
 from harbor.models.trial.config import ResourceMode
 from nemo_evals.harbor.setup_cleanup import SHELL, SYSTEM_PATH
 from nemo_evals.harbor.trial_sandbox import (
+    GATEWAY_CA,
     NO_SYSTEM_CA_BUNDLE,
     TLS_DIR,
     TRUST_GATEWAY_CA_ENV,
@@ -46,14 +46,6 @@ from nhx_sandbox.core.backend import PlatformEgress, SandboxBackend
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
 from nhx_sandbox.harbor_backend_environment import SandboxBackendEnvironment
-
-#: Writes the CA from an environment variable, then builds the bundles every later command trusts. The CA travels
-#: in the command rather than as an upload, because a backend may only accept uploads under its workspace. It stops
-#: at the first failure, so a CA it can't overwrite never lets it build the bundles from an old one and succeed.
-WRITE_AND_TRUST_GATEWAY_CA_SCRIPT = (
-    'set -e\nmkdir -p "${GATEWAY_CA%/*}"\nprintf \'%s\\n\' "$GATEWAY_CA_PEM" > "$GATEWAY_CA"\n'
-    + TRUST_GATEWAY_CA_SCRIPT
-)
 
 
 class AgentChannelBackendEnvironment(SandboxBackendEnvironment):
@@ -110,15 +102,18 @@ class AgentChannelBackendEnvironment(SandboxBackendEnvironment):
     async def _trust_gateway_ca(self, ca_file: str) -> None:
         """Make every later command trust ``ca_file`` alongside the roots it trusted already.
 
+        The CA is uploaded as a file, as on OpenSandbox, since a bundle can be larger than one environment value may
+        be. Its directory is one of the sandbox's writable paths, and a failed upload raises here, so the bundles are
+        never built from an old CA.
+
         Raises:
-            RuntimeError: The sandbox couldn't write the CA or build the bundles.
+            RuntimeError: The sandbox couldn't build the bundles.
         """
-        # The certificate is public: it's what lets the sandbox check that the gateway is genuine.
-        pem = (await asyncio.to_thread(Path(ca_file).read_text)).strip()
+        await self.upload_file(ca_file, GATEWAY_CA)
         result = await self.exec(
-            f"{SHELL} -c {shlex.quote(WRITE_AND_TRUST_GATEWAY_CA_SCRIPT)}",
+            f"{SHELL} -c {shlex.quote(TRUST_GATEWAY_CA_SCRIPT)}",
             cwd="/",
-            env={"PATH": SYSTEM_PATH, "GATEWAY_CA_PEM": pem, **TRUST_GATEWAY_CA_ENV},
+            env={"PATH": SYSTEM_PATH, **TRUST_GATEWAY_CA_ENV},
         )
         if result.return_code != 0:
             raise RuntimeError(

@@ -3,9 +3,7 @@
 
 """What a run's sandboxes get on a sandbox backend: sizing, a thread count, the gateway's CA and the agent channel."""
 
-import os
 import shlex
-import subprocess
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +14,7 @@ from harbor.environments.base import ExecResult
 from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
 from harbor.models.trial.paths import TrialPaths
 from nemo_evals.harbor import trial_sandbox
-from nemo_evals.harbor.backend_environment import WRITE_AND_TRUST_GATEWAY_CA_SCRIPT, AgentChannelBackendEnvironment
+from nemo_evals.harbor.backend_environment import AgentChannelBackendEnvironment
 from nemo_evals.harbor.setup_cleanup import SHELL
 from nhx_sandbox import harbor_backend_environment
 from nhx_sandbox.backends import registry
@@ -30,9 +28,14 @@ CHANNEL = "10.20.0.7"
 
 
 class _RecordingEnvironment(AgentChannelBackendEnvironment):
-    """Records the commands it's asked to run, and answers each with ``result``."""
+    """Records the files it's asked to upload and the commands it's asked to run, and answers each with ``result``."""
 
     result = ExecResult(stdout="/etc/ssl/certs/ca-certificates.crt", return_code=0)
+
+    @override
+    async def upload_file(self, source_path: Path | str, target_path: str) -> None:
+        """Record the upload, without a real sandbox."""
+        self.uploads = [*getattr(self, "uploads", []), (str(source_path), target_path)]
 
     @override
     async def exec(
@@ -106,18 +109,19 @@ def test_a_separate_verifier_keeps_task_toml_s_resources(make):
 
 
 @pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
-async def test_the_gateway_ca_is_written_from_a_command_and_trusted_by_every_later_one(make, tmp_path):
-    """A backend may take uploads only under its workspace, so the CA travels in the command's environment."""
+async def test_the_gateway_ca_is_uploaded_then_trusted_by_every_later_command(make, tmp_path):
+    """The CA goes as a file, never in a command's environment, which a full bundle could outgrow."""
     ca = tmp_path / "ca.crt"
     ca.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
     environment = make()
 
     await environment._trust_gateway_ca(str(ca))
 
+    assert environment.uploads == [(str(ca), trial_sandbox.GATEWAY_CA)]
     ((command, cwd, env),) = environment.commands
-    assert command == f"{SHELL} -c {shlex.quote(WRITE_AND_TRUST_GATEWAY_CA_SCRIPT)}"
+    assert command == f"{SHELL} -c {shlex.quote(trial_sandbox.TRUST_GATEWAY_CA_SCRIPT)}"
     assert cwd == "/"
-    assert env["GATEWAY_CA_PEM"] == ca.read_text().strip()
+    assert "-----BEGIN" not in "".join(env.values())
     assert trial_sandbox.TRUST_GATEWAY_CA_ENV.items() <= env.items()
     assert trial_sandbox.TRUSTED_CA_ENV.items() <= environment._persistent_env.items()
 
@@ -166,25 +170,6 @@ async def test_a_ca_that_cannot_be_installed_fails_the_trial(make, tmp_path):
     with pytest.raises(RuntimeError, match="Could not install the gateway CA.*read-only file system"):
         await environment._trust_gateway_ca(str(ca))
     assert "SSL_CERT_FILE" not in environment._persistent_env
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a read-only file")
-def test_the_ca_script_stops_when_it_cannot_overwrite_the_ca(tmp_path):
-    """Going on would build every bundle from the old CA and report success."""
-    env = {name: str(tmp_path / Path(path).name) for name, path in trial_sandbox.TRUST_GATEWAY_CA_ENV.items()}
-    old_ca = Path(env["GATEWAY_CA"])
-    old_ca.write_text("old CA\n")
-    old_ca.chmod(0o444)
-
-    result = subprocess.run(
-        [SHELL, "-c", WRITE_AND_TRUST_GATEWAY_CA_SCRIPT],
-        env={"PATH": os.environ["PATH"], "GATEWAY_CA_PEM": "new CA", **env},
-        capture_output=True,
-        check=False,
-    )
-
-    assert result.returncode != 0
-    assert not Path(env["CA_BUNDLE"]).exists()
 
 
 def _backend(*, egress_per_sandbox: bool) -> Any:
