@@ -12,6 +12,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
@@ -19,6 +20,8 @@ from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.api.common import SecretRef
 from nhx.common.auth import AuthClient, Principal
 from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
+from nhx.common.auth.token_claims import TokenClaims
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig
 from nhx.common.config.base import OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
@@ -766,3 +769,31 @@ async def test_stream_file_download_preflight_success_returns_streaming_response
         else:
             chunks.append(bytes(chunk))
     assert b"".join(chunks) == b"chunk1chunk2"
+
+
+async def test_workspace_limited_bearer_cannot_delegate_cross_workspace_storage_secret():
+    storage = HuggingfaceStorageConfig(repo_id="org/repo", token_secret=SecretRef(root="other/hf-token"))
+    token = ResolvedBearerToken(
+        token_kind=ResolvedTokenKind.ACCESS_KEY,
+        claims=TokenClaims(
+            subject="reader",
+            email=None,
+            groups=[],
+            scopes=[],
+            raw_claims={"nhx_access_key": {"resources": {"workspace": ["workspace-123"]}}},
+        ),
+    )
+    auth_client = AuthClient(
+        principal=token.principal,
+        config=AuthConfig(enabled=True),
+        resolved_bearer_token=token,
+        access_key_workspace_id="workspace-123",
+    )
+    client = MagicMock(spec=AsyncNemoClient)
+
+    with patch("nhx.core.files.api.endpoint_helpers.delegated_secrets_client") as delegated:
+        with pytest.raises(HTTPException) as error:
+            await resolve_storage_secrets_for_user(storage, "team", client, auth_client)
+
+    assert error.value.status_code == 403
+    delegated.assert_not_called()

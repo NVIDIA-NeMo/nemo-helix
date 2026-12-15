@@ -25,6 +25,7 @@ from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params, parse_deep_object
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.auth.token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from nhx.common.config import get_platform_config
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
@@ -491,6 +492,7 @@ async def create_job(
     "/v2/workspaces/{workspace}/jobs",
     response_model=Page[HelixJobResponse],
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=HelixJobsListFilter,
         filter_description="Filter jobs by workspace, project, name, status, source, created_at, and updated_at.",
@@ -529,6 +531,7 @@ async def list_jobs(
 
 @router.get(
     "/v2/workspaces/{workspace}/jobs/{name}",
+    dependencies=[workspace_scoped_access()],
     status_code=status.HTTP_200_OK,
     responses={
         status.HTTP_200_OK: {"description": "Successful Response"},

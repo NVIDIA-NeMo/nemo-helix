@@ -10,6 +10,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
 from fastapi import Request, Response
+from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.common.observability.context import get_app_ctx
 from nhx.common.platform_endpoint import parse_platform_endpoint
@@ -29,7 +30,7 @@ from .headers import TRUSTED_IDENTITY_HEADERS
 from .models import Principal
 from .permissions import ALL_WORKSPACES
 from .principal_identifier import InvalidPrincipalIdentifier, is_service_principal, parse_principal_identifier
-from .target import match_authorization_target
+from .target import match_authorization_target, match_workspace_scoped_route
 from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from .workload_tokens import resolve_workload_access_token, resolve_workload_subject_token
 
@@ -829,6 +830,22 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
         return resolved
 
+    async def _authorize_scoped_workspace(self, request: Request, workspace_ids: list[str]) -> str | None:
+        from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
+        from nhx.common.client_factory import get_async_nemo_client
+
+        if not self.config.enabled or not self.service_name:
+            return None
+        workspace = match_workspace_scoped_route(request)
+        if workspace is None:
+            return None
+        try:
+            async with get_async_nemo_client(as_service=self.service_name, internal=True) as client:
+                active = (await AsyncWorkspacesClient.from_client(client).get_workspace(name=workspace)).data()
+        except NotFoundError:
+            return None
+        return active.id if active.id in workspace_ids else None
+
     async def _handle_resolved_bearer_token(
         self,
         request: Request,
@@ -838,6 +855,16 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         token: str | None = None,
     ) -> Response:
         """Authorize a request after a bearer token has produced trusted claims."""
+        resources = resolved.access_key_resources
+        scoped_workspace_id = None
+        if resources is not None:
+            try:
+                scoped_workspace_id = await self._authorize_scoped_workspace(request, resources["workspace"])
+            except (NemoClientError, httpx.HTTPError) as exc:
+                logger.warning("Access key workspace lookup failed (%s)", type(exc).__name__)
+                return JSONResponse(status_code=503, content={"detail": "Access key workspace lookup unavailable"})
+            if scoped_workspace_id is None:
+                return JSONResponse(status_code=403, content={"detail": "Access key workspace restriction"})
         principal = resolved.principal
 
         # Update the observability context with principal info for logging
@@ -878,6 +905,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             resolved_bearer_token=resolved,
             bearer_token=token,
             identity_resolution=identity_resolution,
+            access_key_workspace_id=scoped_workspace_id,
         )
 
         # Extract scopes from token claims

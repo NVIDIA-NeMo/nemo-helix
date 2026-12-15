@@ -3,6 +3,10 @@
 
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
+  MODEL_PANEL_DEFAULT_TAB,
+  type ModelPanelTab,
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
+import {
   ANONYMIZER_ENABLED,
   ASSISTANT_STUDIO_ENABLED,
   CUSTOMIZER_ENABLED,
@@ -133,27 +137,19 @@ export const getWorkspaceJobDetailRoute = (workspace: string, jobName: string) =
   return generatePath(ROUTES.workspace.jobDetail, { workspace, jobName });
 };
 
-export type BaseModelsPanelTab = 'model-details' | 'chat-playground';
-
 export const getWorkspaceBaseModelsRoute = (
   workspace: string,
-  options?: { model?: string; tab?: BaseModelsPanelTab; searchParams?: URLSearchParams }
+  options?: { model?: string; tab?: ModelPanelTab; searchParams?: URLSearchParams }
 ): string => {
-  let path: string;
-  const searchParams = new URLSearchParams(options?.searchParams);
-  if (options?.model) {
-    path = generatePath(ROUTES.workspace.baseModelsModel, {
-      workspace,
-      modelName: options.model,
-    });
-    if (options?.tab) {
-      searchParams.set('tab', options.tab);
-    }
-  } else {
-    path = generatePath(ROUTES.workspace.baseModels, { workspace });
-  }
+  const path = options?.model
+    ? generatePath(ROUTES.workspace.baseModelsModel, {
+        workspace,
+        modelName: options.model,
+        modelTab: options.tab ?? MODEL_PANEL_DEFAULT_TAB,
+      })
+    : generatePath(ROUTES.workspace.baseModels, { workspace });
 
-  const query = searchParams.toString();
+  const query = options?.searchParams?.toString();
   return query ? `${path}?${query}` : path;
 };
 
@@ -216,8 +212,41 @@ export const getBaseModelDetailRoute = (
     modelTab: toModelTabSegment(tab),
   });
 
-export const getWorkspaceCustomizationJobListRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.customizationJobList, { workspace });
+const getCustomizationJobListPath = (
+  workspace: string,
+  options?: { model?: string; adapter?: string; tab?: ModelPanelTab }
+): string => {
+  if (!options?.model) {
+    return generatePath(ROUTES.workspace.customizationJobList, { workspace });
+  }
+  const modelTab = options.tab ?? MODEL_PANEL_DEFAULT_TAB;
+  if (options.adapter) {
+    return generatePath(ROUTES.workspace.modelAdapterDetail, {
+      workspace,
+      modelName: options.model,
+      adapterName: options.adapter,
+      modelTab,
+    });
+  }
+  return generatePath(ROUTES.workspace.modelDetail, {
+    workspace,
+    modelName: options.model,
+    modelTab,
+  });
+};
+
+export const getWorkspaceCustomizationJobListRoute = (
+  workspace: string,
+  options?: {
+    model?: string;
+    adapter?: string;
+    tab?: ModelPanelTab;
+    searchParams?: URLSearchParams;
+  }
+): string => {
+  const path = getCustomizationJobListPath(workspace, options);
+  const query = options?.searchParams?.toString();
+  return query ? `${path}?${query}` : path;
 };
 
 export const getWorkspaceEvaluationRoute = (workspace: string) => {
