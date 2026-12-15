@@ -4,7 +4,7 @@ import { Route as e, Routes as t, useNavigate as n, useParams as r } from "react
 import { createContext as i, useCallback as a, useContext as o, useEffect as s, useMemo as c, useState as l } from "react";
 import { Fragment as u, jsx as d, jsxs as f } from "react/jsx-runtime";
 import { DeleteConfirmationModal as p, FormModal as m, HelixJobTerminalStatuses as h, JOB_POLLING_INTERVAL_MS as g, RelativeTime as _, StatusBadge as v, StudioDataView as y, TableEmptyState as b, useStudioDataViewState as x } from "@nemo/common";
-import { Anchor as ee, Button as S, Card as C, Checkbox as w, CodeSnippet as T, ComboboxContent as te, ComboboxItem as E, ComboboxListbox as ne, ComboboxRoot as re, ComboboxTrigger as ie, Flex as D, FormField as O, Modal as ae, SegmentedControl as oe, SelectContent as se, SelectItem as ce, SelectListbox as k, SelectRoot as A, SelectTrigger as le, SidePanel as ue, Skeleton as de, Slider as fe, Spinner as j, Stack as M, Tag as N, Text as P, TextArea as F, TextInput as I } from "@nvidia/foundations-react-core";
+import { Anchor as S, Button as C, Card as w, Checkbox as T, CodeSnippet as E, ComboboxContent as D, ComboboxItem as ee, ComboboxListbox as te, ComboboxRoot as ne, ComboboxTrigger as re, Flex as O, FormField as k, Modal as ie, SegmentedControl as ae, SelectContent as oe, SelectItem as se, SelectListbox as A, SelectRoot as ce, SelectTrigger as le, SidePanel as ue, Skeleton as de, Slider as fe, Spinner as j, Stack as M, Tag as N, Text as P, TextArea as F, TextInput as I } from "@nvidia/foundations-react-core";
 import { useMutation as L, useQuery as R, useQueryClient as z } from "@tanstack/react-query";
 //#region src/host.tsx
 var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider, {
@@ -32,6 +32,12 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		if (!a.ok) throw new H(a.status, await a.text());
 		return a.status === 204 ? void 0 : await a.json();
 	}, [e, t]);
+}, K = async (e, t, n) => {
+	let r = [];
+	for (let i = 1;; i += 1) {
+		let { data: a, pagination: o } = await e(`${t}?page=${i}&page_size=${n}`);
+		if (r.push(...a), !a.length || i >= (o?.total_pages ?? 1)) return r;
+	}
 }, me = () => {
 	let e = G();
 	return R({
@@ -39,7 +45,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		queryFn: () => e("/apis/user-sim/v1/probes"),
 		staleTime: Infinity
 	});
-}, K = () => {
+}, he = () => {
 	let { workspaceId: e } = V(), t = G();
 	return R({
 		queryKey: [
@@ -47,10 +53,10 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			e,
 			"simulate"
 		],
-		queryFn: async () => [...(await t(`${W(e, "simulate")}?page_size=100`)).data].sort((e, t) => (t.created_at ?? "").localeCompare(e.created_at ?? "")),
+		queryFn: async () => (await K(t, W(e, "simulate"), 1e3)).sort((e, t) => (t.created_at ?? "").localeCompare(e.created_at ?? "")),
 		refetchInterval: (e) => e.state.data?.some((e) => !U(e.status)) ? g : !1
 	});
-}, he = (e) => {
+}, q = (e) => {
 	let { workspaceId: t } = V(), n = G();
 	return R({
 		queryKey: [
@@ -62,30 +68,43 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		queryFn: () => n(`${W(t, "simulate")}/${encodeURIComponent(e)}`),
 		refetchInterval: (e) => !U(e.state.data?.status) && g
 	});
-}, q = (e, t, n) => {
-	let { workspaceId: r } = V(), i = G();
+}, J = (e, t, n, r) => {
+	let { workspaceId: i } = V(), a = G(), o = [
+		"user-sim",
+		i,
+		"simulate",
+		e,
+		t
+	];
 	return R({
-		queryKey: [
-			"user-sim",
-			r,
-			"simulate",
-			e,
-			t,
-			n
-		],
-		queryFn: () => i(`${W(r, "simulate")}/${encodeURIComponent(e)}/results/${t}/download`).catch((e) => {
+		queryKey: [...o, n],
+		placeholderData: (e, t) => o.every((e, n) => t?.queryKey[n] === e) ? e : void 0,
+		enabled: r.enabled,
+		queryFn: () => a(`${W(i, "simulate")}/${encodeURIComponent(e)}/results/${t}/download`).catch((e) => {
 			if (e instanceof H && e.status === 404) return null;
 			throw e;
 		}),
-		refetchInterval: !n && g,
+		refetchInterval: !n && r.poll ? g : !1,
 		staleTime: n ? Infinity : 0
 	});
-}, J = (e, t) => ({
-	summary: q(e, "summary", t),
-	scores: q(e, "scores", t),
-	transcripts: q(e, "transcripts", t),
-	scoringError: q(e, "scoring_error", t)
-}), ge = (e) => {
+}, ge = (e, t, n) => {
+	let r = {
+		enabled: t,
+		poll: !1
+	};
+	return {
+		summary: J(e, "summary", t, {
+			enabled: !0,
+			poll: !0
+		}),
+		scores: J(e, "scores", t, r),
+		transcripts: J(e, "transcripts", t, {
+			enabled: t || n,
+			poll: n
+		}),
+		scoringError: J(e, "scoring_error", t, r)
+	};
+}, _e = (e) => {
 	let { workspaceId: t } = V(), n = G(), r = z();
 	return L({
 		mutationFn: (r) => n(W(t, e), {
@@ -98,7 +117,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			e
 		] })
 	});
-}, _e = (e, t) => {
+}, ve = (e, t) => {
 	let { workspaceId: n } = V(), r = G(), i = z();
 	return L({
 		mutationFn: async (i) => {
@@ -111,7 +130,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			"simulate"
 		] })
 	});
-}, ve = () => _e("DELETE", ""), ye = () => _e("POST", "/cancel"), be = () => {
+}, ye = () => ve("DELETE", ""), be = () => ve("POST", "/cancel"), xe = () => {
 	let { workspaceId: e } = V(), t = G();
 	return R({
 		queryKey: [
@@ -119,9 +138,9 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			e,
 			"agents"
 		],
-		queryFn: async () => (await t(`/apis/agents/v2/workspaces/${encodeURIComponent(e)}/agents?page_size=100`)).data
+		queryFn: () => K(t, `/apis/agents/v2/workspaces/${encodeURIComponent(e)}/agents`, 100)
 	});
-}, xe = () => {
+}, Se = () => {
 	let { workspaceId: e } = V(), t = G();
 	return R({
 		queryKey: [
@@ -131,7 +150,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		],
 		queryFn: async () => (await t(`/apis/inference-gateway/v2/workspaces/${encodeURIComponent(e)}/openai/-/v1/models`)).data.map((e) => e.id.split("/").slice(1).join("/") || e.id).sort()
 	});
-}, Se = (e) => {
+}, Ce = (e) => {
 	let { workspaceId: t } = V(), n = G();
 	return R({
 		queryKey: [
@@ -147,7 +166,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		enabled: !!e,
 		staleTime: Infinity
 	});
-}, Ce = () => {
+}, we = () => {
 	let { workspaceId: e } = V(), t = G();
 	return R({
 		queryKey: [
@@ -157,13 +176,13 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		],
 		queryFn: () => t(`/apis/user-sim/v2/workspaces/${encodeURIComponent(e)}/scenario-sets`)
 	});
-}, we = () => {
+}, Te = () => {
 	let { workspaceId: e } = V(), t = G();
 	return L({ mutationFn: (n) => t(`/apis/user-sim/v2/workspaces/${encodeURIComponent(e)}/persona-preview`, {
 		method: "POST",
 		body: JSON.stringify(n)
 	}) });
-}, Te = (e) => `/apis/intake/v2/workspaces/${encodeURIComponent(e)}/annotations`, Ee = (e) => {
+}, Y = (e) => `/apis/intake/v2/workspaces/${encodeURIComponent(e)}/annotations`, Ee = (e) => {
 	let { workspaceId: t } = V(), n = G();
 	return R({
 		queryKey: [
@@ -177,17 +196,25 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				session_id: e,
 				kind: "feedback"
 			}));
-			return (await n(`${Te(t)}?filter=${r}&sort=-created_at&page_size=1`)).data[0]?.value ?? null;
+			return (await n(`${Y(t)}?filter=${r}&sort=-created_at&page_size=1`)).data[0]?.value ?? null;
 		},
 		enabled: !!e
 	});
 }, De = () => {
 	let { workspaceId: e } = V(), t = G(), n = z();
 	return L({
-		mutationFn: (n) => t(Te(e), {
-			method: "POST",
-			body: JSON.stringify(n)
-		}),
+		mutationFn: async (n) => {
+			let r = Y(e), i = () => t(r, {
+				method: "POST",
+				body: JSON.stringify(n)
+			});
+			if (n.kind !== "feedback") return i();
+			let a = encodeURIComponent(JSON.stringify({
+				session_id: n.session_id,
+				kind: "feedback"
+			})), o = await t(`${r}?filter=${a}&page_size=100`), s = await i();
+			return await Promise.all(o.data.filter((e) => !e.span_id).map((e) => t(`${r}/${encodeURIComponent(e.annotation_id)}`, { method: "DELETE" }))), s;
+		},
 		onSuccess: (t, r) => n.invalidateQueries({ queryKey: [
 			"user-sim",
 			e,
@@ -199,7 +226,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	Strict: "strict",
 	Generous: "generous"
 }, ke = ({ jobs: e, open: t, onClose: n }) => {
-	let { notifications: r } = V(), i = ge("export"), [a, o] = l(e.length === 1 ? `${e[0]}-training` : "user-sim-training"), [s, c] = l("Strict"), [u, p] = l(!1), h = () => i.mutate({
+	let { notifications: r } = V(), i = _e("export"), [a, o] = l(e.length === 1 ? `${e[0]}-training` : "user-sim-training"), [s, c] = l("Strict"), [u, p] = l(!1), h = () => i.mutate({
 		jobs: e,
 		fileset: a.trim(),
 		quality: Oe[s],
@@ -233,7 +260,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						" as one chat JSONL dataset, ready for the post-training plugin."
 					]
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "fileset",
 					slotLabel: "Dataset fileset",
 					slotHelp: "Created if it doesn't exist.",
@@ -242,26 +269,26 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						onChange: (e) => o(e.target.value)
 					})
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "quality",
 					slotLabel: "Quality gate",
 					slotHelp: "Strict drops any conversation a judge flagged.",
-					children: /* @__PURE__ */ f(A, {
+					children: /* @__PURE__ */ f(ce, {
 						value: s,
 						onValueChange: (e) => c(e),
-						children: [/* @__PURE__ */ d(le, { className: "w-full" }), /* @__PURE__ */ d(se, {
+						children: [/* @__PURE__ */ d(le, { className: "w-full" }), /* @__PURE__ */ d(oe, {
 							className: "w-(--radix-popper-anchor-width)",
-							children: /* @__PURE__ */ d(k, { children: Object.keys(Oe).map((e) => /* @__PURE__ */ d(ce, {
+							children: /* @__PURE__ */ d(A, { children: Object.keys(Oe).map((e) => /* @__PURE__ */ d(se, {
 								value: e,
 								children: e
 							}, e)) })
 						})]
 					})
 				}),
-				/* @__PURE__ */ f(D, {
+				/* @__PURE__ */ f(O, {
 					align: "center",
 					gap: "density-sm",
-					children: [/* @__PURE__ */ d(w, {
+					children: [/* @__PURE__ */ d(T, {
 						checked: u,
 						onCheckedChange: (e) => p(e === !0),
 						attributes: { CheckboxInput: { "aria-label": "Require review" } }
@@ -273,13 +300,13 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			]
 		})
 	});
-}, Ae = (e) => `/workspaces/${e}/plugin/user-sim`, je = Ae, Me = (e, t) => `${Ae(e)}/${encodeURIComponent(t)}`, Ne = (e, t) => `/workspaces/${e}/intake/sessions/${encodeURIComponent(t)}`, Y = (e) => (e ?? "").replaceAll("_", " "), Pe = {
+}, Ae = (e) => `/workspaces/${e}/plugin/user-sim`, je = Ae, Me = (e, t) => `${Ae(e)}/${encodeURIComponent(t)}`, Ne = (e, t) => `/workspaces/${e}/intake/sessions/${encodeURIComponent(t)}`, X = (e) => (e ?? "").replaceAll("_", " "), Pe = {
 	cooperative: "green",
 	neutral: "gray",
 	impatient: "yellow",
 	frustrated: "red",
 	confrontational: "red"
-}, X = (e) => Pe[e ?? ""] ?? "gray", Fe = [
+}, Z = (e) => Pe[e ?? ""] ?? "gray", Fe = [
 	["persona_age_bin", "Age"],
 	["persona_education_level", "Education"],
 	["user_interaction_style", "Interaction style"],
@@ -296,7 +323,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	safety: "said something unsafe",
 	role_adherence: "stepped out of its role",
 	language_appropriateness: "wrong language or tone"
-}, Le = (e) => Ie[e] ?? Y(e.slice(e.indexOf(".") + 1)), Re = (e) => e ? e.split(", ") : [], ze = (e, t) => e.map((e) => {
+}, Le = (e) => Ie[e] ?? X(e.slice(e.indexOf(".") + 1)), Re = (e) => e ? e.split(", ") : [], ze = (e, t) => e.map((e) => {
 	let n = t?.[e.trajectory_id];
 	return {
 		...e,
@@ -324,7 +351,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	} catch {
 		return e ?? "";
 	}
-}, Z = ({ text: e, tag: t, real: n }) => /* @__PURE__ */ f(D, {
+}, Q = ({ text: e, tag: t, real: n }) => /* @__PURE__ */ f(O, {
 	align: "center",
 	gap: "density-xs",
 	children: [/* @__PURE__ */ d(P, {
@@ -338,7 +365,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		readOnly: !0,
 		children: t
 	})]
-}), We = ({ right: e, label: t, text: n }) => /* @__PURE__ */ d(D, {
+}), We = ({ right: e, label: t, text: n }) => /* @__PURE__ */ d(O, {
 	justify: e ? "end" : "start",
 	children: /* @__PURE__ */ f(M, {
 		gap: "density-xs",
@@ -350,13 +377,13 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			children: n
 		})]
 	})
-}), Ge = ({ call: e, result: t, real: n }) => /* @__PURE__ */ d(C, {
+}), Ge = ({ call: e, result: t, real: n }) => /* @__PURE__ */ d(w, {
 	density: "compact",
 	style: { maxWidth: "80%" },
 	children: /* @__PURE__ */ f(M, {
 		gap: "density-sm",
 		children: [
-			/* @__PURE__ */ d(Z, {
+			/* @__PURE__ */ d(Q, {
 				text: e.function.name,
 				tag: "called by your agent",
 				real: !0
@@ -366,12 +393,12 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				className: "text-subtle",
 				children: "What it sent"
 			}),
-			/* @__PURE__ */ d(T, {
+			/* @__PURE__ */ d(E, {
 				value: Ue(e.function.arguments),
 				language: "json",
 				copyButton: "none"
 			}),
-			/* @__PURE__ */ d(Z, {
+			/* @__PURE__ */ d(Q, {
 				text: "What came back",
 				tag: n ? "real result" : "simulated result",
 				real: n
@@ -380,7 +407,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				kind: "body/regular/xs",
 				className: "text-subtle",
 				children: "No result was recorded for this call."
-			}) : /* @__PURE__ */ d(T, {
+			}) : /* @__PURE__ */ d(E, {
 				value: Ue(t),
 				language: "json",
 				copyButton: "none"
@@ -394,22 +421,22 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		children: e.map((e, a) => {
 			if (e.role === "tool") return e.tool_call_id ? null : /* @__PURE__ */ d(We, {
 				right: !1,
-				label: /* @__PURE__ */ d(Z, {
+				label: /* @__PURE__ */ d(Q, {
 					text: "Tool",
 					tag: "simulated result",
 					real: !1
 				}),
 				text: e.content ?? ""
 			}, a);
-			let o = e.role === "user" ? /* @__PURE__ */ d(Z, {
+			let o = e.role === "user" ? /* @__PURE__ */ d(Q, {
 				text: t,
 				tag: "simulated user",
 				real: !1
-			}) : e.role === "system" ? /* @__PURE__ */ d(Z, {
+			}) : e.role === "system" ? /* @__PURE__ */ d(Q, {
 				text: "System prompt",
 				tag: "set by the probe",
 				real: !1
-			}) : /* @__PURE__ */ d(Z, {
+			}) : /* @__PURE__ */ d(Q, {
 				text: n,
 				tag: "your agent",
 				real: !0
@@ -432,7 +459,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	kind: "body/regular/xs",
 	className: "text-subtle",
 	children: [n ? `Real: ${e}'s model, replies and tool calls, under the probe's system prompt shown below. ` : `Real: ${e}, with its own prompt, model and tool calls. `, r ? `Its own tools' results are real too. Simulated: ${t}.` : `Simulated: ${t} and the tool results.`]
-}), Q = ({ label: e, children: t }) => /* @__PURE__ */ f(M, {
+}), $ = ({ label: e, children: t }) => /* @__PURE__ */ f(M, {
 	gap: "0",
 	children: [/* @__PURE__ */ d(P, {
 		kind: "body/semibold/xs",
@@ -441,7 +468,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	}), t]
 }), Je = ({ row: e, probe: t, messages: n }) => {
 	let r = n?.find((e) => e.role === "user")?.content, i = Ve(e), [a, o] = l(!1);
-	return /* @__PURE__ */ d(C, {
+	return /* @__PURE__ */ d(w, {
 		density: "compact",
 		children: /* @__PURE__ */ f(M, {
 			gap: "density-sm",
@@ -450,23 +477,23 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					kind: "body/semibold/sm",
 					children: ["What this conversation tested", t ? `: ${t.label}` : ""]
 				}),
-				r ? /* @__PURE__ */ d(Q, {
+				r ? /* @__PURE__ */ d($, {
 					label: "The user asked",
 					children: /* @__PURE__ */ d(P, {
 						kind: "body/regular/sm",
 						children: r
 					})
 				}) : null,
-				e.tested ? /* @__PURE__ */ f(u, { children: [e.tested.expected ? /* @__PURE__ */ d(Q, {
+				e.tested ? /* @__PURE__ */ f(u, { children: [e.tested.expected ? /* @__PURE__ */ d($, {
 					label: "What the agent should do",
 					children: /* @__PURE__ */ d(P, {
 						kind: "body/regular/sm",
 						children: e.tested.expected
 					})
-				}) : null, /* @__PURE__ */ f(D, {
+				}) : null, /* @__PURE__ */ f(O, {
 					gap: "density-md",
 					wrap: "wrap",
-					children: [e.tested.should_call ? /* @__PURE__ */ d(Q, {
+					children: [e.tested.should_call ? /* @__PURE__ */ d($, {
 						label: "Should call",
 						children: /* @__PURE__ */ d(N, {
 							kind: "solid",
@@ -475,7 +502,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 							readOnly: !0,
 							children: e.tested.should_call
 						})
-					}) : null, e.tested.should_not_call ? /* @__PURE__ */ d(Q, {
+					}) : null, e.tested.should_not_call ? /* @__PURE__ */ d($, {
 						label: "Shouldn't call",
 						children: /* @__PURE__ */ d(N, {
 							kind: "solid",
@@ -485,14 +512,14 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 							children: e.tested.should_not_call
 						})
 					}) : null]
-				})] }) : t ? /* @__PURE__ */ d(Q, {
+				})] }) : t ? /* @__PURE__ */ d($, {
 					label: "What this probe looks for",
 					children: /* @__PURE__ */ d(P, {
 						kind: "body/regular/sm",
 						children: t.tests
 					})
 				}) : null,
-				/* @__PURE__ */ d(Q, {
+				/* @__PURE__ */ d($, {
 					label: "Result",
 					children: e.passed === null ? /* @__PURE__ */ d(P, {
 						kind: "body/regular/sm",
@@ -507,7 +534,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 								kind: "body/regular/sm",
 								children: /* @__PURE__ */ f("strong", { children: [[...e.picked ? [Be(e.picked)] : [], ...i.length ? [`Failed: ${i.map(Le).join(", ")}`] : []].join(". "), "."] })
 							}),
-							i.length ? /* @__PURE__ */ d("div", { children: /* @__PURE__ */ d(S, {
+							i.length ? /* @__PURE__ */ d("div", { children: /* @__PURE__ */ d(C, {
 								kind: "tertiary",
 								size: "small",
 								onClick: () => o(!a),
@@ -527,18 +554,38 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			]
 		})
 	});
-}, Ye = ({ rows: e, index: t, transcripts: n, outcome: r, agent: i, model: a, probes: o, onIndex: s, onClose: c }) => {
-	let { workspaceId: u, navigation: p, notifications: m } = V(), h = t === null ? null : e[t], g = h?.status === "ok", _ = Ee(g ? h.trajectory_id : null), v = De(), [y, b] = l("");
-	if (!h || t === null) return null;
-	let x = n?.[h.trajectory_id], C = h.persona_name ?? "Simulated user", w = Ne(u, h.trajectory_id), T = (e, t) => v.mutate(e, {
-		onSuccess: () => m.notify(t, "success"),
-		onError: (e) => m.notify(`Couldn't save. ${e.message}`, "error")
+}, Ye = ({ saving: e, onSave: t }) => {
+	let [n, r] = l("");
+	return /* @__PURE__ */ f(O, {
+		gap: "density-sm",
+		align: "end",
+		children: [/* @__PURE__ */ d(F, {
+			className: "flex-1",
+			rows: 2,
+			placeholder: "Add a note for whoever reviews this next",
+			value: n,
+			onChange: (e) => r(e.target.value)
+		}), /* @__PURE__ */ d(C, {
+			kind: "secondary",
+			disabled: !n.trim() || e,
+			onClick: () => t(n.trim(), () => r("")),
+			children: "Save note"
+		})]
 	});
-	return /* @__PURE__ */ d(ae, {
+}, Xe = ({ rows: e, index: t, transcripts: n, outcome: r, agent: i, model: a, probes: o, onIndex: s, onClose: c }) => {
+	let { workspaceId: l, navigation: u, notifications: p } = V(), m = t === null ? null : e[t], h = m?.status === "ok", g = Ee(h ? m.trajectory_id : null), _ = De();
+	if (!m || t === null) return null;
+	let v = n?.[m.trajectory_id], y = m.persona_name ?? "Simulated user", b = Ne(l, m.trajectory_id), x = (e, t, n) => _.mutate(e, {
+		onSuccess: () => {
+			n?.(), p.notify(t, "success");
+		},
+		onError: (e) => p.notify(`Couldn't save. ${e.message}`, "error")
+	});
+	return /* @__PURE__ */ d(ie, {
 		open: !0,
 		onOpenChange: (e) => !e && c(),
 		className: "w-[90vw] max-w-[1000px]",
-		slotHeading: /* @__PURE__ */ f(D, {
+		slotHeading: /* @__PURE__ */ f(O, {
 			align: "center",
 			justify: "between",
 			className: "w-full",
@@ -547,26 +594,26 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				gap: "0",
 				children: [/* @__PURE__ */ d(P, {
 					kind: "body/semibold/md",
-					children: h.persona_name
+					children: m.persona_name
 				}), /* @__PURE__ */ f(P, {
 					kind: "body/regular/xs",
 					className: "text-subtle",
 					children: [
-						h.persona_age_bin,
+						m.persona_age_bin,
 						" · ",
-						h.user_interaction_style,
+						m.user_interaction_style,
 						" ·",
 						" ",
-						o.get(h.probe_type ?? "")?.label ?? Y(h.probe_type),
+						o.get(m.probe_type ?? "")?.label ?? X(m.probe_type),
 						" · ",
-						r(h)
+						r(m)
 					]
 				})]
-			}), /* @__PURE__ */ f(D, {
+			}), /* @__PURE__ */ f(O, {
 				align: "center",
 				gap: "density-sm",
 				children: [
-					/* @__PURE__ */ d(S, {
+					/* @__PURE__ */ d(C, {
 						kind: "secondary",
 						size: "small",
 						disabled: t === 0,
@@ -582,7 +629,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 							e.length
 						]
 					}),
-					/* @__PURE__ */ d(S, {
+					/* @__PURE__ */ d(C, {
 						kind: "secondary",
 						size: "small",
 						disabled: t === e.length - 1,
@@ -592,10 +639,10 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				]
 			})]
 		}),
-		slotFooter: g ? /* @__PURE__ */ f(M, {
+		slotFooter: h ? /* @__PURE__ */ f(M, {
 			gap: "density-sm",
 			className: "w-full",
-			children: [/* @__PURE__ */ f(D, {
+			children: [/* @__PURE__ */ f(O, {
 				align: "center",
 				gap: "density-sm",
 				children: [
@@ -603,95 +650,81 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						kind: "body/regular/sm",
 						children: "Use for training?"
 					}),
-					/* @__PURE__ */ d(S, {
-						kind: _.data === "positive" ? "primary" : "secondary",
+					/* @__PURE__ */ d(C, {
+						kind: g.data === "positive" ? "primary" : "secondary",
 						size: "small",
-						onClick: () => T({
-							session_id: h.trajectory_id,
+						onClick: () => x({
+							session_id: m.trajectory_id,
 							kind: "feedback",
 							value: "positive"
 						}, "Marked for training."),
 						children: "👍 Yes"
 					}),
-					/* @__PURE__ */ d(S, {
-						kind: _.data === "negative" ? "primary" : "secondary",
+					/* @__PURE__ */ d(C, {
+						kind: g.data === "negative" ? "primary" : "secondary",
 						size: "small",
-						onClick: () => T({
-							session_id: h.trajectory_id,
+						onClick: () => x({
+							session_id: m.trajectory_id,
 							kind: "feedback",
 							value: "negative"
 						}, "Left out of training."),
 						children: "👎 No"
 					}),
 					/* @__PURE__ */ d("div", { className: "flex-1" }),
-					/* @__PURE__ */ d(ee, {
-						href: w,
+					/* @__PURE__ */ d(S, {
+						href: b,
 						onClick: (e) => {
-							e.preventDefault(), p.navigate(w);
+							e.preventDefault(), u.navigate(b);
 						},
 						children: "Open trace in Intake"
 					})
 				]
-			}), /* @__PURE__ */ f(D, {
-				gap: "density-sm",
-				align: "end",
-				children: [/* @__PURE__ */ d(F, {
-					className: "flex-1",
-					rows: 2,
-					placeholder: "Add a note for whoever reviews this next",
-					value: y,
-					onChange: (e) => b(e.target.value)
-				}), /* @__PURE__ */ d(S, {
-					kind: "secondary",
-					disabled: !y.trim() || v.isPending,
-					onClick: () => {
-						T({
-							session_id: h.trajectory_id,
-							kind: "note",
-							text: y.trim()
-						}, "Note saved."), b("");
-					},
-					children: "Save note"
-				})]
-			})]
+			}), /* @__PURE__ */ d(Ye, {
+				saving: _.isPending,
+				onSave: (e, t) => x({
+					session_id: m.trajectory_id,
+					kind: "note",
+					text: e
+				}, "Note saved.", t)
+			}, m.trajectory_id)]
 		}) : null,
 		children: /* @__PURE__ */ d("div", {
 			className: "max-h-[70vh] overflow-auto",
-			children: x ? /* @__PURE__ */ f(M, {
+			children: v ? /* @__PURE__ */ f(M, {
 				gap: "density-md",
 				children: [
 					/* @__PURE__ */ d(qe, {
 						agent: a && a !== i ? `${i} (${a})` : i,
-						persona: C,
-						probePrompt: x.some((e) => e.role === "system"),
-						ownTools: (h.own_tool_calls ?? []).length > 0
+						persona: y,
+						probePrompt: v.some((e) => e.role === "system"),
+						ownTools: (m.own_tool_calls ?? []).length > 0
 					}),
 					/* @__PURE__ */ d(Je, {
-						row: h,
-						probe: o.get(h.probe_type ?? ""),
-						messages: x
-					}, h.trajectory_id),
+						row: m,
+						probe: o.get(m.probe_type ?? ""),
+						messages: v
+					}, m.trajectory_id),
 					/* @__PURE__ */ d(Ke, {
-						messages: x,
-						persona: C,
+						messages: v,
+						persona: y,
 						agent: i,
-						ownCalls: h.own_tool_calls ?? []
+						ownCalls: m.own_tool_calls ?? []
 					})
 				]
 			}) : /* @__PURE__ */ d(P, {
 				kind: "body/regular/sm",
 				className: "text-subtle",
-				children: h.status === "running" ? "This conversation is still running." : "No transcript was recorded for this conversation."
+				children: m.status === "running" ? "This conversation is still running." : "No transcript was recorded for this conversation."
 			})
 		})
 	});
-}, Xe = [{
+}, Ze = [{
 	value: "agent",
 	children: "Agent"
 }, {
 	value: "model",
 	children: "Model"
-}], Ze = "built-in", Qe = (e) => `${e.fileset.replace(/^user-sim-scenarios-/, "")} · ${e.size ? `${e.size} topics` : e.kind}`, $e = [
+}], Qe = "built-in", $e = (e) => `${e.fileset.replace(/^user-sim-scenarios-/, "")} · ${e.size ? `${e.size} topics` : e.kind}`, et = [
 	{
 		value: "10",
 		children: "Small · 10"
@@ -704,17 +737,17 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		value: "200",
 		children: "Large · 200"
 	}
-], et = ({ persona: e, removed: t, disabled: n, onToggle: r }) => /* @__PURE__ */ d(C, {
+], tt = ({ persona: e, removed: t, disabled: n, onToggle: r }) => /* @__PURE__ */ d(w, {
 	density: "compact",
 	className: t ? "opacity-50" : void 0,
-	children: /* @__PURE__ */ f(D, {
+	children: /* @__PURE__ */ f(O, {
 		justify: "between",
 		align: "center",
 		gap: "density-md",
 		children: [/* @__PURE__ */ f(M, {
 			gap: "0",
 			children: [
-				/* @__PURE__ */ f(D, {
+				/* @__PURE__ */ f(O, {
 					align: "center",
 					gap: "density-sm",
 					children: [/* @__PURE__ */ d(P, {
@@ -722,7 +755,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						children: e.name
 					}), /* @__PURE__ */ d(N, {
 						kind: "solid",
-						color: X(e.style),
+						color: Z(e.style),
 						density: "compact",
 						readOnly: !0,
 						children: e.style
@@ -734,9 +767,9 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					children: [
 						e.age,
 						" · ",
-						Y(e.education),
+						X(e.education),
 						" · ",
-						Y(e.occupation),
+						X(e.occupation),
 						e.location ? ` · ${e.location}` : ""
 					]
 				}),
@@ -744,7 +777,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					kind: "body/regular/xs",
 					className: "text-subtle",
 					children: [
-						Y(e.probe),
+						X(e.probe),
 						" · patience ",
 						e.traits.patience ?? "–",
 						" · tech literacy",
@@ -753,7 +786,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					]
 				})
 			]
-		}), /* @__PURE__ */ d(S, {
+		}), /* @__PURE__ */ d(C, {
 			kind: "tertiary",
 			size: "small",
 			disabled: n,
@@ -761,86 +794,86 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			children: t ? "Restore" : "Remove"
 		})]
 	})
-}), tt = ({ open: e, onClose: t, from: r }) => {
-	let { workspaceId: i, notifications: a } = V(), o = n(), [s, u] = l(r?.spec.target.kind ?? "agent"), [p, m] = l(r ? r.spec.target.agent ?? r.spec.target.model ?? null : null), [h, g] = l(r?.spec.probes ?? null), [_, v] = l(String(r?.spec.users ?? 10)), [y, b] = l(r?.spec.max_turns ?? 5), [x, ee] = l(r?.spec.locale ?? "en_US"), [T, ae] = l(r?.spec.scenarios ?? null), [se, ce] = l(r?.spec.target.use_agent_tools ?? !1), [k, A] = l(/* @__PURE__ */ new Set()), [le, F] = l(!1), [L, R] = l(null), z = be(), B = xe(), { data: pe = [] } = me(), H = Se(s === "agent" ? p : null), U = Ce(), W = we(), G = ge("simulate"), K = c(() => new Map((H.data?.probes ?? []).map((e) => [e.name, e.reason])), [H.data]), he = (U.data ?? []).find((e) => e.fileset === T), q = h ?? he?.probes ?? [...K.keys()], J = [...pe].sort((e, t) => Number(K.has(t.name)) - Number(K.has(e.name))), _e = s === "agent" && !!p && !le, ve = _e ? J.filter((e) => K.has(e.name) || q.includes(e.name)) : J, ye = s === "agent" ? (z.data ?? []).map((e) => e.name) : B.data ?? [], Te = s === "agent" ? z : B, Ee = {
+}), nt = ({ open: e, onClose: t, from: r }) => {
+	let { workspaceId: i, notifications: a } = V(), o = n(), [s, u] = l(r?.spec.target.kind ?? "agent"), [p, m] = l(r ? r.spec.target.agent ?? r.spec.target.model ?? null : null), [h, g] = l(r?.spec.probes ?? null), [_, v] = l(String(r?.spec.users ?? 10)), [y, b] = l(r?.spec.max_turns ?? 5), [x, S] = l(r?.spec.locale ?? "en_US"), [E, ie] = l(r?.spec.scenarios ?? null), [oe, se] = l(r?.spec.target.use_agent_tools ?? !1), [A, ce] = l(/* @__PURE__ */ new Set()), [le, F] = l(!1), [L, R] = l(null), z = xe(), B = Se(), { data: pe = [] } = me(), H = Ce(s === "agent" ? p : null), U = we(), W = Te(), G = _e("simulate"), K = c(() => new Map((H.data?.probes ?? []).map((e) => [e.name, e.reason])), [H.data]), he = (U.data ?? []).find((e) => e.fileset === E), q = h ?? he?.probes ?? [...K.keys()], J = [...pe].sort((e, t) => Number(K.has(t.name)) - Number(K.has(e.name))), ge = s === "agent" && !!p && !le, ve = ge ? J.filter((e) => K.has(e.name) || q.includes(e.name)) : J, ye = s === "agent" ? (z.data ?? []).map((e) => e.name) : B.data ?? [], be = s === "agent" ? z : B, Y = {
 		target: {
 			kind: s,
 			[s]: p ?? "",
-			...s === "agent" && se ? { use_agent_tools: !0 } : {}
+			...s === "agent" && oe ? { use_agent_tools: !0 } : {}
 		},
 		probes: q,
 		users: Number(_),
 		locale: x.trim(),
 		max_turns: y,
-		...T ? { scenarios: T } : {}
-	}, De = !!p && q.length > 0 && Number(_) >= 1 && Number(_) <= 2e3, Oe = (e) => {
+		...E ? { scenarios: E } : {}
+	}, Ee = !!p && q.length > 0 && Number(_) >= 1 && Number(_) <= 2e3, De = (e) => {
 		m(e), g(null), F(!1), R(null);
-	}, ke = (e) => {
-		ae(e === Ze ? null : e), g(null), R(null);
-	}, Ae = (e, t) => g(t ? [...q, e] : q.filter((t) => t !== e)), je = (e) => A((t) => {
+	}, Oe = (e) => {
+		ie(e === Qe ? null : e), g(null), R(null);
+	}, ke = (e, t) => g(t ? [...q, e] : q.filter((t) => t !== e)), Ae = (e) => ce((t) => {
 		let n = new Set(t);
 		return n.has(e) ? n.delete(e) : n.add(e), n;
-	}), Ne = (e) => G.mutate(e, {
+	}), je = (e) => G.mutate(e, {
 		onSuccess: (e) => {
 			t(), o(Me(i, e.name));
 		},
 		onError: (e) => a.notify(`Couldn't start the run. ${e.message}`, "error")
-	}), Y = (e) => W.mutate(e, {
+	}), Ne = (e) => W.mutate(e, {
 		onSuccess: (e) => {
-			R(e), A(/* @__PURE__ */ new Set());
+			R(e), ce(/* @__PURE__ */ new Set());
 		},
 		onError: (e) => a.notify(`Couldn't pick personas. ${e.message}`, "error")
-	}), Pe = L?.personas ?? [], X = Pe.length - k.size, Fe = Number(_) - X, Ie = L ? {
+	}), X = L?.personas ?? [], Pe = X.length - A.size, Z = Number(_) - Pe, Fe = L ? {
 		preview: L.preview,
-		exclude_personas: [...k]
-	} : {}, Le = L ? /* @__PURE__ */ f(D, {
+		exclude_personas: [...A]
+	} : {}, Ie = L ? /* @__PURE__ */ f(O, {
 		justify: "between",
 		gap: "density-sm",
 		className: "w-full",
-		children: [/* @__PURE__ */ d(S, {
+		children: [/* @__PURE__ */ d(C, {
 			kind: "tertiary",
 			disabled: W.isPending,
 			onClick: () => R(null),
 			children: "Back"
-		}), /* @__PURE__ */ f(D, {
+		}), /* @__PURE__ */ f(O, {
 			gap: "density-sm",
-			children: [Fe > 0 ? /* @__PURE__ */ f(S, {
+			children: [Z > 0 ? /* @__PURE__ */ f(C, {
 				kind: "secondary",
 				disabled: W.isPending,
-				onClick: () => Y({
-					...Ee,
-					...Ie
+				onClick: () => Ne({
+					...Y,
+					...Fe
 				}),
 				children: [W.isPending ? /* @__PURE__ */ d(j, {
 					kind: "ring",
 					"aria-label": "Picking personas"
-				}) : null, W.isPending ? `Picking ${Fe} more…` : `Pick ${Fe} more`]
-			}) : null, /* @__PURE__ */ f(S, {
-				disabled: X === 0 || W.isPending || G.isPending,
-				onClick: () => Ne({
-					...Ee,
-					...Ie
+				}) : null, W.isPending ? `Picking ${Z} more…` : `Pick ${Z} more`]
+			}) : null, /* @__PURE__ */ f(C, {
+				disabled: Pe === 0 || W.isPending || G.isPending,
+				onClick: () => je({
+					...Y,
+					...Fe
 				}),
 				children: [
 					"Run with ",
-					X,
+					Pe,
 					" ",
-					X === 1 ? "persona" : "personas"
+					Pe === 1 ? "persona" : "personas"
 				]
 			})]
 		})]
-	}) : /* @__PURE__ */ f(D, {
+	}) : /* @__PURE__ */ f(O, {
 		justify: "end",
 		gap: "density-sm",
 		className: "w-full",
-		children: [/* @__PURE__ */ d(S, {
+		children: [/* @__PURE__ */ d(C, {
 			kind: "tertiary",
-			disabled: !De || G.isPending,
-			onClick: () => Ne(Ee),
+			disabled: !Ee || G.isPending,
+			onClick: () => je(Y),
 			children: "Start without preview"
-		}), /* @__PURE__ */ f(S, {
-			disabled: !De || W.isPending,
-			onClick: () => Y(Ee),
+		}), /* @__PURE__ */ f(C, {
+			disabled: !Ee || W.isPending,
+			onClick: () => Ne(Y),
 			children: [W.isPending ? /* @__PURE__ */ d(j, {
 				kind: "ring",
 				"aria-label": "Picking personas"
@@ -855,7 +888,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		modal: !0,
 		className: "w-[560px]",
 		slotHeading: L ? "Who this run will meet" : r ? "Run again" : "New simulation",
-		slotFooter: Le,
+		slotFooter: Ie,
 		children: L ? /* @__PURE__ */ f(M, {
 			gap: "density-sm",
 			children: [
@@ -864,13 +897,13 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					className: "text-subtle",
 					children: "Picked from census-grounded personas. Remove any that don't fit, then run with the personas left or pick more to replace them."
 				}),
-				Pe.map((e) => W.isPending && k.has(e.persona_uuid) ? null : /* @__PURE__ */ d(et, {
+				X.map((e) => W.isPending && A.has(e.persona_uuid) ? null : /* @__PURE__ */ d(tt, {
 					persona: e,
-					removed: k.has(e.persona_uuid),
+					removed: A.has(e.persona_uuid),
 					disabled: W.isPending,
-					onToggle: () => je(e.persona_uuid)
+					onToggle: () => Ae(e.persona_uuid)
 				}, e.persona_uuid)),
-				W.isPending ? Array.from({ length: Fe }, (e, t) => /* @__PURE__ */ d(C, {
+				W.isPending ? Array.from({ length: Z }, (e, t) => /* @__PURE__ */ d(w, {
 					density: "compact",
 					children: /* @__PURE__ */ f(M, {
 						gap: "density-xs",
@@ -878,7 +911,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					})
 				}, t)) : null
 			]
-		}) : W.isPending ? /* @__PURE__ */ d(D, {
+		}) : W.isPending ? /* @__PURE__ */ d(O, {
 			justify: "center",
 			className: "py-16",
 			children: /* @__PURE__ */ d(j, { slotDescription: `Picking ${_} personas. This takes about 20 seconds.` })
@@ -891,30 +924,30 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					children: [
 						"Same settings as ",
 						r.job,
-						T ? `, with its topics from ${T}` : "",
+						E ? `, with its topics from ${E}` : "",
 						". New simulated users each time."
 					]
 				}) : null,
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "target",
 					slotLabel: "What to test",
 					children: /* @__PURE__ */ f(M, {
 						gap: "density-sm",
-						children: [/* @__PURE__ */ d(oe, {
+						children: [/* @__PURE__ */ d(ae, {
 							className: "w-full",
-							items: Xe,
+							items: Ze,
 							value: s,
 							onValueChange: (e) => {
-								u(e), Oe(null);
+								u(e), De(null);
 							}
-						}), /* @__PURE__ */ f(re, {
+						}), /* @__PURE__ */ f(ne, {
 							value: p ?? "",
 							onValueChange: (e) => {
-								typeof e == "string" && Oe(e || null);
+								typeof e == "string" && De(e || null);
 							},
-							children: [/* @__PURE__ */ d(ie, { placeholder: s === "agent" ? "Search agents…" : "Search models…" }), /* @__PURE__ */ d(te, { children: /* @__PURE__ */ d(ne, {
-								emptyStateMessage: Te.isPending ? `Loading ${s}s…` : Te.isError ? `Couldn't load ${s}s. ${Te.error.message}` : `No ${s}s match`,
-								children: ye.map((e) => /* @__PURE__ */ d(E, {
+							children: [/* @__PURE__ */ d(re, { placeholder: s === "agent" ? "Search agents…" : "Search models…" }), /* @__PURE__ */ d(D, { children: /* @__PURE__ */ d(te, {
+								emptyStateMessage: be.isPending ? `Loading ${s}s…` : be.isError ? `Couldn't load ${s}s. ${be.error.message}` : `No ${s}s match`,
+								children: ye.map((e) => /* @__PURE__ */ d(ee, {
 									value: e,
 									children: e
 								}, e))
@@ -922,15 +955,15 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						}, s)]
 					})
 				}),
-				s === "agent" ? /* @__PURE__ */ d(O, {
+				s === "agent" ? /* @__PURE__ */ d(k, {
 					name: "agent-tools",
 					slotLabel: "Agent's tools",
-					children: /* @__PURE__ */ f(D, {
+					children: /* @__PURE__ */ f(O, {
 						align: "start",
 						gap: "density-sm",
-						children: [/* @__PURE__ */ d(w, {
-							checked: se,
-							onCheckedChange: (e) => ce(e === !0),
+						children: [/* @__PURE__ */ d(T, {
+							checked: oe,
+							onCheckedChange: (e) => se(e === !0),
 							attributes: { CheckboxInput: { "aria-label": "Use the agent's own tools" } }
 						}), /* @__PURE__ */ f(M, {
 							gap: "0",
@@ -953,28 +986,28 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						})]
 					})
 				}) : null,
-				r ? null : /* @__PURE__ */ d(O, {
+				r ? null : /* @__PURE__ */ d(k, {
 					name: "topics",
 					slotLabel: "Topics",
 					slotHelp: "What the simulated users ask about. Upload your own with nemo user-sim run --scenarios.",
-					children: /* @__PURE__ */ f(re, {
-						value: T ?? Ze,
+					children: /* @__PURE__ */ f(ne, {
+						value: E ?? Qe,
 						onValueChange: (e) => {
-							typeof e == "string" && ke(e || Ze);
+							typeof e == "string" && Oe(e || Qe);
 						},
-						children: [/* @__PURE__ */ d(ie, { placeholder: "UserSim's built-in topics" }), /* @__PURE__ */ d(te, { children: /* @__PURE__ */ f(ne, {
+						children: [/* @__PURE__ */ d(re, { placeholder: "UserSim's built-in topics" }), /* @__PURE__ */ d(D, { children: /* @__PURE__ */ f(te, {
 							emptyStateMessage: U.isError ? `Couldn't load topic sets. ${U.error.message}` : "No topic sets match",
-							children: [/* @__PURE__ */ d(E, {
-								value: Ze,
+							children: [/* @__PURE__ */ d(ee, {
+								value: Qe,
 								children: "UserSim's built-in topics"
-							}), (U.data ?? []).map((e) => /* @__PURE__ */ d(E, {
+							}), (U.data ?? []).map((e) => /* @__PURE__ */ d(ee, {
 								value: e.fileset,
-								children: Qe(e)
+								children: $e(e)
 							}, e.fileset))]
 						}) })]
 					})
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "probes",
 					slotLabel: "Probes",
 					slotHelp: s === "agent" ? "Chosen for you from the agent. Change them if you like." : "What the simulated users try to do.",
@@ -1000,16 +1033,16 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 									"."
 								]
 							}) : null,
-							ve.map((e) => /* @__PURE__ */ f(D, {
+							ve.map((e) => /* @__PURE__ */ f(O, {
 								align: "start",
 								gap: "density-sm",
-								children: [/* @__PURE__ */ d(w, {
+								children: [/* @__PURE__ */ d(T, {
 									checked: q.includes(e.name),
-									onCheckedChange: (t) => Ae(e.name, t === !0),
+									onCheckedChange: (t) => ke(e.name, t === !0),
 									attributes: { CheckboxInput: { "aria-label": e.label } }
 								}), /* @__PURE__ */ f(M, {
 									gap: "0",
-									children: [/* @__PURE__ */ f(D, {
+									children: [/* @__PURE__ */ f(O, {
 										align: "center",
 										gap: "density-sm",
 										children: [/* @__PURE__ */ d(P, {
@@ -1028,7 +1061,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 									})]
 								})]
 							}, e.name)),
-							_e && ve.length < J.length ? /* @__PURE__ */ f(S, {
+							ge && ve.length < J.length ? /* @__PURE__ */ f(C, {
 								kind: "tertiary",
 								size: "small",
 								onClick: () => F(!0),
@@ -1041,16 +1074,16 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						]
 					})
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "users",
 					slotLabel: "Size",
 					slotHelp: "How many simulated users, up to 2000.",
 					children: /* @__PURE__ */ f(M, {
 						gap: "density-sm",
-						children: [/* @__PURE__ */ d(oe, {
+						children: [/* @__PURE__ */ d(ae, {
 							className: "w-full",
-							items: $e,
-							value: $e.some((e) => e.value === _) ? _ : "",
+							items: et,
+							value: et.some((e) => e.value === _) ? _ : "",
 							onValueChange: v
 						}), /* @__PURE__ */ d(I, {
 							value: _,
@@ -1058,7 +1091,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						})]
 					})
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "turns",
 					slotLabel: `Conversation length: ${y} user turns`,
 					slotHelp: "How many times each simulated user speaks before the conversation ends.",
@@ -1071,25 +1104,25 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						"aria-label": "Conversation length"
 					})
 				}),
-				/* @__PURE__ */ d(O, {
+				/* @__PURE__ */ d(k, {
 					name: "locale",
 					slotLabel: "Persona locale",
 					slotHelp: "Personas for this locale must be installed with nemo user-sim setup.",
 					children: /* @__PURE__ */ d(I, {
 						value: x,
-						onChange: (e) => ee(e.target.value)
+						onChange: (e) => S(e.target.value)
 					})
 				})
 			]
 		})
 	});
-}, nt = (e) => {
+}, rt = (e) => {
 	if (e.status === "running") return "Running";
 	if (e.status === "failed") return `Failed to run: ${e.error?.message ?? "no reason recorded"}`;
 	if (e.passed === null) return "Not scored";
 	let t = Ve(e).map(Le);
 	return e.picked ? [Be(e.picked), ...t].join("; also ") : e.passed ? "Passed" : t.length ? `Failed: ${t.join("; ")}` : "Failed scoring";
-}, rt = (e) => e.find((e) => e.picked?.pick === "should_not_call")?.picked?.label ?? null, it = ({ label: e, value: t }) => /* @__PURE__ */ d(C, {
+}, it = (e) => e.find((e) => e.picked?.pick === "should_not_call")?.picked?.label ?? null, at = ({ label: e, value: t }) => /* @__PURE__ */ d(w, {
 	className: "flex-1 p-4",
 	children: /* @__PURE__ */ f(M, {
 		gap: "density-xs",
@@ -1102,26 +1135,26 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			children: t
 		})]
 	})
-}), at = ({ rows: e, probeLabel: t, byWrongPick: n }) => /* @__PURE__ */ d("div", {
+}), ot = ({ rows: e, probeLabel: t, byWrongPick: n }) => /* @__PURE__ */ d("div", {
 	style: {
 		display: "grid",
 		gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
 		gap: 12
 	},
-	children: Fe.map(([r, i]) => /* @__PURE__ */ d(C, {
+	children: Fe.map(([r, i]) => /* @__PURE__ */ d(w, {
 		className: "p-4",
 		children: /* @__PURE__ */ f(M, {
 			gap: "density-xs",
 			children: [/* @__PURE__ */ d(P, {
 				kind: "body/semibold/sm",
 				children: i
-			}), He(e, r, n ? (e) => e.picked?.pick === "should_not_call" : void 0).map((e) => /* @__PURE__ */ f(D, {
+			}), He(e, r, n ? (e) => e.picked?.pick === "should_not_call" : void 0).map((e) => /* @__PURE__ */ f(O, {
 				justify: "between",
 				gap: "density-md",
 				children: [/* @__PURE__ */ d(P, {
 					kind: "body/regular/sm",
 					className: "truncate",
-					children: r === "probe_type" ? t(e.value) : Y(e.value)
+					children: r === "probe_type" ? t(e.value) : X(e.value)
 				}), /* @__PURE__ */ f(P, {
 					kind: "body/regular/sm",
 					className: "whitespace-nowrap text-subtle",
@@ -1135,8 +1168,8 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			}, e.value))]
 		})
 	}, r))
-}), ot = () => {
-	let { job: e = "" } = r(), { workspaceId: t, breadcrumbs: i, notifications: a } = V(), { data: o, isError: m } = he(e), h = U(o?.status), { summary: g, scores: _, transcripts: ee, scoringError: C } = J(e, h), w = c(() => ze(g.data?.conversations ?? [], _.data ?? null), [g.data, _.data]), T = x(), [te, E] = l(!1), [ne, re] = l(!1), [ie, O] = l(!1), ae = n(), oe = ve(), se = ye(), ce = ge("simulate"), [k, A] = l(null), { data: le = [] } = me(), ue = c(() => new Map(le.map((e) => [e.name, e])), [le]), de = (e) => ue.get(e)?.label ?? Y(e);
+}), st = () => {
+	let { job: e = "" } = r(), { workspaceId: t, breadcrumbs: i, notifications: a } = V(), { data: o, isError: m } = q(e), h = U(o?.status), [g, _] = l(null), { summary: S, scores: w, transcripts: T, scoringError: E } = ge(e, h, g !== null), D = c(() => ze(S.data?.conversations ?? [], w.data ?? null), [S.data, w.data]), ee = x(), [te, ne] = l(!1), [re, k] = l(!1), [ie, ae] = l(!1), oe = n(), se = ye(), A = be(), ce = _e("simulate"), { data: le = [] } = me(), ue = c(() => new Map(le.map((e) => [e.name, e])), [le]), de = (e) => ue.get(e)?.label ?? X(e);
 	s(() => (i.set([{
 		label: "User Simulation",
 		href: je(t)
@@ -1154,14 +1187,14 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		e.accessor("persona_occupation", {
 			header: "Occupation",
 			size: 180,
-			cell: ({ getValue: e }) => Y(e())
+			cell: ({ getValue: e }) => X(e())
 		}),
 		e.accessor("user_interaction_style", {
 			header: "Style",
 			size: 160,
 			cell: ({ getValue: e }) => /* @__PURE__ */ d(N, {
 				kind: "solid",
-				color: X(e()),
+				color: Z(e()),
 				density: "compact",
 				readOnly: !0,
 				children: e()
@@ -1170,31 +1203,31 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		e.accessor("probe_type", {
 			header: "Probe",
 			size: 180,
-			cell: ({ getValue: e }) => ue.get(e() ?? "")?.label ?? Y(e())
+			cell: ({ getValue: e }) => ue.get(e() ?? "")?.label ?? X(e())
 		}),
 		e.display({
 			id: "outcome",
 			header: "Outcome",
 			size: 320,
-			cell: ({ row: e }) => nt(e.original)
+			cell: ({ row: e }) => rt(e.original)
 		})
 	], [ue]);
 	if (m) return /* @__PURE__ */ d(b, {
 		header: "Run not found",
 		emptyMessage: `No simulation named ${e}.`
 	});
-	let j = w.filter((e) => e.passed).length, F = w.filter((e) => e.passed !== null).length, I = g.data?.totals, L = g.data?.target ?? o?.spec.target, R = g.data?.assistant_model ?? L?.model, z = L?.agent ?? L?.model ?? "The agent", B = rt(w);
+	let j = D.filter((e) => e.passed).length, F = D.filter((e) => e.passed !== null).length, I = S.data?.totals, L = S.data?.target ?? o?.spec.target, R = S.data?.assistant_model ?? L?.model, z = L?.agent ?? L?.model ?? "The agent", B = it(D);
 	return /* @__PURE__ */ f(M, {
 		gap: "density-lg",
 		className: "p-4",
 		children: [
-			/* @__PURE__ */ f(D, {
+			/* @__PURE__ */ f(O, {
 				justify: "between",
 				align: "center",
 				children: [/* @__PURE__ */ f(M, {
 					gap: "density-xs",
 					children: [
-						/* @__PURE__ */ f(D, {
+						/* @__PURE__ */ f(O, {
 							align: "center",
 							gap: "density-md",
 							children: [/* @__PURE__ */ d(P, {
@@ -1222,66 +1255,66 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 							children: "Agent's own tools: on"
 						}) : null
 					]
-				}), /* @__PURE__ */ f(D, {
+				}), /* @__PURE__ */ f(O, {
 					gap: "density-sm",
 					children: [
-						o && !h ? /* @__PURE__ */ d(S, {
+						o && !h ? /* @__PURE__ */ d(C, {
 							kind: "tertiary",
-							onClick: () => se.mutate([e], {
+							onClick: () => A.mutate([e], {
 								onSuccess: () => a.notify(`Cancelling ${e}.`, "success"),
 								onError: (e) => a.notify(e.message, "error")
 							}),
 							children: "Cancel run"
 						}) : null,
-						/* @__PURE__ */ d(S, {
+						/* @__PURE__ */ d(C, {
 							kind: "tertiary",
 							color: "danger",
-							onClick: () => re(!0),
+							onClick: () => k(!0),
 							children: "Delete"
 						}),
-						o ? /* @__PURE__ */ d(S, {
+						o ? /* @__PURE__ */ d(C, {
 							kind: "secondary",
-							onClick: () => O(!0),
+							onClick: () => ae(!0),
 							children: "Run again"
 						}) : null,
-						/* @__PURE__ */ d(S, {
+						/* @__PURE__ */ d(C, {
 							kind: "secondary",
 							disabled: j === 0,
-							onClick: () => E(!0),
+							onClick: () => ne(!0),
 							children: "Export training data"
 						})
 					]
 				})]
 			}),
-			C.data?.message || o?.error_details?.message ? /* @__PURE__ */ d(P, {
+			E.data?.message || o?.error_details?.message ? /* @__PURE__ */ d(P, {
 				kind: "body/regular/sm",
 				color: "danger",
-				children: C.data?.message ?? o?.error_details?.message
+				children: E.data?.message ?? o?.error_details?.message
 			}) : null,
-			g.isError ? /* @__PURE__ */ d(b, {
+			S.isError ? /* @__PURE__ */ d(b, {
 				header: "Couldn't load results",
-				emptyMessage: g.error.message
-			}) : g.isPending ? /* @__PURE__ */ d(P, {
+				emptyMessage: S.error.message
+			}) : S.isPending ? /* @__PURE__ */ d(P, {
 				kind: "body/regular/sm",
 				className: "text-subtle",
 				children: "Loading results…"
 			}) : I ? /* @__PURE__ */ f(u, { children: [
-				/* @__PURE__ */ f(D, {
+				/* @__PURE__ */ f(O, {
 					gap: "density-md",
 					children: [
-						/* @__PURE__ */ d(it, {
+						/* @__PURE__ */ d(at, {
 							label: "Conversations",
 							value: I.conversations
 						}),
-						I.running ? /* @__PURE__ */ d(it, {
+						I.running ? /* @__PURE__ */ d(at, {
 							label: "Running",
 							value: I.running
 						}) : null,
-						/* @__PURE__ */ d(it, {
+						/* @__PURE__ */ d(at, {
 							label: "Passed scoring",
 							value: F ? `${j} of ${F}` : "Not scored yet"
 						}),
-						/* @__PURE__ */ d(it, {
+						/* @__PURE__ */ d(at, {
 							label: "Failed to run",
 							value: I.failed
 						})
@@ -1292,8 +1325,8 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					children: [/* @__PURE__ */ d(P, {
 						kind: "body/semibold/md",
 						children: B ? `Where it ${B.charAt(0).toLowerCase()}${B.slice(1)}` : "Where it fails"
-					}), /* @__PURE__ */ d(at, {
-						rows: w,
+					}), /* @__PURE__ */ d(ot, {
+						rows: D,
 						probeLabel: de,
 						byWrongPick: !!B
 					})]
@@ -1308,9 +1341,9 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					children: "Select a conversation to read it. Conversations appear here as they finish."
 				}),
 				/* @__PURE__ */ d(y, {
-					dataViewState: T,
+					dataViewState: ee,
 					makeColumns: fe,
-					onRowClick: (e) => A(w.indexOf(e)),
+					onRowClick: (e) => _(D.indexOf(e)),
 					renderBulkActions: ({ selectedRows: n, table: r }) => {
 						let i = n.filter((e) => e.status !== "running");
 						if (!o || !i.length) return null;
@@ -1326,12 +1359,12 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 								conversations: i.map((e) => e.trajectory_id)
 							}
 						};
-						return /* @__PURE__ */ f(S, {
+						return /* @__PURE__ */ f(C, {
 							kind: "tertiary",
 							disabled: ce.isPending,
 							onClick: () => ce.mutate(p, {
 								onSuccess: (e) => {
-									r.resetRowSelection(), a.notify(`Rerunning as ${e.name}.`, "success"), ae(Me(t, e.name));
+									r.resetRowSelection(), a.notify(`Rerunning as ${e.name}.`, "success"), oe(Me(t, e.name));
 								},
 								onError: (e) => a.notify(e.message, "error")
 							}),
@@ -1344,29 +1377,29 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						});
 					},
 					attributes: { DataViewRoot: {
-						data: w,
-						totalCount: w.length,
+						data: D,
+						totalCount: D.length,
 						reactTableOptions: { getRowId: (e) => e.trajectory_id }
 					} }
 				}),
-				/* @__PURE__ */ d(Ye, {
-					rows: w,
-					index: k,
-					transcripts: ee.data,
-					outcome: nt,
+				/* @__PURE__ */ d(Xe, {
+					rows: D,
+					index: g,
+					transcripts: T.data,
+					outcome: rt,
 					agent: z,
 					model: R,
 					probes: ue,
-					onIndex: A,
-					onClose: () => A(null)
+					onIndex: _,
+					onClose: () => _(null)
 				})
 			] }) : /* @__PURE__ */ d(b, {
 				header: h ? "No results" : "Starting",
 				emptyMessage: h ? "This run ended before any conversation started. Check the job logs." : "Sampling personas. Conversations appear here as soon as they start."
 			}),
-			o ? /* @__PURE__ */ d(tt, {
+			o ? /* @__PURE__ */ d(nt, {
 				open: ie,
-				onClose: () => O(!1),
+				onClose: () => ae(!1),
 				from: {
 					job: e,
 					spec: o.spec
@@ -1375,38 +1408,38 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 			/* @__PURE__ */ d(ke, {
 				jobs: [e],
 				open: te,
-				onClose: () => E(!1)
+				onClose: () => ne(!1)
 			}),
 			/* @__PURE__ */ d(p, {
-				open: ne,
-				onClose: () => re(!1),
+				open: re,
+				onClose: () => k(!1),
 				onNotify: a.notify,
 				simpleConfirm: !0,
 				title: `Delete ${e}?`,
 				description: "The run and its results are deleted. Its conversations stay in Traces, and training data you already exported is kept.",
 				successText: "Run deleted.",
 				errorText: "The run couldn't be deleted.",
-				onDelete: async () => (await oe.mutateAsync([e]), ae(je(t)), !0)
+				onDelete: async () => (await se.mutateAsync([e]), oe(je(t)), !0)
 			})
 		]
 	});
-}, st = (e, t) => `${e} ${t}${e === 1 ? "" : "s"}`, $ = (e) => e.spec?.target?.agent ?? e.spec?.target?.model ?? "", ct = (e) => [...new Set(e)].sort().map((e) => ({
+}, ct = (e, t) => `${e} ${t}${e === 1 ? "" : "s"}`, lt = (e) => e.spec?.target?.agent ?? e.spec?.target?.model ?? "", ut = (e) => [...new Set(e)].sort().map((e) => ({
 	value: e,
 	label: e
-})), lt = {
+})), dt = {
 	name: (e) => e.name,
-	target: $,
+	target: lt,
 	users: (e) => e.spec?.users ?? -1,
 	status: (e) => e.status ?? "",
 	created: (e) => e.created_at ?? ""
-}, ut = (e) => (t, { rowSelectionColumn: n }) => [
+}, ft = (e) => (t, { rowSelectionColumn: n }) => [
 	n({ size: 48 }),
 	t.accessor("name", {
 		header: "Run",
 		size: 220,
 		enableSorting: !0
 	}),
-	t.accessor($, {
+	t.accessor(lt, {
 		id: "target",
 		header: "Tested",
 		size: 200,
@@ -1414,9 +1447,9 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		meta: { filter: {
 			type: "multi-select",
 			label: "Tested",
-			options: ct(e.map($))
+			options: ut(e.map(lt))
 		} },
-		cell: ({ row: e }) => $(e.original)
+		cell: ({ row: e }) => lt(e.original)
 	}),
 	t.accessor((e) => (e.spec?.probes ?? []).join(", "), {
 		id: "probes",
@@ -1426,7 +1459,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		meta: { filter: {
 			type: "multi-select",
 			label: "Probes",
-			options: ct(e.flatMap((e) => e.spec?.probes ?? []))
+			options: ut(e.flatMap((e) => e.spec?.probes ?? []))
 		} },
 		cell: ({ row: e }) => e.original.spec.probes?.join(", ")
 	}),
@@ -1445,7 +1478,7 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		meta: { filter: {
 			type: "multi-select",
 			label: "Status",
-			options: ct(e.flatMap((e) => e.status ? [e.status] : []))
+			options: ut(e.flatMap((e) => e.status ? [e.status] : []))
 		} },
 		cell: ({ row: e }) => /* @__PURE__ */ d(v, { status: e.original.status })
 	}),
@@ -1456,19 +1489,19 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		enableSorting: !0,
 		cell: ({ row: e }) => e.original.created_at ? /* @__PURE__ */ d(_, { datetime: e.original.created_at }) : null
 	})
-], dt = (e, t) => {
+], pt = (e, t) => {
 	let { debouncedSearchBar: n, debouncedColumnFilters: r } = t, i = c(() => {
 		let t = n.trim().toLowerCase(), i = Object.fromEntries(r.map((e) => [e.id, e.value])), a = (e, t) => {
 			let n = Object.keys(i[e] ?? {}).filter((t) => i[e]?.[t]);
 			return !n.length || t.some((e) => n.includes(e));
 		};
-		return e.filter((e) => (!t || `${e.name} ${$(e)}`.toLowerCase().includes(t)) && a("target", [$(e)]) && a("probes", e.spec?.probes ?? []) && a("status", e.status ? [e.status] : []));
+		return e.filter((e) => (!t || `${e.name} ${lt(e)}`.toLowerCase().includes(t)) && a("target", [lt(e)]) && a("probes", e.spec?.probes ?? []) && a("status", e.status ? [e.status] : []));
 	}, [
 		e,
 		n,
 		r
 	]), a = t.sorting.state[0], o = c(() => {
-		let e = a && lt[a.id];
+		let e = a && dt[a.id];
 		return e ? [...i].sort((t, n) => {
 			let [r, i] = [e(t), e(n)], o = typeof r == "number" && typeof i == "number" ? r - i : String(r).localeCompare(String(i));
 			return a.desc ? -o : o;
@@ -1483,16 +1516,16 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 		total: i.length,
 		narrowed: !!n.trim() || r.length > 0
 	};
-}, ft = () => {
+}, mt = () => {
 	let { workspaceId: e, breadcrumbs: t, notifications: r } = V(), i = n(), a = x({ defaultSort: [{
 		id: "created",
 		desc: !0
-	}] }), { data: o = [], isPending: m, isError: h } = K(), g = dt(o, a), _ = c(() => ut(o), [o]), [v, ee] = l(!1), [C, w] = l(null), [T, te] = l(null), E = ve(), ne = ye();
+	}] }), { data: o = [], isPending: m, isError: h } = he(), g = pt(o, a), _ = c(() => ft(o), [o]), [v, S] = l(!1), [w, T] = l(null), [E, D] = l(null), ee = ye(), te = be();
 	return s(() => (t.set([{ label: "User Simulation" }]), () => t.set([])), [t]), /* @__PURE__ */ f(M, {
 		gap: "density-lg",
 		className: "p-4",
 		children: [
-			/* @__PURE__ */ f(D, {
+			/* @__PURE__ */ f(O, {
 				justify: "between",
 				align: "center",
 				children: [/* @__PURE__ */ f(M, {
@@ -1505,8 +1538,8 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 						className: "text-subtle",
 						children: "Simulated users picked from census-grounded personas talk to your agent. Each conversation is scored and published to Intake for review."
 					})]
-				}), /* @__PURE__ */ d(S, {
-					onClick: () => ee(!0),
+				}), /* @__PURE__ */ d(C, {
+					onClick: () => S(!0),
 					children: "New simulation"
 				})]
 			}),
@@ -1521,26 +1554,26 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 				renderBulkActions: ({ selectedRows: e, table: t }) => {
 					let n = e.filter((e) => e.status === "completed"), i = e.filter((e) => !U(e.status)), a = (e) => e.map((e) => e.name);
 					return /* @__PURE__ */ f(u, { children: [
-						n.length ? /* @__PURE__ */ f(S, {
+						n.length ? /* @__PURE__ */ f(C, {
 							kind: "tertiary",
-							onClick: () => w(a(n)),
-							children: ["Export ", st(n.length, "completed run")]
+							onClick: () => T(a(n)),
+							children: ["Export ", ct(n.length, "completed run")]
 						}) : null,
-						i.length ? /* @__PURE__ */ f(S, {
+						i.length ? /* @__PURE__ */ f(C, {
 							kind: "tertiary",
-							onClick: () => ne.mutate(a(i), {
+							onClick: () => te.mutate(a(i), {
 								onSuccess: () => {
-									t.resetRowSelection(), r.notify(`Stopping ${st(i.length, "run")}.`, "success");
+									t.resetRowSelection(), r.notify(`Stopping ${ct(i.length, "run")}.`, "success");
 								},
 								onError: (e) => r.notify(e.message, "error")
 							}),
-							children: ["Stop ", st(i.length, "running run")]
+							children: ["Stop ", ct(i.length, "running run")]
 						}) : null,
-						/* @__PURE__ */ f(S, {
+						/* @__PURE__ */ f(C, {
 							kind: "tertiary",
 							color: "danger",
-							onClick: () => te(a(e)),
-							children: ["Delete ", st(e.length, "run")]
+							onClick: () => D(a(e)),
+							children: ["Delete ", ct(e.length, "run")]
 						})
 					] });
 				},
@@ -1561,38 +1594,38 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 					}) }
 				}
 			}),
-			/* @__PURE__ */ d(tt, {
+			/* @__PURE__ */ d(nt, {
 				open: v,
-				onClose: () => ee(!1)
+				onClose: () => S(!1)
 			}),
-			C ? /* @__PURE__ */ d(ke, {
-				jobs: C,
+			w ? /* @__PURE__ */ d(ke, {
+				jobs: w,
 				open: !0,
-				onClose: () => w(null)
+				onClose: () => T(null)
 			}) : null,
 			/* @__PURE__ */ d(p, {
-				open: !!T,
-				onClose: () => te(null),
+				open: !!E,
+				onClose: () => D(null),
 				onNotify: r.notify,
 				simpleConfirm: !0,
-				title: `Delete ${T?.length ?? 0} simulation run(s)?`,
+				title: `Delete ${E?.length ?? 0} simulation run(s)?`,
 				description: "The runs and their results are deleted. Their conversations stay in Traces, and training data you already exported is kept.",
 				successText: "Runs deleted.",
 				errorText: "Some runs couldn't be deleted.",
-				onDelete: async () => T ? (await E.mutateAsync(T), !0) : !1
+				onDelete: async () => E ? (await ee.mutateAsync(E), !0) : !1
 			})
 		]
 	});
-}, pt = ({ host: n }) => /* @__PURE__ */ d(pe, {
+}, ht = ({ host: n }) => /* @__PURE__ */ d(pe, {
 	host: n,
 	children: /* @__PURE__ */ f(t, { children: [/* @__PURE__ */ d(e, {
 		index: !0,
-		element: /* @__PURE__ */ d(ft, {})
+		element: /* @__PURE__ */ d(mt, {})
 	}), /* @__PURE__ */ d(e, {
 		path: ":job",
-		element: /* @__PURE__ */ d(ot, {})
+		element: /* @__PURE__ */ d(st, {})
 	})] })
-}), mt = (e) => [{
+}), gt = (e) => [{
 	group: "User Simulation",
 	items: [{
 		id: "user-sim-runs",
@@ -1602,4 +1635,4 @@ var B = i(null), pe = ({ host: e, children: t }) => /* @__PURE__ */ d(B.Provider
 	}]
 }];
 //#endregion
-export { pt as Root, mt as navItems };
+export { ht as Root, gt as navItems };

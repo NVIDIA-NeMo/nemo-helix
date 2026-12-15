@@ -143,6 +143,38 @@ const WhatWasTested = ({
 };
 
 /**
+ * A note on one conversation. Keyed by conversation where it's used, so a draft never follows the reader
+ * to the next one, and cleared only once the note is saved.
+ */
+const NoteField = ({
+  saving,
+  onSave,
+}: {
+  saving: boolean;
+  onSave: (text: string, saved: () => void) => void;
+}) => {
+  const [note, setNote] = useState('');
+  return (
+    <Flex gap="density-sm" align="end">
+      <TextArea
+        className="flex-1"
+        rows={2}
+        placeholder="Add a note for whoever reviews this next"
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+      />
+      <Button
+        kind="secondary"
+        disabled={!note.trim() || saving}
+        onClick={() => onSave(note.trim(), () => setNote(''))}
+      >
+        Save note
+      </Button>
+    </Flex>
+  );
+};
+
+/**
  * One conversation at a time, with previous and next, and the review a training export reads: a thumbs
  * up or down and a note, saved on the conversation's Intake session as Studio's trace view saves them.
  */
@@ -173,15 +205,21 @@ export const ConversationViewer = ({
   const reviewable = row?.status === 'ok';
   const feedback = useFeedback(reviewable ? row.trajectory_id : null);
   const annotate = useAnnotate();
-  const [note, setNote] = useState('');
   if (!row || index === null) return null;
   const messages = transcripts?.[row.trajectory_id];
   const persona = row.persona_name ?? 'Simulated user';
   const intakeRoute = getIntakeSessionRoute(workspaceId, row.trajectory_id);
 
-  const save = (annotation: Parameters<typeof annotate.mutate>[0], done: string) =>
+  const save = (
+    annotation: Parameters<typeof annotate.mutate>[0],
+    done: string,
+    saved?: () => void
+  ) =>
     annotate.mutate(annotation, {
-      onSuccess: () => notifications.notify(done, 'success'),
+      onSuccess: () => {
+        saved?.();
+        notifications.notify(done, 'success');
+      },
       onError: (error) => notifications.notify(`Couldn't save. ${error.message}`, 'error'),
     });
 
@@ -262,28 +300,13 @@ export const ConversationViewer = ({
                 Open trace in Intake
               </Anchor>
             </Flex>
-            <Flex gap="density-sm" align="end">
-              <TextArea
-                className="flex-1"
-                rows={2}
-                placeholder="Add a note for whoever reviews this next"
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-              />
-              <Button
-                kind="secondary"
-                disabled={!note.trim() || annotate.isPending}
-                onClick={() => {
-                  save(
-                    { session_id: row.trajectory_id, kind: 'note', text: note.trim() },
-                    'Note saved.'
-                  );
-                  setNote('');
-                }}
-              >
-                Save note
-              </Button>
-            </Flex>
+            <NoteField
+              key={row.trajectory_id}
+              saving={annotate.isPending}
+              onSave={(text, saved) =>
+                save({ session_id: row.trajectory_id, kind: 'note', text }, 'Note saved.', saved)
+              }
+            />
           </Stack>
         ) : null
       }
