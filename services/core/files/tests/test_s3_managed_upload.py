@@ -228,7 +228,7 @@ async def test_network_cancellation_waits_for_request_then_aborts(managed_upload
 
 @pytest.mark.parametrize("multipart", [False, True])
 @pytest.mark.parametrize("size", [0, 7, 17 * 1024**2])
-async def test_endpoint_upload_lengths(managed_upload, monkeypatch, multipart, size):
+async def test_endpoint_upload_lengths(managed_upload, monkeypatch, multipart, size, unrestricted_auth_client):
     """Raw and multipart requests save only file bytes and report their exact size."""
     impl, state = managed_upload
     data = b"x" * size
@@ -242,7 +242,9 @@ async def test_endpoint_upload_lengths(managed_upload, monkeypatch, multipart, s
         )
     request = upload_request(body, len(body), content_type)
     configure_endpoint(monkeypatch, impl)
-    result = await endpoints.upload_file("ws", "files", "file", request, MagicMock(), MagicMock(), MagicMock())
+    result = await endpoints.upload_file(
+        "ws", "files", "file", request, MagicMock(), MagicMock(), unrestricted_auth_client
+    )
     assert result.size == size
     assert state.saved == data
 
@@ -275,7 +277,9 @@ def upload_request(body, declared, content_type=b"application/octet-stream"):
 
 @pytest.mark.parametrize("multipart", [False, True])
 @pytest.mark.parametrize("delta", [-1, 1])
-async def test_endpoint_rejects_request_length_mismatch(managed_upload, monkeypatch, multipart, delta):
+async def test_endpoint_rejects_request_length_mismatch(
+    managed_upload, monkeypatch, multipart, delta, unrestricted_auth_client
+):
     """Validate framing bytes separately and retain raw-body length checks."""
     impl, state = managed_upload
     configure_endpoint(monkeypatch, impl)
@@ -292,20 +296,20 @@ async def test_endpoint_rejects_request_length_mismatch(managed_upload, monkeypa
             upload_request(body, len(body) + delta, content_type),
             MagicMock(),
             MagicMock(),
-            MagicMock(),
+            unrestricted_auth_client,
         )
     assert caught.value.status_code == 400
     assert state.saved is None
 
 
-async def test_endpoint_invalid_security_is_generic_403(managed_upload, monkeypatch):
+async def test_endpoint_invalid_security_is_generic_403(managed_upload, monkeypatch, unrestricted_auth_client):
     """Provider InvalidSecurity responses reach the redacted access-error handler."""
     impl, state = managed_upload
     configure_endpoint(monkeypatch, impl)
     state.rejection = 403, "InvalidSecurity"
     with pytest.raises(HTTPException) as caught:
         await endpoints.upload_file(
-            "ws", "files", "file", upload_request(b"abc", 3), MagicMock(), MagicMock(), MagicMock()
+            "ws", "files", "file", upload_request(b"abc", 3), MagicMock(), MagicMock(), unrestricted_auth_client
         )
     assert caught.value.status_code == 403
     assert caught.value.detail == UPSTREAM_STORAGE_ACCESS_DETAIL

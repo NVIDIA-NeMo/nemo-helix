@@ -902,6 +902,10 @@ def create_access_key(
             ),
         ),
     ] = None,
+    allow_workspace: Annotated[
+        list[str] | None,
+        typer.Option("--allow-workspace", help="Limit use to this workspace. Repeat for multiple workspaces."),
+    ] = None,
     workspace: Annotated[
         list[str] | None,
         typer.Option(
@@ -923,6 +927,7 @@ def create_access_key(
         scope=_parse_access_key_scope(scope),
         rotates=rotate,
         workspaces=_parse_access_key_workspace_grants(workspace),
+        allowed_workspaces=allow_workspace,
         **({"expires_in_seconds": parsed_expires_in} if expires_in_was_set else {}),
     )
     try:

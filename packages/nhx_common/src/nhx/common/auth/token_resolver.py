@@ -99,6 +99,17 @@ class ResolvedBearerToken:
     def scopes(self) -> list[str]:
         return self.claims.scopes
 
+    @property
+    def access_key_resources(self) -> dict[str, list[str]] | None:
+        if self.token_kind != ResolvedTokenKind.ACCESS_KEY:
+            return None
+        metadata = self.claims.raw_claims.get("nhx_access_key")
+        if not isinstance(metadata, dict) or "resources" not in metadata:
+            return None
+        from .access_keys import validate_access_key_resources
+
+        return validate_access_key_resources(metadata["resources"])
+
     def principal_headers(self) -> dict[str, str]:
         headers = self.principal.get_headers()
         if self.scopes:
