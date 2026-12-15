@@ -43,6 +43,9 @@ describe('FilesetVideoPreview', () => {
   it.each([
     ['episodes/episode_00.mp4', 'video/mp4'],
     ['episodes/episode_00.WEBM', 'video/webm'],
+    ['episodes/episode_00.m4v', 'video/mp4'],
+    ['episodes/episode_00.ogv', 'video/ogg'],
+    ['episodes/episode_00.mov', 'video/quicktime'],
   ])('renders %s with controls and keeps its URL valid for seeking', async (filePath, mimeType) => {
     const { unmount } = render(
       <TestProviders>
@@ -55,7 +58,9 @@ describe('FilesetVideoPreview', () => {
     expect(video).toHaveAttribute('playsinline');
     expect(video).not.toHaveAttribute('autoplay');
     expect(createObjectURL.mock.calls[0]![0].type).toBe(mimeType);
+    Object.defineProperty(video, 'videoWidth', { value: 96 });
     fireEvent.loadedMetadata(video);
+    expect(video).toBeInTheDocument();
     fireEvent.loadedData(video);
     fireEvent.seeking(video);
     expect(revokeObjectURL).not.toHaveBeenCalled();
@@ -66,14 +71,18 @@ describe('FilesetVideoPreview', () => {
   it('replaces the selected video, releases its URL and resets playback errors', async () => {
     const { rerender } = render(
       <TestProviders>
-        <FilesetVideoPreview {...props} />
+        <FilesetVideoPreview
+          {...props}
+          filePath="episodes/episode_00.mov"
+          mimeType="video/quicktime"
+        />
       </TestProviders>
     );
-    fireEvent.error(await screen.findByLabelText('episode_00.mp4'));
+    fireEvent.error(await screen.findByLabelText('episode_00.mov'));
     expect(screen.getByText(/This video could not be played/)).toBeInTheDocument();
     const download = screen.getByRole('link', { name: 'Download video' });
     expect(download).toHaveAttribute('href', 'blob:episode-00');
-    expect(download).toHaveAttribute('download', 'episode_00.mp4');
+    expect(download).toHaveAttribute('download', 'episode_00.mov');
     createObjectURL.mockReturnValue('blob:episode-01');
     downloadResult(new Blob(['next video']));
     rerender(
@@ -85,9 +94,25 @@ describe('FilesetVideoPreview', () => {
       'src',
       'blob:episode-01'
     );
-    expect(screen.queryByLabelText('episode_00.mp4')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('episode_00.mov')).not.toBeInTheDocument();
     expect(screen.queryByText(/This video could not be played/)).not.toBeInTheDocument();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
+  });
+
+  it('offers the download when the browser only decodes audio', async () => {
+    render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} filePath="episodes/episode_00.ogv" mimeType="video/ogg" />
+      </TestProviders>
+    );
+    const video = await screen.findByLabelText('episode_00.ogv');
+    Object.defineProperty(video, 'videoWidth', { value: 0 });
+    fireEvent.loadedMetadata(video);
+    expect(video).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download video' })).toHaveAttribute(
+      'download',
+      'episode_00.ogv'
+    );
   });
 
   it('releases the URL when fetching is disabled', async () => {

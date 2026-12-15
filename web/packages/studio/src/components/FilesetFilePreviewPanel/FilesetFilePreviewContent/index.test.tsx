@@ -126,21 +126,25 @@ describe('FilesetFilePreviewContent', () => {
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
   });
 
-  it.each(['folder/episode.mp4', 'folder/episode.MP4', 'folder/episode.webm'])(
-    'uses a video player without requesting text for %s',
-    (filePath) => {
-      render(
-        <TestProviders>
-          <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
-        </TestProviders>
-      );
-      expect(screen.getByLabelText(filePath)).toBeInTheDocument();
-      expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
-      expect(useDatasetFileContent).toHaveBeenLastCalledWith(
-        expect.objectContaining({ path: filePath, enabled: false })
-      );
-    }
-  );
+  it.each([
+    'folder/episode.mp4',
+    'folder/episode.MP4',
+    'folder/episode.webm',
+    'folder/episode.m4v',
+    'folder/episode.ogv',
+    'folder/episode.mov',
+  ])('uses a video player without requesting text for %s', (filePath) => {
+    render(
+      <TestProviders>
+        <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
+      </TestProviders>
+    );
+    expect(screen.getByLabelText(filePath)).toBeInTheDocument();
+    expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
+    expect(useDatasetFileContent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: filePath, enabled: false })
+    );
+  });
 
   it('keeps unsupported videos out of the text editor', () => {
     render(
