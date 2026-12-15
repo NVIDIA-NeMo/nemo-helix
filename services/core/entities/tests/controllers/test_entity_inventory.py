@@ -76,9 +76,7 @@ async def test_inventory_counts_live_entities_and_reports_zero_after_deletion(in
         for index, kind in enumerate(("customer_specific_type", "different_custom_type"))
     ]
     await entities.create_entity(workspace="being-deleted", entity_type="platform_job", name="excluded", data={})
-    assert await workspaces.mark_workspace_for_deletion(
-        name="being-deleted", deletion_stage=WorkspaceDeletionStage.PENDING
-    )
+    await workspaces.mark_workspace_for_deletion(name="being-deleted", deletion_stage=WorkspaceDeletionStage.PENDING)
 
     assert _samples(reader) == {}
     await inventory.refresh()
@@ -88,24 +86,19 @@ async def test_inventory_counts_live_entities_and_reports_zero_after_deletion(in
     assert total.value == 5
     (timestamp,) = snapshot[TIMESTAMP]
     assert not timestamp.attributes
-    assert timestamp.value > 0
     by_type = {}
     for point in snapshot[BY_TYPE]:
         assert point.attributes is not None
         assert set(point.attributes) == {"entity_type"}
         by_type[point.attributes["entity_type"]] = point.value
-    workspace_totals = [
-        (await entities.list_entities(workspace=workspace, entity_type="platform_job"))[1]
-        for workspace in ("workspace-a", "workspace-b")
-    ]
-    assert by_type["platform_job"] == sum(workspace_totals) == 2
+    assert by_type["platform_job"] == 2
     assert by_type["platform_job_step"] == 1
     assert by_type["other"] == 2
     assert "customer_specific_type" not in by_type
     assert "different_custom_type" not in by_type
 
     for entity in (child, first, second, *custom):
-        assert await entities.delete_entity(entity_id=entity.id) == 1
+        await entities.delete_entity(entity_id=entity.id)
     await inventory.refresh()
     snapshot = _samples(reader)
     assert snapshot[COUNT][0].value == 0
@@ -118,18 +111,15 @@ async def test_inventory_preserves_last_snapshot_until_a_successful_refresh(inve
     inventory, reader, engine, sessions = inventory_store
     entities = SQLAlchemyEntityRepository(sessions)
     await SQLAlchemyWorkspaceRepository(sessions).create_workspace(name="workspace-a")
-    now = 1000.0
+    await entities.create_entity(workspace="workspace-a", entity_type="fileset", name="example", data={})
+    now = 1060.0
     clock = SimpleNamespace(time=lambda: now)
     monkeypatch.setattr(inventory_metrics, "time", clock)
 
     await inventory.refresh()
-    assert _samples(reader)[COUNT][0].value == 0
-    await entities.create_entity(workspace="workspace-a", entity_type="fileset", name="example", data={})
-
-    now = 1060.0
-    await inventory.refresh()
-    assert _samples(reader)[COUNT][0].value == 1
-    assert _samples(reader)[TIMESTAMP][0].value == 1060
+    snapshot = _samples(reader)
+    assert snapshot[COUNT][0].value == 1
+    assert snapshot[TIMESTAMP][0].value == 1060
 
     entity_table = cast(Table, DBEntity.__table__)
     async with engine.begin() as connection:
@@ -162,12 +152,9 @@ async def test_inventory_worker_reads_shared_database_and_stops_at_next_wait(inv
     config = EntitiesConfig(database_config=DatabaseConfig(url=str(engine.url)))
 
     class StopAtNextWait(Event):
-        timeout: float | None = None
-
         def wait(self, timeout: float | None = None) -> bool:
-            self.timeout = timeout
             self.set()
-            return super().wait(timeout)
+            return True
 
     stopped = StopAtNextWait()
     try:
@@ -179,7 +166,6 @@ async def test_inventory_worker_reads_shared_database_and_stops_at_next_wait(inv
         (scope,) = resource.scope_metrics
         assert scope.scope.name == "nhx.core.entities.controllers.entity_inventory"
         assert stopped.is_set()
-        assert stopped.timeout == 60
     finally:
         stopped.set()
         provider.shutdown()

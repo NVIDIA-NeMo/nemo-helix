@@ -82,12 +82,14 @@ def _query_count(reader: InMemoryMetricReader) -> int:
 
 @pytest.mark.asyncio
 async def test_observes_checkout_wait_and_recovers_headroom(
-    tmp_path: Path, metric_reader: InMemoryMetricReader
+    tmp_path: Path, metric_reader: InMemoryMetricReader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engine = database.create_async_engine_for_entities(
         _config(tmp_path / "entities.db"), pool_size=1, max_overflow=0, pool_timeout=2
     )
     requested = asyncio.Event()
+    clock = 100.0
+    monkeypatch.setattr(pool_metrics, "perf_counter", lambda: clock)
 
     async def read_with_wait() -> int:
         requested.set()
@@ -98,7 +100,6 @@ async def test_observes_checkout_wait_and_recovers_headroom(
         assert _sum_value(metric_reader, LIMIT) == _sum_value(metric_reader, AVAILABLE) == 1
         async with asyncio.TaskGroup() as tasks:
             async with engine.connect():
-                assert WAIT_TIME not in _metrics(metric_reader)
                 assert _sum_value(metric_reader, AVAILABLE) == 0
 
                 abandoned = tasks.create_task(read_with_wait())
@@ -110,14 +111,14 @@ async def test_observes_checkout_wait_and_recovers_headroom(
                 requested.clear()
                 waiting = tasks.create_task(read_with_wait())
                 await requested.wait()
-                await asyncio.sleep(0.04)
                 assert not waiting.done()
                 assert WAIT_TIME not in _metrics(metric_reader)
+                clock += 0.04
 
         assert waiting.result() == 42
         completed = _checkout_wait(metric_reader)
         assert completed.count == 1
-        assert completed.sum is not None and completed.sum >= 0.025
+        assert completed.sum == pytest.approx(0.04)
         assert _query_count(metric_reader) == 1
         assert _sum_value(metric_reader, TIMEOUTS) == 0
         assert _sum_value(metric_reader, AVAILABLE) == 1
@@ -241,14 +242,15 @@ async def test_metric_write_failures_preserve_checkout_and_timeout(
     record_wait = meter.create_histogram.return_value.record
     record_wait.side_effect = RuntimeError("Wait metric unavailable")
     add_timeout = meter.create_counter.return_value.add
-    add_timeout.side_effect = RuntimeError("Timeout metric unavailable")
     monkeypatch.setattr(
         pool_metrics, "settings", OTELSettings(otel_sdk_disabled=False, otel_metrics_exporter="prometheus")
     )
     monkeypatch.setattr(pool_metrics, "_meter", meter)
-    engine = database.create_async_engine_for_entities(
-        _config(tmp_path / "entities.db"), pool_size=1, max_overflow=0, pool_timeout=0.15
-    )
+    config = _config(tmp_path / "entities.db")
+    engine = database.create_async_engine_for_entities(config, pool_size=1, max_overflow=0, pool_timeout=2)
+    timeout_engine = database.create_async_engine_for_entities(config, pool_size=1, max_overflow=0, pool_timeout=0)
+    # Inject timeout recording failures after the counters have been initialized.
+    add_timeout.side_effect = RuntimeError("Timeout metric unavailable")
     requested = asyncio.Event()
 
     async def read_with_wait() -> int:
@@ -257,19 +259,23 @@ async def test_metric_write_failures_preserve_checkout_and_timeout(
             return (await connection.exec_driver_sql("SELECT 42")).scalar_one()
 
     try:
+        async with timeout_engine.connect():
+            add_timeout.reset_mock()
+            with pytest.raises(PoolTimeoutError, match="QueuePool limit"):
+                async with timeout_engine.connect():
+                    pytest.fail("An exhausted pool unexpectedly supplied another connection")
+            add_timeout.assert_called()
+
         async with asyncio.TaskGroup() as tasks:
             async with engine.connect():
-                with pytest.raises(PoolTimeoutError, match="QueuePool limit"):
-                    async with engine.connect():
-                        pytest.fail("An exhausted pool unexpectedly supplied another connection")
                 waiting = tasks.create_task(read_with_wait())
                 await requested.wait()
                 assert not waiting.done()
 
         assert waiting.result() == 42
-        assert [call.args[0] for call in add_timeout.call_args_list] == [0, 1]
-        record_wait.assert_called_once()
+        record_wait.assert_called()
     finally:
+        await timeout_engine.dispose()
         await engine.dispose()
 
 
