@@ -1799,6 +1799,8 @@ class JobDispatcher:
                 f"Cannot rerun job '{job_entity.name}': storage has been reclaimed. Create a new job."
             )
 
+        await self.validate_job_secrets(job_entity.platform_spec, job_entity.workspace)
+
         for step in await self._list_all_entities(
             HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace
         ):

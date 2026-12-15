@@ -496,6 +496,8 @@ class AgentHardenerRunJob(NemoJob):
         models = _effective_models(sdk, config, ctx)
         if models is not None:
             config_overrides["models"] = models.model_dump(mode="json")
+        elif "pinned_models" in config:
+            config_overrides["models"] = {}
         runtime_env = _common.job_runtime_env(
             plugin_config, sdk=sdk, workspace=ctx.workspace, openshell_home=openshell_home
         )

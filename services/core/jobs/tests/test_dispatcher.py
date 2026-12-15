@@ -2617,6 +2617,48 @@ async def test_rerun_job_by_id(mock_dispatcher: JobDispatcher, mock_store: Entit
     assert result.id == job_id
 
 
+async def _failed_job_declaring_a_secret(mock_store: EntityClient, name: str) -> tuple[str, str]:
+    """A failed Job whose step declares ``team/shared`` but records no Secret ID, as Jobs saved before binding."""
+    job_id, _, attempt_id, step_id, _, _ = await create_test_job_data(mock_store, name)
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    job.platform_spec.steps[0].secret_refs = ["team/shared"]
+    job.platform_spec.steps[0].secret_ids = {}
+    await mock_store.update(job)
+    for entity_type, entity_id in ((HelixJobAttempt, attempt_id), (HelixJobStep, step_id)):
+        entity = await mock_store.get_by_id(entity_type, entity_id)
+        entity.status = HelixJobStatus.ERROR
+        await mock_store.update(entity)
+    return job_id, attempt_id
+
+
+@pytest.mark.asyncio
+async def test_rerun_binds_the_declared_secrets_again(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    """The new Attempt's token can read only Secrets bound to an ID, so a rerun authorizes them like a submission."""
+    job_id, _ = await _failed_job_declaring_a_secret(mock_store, "rerun-binds")
+
+    await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    attempt = await mock_store.get_by_id(HelixJobAttempt, job.current_attempt_id)
+    assert attempt.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+    assert job.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+
+
+@pytest.mark.asyncio
+async def test_rerun_refuses_a_secret_the_caller_can_no_longer_read(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient
+):
+    job_id, attempt_id = await _failed_job_declaring_a_secret(mock_store, "rerun-refused")
+    mock_dispatcher.secrets.get_secret.side_effect = ClientNotFoundError(
+        httpx.Response(404, request=httpx.Request("GET", "http://x"))
+    )
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJob, job_id)).current_attempt_id == attempt_id
+
+
 @pytest.mark.asyncio
 async def test_delete_job_by_id(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
     """delete_job resolves a job by its ID (and locks on the resolved name)."""

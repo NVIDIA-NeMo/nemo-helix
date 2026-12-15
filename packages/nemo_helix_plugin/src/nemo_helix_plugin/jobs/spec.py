@@ -23,6 +23,7 @@ from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.providers import Provider
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from nemo_helix_plugin.refs import parse_entity_ref
+from nemo_helix_plugin.schema import NullInSpec
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
@@ -163,7 +164,7 @@ class HelixJobStepSpec(JobSpecModel):
         "while it runs. Authorized at job creation. A step's workload can read the value of only these Secrets "
         "and its `from_secret` ones.",
     )
-    secret_ids: dict[str, str | None] = Field(
+    secret_ids: dict[str, Annotated[str | None, NullInSpec()]] = Field(
         default_factory=dict,
         description="Set by the Jobs service when it authorizes the job: the ID of each Secret the step declares, "
         "keyed by `workspace/name`. The step's workload can read a Secret's value only while the name still refers "

@@ -19695,7 +19695,9 @@ components:
             ones.
         secret_ids:
           additionalProperties:
-            type: string
+            oneOf:
+            - type: string
+            - type: 'null'
           type: object
           title: Secret Ids
           description: 'Set by the Jobs service when it authorizes the job: the ID
@@ -20149,11 +20151,13 @@ components:
     HelixSecretResponse:
       properties:
         id:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Id
           description: The secret's ID. A secret deleted and created again under the
             same name gets a new ID. Null for the platform's default NGC API key,
             which is read from the environment.
-          type: string
         name:
           type: string
           title: Name

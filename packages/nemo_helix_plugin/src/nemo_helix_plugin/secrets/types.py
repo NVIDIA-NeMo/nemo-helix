@@ -11,10 +11,10 @@ admin key-rotation endpoint. Both the server (FastAPI routes) and the client
 from __future__ import annotations
 
 from datetime import datetime
-from typing import NotRequired, Self, TypedDict
+from typing import Annotated, NotRequired, Self, TypedDict
 
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN, NAME_PATTERN_DESCRIPTION
-from nemo_helix_plugin.schema import Page
+from nemo_helix_plugin.schema import NullInSpec, Page
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_serializer, model_validator
 from typing_extensions import Required
 
@@ -26,7 +26,7 @@ from typing_extensions import Required
 class HelixSecretResponse(BaseModel):
     """Response model for a platform secret."""
 
-    id: str | None = Field(
+    id: Annotated[str | None, NullInSpec()] = Field(
         default=None,
         description="The secret's ID. A secret deleted and created again under the same name gets a new ID. "
         "Null for the platform's default NGC API key, which is read from the environment.",
