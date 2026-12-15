@@ -41,7 +41,7 @@ class HelixSecretResponse(BaseModel):
 class HelixSecretAccessResponse(BaseModel):
     """Response model for accessing a platform secret's value."""
 
-    id: str | None = Field(
+    id: Annotated[str | None, NullInSpec()] = Field(
         default=None,
         description="The ID of the secret whose value this is. A secret deleted and created again under the same name "
         "gets a new ID. Null for the platform's default NGC API key, which is read from the environment.",

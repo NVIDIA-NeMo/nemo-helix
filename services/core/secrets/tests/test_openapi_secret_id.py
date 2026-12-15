@@ -35,3 +35,11 @@ def test_a_job_steps_secret_ids_may_bind_a_null_id(secret_id: str | None) -> Non
             "secret_ids": {"system/ngc-api-key": secret_id},
         },
     )
+
+
+@pytest.mark.parametrize("secret_id", ["secret-1", None])
+def test_a_secret_access_response_may_carry_a_null_id(secret_id: str | None) -> None:
+    _validate(
+        "HelixSecretAccessResponse",
+        {"id": secret_id, "name": "ngc-api-key", "workspace": "system", "value": "value"},
+    )

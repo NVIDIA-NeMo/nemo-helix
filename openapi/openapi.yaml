@@ -20213,11 +20213,13 @@ components:
     HelixSecretAccessResponse:
       properties:
         id:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Id
           description: The ID of the secret whose value this is. A secret deleted
             and created again under the same name gets a new ID. Null for the platform's
             default NGC API key, which is read from the environment.
-          type: string
         name:
           type: string
           title: Name
