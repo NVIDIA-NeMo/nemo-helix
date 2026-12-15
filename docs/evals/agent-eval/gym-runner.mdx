@@ -489,8 +489,8 @@ These are the chart's defaults. Set `evals.gymProfile.enabled: false` to run col
 `cpu/default` instead.
 
 A colocated Gym job submitted without a profile runs on `gym`. A profile named at submission
-still wins, and a sandboxed job keeps its submitted profile. `gym_job_executor_profile` must not be a
-profile that `sandboxed_gym_profiles` sandboxes.
+still wins, and a sandboxed job keeps its submitted profile. The Gym profile must run Gym in the same
+sandbox mode as `default`: sandboxed only if `default` is.
 
 These values are a starting point. If Gym jobs fail with out-of-memory errors, are evicted for using
 too much ephemeral storage, or time out while the servers start, measure a run of your environment and

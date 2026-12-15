@@ -600,7 +600,9 @@ class _AgentEvalJobBase(NemoJob):
                 continue
             if isinstance(item, SubprocessJobExecutionProfile):
                 return item
-            matching_profile = item
+            # The eval step runs on the CPU provider, so a GPU profile of the same name isn't the one Jobs picks.
+            if item.provider == "cpu":
+                matching_profile = item
         return matching_profile
 
     @staticmethod

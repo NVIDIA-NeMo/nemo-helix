@@ -10,7 +10,17 @@ from pathlib import Path
 import pytest
 import yaml
 from nemo_evals.config import EvaluatorConfig
+from nemo_helix_plugin.config import Runtime
+from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
+from nhx.core.jobs.api.v2.jobs.endpoints import validate_job_spec
+from nhx.core.jobs.app.providers import ContainerSpec, CPUExecutionProvider
+from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable, HelixJobSpec, HelixJobStepSpec
+from nhx.core.jobs.config import JobsServiceConfig
+from nhx.core.jobs.controllers.backends.config import (
+    get_default_executor_profiles_for_runtime,
+    merge_executor_profiles,
+)
 
 ROOT = Path(__file__).parent.parent.parent
 HELM_DIR = ROOT / "k8s" / "helm"
@@ -53,6 +63,22 @@ def test_the_gym_profile_runs_as_cpu_default_with_its_own_resources() -> None:
     assert profile.config.resources.limits.ephemeral_storage == "16Gi"
     assert profile.config.resources.requests.cpu == "2"
     assert EvaluatorConfig.model_validate(config["evals"]).gym_job_executor_profile == "gym"
+
+
+def test_jobs_accepts_a_step_needing_job_storage_on_the_gym_profile() -> None:
+    jobs = JobsServiceConfig.model_validate(_platform_config()["jobs"])
+    profiles = merge_executor_profiles(
+        jobs.executors,
+        get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, jobs.executor_defaults),
+        runtime=Runtime.KUBERNETES,
+    )
+    step = HelixJobStepSpec(
+        name="agent-evaluate",
+        environment=[HelixJobEnvironmentVariable(name=PERSISTENT_JOB_STORAGE_PATH_ENVVAR, value="/storage")],
+        executor=CPUExecutionProvider(profile="gym", container=ContainerSpec(image="nhx-gym-tasks")),
+    )
+
+    validate_job_spec(HelixJobSpec(steps=[step]), profiles)
 
 
 def test_the_gym_profile_follows_executor_defaults_overrides() -> None:

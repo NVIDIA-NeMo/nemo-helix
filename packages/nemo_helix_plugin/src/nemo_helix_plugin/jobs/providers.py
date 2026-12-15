@@ -92,6 +92,13 @@ class ComputeResources(JobSpecModel):
         return s
 
 
+def _reject_step_ephemeral_storage(resources: ComputeResources) -> ComputeResources:
+    """No backend applies a step's ephemeral storage; it belongs on the execution profile."""
+    if resources.requests.ephemeral_storage is not None or resources.limits.ephemeral_storage is not None:
+        raise ValueError("ephemeral-storage is set on the execution profile, not on a job step")
+    return resources
+
+
 class TaskSpec(JobSpecModel):
     """
     Specification for a task to be executed.
@@ -127,6 +134,8 @@ class CPUExecutionProvider(JobSpecModel):
         default_factory=ComputeResources, description="Resource requests and limits for CPU execution."
     )
 
+    _no_step_ephemeral_storage = field_validator("resources")(_reject_step_ephemeral_storage)
+
 
 class GPUExecutionProvider(JobSpecModel):
     """
@@ -149,6 +158,8 @@ class GPUExecutionProvider(JobSpecModel):
         default_factory=ComputeResources, description="Resource requests and limits for GPU execution."
     )
 
+    _no_step_ephemeral_storage = field_validator("resources")(_reject_step_ephemeral_storage)
+
 
 class DistributedGPUExecutionProvider(JobSpecModel):
     """
@@ -170,6 +181,8 @@ class DistributedGPUExecutionProvider(JobSpecModel):
     resources: ComputeResources = Field(
         default_factory=ComputeResources, description="Resource requests and limits for distributed GPU execution."
     )
+
+    _no_step_ephemeral_storage = field_validator("resources")(_reject_step_ephemeral_storage)
 
 
 class SubprocessExecutionProvider(JobSpecModel):

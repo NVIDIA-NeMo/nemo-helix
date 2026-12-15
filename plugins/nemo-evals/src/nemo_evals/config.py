@@ -555,7 +555,7 @@ class EvaluatorConfig(NemoConfig):
     def _gym_profile_runs_colocated(self) -> Self:
         if self.sandboxed_gym_for_profile(self.gym_job_executor_profile) != self.sandboxed_gym_for_profile(None):
             raise ValueError(
-                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must not override sandboxed_gym_profiles"
+                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must have the default profile's sandbox mode"
             )
         return self
 

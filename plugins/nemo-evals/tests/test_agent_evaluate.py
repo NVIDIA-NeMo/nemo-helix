@@ -3696,6 +3696,15 @@ async def test_a_gym_profile_the_jobs_service_lacks_names_the_setting(mocker: Mo
         await _compile_gym(_colocated_gym_target(), profile=None)
 
 
+async def test_a_gpu_only_gym_profile_names_the_setting(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    gpu_gym = KubernetesJobExecutionProfile(provider="gpu", profile="gym", config=KubernetesJobExecutionProfileConfig())
+    _patch_execution_profiles(mocker, [_k8s_profile("default"), gpu_gym])
+
+    with pytest.raises(HelixJobCompilationError, match="gym_job_executor_profile"):
+        await _compile_gym(_colocated_gym_target(), profile=None)
+
+
 def test_the_gym_profile_cannot_be_a_sandboxed_profile() -> None:
     with pytest.raises(ValidationError, match="gym_job_executor_profile"):
         EvaluatorConfig(gym_job_executor_profile="gym", sandboxed_gym_profiles={"gym": True})
