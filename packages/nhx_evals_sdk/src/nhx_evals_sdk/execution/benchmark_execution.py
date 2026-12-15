@@ -12,9 +12,6 @@ Pipeline shape:
 2. Metric workers consume their queue and emit row-level metric results.
 3. The orchestrator awaits one failure-propagating ``asyncio.TaskGroup`` and
    assembles a :class:`BenchmarkEvaluationResult`.
-
-Producers signal normal completion with queue sentinels. On failure the task
-group cancels the remaining workers without waiting for queue space.
 """
 
 from __future__ import annotations
@@ -34,6 +31,7 @@ from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
     generate_online_sample_agent,
 )
+from nhx_evals_sdk.execution.pipeline import run_pipeline_workers, wait_for_workers
 from nhx_evals_sdk.execution.samples import build_metric_input, build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
     corpus_output_spec,
@@ -62,9 +60,10 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
     validate_metric_result,
 )
-from nhx_evals_sdk.resilience.api import use_resilience_session
 from nhx_evals_sdk.resilience.errors import first_failure_cause, iter_leaf_causes
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.values import (
     Agent,
     AgentBase,
@@ -279,13 +278,7 @@ async def _run_producer_workers(
     postprocess_hooks: Sequence[PostprocessResponse],
     logger: logging.Logger,
 ) -> None:
-    """Generate sample events concurrently and broadcast to every metric queue.
-
-    Each worker pops a row index, runs inference for that row, writes the
-    row's sample and request log into ``row_scores``, then pushes the resulting
-    event onto every metric pipeline queue. The only backpressure point is the
-    per-metric queues.
-    """
+    """Generate samples in parallel and broadcast each to every metric queue."""
     index_queue: asyncio.Queue[int] = asyncio.Queue()
     for idx in range(len(items)):
         index_queue.put_nowait(idx)
@@ -350,7 +343,7 @@ async def _run_producer_workers(
                         # progress tracking so sample hooks do not double count.
             except Exception as e:
                 raise_for_token_budget_error(e, index=idx, phase=EvaluationPhase.SAMPLE_GENERATION)
-                if not tolerate_failure:
+                if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                     raise EvaluationError(
                         index=idx,
                         message=str(e),
@@ -381,9 +374,7 @@ async def _run_producer_workers(
                 await pipeline.queue.put(event)
 
     producer_workers = min(worker_count, len(items))
-    async with asyncio.TaskGroup() as producer_tg:
-        for _ in range(producer_workers):
-            producer_tg.create_task(_produce_worker())
+    await run_pipeline_workers(_produce_worker() for _ in range(producer_workers))
 
 
 async def _metric_worker(
@@ -409,17 +400,15 @@ async def _metric_worker(
         requests_log: list[dict] = []
         requests_log_var.set(requests_log)
         try:
+            metric_input = build_metric_input(dict(event.item), dict(event.sample), event.row_index)
             metric_result = _normalize_metric_result(
-                await pipeline.metric.compute_scores(
-                    build_metric_input(dict(event.item), dict(event.sample), event.row_index)
-                ),
-                pipeline.output_spec,
+                await pipeline.metric.compute_scores(metric_input), pipeline.output_spec
             )
         except Exception as e:
             raise_for_token_budget_error(
                 e, index=event.row_index, phase=EvaluationPhase.METRIC_SCORING, metric_key=pipeline.metric_ref
             )
-            if not tolerate_failure:
+            if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                 raise EvaluationError(
                     index=event.row_index,
                     message=str(e),
@@ -470,46 +459,42 @@ async def _run_streaming_pipeline(
     progress: ProgressReporter | None,
     logger: logging.Logger,
 ) -> None:
-    """Run producer + metric consumers under one failure-propagating task group.
+    """Generate and score rows, signalling consumers once all producers finish."""
 
-    Producers broadcast directly to every per-metric queue. A producer only
-    blocks on ``pipeline.queue.put`` when that specific metric queue is full.
-    """
+    async def produce() -> None:
+        await _run_producer_workers(
+            items=items,
+            target=target,
+            inference_fn=inference_fn,
+            client=client,
+            params=params,
+            prompt_template=prompt_template,
+            row_scores=row_scores,
+            pipelines=pipelines,
+            worker_count=worker_count,
+            default_headers=default_headers,
+            preprocess_hooks=preprocess_hooks,
+            postprocess_hooks=postprocess_hooks,
+            logger=logger,
+        )
+        for pipeline in pipelines:
+            for _ in range(worker_count):
+                await pipeline.queue.put(_QUEUE_END)
 
+    consumers = [
+        _metric_worker(
+            params=params,
+            pipeline=pipeline,
+            row_scores=row_scores,
+            row_metric_requests=row_metric_requests,
+            logger=logger,
+            progress=progress,
+        )
+        for pipeline in pipelines
+        for _ in range(worker_count)
+    ]
     try:
-        async with asyncio.TaskGroup() as tg:
-            for pipeline in pipelines:
-                for _ in range(worker_count):
-                    tg.create_task(
-                        _metric_worker(
-                            params=params,
-                            pipeline=pipeline,
-                            row_scores=row_scores,
-                            row_metric_requests=row_metric_requests,
-                            logger=logger,
-                            progress=progress,
-                        )
-                    )
-            await _run_producer_workers(
-                items=items,
-                target=target,
-                inference_fn=inference_fn,
-                client=client,
-                params=params,
-                prompt_template=prompt_template,
-                row_scores=row_scores,
-                pipelines=pipelines,
-                worker_count=worker_count,
-                default_headers=default_headers,
-                preprocess_hooks=preprocess_hooks,
-                postprocess_hooks=postprocess_hooks,
-                logger=logger,
-            )
-            # A failed producer must reach TaskGroup immediately, even if a scorer
-            # is stalled and its queue has no room for a sentinel.
-            for pipeline in pipelines:
-                for _ in range(worker_count):
-                    await pipeline.queue.put(_QUEUE_END)
+        await run_pipeline_workers([*consumers, produce()])
     except BaseException as exc:
         root = first_failure_cause(exc)
         logger.error(
@@ -604,9 +589,9 @@ async def evaluate_benchmark(
         client = new_agent_inference_client()
         client_close_fn = client.aclose
 
-    async with use_resilience_session(), closing_inference_client(client_close_fn):
+    async with begin_evaluation_session(params), closing_inference_client(client_close_fn):
         try:
-            await _run_streaming_pipeline(
+            workers = _run_streaming_pipeline(
                 items=rows,
                 target=target,
                 inference_fn=inference_fn,
@@ -623,6 +608,7 @@ async def evaluate_benchmark(
                 progress=progress,
                 logger=log,
             )
+            await wait_for_workers(workers)
         except Exception as exc:
             if benchmark_error := _benchmark_error_from_exception(exc):
                 # TaskGroup wraps worker failures in ExceptionGroup. Re-raise

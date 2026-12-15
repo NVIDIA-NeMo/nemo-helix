@@ -25,6 +25,7 @@ from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 from nhx_evals_sdk.values.protocol import MetricOutput
@@ -93,6 +94,7 @@ class TestVerdict:
                 "total": 28,
                 "errored": 28,
                 "scored": 0,
+                "captured": 0,
                 "failed": True,
                 "message": (
                     "No usable scores across 28 rows (28 reported errors). "
@@ -171,6 +173,25 @@ class TestAgentEvalOutcome:
         outcome = agent_eval_outcome(_agent_result(trials, scores))
 
         assert outcome == RunOutcome(unit="trials", total=1, errored=1, scored=1)
+
+    def test_a_captured_trial_completes_a_run_scored_outside_helix(self) -> None:
+        """With external scoring nothing is scored; a run fails only when nothing was captured either."""
+        external = {SCORED_OUTSIDE_HELIX: True}
+        captured = _trial("t1", status=AgentEvalTrialStatus.COMPLETED).model_copy(update={"metadata": external})
+        errored = _trial("t2", status=AgentEvalTrialStatus.FAILED, error=TrialError(type="agent_never_ran")).model_copy(
+            update={"metadata": external}
+        )
+
+        nan = _score("t1", status=AgentEvalScoreStatus.COMPLETED, value=float("nan"))
+
+        outcome = agent_eval_outcome(_agent_result([captured, errored], []), external_scoring=True)
+
+        assert outcome == RunOutcome(unit="trials", total=2, errored=1, scored=0, captured=1)
+        assert not outcome.failed
+        assert outcome.message == "1 of 2 trials captured; scored outside Helix; 1 reported errors."
+        assert agent_eval_outcome(_agent_result([errored], []), external_scoring=True).failed
+        # A job scoring reused captures with a metric that yields only NaN produced nothing usable.
+        assert agent_eval_outcome(_agent_result([captured], [nan])).failed
 
 
 class TestRowEvalOutcome:

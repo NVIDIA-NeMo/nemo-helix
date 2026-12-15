@@ -8,7 +8,6 @@ import contextvars
 import json
 import logging
 import math
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 from unittest.mock import AsyncMock, Mock
@@ -1513,6 +1512,43 @@ class TestScorePipelineSamples:
 
 class TestRunGeneratedSampleScoringPipeline:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [TimeoutError("judge deadline"), asyncio.CancelledError()])
+    async def test_scorer_failure_releases_a_blocked_producer(self, mocker: MockerFixture, error):
+        pipeline = mocker.Mock(rows=[{}] * 5, parallelism=1)
+        queue_full = asyncio.Event()
+        producers = []
+
+        async def generate(index, row):
+            if index == 3:  # One row is scoring and two are queued.
+                producers.append(asyncio.current_task())
+                queue_full.set()
+            return {}
+
+        async def score(*args):
+            await queue_full.wait()
+            raise error
+
+        pipeline.generate_sample = generate
+        pipeline.score_row = score
+        expected = (
+            pytest.RaisesGroup(TimeoutError)
+            if isinstance(error, TimeoutError)
+            else pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly")
+        )
+        run = asyncio.create_task(run_generated_sample_scoring_pipeline(pipeline))
+        try:
+            done, _ = await asyncio.wait([run], timeout=2)
+            assert done, "pipeline did not stop after the scorer exited"
+            with expected:
+                await run
+            assert producers[0].cancelled()
+        finally:
+            run.cancel()
+            # A broken producer can enter a blocking finally on its first cancellation.
+            await asyncio.wait([run], timeout=1)
+            run.cancel()
+
+    @pytest.mark.asyncio
     async def test_returns_empty_list_when_pipeline_has_no_rows(self, mocker: MockerFixture):
         pipeline = mocker.Mock()
         pipeline.rows = []
@@ -1522,17 +1558,9 @@ class TestRunGeneratedSampleScoringPipeline:
 
     @pytest.mark.asyncio
     async def test_raises_when_pipeline_finishes_with_missing_completed_rows(self, mocker: MockerFixture):
-        @asynccontextmanager
-        async def _noop_resilience_session():
-            yield
-
         pipeline = mocker.Mock()
         pipeline.rows = [{"input": "row"}]
         pipeline.parallelism = 1
-        mocker.patch(
-            "nhx_evals_sdk.execution.metric_execution.use_resilience_session",
-            side_effect=_noop_resilience_session,
-        )
         mocker.patch(
             "nhx_evals_sdk.execution.metric_execution.run_indexed_tasks",
             new_callable=AsyncMock,

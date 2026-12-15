@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 import pytest
-from nhx_evals_sdk import inference
+from nhx_evals_sdk import LLMJudgeMetric, RangeScore, inference
 from nhx_evals_sdk.enums import AgentFormat
 from nhx_evals_sdk.execution.benchmark_execution import (
     ProgressReporter,
@@ -25,6 +25,7 @@ from nhx_evals_sdk.execution.benchmark_execution import (
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Agent, GenericAgent
 from nhx_evals_sdk.values.models import Model
 from nhx_evals_sdk.values.params import RunConfig, RunConfigOnlineModel
@@ -648,6 +649,24 @@ class TestEvaluateBenchmarkFailurePolicy:
     """
 
     @pytest.mark.asyncio
+    async def test_scheduler_shutdown_aborts_tolerant_judge_scoring(self, mocker: MockerFixture):
+        judge = LLMJudgeMetric(
+            model=_make_model(), scores=[RangeScore(name="quality", minimum=1, maximum=5)], ignore_request_failure=True
+        )
+        shutdown = ResilienceCancelledError("Scheduler is shutting down", endpoint_key="judge", attempt=0)
+        infer = mocker.AsyncMock(side_effect=shutdown)
+        judge.set_inference_fn(infer)
+
+        with pytest.raises(EvaluationError, match="Scheduler is shutting down") as exc:
+            await evaluate_benchmark(
+                metrics=[("judge", judge)],
+                rows=[{"output": "sample"}],
+                params=RunConfigOnlineModel(ignore_request_failure=True),
+            )
+        assert exc.value.__cause__ is shutdown
+        infer.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_online_metric_failure_maps_to_nan_with_ignore_request_failure(self, mocker: MockerFixture) -> None:
         """Online metric failure on one row should NaN only that row when ignore_request_failure=True."""
         rows = [{"prompt": "ok"}, {"prompt": "bad"}, {"prompt": "ok2"}]
@@ -1064,6 +1083,36 @@ class TestMetricWorker:
                 row_metric_requests=[{}],
                 logger=logging.getLogger(__name__),
             )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_producer_stops_stalled_benchmark_scorer(mocker):
+    model = _make_model()
+    client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+    client.close = mocker.AsyncMock()
+    metric = _ScriptedMetric("a", lambda item, sample: 1.0)
+
+    async def stall(_input):
+        await asyncio.Event().wait()
+
+    mocker.patch.object(metric, "compute_scores", side_effect=stall)
+    # One row is scoring and two are queued when the producer is cancelled.
+    mocker.patch(
+        "nhx_evals_sdk.execution.benchmark_execution.generate_online_sample",
+        side_effect=[{"output_text": "ok"}] * 3 + [asyncio.CancelledError()],
+    )
+    with pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly"):
+        await asyncio.wait_for(
+            evaluate_benchmark(
+                metrics=[("a", metric)],
+                rows=[{}] * 4,
+                target=model,
+                params=RunConfigOnlineModel(parallelism=1),
+                prompt_template="hello",
+            ),
+            timeout=2,
+        )
+    client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

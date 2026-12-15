@@ -68,6 +68,7 @@ from nhx_evals_sdk.execution.metric_execution import (
     run_sync,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.execution.pipeline import wait_for_workers
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.execution.samples import build_metric_input
 from nhx_evals_sdk.execution.scoring import raise_for_token_budget_error
@@ -186,6 +187,8 @@ class AgentEvaluator:
         task_list = list(tasks)
         if not task_list:
             raise ValueError("at least one task is required")
+        # A runner's scoring hook may add a task's metrics, or drop declared ones that it leaves nothing to score.
+        declared = {task.id for task in task_list if task.metrics}
 
         run_id = resolved_config.run_id or _new_run_id()
         runtime_config = resolved_config.model_copy(update={"run_id": run_id})
@@ -195,7 +198,7 @@ class AgentEvaluator:
         if trials is not None and target is not None:
             raise ValueError(seam_error)
 
-        async with begin_evaluation_session():
+        async with begin_evaluation_session(runtime_config.params):
             # Branch on which seam was supplied so the type checker narrows each of ``trials`` and
             # ``target`` to a concrete type without a cast. The final arm is the "neither" case.
             if trials is not None:
@@ -227,6 +230,9 @@ class AgentEvaluator:
             else:
                 # Runners may need subclass fields to execute; scoring and results use base tasks.
                 task_list = [as_base_task(task) for task in task_list]
+            for task in task_list:
+                if not task.metrics and task.id not in declared:
+                    raise ValueError(f"task {task.id!r} does not declare any metrics")
             scores = await self._score_trials(
                 tasks=task_list,
                 trials=trial_list,
@@ -282,10 +288,6 @@ class AgentEvaluator:
         # changes, including balanced swaps that regrouping alone cannot detect.
         trials_by_task = _trials_by_task(tasks, trials)
 
-        for task in tasks:
-            if not task.metrics:
-                raise ValueError(f"task {task.id!r} does not declare any metrics")
-
         await _preflight_task_metrics(tasks, trials_by_task)
 
         semaphore = asyncio.Semaphore(config.parallelism)
@@ -339,12 +341,13 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await gather_or_cancel(
+        scores = (
             guarded_score(task, trial, metric)
             for task in tasks
             for trial in trials_by_task.get(task.id, [])
             for metric in task.metrics
         )
+        return await wait_for_workers(gather_or_cancel(scores))
 
     async def _generate_trials(
         self,

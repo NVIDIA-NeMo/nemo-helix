@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Button, Flex, Stack, Text } from "@nvidia/foundations-react-core";
-import { Routes, Route, NavLink, Navigate, Outlet } from "react-router";
+import { useEffect, useRef } from "react";
+import {
+  Routes,
+  Route,
+  NavLink,
+  Navigate,
+  Outlet,
+  useLocation,
+  useSearchParams,
+} from "react-router";
 import { PAGE_LABELS, PAGES, pluginPath } from "./paths";
 import { SharedUiPage } from "./SharedUiPage";
 import type { PluginHost, PluginRootProps } from "./types";
@@ -96,7 +105,42 @@ function CodeBlock({ children }: { children: string }) {
   );
 }
 
+const sendTestNotification = (host: PluginHost) => {
+  host.notifications.notify("Toast from the example plugin", "success");
+  host.telemetry.event("overview_notify_clicked");
+};
+
+/**
+ * Runs `?action=notify` on arrival, which is how the palette command in
+ * `Commands.ts` triggers an action. Each navigation runs it once, even when
+ * React re-runs the effect, and the param is then dropped so a reload doesn't
+ * repeat it.
+ */
+function useNotifyAction(host: PluginHost) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { key } = useLocation();
+  const handledKey = useRef<string | null>(null);
+  const action = searchParams.get("action");
+
+  useEffect(() => {
+    if (action !== "notify" || handledKey.current === key) {
+      return;
+    }
+    handledKey.current = key;
+    sendTestNotification(host);
+    setSearchParams(
+      (params) => {
+        params.delete("action");
+        return params;
+      },
+      { replace: true },
+    );
+  }, [action, key, host, setSearchParams]);
+}
+
 function OverviewPage({ host }: { host: PluginHost }) {
+  useNotifyAction(host);
+
   // Studio's typed hook — runs on Studio's authenticated axios + shared cache.
   const { data, isPending, isError } =
     host.sdk.platform.useEntitiesListWorkspaces(
@@ -143,16 +187,7 @@ function OverviewPage({ host }: { host: PluginHost }) {
           host handle — no plugin-side setup.
         </Text>
         <Flex gap="2">
-          <Button
-            kind="secondary"
-            onClick={() => {
-              host.notifications.notify(
-                "Toast from the example plugin",
-                "success",
-              );
-              host.telemetry.event("overview_notify_clicked");
-            }}
-          >
+          <Button kind="secondary" onClick={() => sendTestNotification(host)}>
             Notify
           </Button>
           <Button

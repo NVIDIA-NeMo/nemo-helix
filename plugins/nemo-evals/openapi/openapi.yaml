@@ -6438,7 +6438,7 @@ components:
           description: 'Max wait for the Gym servers to report ready: `gym env start`
             colocated, the host''s bootstrap when sandboxed. Excludes pulling a sandboxed
             host''s image.'
-          default: 240.0
+          default: 600.0
         collection_timeout_s:
           title: Collection Timeout S
           description: Max wait for rollout collection, measured from when it starts;
@@ -6458,6 +6458,17 @@ components:
           title: Reward Key
           description: Key read from each rollout record.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
+          default: gym
       additionalProperties: false
       type: object
       required:
@@ -9587,6 +9598,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
       additionalProperties: false
       type: object
       title: RunConfig
@@ -9606,6 +9627,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9641,6 +9672,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure

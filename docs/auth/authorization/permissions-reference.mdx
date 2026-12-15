@@ -66,7 +66,10 @@ HelixAdmin is omitted — it bypasses permission checks entirely at the policy l
 | ------------ | ------------- | :------: | :------: | :------: | :------: |
 | <code>jobs.(read &#124; list)</code> | Read, list jobs | ✓ | ✓ | ✓ |  |
 | <code>jobs.(create &#124; update &#124; delete &#124; cancel)</code> | Create, update, delete, cancel jobs |  | ✓ | ✓ |  |
+| `jobs.admissions.reserve` | Reserve JobGroup admission for an Attempt |  |  |  |  |
+| <code>jobs.attempts.(cancel &#124; prepare &#124; publish)</code> | Cancel, prepare, publish jobs attempts |  |  |  |  |
 | `jobs.logs.create` | Upload job logs |  |  |  | ✓ |
+| <code>jobs.members.(create &#124; update)</code> | Create, update jobs members |  |  |  |  |
 | <code>jobs.user-concurrency-limits.(read &#124; list &#124; create &#124; update &#124; delete)</code> | Read, list, create, update, delete jobs user-concurrency-limits |  |  |  |  |
 
 ## Models API

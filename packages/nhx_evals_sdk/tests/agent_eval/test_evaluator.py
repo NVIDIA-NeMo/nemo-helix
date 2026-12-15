@@ -1225,6 +1225,28 @@ async def test_metric_failure_can_fail_fast_for_development() -> None:
         )
 
 
+@pytest.mark.asyncio
+async def test_cancelled_agent_scorer_releases_sibling(mocker) -> None:
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def score(*, trial, **kwargs):
+        if trial.id == "cancelled":
+            await started.wait()
+            raise asyncio.CancelledError
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    mocker.patch("nhx_evals_sdk.agent_eval.evaluator._score_metric", side_effect=score)
+    trial = _candidate_trial()
+    with pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly"):
+        await AgentEvaluator().run(tasks=[_task()], trials=[trial, trial.model_copy(update={"id": "cancelled"})])
+    assert stopped.is_set()
+
+
 def test_summary_reports_coverage_and_merges_views_into_scores() -> None:
     task = AgentEvalTask(
         id="task-1",
