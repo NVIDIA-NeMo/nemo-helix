@@ -3,7 +3,9 @@
 
 """What a run's sandboxes get on a sandbox backend: sizing, a thread count, the gateway's CA and the agent channel."""
 
+import os
 import shlex
+import subprocess
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +20,9 @@ from nemo_evals.harbor.backend_environment import WRITE_AND_TRUST_GATEWAY_CA_SCR
 from nemo_evals.harbor.setup_cleanup import SHELL
 from nhx_sandbox import harbor_backend_environment
 from nhx_sandbox.backends import registry
+from nhx_sandbox.backends.local import LocalProcessBackend
 from nhx_sandbox.backends.registry import ENTRY_POINT_GROUP
-from nhx_sandbox.core.backend import PlatformEgress
+from nhx_sandbox.core.backend import PlatformEgress, WorkloadNeeds, capability_refusals
 from nhx_sandbox.core.errors import UnsupportedOperation
 
 IMAGE = "registry.invalid/task@sha256:" + "a" * 64
@@ -165,9 +168,31 @@ async def test_a_ca_that_cannot_be_installed_fails_the_trial(make, tmp_path):
     assert "SSL_CERT_FILE" not in environment._persistent_env
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a read-only file")
+def test_the_ca_script_stops_when_it_cannot_overwrite_the_ca(tmp_path):
+    """Going on would build every bundle from the old CA and report success."""
+    env = {name: str(tmp_path / Path(path).name) for name, path in trial_sandbox.TRUST_GATEWAY_CA_ENV.items()}
+    old_ca = Path(env["GATEWAY_CA"])
+    old_ca.write_text("old CA\n")
+    old_ca.chmod(0o444)
+
+    result = subprocess.run(
+        [SHELL, "-c", WRITE_AND_TRUST_GATEWAY_CA_SCRIPT],
+        env={"PATH": os.environ["PATH"], "GATEWAY_CA_PEM": "new CA", **env},
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert not Path(env["CA_BUNDLE"]).exists()
+
+
 def _backend(*, egress_per_sandbox: bool) -> Any:
-    """A backend that only reports its capabilities, which is all ``_egress_for`` reads."""
-    return SimpleNamespace(capabilities=SimpleNamespace(egress_per_sandbox=egress_per_sandbox, sandbox_resolvers=()))
+    """A backend that only reports its capabilities, which is all ``_egress_for`` and the preflight read."""
+    capabilities = LocalProcessBackend.capabilities.model_copy(
+        update={"egress_per_sandbox": egress_per_sandbox, "sandbox_resolvers": ()}
+    )
+    return SimpleNamespace(capabilities=capabilities)
 
 
 def _allowed(policy: Any) -> set[str]:
@@ -228,12 +253,19 @@ async def test_a_backend_with_one_set_of_rules_refuses_every_task_unless_the_pro
 
 
 @pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
-@pytest.mark.parametrize("egress_per_sandbox", [False, True])
-async def test_with_platform_egress_a_public_task_runs_under_the_platforms_rules(make, egress_per_sandbox):
-    """When the profile accepts the platform's rules, a public task runs under them on either kind of backend."""
+@pytest.mark.parametrize(("egress_per_sandbox", "refused"), [(False, False), (True, True)])
+async def test_with_platform_egress_a_public_task_runs_only_on_a_backend_with_one_set_of_rules(
+    make, egress_per_sandbox, refused
+):
+    """A public task asks for the platform's rules, which the backend's preflight accepts only from a backend that
+    has nothing else to give; one that sets egress per sandbox refuses it before creating anything."""
     environment = make(platform_egress=True)
-    policy = await environment._egress_for(_backend(egress_per_sandbox=egress_per_sandbox))
-    assert isinstance(policy, PlatformEgress)
+    backend = _backend(egress_per_sandbox=egress_per_sandbox)
+
+    spec = await environment._spec(backend, ttl_s=None)
+
+    assert isinstance(spec.egress, PlatformEgress)
+    assert bool(capability_refusals(backend.capabilities, spec, WorkloadNeeds())) is refused
 
 
 @pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")

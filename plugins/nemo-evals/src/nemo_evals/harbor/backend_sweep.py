@@ -33,14 +33,37 @@ logger = logging.getLogger(__name__)
 SWEEP_TIMEOUT_S = 20.0
 
 
-async def _delete_labelled(backend_name: str, options: Mapping[str, Any], labels: Mapping[str, str]) -> list[str]:
+async def _delete_labelled(
+    backend_name: str, options: Mapping[str, Any], labels: Mapping[str, str], abandoned: threading.Event
+) -> list[str]:
     """Delete every sandbox carrying ``labels``, all at once, and return the names of those deleted.
+
+    Two things keep it from deleting a sandbox that isn't one of these leftovers:
+
+    - Only a sandbox whose own labels show all of ``labels`` is deleted. A backend may match more loosely, such as
+      on labels encoded in a name, and a near match can be another task's or another attempt's sandbox.
+    - Nothing is deleted once the caller has stopped waiting (``abandoned``), since it has moved on and the next
+      attempt may have created a sandbox with these labels. A list that finished before then can't include it.
 
     A delete that fails is logged and skipped, so one stuck sandbox doesn't keep the rest alive.
     """
     backend = await create_backend(backend_name, options)
     try:
-        found = await backend.list_sandboxes(labels)
+        listed = await backend.list_sandboxes(labels)
+        if abandoned.is_set():
+            logger.warning(
+                "Deleting none of the %s sandboxes labelled %s: the sweep ran out of time", backend_name, dict(labels)
+            )
+            return []
+
+        found = []
+        for info in listed:
+            if labels.items() <= info.labels.items():
+                found.append(info)
+            else:
+                logger.warning(
+                    "Not deleting sandbox %s: its labels %s lack some of %s", info.ref.name, info.labels, dict(labels)
+                )
         outcomes = await asyncio.gather(*(backend.delete(info.ref) for info in found), return_exceptions=True)
     finally:
         await backend.aclose()
@@ -71,19 +94,21 @@ def delete_labelled_sandboxes(
     if not labels:
         raise ValueError("a sandbox sweep needs labels, or it would delete every sandbox")
 
-    # The worker thread leaves its result, or its error, here.
+    # The worker thread leaves its result, or its error, here, and deletes nothing once the caller stops waiting.
     outcome: list[list[str] | Exception] = []
+    abandoned = threading.Event()
 
     def sweep() -> None:
         """Run the deletes on this thread's own event loop, keeping any error for the caller to log."""
         try:
-            outcome.append(asyncio.run(_delete_labelled(backend_name, options, labels)))
+            outcome.append(asyncio.run(_delete_labelled(backend_name, options, labels, abandoned)))
         except Exception as exc:
             outcome.append(exc)
 
     worker = threading.Thread(target=sweep, name="sandbox-sweep", daemon=True)
     worker.start()
     worker.join(timeout_s)
+    abandoned.set()
 
     if not outcome:
         logger.warning(

@@ -48,9 +48,11 @@ from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_polic
 from nhx_sandbox.harbor_backend_environment import SandboxBackendEnvironment
 
 #: Writes the CA from an environment variable, then builds the bundles every later command trusts. The CA travels
-#: in the command rather than as an upload, because a backend may only accept uploads under its workspace.
+#: in the command rather than as an upload, because a backend may only accept uploads under its workspace. It stops
+#: at the first failure, so a CA it can't overwrite never lets it build the bundles from an old one and succeed.
 WRITE_AND_TRUST_GATEWAY_CA_SCRIPT = (
-    'mkdir -p "${GATEWAY_CA%/*}"\nprintf \'%s\\n\' "$GATEWAY_CA_PEM" > "$GATEWAY_CA"\n' + TRUST_GATEWAY_CA_SCRIPT
+    'set -e\nmkdir -p "${GATEWAY_CA%/*}"\nprintf \'%s\\n\' "$GATEWAY_CA_PEM" > "$GATEWAY_CA"\n'
+    + TRUST_GATEWAY_CA_SCRIPT
 )
 
 
