@@ -735,11 +735,12 @@ def test_lora_uses_native_sidecar_on_k8s_and_container_on_docker() -> None:
     init = k8s.server_config.init_containers[0]
     assert init.name == "lora-cache-init"
     assert init.image == "docker.io/library/busybox:latest"
-    # The sidecar stages downloads in .lora-staging next to the serving directory, so that is made writable too.
+    # The sidecar stages downloads in .lora-staging next to the serving directory, so that is made writable too, as is the sidecar's XDG dir (a reused volume may hold a root-owned one).
     assert init.command == [
         "sh",
         "-c",
-        "mkdir -p /scratch/loras /scratch/.lora-staging && chmod -R 777 /scratch/loras /scratch/.lora-staging",
+        "mkdir -p /scratch/loras /scratch/.lora-staging /scratch/.local && "
+        "chmod -R 777 /scratch/loras /scratch/.lora-staging /scratch/.local",
     ]
     sidecar = k8s.server_config.init_containers[-1]
     assert sidecar.restart_policy == "Always"
