@@ -29,11 +29,18 @@ def volume_mounts_ready(
     config: DeploymentConfig,
     workspace: str,
     volumes_by_name: dict[tuple[str, str], Volume],
+    *,
+    require_initialized: bool = False,
 ) -> VolumeMountResult:
     """Return whether all mounted volumes exist and are usable for pod create.
 
     ``PENDING`` volumes are allowed so Jobs can mount WaitForFirstConsumer PVCs
     and become the first consumer that triggers binding. ``FAILED`` volumes block.
+
+    With ``require_initialized`` (backends without first-consumer binding, such as
+    Docker), a ``PENDING`` volume that requests backend initialization waits until it
+    is ``BOUND``: mounting it earlier would let the runtime create it before the
+    initialization ran.
     """
     for mount_name in sorted(collect_volume_mount_names(config)):
         volume = volumes_by_name.get((workspace, mount_name))
@@ -49,6 +56,12 @@ def volume_mounts_ready(
                 reason=f"Volume '{mount_name}' failed",
                 blocking_volume=mount_name,
             )
+        if volume.status == "PENDING" and require_initialized and _requests_initialization(volume):
+            return VolumeMountResult(
+                ready=False,
+                reason=f"Waiting for volume '{mount_name}' to be initialized",
+                blocking_volume=mount_name,
+            )
         if volume.status not in {"PENDING", "BOUND"}:
             return VolumeMountResult(
                 ready=False,
@@ -56,3 +69,8 @@ def volume_mounts_ready(
                 blocking_volume=mount_name,
             )
     return VolumeMountResult(ready=True)
+
+
+def _requests_initialization(volume: Volume) -> bool:
+    docker_config = volume.backend_config.docker
+    return docker_config is not None and bool(docker_config.init_chmod)

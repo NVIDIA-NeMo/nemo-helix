@@ -5,11 +5,20 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from helpers import make_deployment, make_deployment_config
+from helpers import make_deployment, make_deployment_config, make_volume
 from nemo_deployments_plugin.backends.base import BackendStatusUpdate
 from nemo_deployments_plugin.backends.registry import ExecutorRegistry
 from nemo_deployments_plugin.config import ControllerConfig
-from nemo_deployments_plugin.entities import Deployment, Prerequisite, StatusEvent, Volume
+from nemo_deployments_plugin.entities import (
+    Deployment,
+    DeploymentConfig,
+    DockerVolumeConfig,
+    Prerequisite,
+    StatusEvent,
+    Volume,
+    VolumeBackendConfig,
+    VolumeMount,
+)
 from nemo_deployments_plugin.reconciler.deployment_reconciler import DeploymentReconciler
 from nemo_deployments_plugin.reconciler.orphan_cleanup import reconcile_orphans
 from nemo_deployments_plugin.types import DeploymentStatus
@@ -1102,3 +1111,80 @@ async def test_provider_cleanup_survives_restart_and_deletion_timeout(
     mock_backend.delete_status = BackendStatusUpdate(status="SUCCEEDED")
     await _reconcile_stuck_deleting(restarted, mock_backend, dep)
     mock_entities.delete_by_id.assert_awaited_once()
+
+
+class _InitializingVolumesBackend(MockDeploymentBackend):
+    """Stands in for Docker: a missing named volume is created on mount, skipping its init chmod."""
+
+    requires_initialized_volumes = True
+
+
+def _pending_init_chmod_volume(name: str = "data") -> Volume:
+    vol = make_volume(name)
+    vol.backend_config = VolumeBackendConfig(docker=DockerVolumeConfig(initChmod="0777"))
+    return vol
+
+
+def _config_mounting(volume_name: str = "data") -> DeploymentConfig:
+    cfg = make_deployment_config()
+    cfg.volume_mounts = [VolumeMount(name=volume_name, mountPath="/data")]
+    return cfg
+
+
+@pytest.mark.asyncio
+async def test_pending_init_volume_blocks_create_when_volume_backend_requires_initialization(
+    mock_entities: AsyncMock,
+    controller_config: ControllerConfig,
+) -> None:
+    backend = _InitializingVolumesBackend()
+    reconciler = DeploymentReconciler(
+        mock_entities, ExecutorRegistry({"docker": backend}, default_executor="docker"), controller_config
+    )
+    reconciler.set_config_cache({("default", "cfg1"): _config_mounting()})
+    dep = make_deployment()
+
+    await reconciler.reconcile_one(
+        dep, deployments_by_name={}, volumes_by_name={("default", "data"): _pending_init_chmod_volume()}
+    )
+
+    assert backend.create_calls == []
+    assert dep.status == "PENDING"
+    assert "initialized" in dep.status_message
+
+
+@pytest.mark.asyncio
+async def test_pending_init_volume_is_mountable_when_volume_backend_binds_on_first_consumer(
+    deployment_reconciler: DeploymentReconciler,
+    mock_backend: MockDeploymentBackend,
+) -> None:
+    # k8s WaitForFirstConsumer: the deployment is the consumer that binds the PVC.
+    deployment_reconciler.set_config_cache({("default", "cfg1"): _config_mounting()})
+    dep = make_deployment()
+
+    await deployment_reconciler.reconcile_one(
+        dep, deployments_by_name={}, volumes_by_name={("default", "data"): _pending_init_chmod_volume()}
+    )
+
+    assert len(mock_backend.create_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_volume_gate_follows_the_volume_backend_not_the_deployment_executor(
+    mock_entities: AsyncMock,
+    controller_config: ControllerConfig,
+) -> None:
+    # Volumes are created by the default executor (k8s here), which leaves a first-consumer PVC
+    # PENDING. Gating on the Docker deployment's executor instead would wait forever.
+    k8s_backend = MockDeploymentBackend()
+    docker_backend = _InitializingVolumesBackend()
+    registry = ExecutorRegistry({"k8s": k8s_backend, "docker": docker_backend}, default_executor="k8s")
+    reconciler = DeploymentReconciler(mock_entities, registry, controller_config)
+    reconciler.set_config_cache({("default", "cfg1"): _config_mounting()})
+    dep = make_deployment()
+    dep.executor = "docker"
+
+    await reconciler.reconcile_one(
+        dep, deployments_by_name={}, volumes_by_name={("default", "data"): _pending_init_chmod_volume()}
+    )
+
+    assert len(docker_backend.create_calls) == 1

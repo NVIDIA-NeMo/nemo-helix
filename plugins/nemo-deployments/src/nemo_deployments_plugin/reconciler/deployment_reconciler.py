@@ -81,6 +81,18 @@ class DeploymentReconciler:
         except ExecutorNotFoundError:
             return None
 
+    def _volumes_require_initialization(self) -> bool:
+        """Whether PENDING volumes that request initialization must be BOUND before mount.
+
+        Asks the default executor, because that is the backend VolumeReconciler creates volumes
+        with; the deployment's own executor may differ. Without one, no volume is created and the
+        k8s rule (PENDING is mountable) applies.
+        """
+        try:
+            return self._registry.resolve(None).requires_initialized_volumes
+        except ExecutorNotFoundError:
+            return False
+
     async def reconcile_one(
         self,
         deployment: Deployment,
@@ -136,7 +148,12 @@ class DeploymentReconciler:
                 await self._update_deployment_status_pending(deployment, prereq.reason)
                 return
 
-            mount_result = volume_mounts_ready(config, deployment.workspace, volumes_by_name)
+            mount_result = volume_mounts_ready(
+                config,
+                deployment.workspace,
+                volumes_by_name,
+                require_initialized=self._volumes_require_initialization(),
+            )
             if not mount_result.ready:
                 if mount_result.blocking_volume and _volume_mount_failed(
                     mount_result, volumes_by_name, deployment.workspace

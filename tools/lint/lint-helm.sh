@@ -122,6 +122,18 @@ for template in \
   fi
 done
 
+# A global Localhost seccomp profile must not leak its localhostProfile into a component's RuntimeDefault default.
+seccomp_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
+  --set platformConfig.auth.enabled=true \
+  --show-only templates/proxy/envoy-deployment.yaml \
+  --show-only templates/platform-seed-job.yaml \
+  --show-only templates/api/api-deployment.yaml)
+if grep -Fq 'localhostProfile' <<<"${seccomp_output}"; then
+  echo "a global Localhost seccomp profile leaks localhostProfile into a RuntimeDefault component profile" >&2
+  exit 1
+fi
+
 HELM_FOLDER="$HELM_FOLDER" HELM_RELEASE_NAME="$HELM_RELEASE_NAME" bash "$SCRIPT_DIR/helm/test-envoy.sh"
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.

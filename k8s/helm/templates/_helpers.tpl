@@ -912,6 +912,11 @@ Usage:
 {{- $global := .global | default dict -}}
 {{- $local := .local | default dict -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
+{{- /* Resolve seccompProfile as a unit: a recursive merge of a global Localhost profile with a local
+       RuntimeDefault one would keep localhostProfile, which Kubernetes rejects with RuntimeDefault. */ -}}
+{{- if kindIs "map" $local.seccompProfile }}
+{{- $_ := set $merged "seccompProfile" (deepCopy $local.seccompProfile) }}
+{{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}
 {{- end }}
