@@ -19,8 +19,14 @@ from nemo_evals.jobs import agent_compiler
 from nemo_evals.jobs import agent_evaluate as agent_evaluate_module
 from nemo_evals.jobs import attempt_tasks as attempt_tasks_module
 from nemo_evals.jobs.agent_compiler import compile_agent_eval_job
-from nemo_evals.jobs.agent_evaluate import FROZEN_TASKS_RESULT_NAME, AgentEvalJob, AsyncAgentEvalJob
-from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
+from nemo_evals.jobs.agent_evaluate import AgentEvalJob, AsyncAgentEvalJob, _require_frozen_tasks_kept
+from nemo_evals.jobs.agent_spec import (
+    FROZEN_TASKS_BUNDLE_FILE,
+    AgentEvalInputSpec,
+    AgentEvalOutputSpec,
+    AgentEvalSpec,
+    FrozenTasksRef,
+)
 from nemo_evals.jobs.attempt_tasks import (
     FROZEN_TASKS_PATH,
     TASK_SERVICE_NAME,
@@ -554,81 +560,75 @@ def _run_worker(
     monkeypatch: pytest.MonkeyPatch,
     run: Callable[..., dict],
     discarded: list[tuple[object, FrozenTasksRef]],
-    *,
-    save_fails: bool = False,
-) -> dict[str, dict[str, bytes]]:
+) -> bytes | None:
     """Run ``job_class``'s worker over ``config`` with ``run`` in place of the evaluation.
 
-    Records what it deletes in ``discarded`` and returns the files of each result it saves, by result name.
+    Records what it deletes in ``discarded`` and returns the tasks file bytes the evaluation was given.
     """
     monkeypatch.setattr(
         agent_evaluate_module,
         "discard_frozen_tasks_file",
         lambda client, tasks_file: discarded.append((client, tasks_file)),
     )
-    saved: dict[str, dict[str, bytes]] = {}
+    given: list[bytes | None] = []
 
-    def save(name: str, local_path: str | Path, **_: object) -> None:
-        if save_fails:
-            raise RuntimeError("the results fileset is unavailable")
-        saved[name] = {path.name: path.read_bytes() for path in Path(local_path).iterdir()}
+    def evaluation(self: object, config: dict, **kwargs: Any) -> dict:
+        given.append(kwargs.get("frozen_tasks"))
+        return run(self, config, **kwargs)
 
-    ctx = _ctx()
-    ctx.results = MagicMock(save=MagicMock(side_effect=save))
     if job_class is AgentEvalJob:
-        monkeypatch.setattr(AgentEvalJob, "_run_sync", run)
+        monkeypatch.setattr(AgentEvalJob, "_run_sync", evaluation)
         client = sync_client()
-        AgentEvalJob().run(config, ctx=ctx, client=client)
+        AgentEvalJob().run(config, ctx=_ctx(), client=client)
     else:
-        monkeypatch.setattr(AsyncAgentEvalJob, "_run_with_client", run)
+        monkeypatch.setattr(AsyncAgentEvalJob, "_run_with_client", evaluation)
         monkeypatch.setattr(attempt_tasks_module, "get_task_nemo_client", _TaskClients(sync_client))
         client = MagicMock(spec=AsyncNemoClient)
-        AsyncAgentEvalJob().run(config, ctx=ctx, async_client=client)
+        AsyncAgentEvalJob().run(config, ctx=_ctx(), async_client=client)
     assert all(used is client for used, _ in discarded), "deleted through another client than the worker's"
-    return saved
+    return given[0]
 
 
 @pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
-def test_a_run_that_succeeded_keeps_its_tasks_file_with_its_results_then_deletes_it(
+def test_a_run_that_succeeded_bundles_its_tasks_file_then_deletes_it(
     harbor_spec: AgentEvalSpec,
     monkeypatch: pytest.MonkeyPatch,
     job_class: type[AgentEvalJob | AsyncAgentEvalJob],
 ) -> None:
     config, sync_client = _attempt_platform(harbor_spec, in_file=True)
-
     discarded: list[tuple[object, FrozenTasksRef]] = []
 
-    saved = _run_worker(
+    given = _run_worker(
         job_class, config, sync_client, monkeypatch, lambda self, config, **_: {"status": "completed"}, discarded
     )
 
     assert [tasks_file.ref for _, tasks_file in discarded] == [FILE_REF]
-    assert list(saved) == [FROZEN_TASKS_RESULT_NAME]
-    assert list(saved[FROZEN_TASKS_RESULT_NAME]) == [FROZEN_TASKS_PATH]
-    copy = saved[FROZEN_TASKS_RESULT_NAME][FROZEN_TASKS_PATH]
-    assert "sha256-v1:" + hashlib.sha256(copy).hexdigest() == config[TASKS_DIGEST_KEY], "the copy isn't the file"
+    assert given is not None, "the evaluation got no tasks file to bundle"
+    assert "sha256-v1:" + hashlib.sha256(given).hexdigest() == config[TASKS_DIGEST_KEY], "not the file's exact bytes"
 
 
-@pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])
-def test_a_run_whose_tasks_copy_failed_to_save_keeps_its_tasks_file(
-    harbor_spec: AgentEvalSpec,
-    monkeypatch: pytest.MonkeyPatch,
-    job_class: type[AgentEvalJob | AsyncAgentEvalJob],
-) -> None:
-    config, sync_client = _attempt_platform(harbor_spec, in_file=True)
-    discarded: list[tuple[object, FrozenTasksRef]] = []
+def test_the_result_bundle_holds_the_tasks_file_unchanged(tmp_path: Path) -> None:
+    result = MagicMock()
+    result.persist.side_effect = lambda bundle_dir, **_: Path(bundle_dir).mkdir(parents=True)
+    body = b'{"tasks":[],"trials":1}'
 
-    _run_worker(
-        job_class,
-        config,
-        sync_client,
-        monkeypatch,
-        lambda self, config, **_: {"status": "completed"},
-        discarded,
-        save_fails=True,
+    files = AgentEvalJob._write_result_files(result, tmp_path, body)
+    assert (files.bundle_dir / FROZEN_TASKS_BUNDLE_FILE).read_bytes() == body
+
+    files = AgentEvalJob._write_result_files(result, tmp_path / "inline")
+    assert not (files.bundle_dir / FROZEN_TASKS_BUNDLE_FILE).exists(), "a job with inline tasks has no file to copy"
+
+
+@pytest.mark.parametrize("pattern", ["*.json", "frozen_tasks.json"])
+def test_a_submission_cannot_leave_the_tasks_copy_out_of_its_bundle(harbor_spec: AgentEvalSpec, pattern: str) -> None:
+    submitted = {"tasks": ["default/ask"], "target": harbor_spec.model_dump(mode="json")["target"]}
+    _require_frozen_tasks_kept(
+        AgentEvalInputSpec.model_validate({**submitted, "result_ignore_patterns": ["*.tmp", "evidence/"]})
     )
-
-    assert discarded == []
+    with pytest.raises(ValueError, match="frozen_tasks.json out of the result bundle"):
+        _require_frozen_tasks_kept(
+            AgentEvalInputSpec.model_validate({**submitted, "result_ignore_patterns": [pattern]})
+        )
 
 
 @pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])

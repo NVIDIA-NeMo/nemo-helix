@@ -4229,9 +4229,9 @@ components:
           allOf:
           - $ref: '#/components/schemas/FrozenTasksRef'
           description: The file that holds the job's tasks and trials, set when the
-            job keeps them outside its record. Once the job succeeds, Helix copies
-            the file into the job's `frozen-tasks` result and deletes it, so its `ref`
-            then returns 404; the copy has the same bytes and matches `digest`.
+            job keeps them outside its record. The job's result bundle keeps the same
+            bytes as `frozen_tasks.json`, so its SHA-256 matches `digest`. Helix deletes
+            the file once the job succeeds, so its `ref` then returns 404.
       type: object
       title: AgentEvalOutputSpec
       description: 'An agent evaluation as its job stores and returns it.

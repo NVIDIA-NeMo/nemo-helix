@@ -20,7 +20,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import tempfile
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
@@ -49,6 +48,7 @@ from nemo_evals.jobs.agent_compiler import (
 )
 from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files
 from nemo_evals.jobs.agent_spec import (
+    FROZEN_TASKS_BUNDLE_FILE,
     AgentEvalInputSpec,
     AgentEvalOutputSpec,
     AgentEvalSpec,
@@ -56,6 +56,7 @@ from nemo_evals.jobs.agent_spec import (
     AgentTarget,
     FabricRunnerTarget,
     FilesetTaskSource,
+    FrozenTasksRef,
     GymRunnerTarget,
     HarborBuiltinAgentSource,
     HarborRunnerTarget,
@@ -67,13 +68,7 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_config,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import (
-    FROZEN_TASKS_PATH,
-    AttemptTasks,
-    discard_frozen_tasks_file,
-    freeze_tasks_in_file,
-    load_attempt_tasks,
-)
+from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
@@ -167,6 +162,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     SubprocessJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
+from nemo_helix_plugin.jobs.ignore_patterns import matches_ignore_patterns
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nemo_helix_plugin.jobs.types import StoredJobSpec
 from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
@@ -184,8 +180,6 @@ logger = logging.getLogger(__name__)
 #: Job-result artifact names + the on-disk bundle directory.
 DEFAULT_RESULT_NAME = "agent-eval-results"
 SUMMARY_RESULT_NAME = "summary"
-#: The job's frozen tasks file, kept with its results once the run succeeds.
-FROZEN_TASKS_RESULT_NAME = "frozen-tasks"
 AGENT_BUNDLE_DIR = "agent-eval"
 SUMMARY_FILE_NAME = "summary.json"
 
@@ -262,6 +256,15 @@ class AgentEvalResultFiles:
 
     bundle_dir: Path
     summary: Path
+
+
+def _require_frozen_tasks_kept(spec: AgentEvalInputSpec) -> None:
+    """Check ``result_ignore_patterns`` keeps the bundle's copy of the job's tasks file."""
+    if matches_ignore_patterns(Path(FROZEN_TASKS_BUNDLE_FILE), spec.result_ignore_patterns):
+        raise ValueError(
+            f"result_ignore_patterns would leave {FROZEN_TASKS_BUNDLE_FILE} out of the result bundle; it is "
+            "the copy of the job's tasks that `frozen_tasks.digest` verifies, so narrow the pattern"
+        )
 
 
 def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
@@ -350,6 +353,7 @@ class _AgentEvalJobBase(NemoJob):
             if isinstance(input_spec, AgentEvalInputSpec)
             else AgentEvalInputSpec.model_validate_json(input_spec.model_dump_json())
         )
+        _require_frozen_tasks_kept(submit_spec)
         ctx = SubmitContext(
             workspace=workspace,
             entity_client=entity_client if isinstance(entity_client, EntityClient) else None,
@@ -808,12 +812,20 @@ class _AgentEvalJobBase(NemoJob):
         return None, None, None
 
     @staticmethod
-    def _write_result_files(result: AgentEvalResult, persistent_dir: Path) -> AgentEvalResultFiles:
-        """Persist the run bundle (trials/scores/tasks/summary) under the job's storage."""
+    def _write_result_files(
+        result: AgentEvalResult, persistent_dir: Path, frozen_tasks: bytes | None = None
+    ) -> AgentEvalResultFiles:
+        """Persist the run bundle (trials/scores/tasks/summary) under the job's storage.
+
+        ``frozen_tasks`` is the job's tasks file, verified against its digest; it is written unchanged, so the
+        bundle's copy still hashes to the ``frozen_tasks`` digest on the job's spec.
+        """
         bundle_dir = persistent_dir / AGENT_BUNDLE_DIR
         # No HTML dashboard for job runs: the artifact is consumed programmatically, and the job
         # config asked for no dashboard before persistence became an explicit call.
         result.persist(bundle_dir, write_dashboard=False)
+        if frozen_tasks is not None:
+            (bundle_dir / FROZEN_TASKS_BUNDLE_FILE).write_bytes(frozen_tasks)
         return AgentEvalResultFiles(bundle_dir=bundle_dir, summary=bundle_dir / SUMMARY_FILE_NAME)
 
     def _run_sync(
@@ -822,10 +834,13 @@ class _AgentEvalJobBase(NemoJob):
         *,
         ctx: JobContext,
         client: NemoClient,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         with async_client_from_sync_client(client) as async_client:
-            return self._run_with_client(config, ctx=ctx, platform_client=client, async_client=async_client)
+            return self._run_with_client(
+                config, ctx=ctx, platform_client=client, async_client=async_client, frozen_tasks=frozen_tasks
+            )
 
     def _run_with_client(
         self,
@@ -834,6 +849,7 @@ class _AgentEvalJobBase(NemoJob):
         ctx: JobContext,
         platform_client: NemoClient | AsyncNemoClient,
         async_client: AsyncNemoClient | None,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation with one platform client color chosen by the concrete class."""
         spec = AgentEvalSpec.model_validate(config)
@@ -919,7 +935,7 @@ class _AgentEvalJobBase(NemoJob):
             if endpoint is not None and called_target is not endpoint and result.metadata.target is not None:
                 result.metadata.target.config["url"] = endpoint.url
 
-        files = self._write_result_files(result, ctx.storage.persistent)
+        files = self._write_result_files(result, ctx.storage.persistent, frozen_tasks)
         # Stage the bundle: agent runtimes can still change files under its evidence while it uploads.
         artifact = None
         bundle_error: Exception | None = None
@@ -1128,30 +1144,16 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
     return None
 
 
-def _keep_tasks_file_with_results(
-    loaded: AttemptTasks, output: dict, ctx: JobContext, client: NemoClient | AsyncNemoClient
+def _discard_tasks_file_after_success(
+    tasks_file: FrozenTasksRef | None, output: dict, client: NemoClient | AsyncNemoClient
 ) -> None:
-    """Once the run has succeeded, copy the job's tasks file into its results, then delete the file.
+    """Delete the job's tasks file once its run has succeeded; the result bundle keeps a copy.
 
-    The copy is the file's exact bytes, so it still hashes to the ``frozen_tasks`` digest on the job's spec.
     The evaluation is the job's last step. A run that scored nothing returns ``status: failed``, which ends the job
-    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it. The file also
-    stays when the copy fails to save, so the tasks are never lost.
+    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it.
     """
-    if loaded.tasks_file is None or loaded.tasks_bytes is None or output.get("status") != "completed":
-        return
-    try:
-        with tempfile.TemporaryDirectory() as copy_dir:
-            (Path(copy_dir) / FROZEN_TASKS_PATH).write_bytes(loaded.tasks_bytes)
-            ctx.results.save(FROZEN_TASKS_RESULT_NAME, copy_dir)
-    except Exception:
-        logger.warning(
-            "Failed to keep the tasks file %s with the job's results; leaving it in place",
-            loaded.tasks_file.ref,
-            exc_info=True,
-        )
-        return
-    discard_frozen_tasks_file(client, loaded.tasks_file)
+    if tasks_file is not None and output.get("status") == "completed":
+        discard_frozen_tasks_file(client, tasks_file)
 
 
 class AgentEvalJob(_AgentEvalJobBase):
@@ -1166,8 +1168,8 @@ class AgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         loaded = load_attempt_tasks(config, ctx=ctx, client=client)
-        output = self._run_sync(loaded.config, ctx=ctx, client=client)
-        _keep_tasks_file_with_results(loaded, output, ctx, client)
+        output = self._run_sync(loaded.config, ctx=ctx, client=client, frozen_tasks=loaded.tasks_bytes)
+        _discard_tasks_file_after_success(loaded.tasks_file, output, client)
         return output
 
 
@@ -1183,6 +1185,12 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation in a task container and persist async side effects."""
         loaded = load_attempt_tasks(config, ctx=ctx)
-        output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
-        _keep_tasks_file_with_results(loaded, output, ctx, async_client)
+        output = self._run_with_client(
+            loaded.config,
+            ctx=ctx,
+            platform_client=async_client,
+            async_client=async_client,
+            frozen_tasks=loaded.tasks_bytes,
+        )
+        _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
         return output
