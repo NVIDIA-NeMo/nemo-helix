@@ -223,6 +223,22 @@ async def test_token_that_expires_inside_the_margin_is_not_served(harness: Harne
         await harness.resolve(harness.register())
 
 
+@pytest.mark.parametrize("status", [307, 308])
+async def test_exchange_never_forwards_credentials_or_follows_redirects(harness: Harness, status: int) -> None:
+    def redirect(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "helix.example"
+        if request.method == "GET":
+            return harness.exchange_http(request)
+        return httpx.Response(status, headers={"Location": "https://other.example/token"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(redirect), auth=("user", "pass"), follow_redirects=True
+    ) as http_client:
+        harness.exchange.http_client = http_client
+        with pytest.raises(ExchangeUnavailable, match=f"HTTP {status}"):
+            await harness.resolve(harness.register())
+
+
 async def test_inactive_workload_is_denied_before_any_exchange(harness: Harness) -> None:
     handle = harness.register()
     harness.step_status = "completed"
