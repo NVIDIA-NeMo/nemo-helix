@@ -125,16 +125,12 @@ export const WorkspaceBaseModelsRoute: FC = () => {
       return;
     }
     setSelectedModel(model);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }), {
-      replace: true,
-    });
+    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }));
   };
 
   const handleClosePanel = () => {
     setSelectedModel(null);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams }), {
-      replace: true,
-    });
+    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams }));
   };
 
   /** Base models can only be deleted when no `model_providers` entries reference them. */

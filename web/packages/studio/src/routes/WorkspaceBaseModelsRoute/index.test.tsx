@@ -348,7 +348,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(panel).toHaveAttribute('data-model-name', '');
   });
 
-  it('preserves list query params when opening a model panel from the list', async () => {
+  it('pushes the model panel path and keeps list query params when opening from the list', async () => {
     const queryParams = new URLSearchParams({
       s: 'llama',
       filters: JSON.stringify([{ id: 'customizable', value: { fine_tunable: true } }]),
@@ -365,8 +365,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     fireEvent.click(await screen.findByTestId('base-model-card'));
 
     expect(mockNavigate).toHaveBeenCalledWith(
-      `/workspaces/ws1/base-models/my-model/details?${queryParams}`,
-      { replace: true }
+      `/workspaces/ws1/base-models/my-model/details?${queryParams}`
     );
   });
 
@@ -387,7 +386,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     }
   });
 
-  it('preserves list query params and drops the tab segment when closing a model panel', async () => {
+  it('pushes the list path and keeps list query params when closing a model panel', async () => {
     const listQueryParams = new URLSearchParams({
       s: 'llama',
       filters: JSON.stringify([{ id: 'customizable', value: { fine_tunable: true } }]),
@@ -405,9 +404,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
 
-    expect(mockNavigate).toHaveBeenCalledWith(`/workspaces/ws1/base-models?${listQueryParams}`, {
-      replace: true,
-    });
+    expect(mockNavigate).toHaveBeenCalledWith(`/workspaces/ws1/base-models?${listQueryParams}`);
   });
 
   it('pushes the selected panel tab to the path and keeps list query params', async () => {
