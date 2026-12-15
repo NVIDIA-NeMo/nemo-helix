@@ -1234,6 +1234,19 @@ class TestFinalizeEvaluationResult:
 
 class TestEvaluateMetric:
     @pytest.mark.asyncio
+    async def test_local_backend_limits_jsonl_before_scoring(self, tmp_path: Path) -> None:
+        path = tmp_path / "data.jsonl"
+        path.write_text('{"answer": "yes", "prediction": "yes"}\ninvalid\n')
+        metric = ExactMatchMetric(reference="{{item.answer}}", candidate="{{item.prediction}}")
+
+        result = await LocalBackend().evaluate_dataset(
+            metrics=[metric], dataset=path, params=RunConfig(limit_samples=1)
+        )
+
+        assert len(result.row_scores) == 1
+        assert result.aggregate_scores.scores[0].mean == 1.0
+
+    @pytest.mark.asyncio
     async def test_returns_empty_result_when_rows_are_empty(
         self,
         mocker: MockerFixture,

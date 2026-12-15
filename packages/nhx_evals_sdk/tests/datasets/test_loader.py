@@ -36,6 +36,22 @@ def test_limit_does_not_decompress_the_rest_of_the_file(tmp_path: Path) -> None:
     assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
 
 
+def test_corrupt_gzip_is_skipped(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # Gzip header followed by a reserved DEFLATE block type.
+    (tmp_path / "a.jsonl.gz").write_bytes(gzip.compress(b"")[:10] + b"\x07")
+    (tmp_path / "b.jsonl").write_text('{"x": 2}\n')
+
+    assert prepare_dataset_rows(tmp_path, None, 1) == [{"x": 2}]
+    assert "Failed to load file" in caplog.messages
+
+
+def test_limit_bounds_arrow_rows_even_for_multiple_objects_per_line(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1} {"x": 2}\n')
+
+    assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+
+
 def test_directory_limit_stops_before_opening_later_files(tmp_path: Path, mocker: MockerFixture) -> None:
     (tmp_path / "a.jsonl").write_text('{"x": 1}\n')
     (tmp_path / "b.csv").write_text("x\n2\n3\n")
@@ -56,11 +72,40 @@ def test_remaining_limit_applies_to_next_jsonl_file(tmp_path: Path) -> None:
     assert prepare_dataset_rows(tmp_path / "*.json*", None, 2) == [{"x": 1}, {"x": 2}]
 
 
-def test_limit_slices_json_array(tmp_path: Path) -> None:
-    path = tmp_path / "data.json"
-    path.write_text('[\n{"x": 1},\n{"x": 2}\n]')
+def test_limit_keeps_inferred_types_and_missing_fields_in_selected_jsonl(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"date": "2025-01-01"}\n{"date": "2025-01-02", "answer": "yes"}\n')
+
+    assert prepare_dataset_rows(path, None, 2) == prepare_dataset_rows(path, None, None)
+
+
+def test_limit_keeps_schema_promotion_across_selected_files(tmp_path: Path) -> None:
+    (tmp_path / "a.csv").write_text("x,y\n1,2\n")
+    (tmp_path / "b.jsonl").write_text('{"x": 3, "z": 4}\n{"x": 5, "z": 6}\n')
+
+    assert prepare_dataset_rows(tmp_path, None, 2) == prepare_dataset_rows(tmp_path, None, None)[:2]
+
+
+def test_limit_stops_at_mixed_type_rows_even_when_arrow_cannot_infer_a_schema(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\n{"x": "two"}\ninvalid\n')
+
+    assert prepare_dataset_rows(path, None, 2) == [{"x": 1}, {"x": "two"}]
+
+
+@pytest.mark.parametrize("suffix", [".json", ".jsonl"])
+def test_limit_slices_json_array(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f"data{suffix}"
+    path.write_text('[{"x": 1}\n, {"x": 2}\n]')
 
     assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+
+
+def test_json_document_must_be_a_valid_array_even_with_a_limit(tmp_path: Path) -> None:
+    path = tmp_path / "data.json"
+    path.write_text('[{"x": 1}]\ninvalid')
+    with pytest.raises(DatasetLoadError):
+        prepare_dataset_rows(path, None, 1)
 
 
 def test_unlimited_jsonl_keeps_python_fallback(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -83,14 +128,25 @@ def test_empty_array_is_valid_but_missing_json_rows_raise(tmp_path: Path, limit:
         prepare_dataset_rows(path, None, limit)
 
 
-def test_limit_counts_only_json_objects(tmp_path: Path) -> None:
+@pytest.mark.parametrize("non_object", ["null", "[]", "[1]"])
+def test_limit_counts_only_json_objects(tmp_path: Path, non_object: str) -> None:
     path = tmp_path / "data.jsonl"
-    path.write_text('null\n{"x": 1}\ninvalid\n')
+    path.write_text(non_object + '\n{"x": 1}\ninvalid\n')
     assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
 
+
+def test_non_object_records_alone_do_not_make_a_dataset(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
     path.write_text("null\n")
     with pytest.raises(DatasetLoadError):
         prepare_dataset_rows(path, None, 1)
+
+
+def test_empty_object_in_an_array_still_counts_as_a_row(tmp_path: Path) -> None:
+    path = tmp_path / "data.json"
+    path.write_text('[{}, {"x": 2}]')
+
+    assert prepare_dataset_rows(path, None, 1) == [{}]
 
 
 @pytest.mark.parametrize(

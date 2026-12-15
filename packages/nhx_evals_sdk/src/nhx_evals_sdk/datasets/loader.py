@@ -7,7 +7,7 @@ import gzip
 import io
 import json
 import logging
-from itertools import chain, islice
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -392,54 +392,110 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
 
 def _load_limited_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int) -> list[dict]:
     """Read files in discovery order until enough rows have been collected."""
-    rows: list[dict] = []
-    loaded = False
+    parts: list[pa.Table | list[dict]] = []
+    remaining = max_size
     for path in discover_files(base_path, pattern):
-        remaining = max_size - len(rows)
         if remaining <= 0:
-            return rows
+            break
 
-        try:
-            file_rows = _load_limited_file_as_dicts(path, remaining)
-        except Exception as e:
-            _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
-            continue
-        if file_rows is None:
-            continue
+        file_format = _get_file_format(path)
+        if file_format in {".json", ".jsonl"}:
+            try:
+                part = _load_limited_json(path, file_format, remaining)
+            except Exception as e:
+                _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
+                continue
+        else:
+            part = load_file(path)
+            if part is None:
+                continue
 
-        loaded = True
-        rows.extend(file_rows)
-        _log.debug("Loaded file", extra={"file": path.name, "rows": len(file_rows)})
+        # Arrow can parse more than one object from a single JSONL line.
+        if isinstance(part, pa.Table) and part.num_rows > remaining:
+            part = part.slice(0, remaining)
+        parts.append(part)
+        remaining -= len(part)
+        _log.debug("Loaded file", extra={"file": path.name, "rows": len(part)})
 
-    if not loaded:
+    if not parts and max_size > 0:
         raise DatasetLoadError(f"No data could be loaded from {base_path} (pattern: {pattern})")
-    return rows
+
+    if len(parts) == 1:
+        return rows_from_dataset(parts[0])
+
+    # Keep the same column promotion as load_dataset for the files we actually read.
+    tables = [part for part in parts if isinstance(part, pa.Table)]
+    if tables and len(tables) == len(parts):
+        return pa.concat_tables(tables, promote_options="default").to_pylist()
+    return [row for part in parts for row in rows_from_dataset(part)]
 
 
-def _load_limited_file_as_dicts(path: Path, max_size: int) -> list[dict] | None:
-    """Slice tabular files before conversion and read JSONL only through the requested row."""
-    if _get_file_format(path) not in {".json", ".jsonl"}:
-        table = load_file(path)
-        return table.slice(0, max_size).to_pylist() if table is not None else None
-
-    # Read bytes so decoding a buffered chunk cannot fail on text past the limit.
+def _load_limited_json(path: Path, file_format: str, max_size: int) -> pa.Table | list[dict]:
+    """Bound the input to Arrow so its read-ahead cannot touch later JSONL rows."""
     with gzip.open(path, "rb") if _is_compressed(path) else path.open("rb") as stream:
         lines = (line for line in stream if line.strip())
         first = next(lines, None)
         if first is None:
             raise ValueError("Empty JSON file")
 
-        # Both extensions can contain an array, including one spanning multiple lines.
         if first.lstrip().startswith(b"["):
-            records = json.loads(first + stream.read())
-            if not records:
-                return []
-        else:
-            records = (json.loads(line) for line in chain([first], lines))
+            # Accept array documents under either extension. A complete array on a
+            # JSONL line must not trigger a read of the rest of the stream.
+            if file_format == ".json":
+                return _limited_json_array(json.loads(first + stream.read()), max_size)
+            try:
+                data = json.loads(first)
+            except json.JSONDecodeError as error:
+                if error.pos < len(error.doc):
+                    raise
+                # The array continues on the next line.
+                return _limited_json_array(json.loads(first + stream.read()), max_size)
+            if any(isinstance(record, dict) for record in data):
+                return _limited_json_array(data, max_size)
+            first = next(lines, None)
+            if first is None:
+                return _limited_json_array(data, max_size)
 
-        rows = list(islice((record for record in records if isinstance(record, dict)), max_size))
-        if not rows:
+        selected = io.BytesIO()
+        count = 0
+        for line in chain([first], lines):
+            if not line.lstrip().startswith(b"{"):
+                json.loads(line)  # Validate non-object records before skipping them.
+                continue
+            selected.write(line)
+            count += 1
+            if count == max_size:
+                break
+        if not count:
             raise ValueError("No JSON objects found")
+
+    selected.seek(0)
+    try:
+        return pa_json.read_json(selected)
+    except pa.ArrowInvalid as e:
+        # Mixed types may defeat schema inference. Retry only the selected records.
+        selected.seek(0)
+        rows = [json.loads(line) for line in selected]
+        _log.warning("Falling back to Python JSON loader", extra={"path": str(path), "error": str(e)})
+        return rows
+
+
+def _limited_json_array(data: list, max_size: int) -> pa.Table | list[dict]:
+    """Convert only the selected objects in an already parsed array."""
+    rows: list[dict] = []
+    for record in data:
+        if isinstance(record, dict):
+            rows.append(record)
+            if len(rows) == max_size:
+                break
+    if data and not rows:
+        raise ValueError("No JSON objects found")
+    if rows and not rows[0]:
+        # Arrow infers no columns from an empty first object and drops the rows.
+        return rows
+    try:
+        return pa.Table.from_pylist(rows)
+    except (pa.ArrowInvalid, pa.ArrowTypeError, OverflowError):
         return rows
 
 
