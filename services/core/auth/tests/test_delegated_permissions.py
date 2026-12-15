@@ -707,6 +707,14 @@ ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
             FILES_HEAD,
             True,
         ),
+        (
+            "user",
+            {"service:admins": {"workspaces": {"system": ["HelixAdmin"]}}},
+            ["service:admins"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
     ],
     ids=[
         "seeded-viewer-get",
@@ -724,6 +732,7 @@ ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
         "group-with-system-viewer",
         "service-shaped-group-with-binding-get",
         "service-shaped-group-with-binding-head",
+        "service-shaped-group-helix-admin",
     ],
 )
 def test_direct_wildcard_reads_require_route_permission_in_system(

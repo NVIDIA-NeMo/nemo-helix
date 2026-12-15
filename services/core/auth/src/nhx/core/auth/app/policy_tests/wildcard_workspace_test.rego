@@ -490,3 +490,9 @@ test_wildcard_get_and_head_allowed_for_service_shaped_group_with_explicit_bindin
     wildcard_group_allowed(["service:team"], "GET", principals) == true
     wildcard_group_allowed(["service:team"], "HEAD", principals) == true
 }
+
+test_wildcard_get_and_head_allowed_for_service_shaped_group_with_helix_admin if {
+    principals := object.union(wildcard_enforcement_principals, {"service:admins": {"workspaces": {"system": ["HelixAdmin"]}}})
+    wildcard_group_allowed(["service:admins"], "GET", principals) == true
+    wildcard_group_allowed(["service:admins"], "HEAD", principals) == true
+}
