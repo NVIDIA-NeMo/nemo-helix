@@ -11,6 +11,7 @@ import {
 } from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { useLiveSeconds } from '@nemo/common/src/hooks/useLiveSeconds';
@@ -65,7 +66,6 @@ import { formatCost } from '@studio/util/intakeTelemetry';
 import { agentEvalExport } from '@studio/util/resultExports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FC, useEffect, useState } from 'react';
-import { Link } from 'react-router';
 
 const TERMINAL_STATUSES = new Set([
   'completed',
