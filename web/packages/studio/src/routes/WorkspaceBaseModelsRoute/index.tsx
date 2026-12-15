@@ -21,6 +21,10 @@ import { CreateModelButton } from '@studio/components/CreateModelButton';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import { ModelCatalogDataView } from '@studio/components/dataViews/ModelCatalogDataView';
 import {
+  ALL_MODELS_TAB,
+  FINE_TUNABLE_TAB,
+} from '@studio/components/dataViews/ModelCatalogDataView/catalogTabs';
+import {
   isSupportedFilter,
   toModelEntityFilter,
 } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
@@ -49,9 +53,10 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     items: [{ slotLabel: 'Model Catalog' }],
   });
 
-  // Column filter ids aren't all API fields (e.g. `customizable`, `lora`); toModelEntityFilter maps them.
+  // Column filter ids aren't all API fields (e.g. `lora`, `size`); toModelEntityFilter maps them.
   const dataViewState = useStudioDataViewState<Record<string, unknown>>({
     defaultSort: [{ id: 'name', desc: false }],
+    defaultTab: ALL_MODELS_TAB,
   });
 
   const { set: setColumnFilters, state: columnFilters } = dataViewState.columnFiltering;
@@ -67,9 +72,10 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
+  const isFineTunableTab = CUSTOMIZER_ENABLED && dataViewState.tab.state === FINE_TUNABLE_TAB;
   const filter = useMemo(
-    () => toModelEntityFilter(allColumnFilters, nameSearch),
-    [allColumnFilters, nameSearch]
+    () => toModelEntityFilter(allColumnFilters, nameSearch, isFineTunableTab),
+    [allColumnFilters, nameSearch, isFineTunableTab]
   );
   const hasActiveFilters = !!filter;
 
