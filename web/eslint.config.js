@@ -286,11 +286,12 @@ export default [
     },
   },
   // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
-  // `prefetch`, so they keep the plain NavLink.
+  // `prefetch`, so they keep the plain NavLink. Shared test helpers mock `react-router` as a whole.
   {
     files: [
       `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
       `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+      `${pathPrefix}packages/studio/src/tests/**/*.{ts,tsx}`,
     ],
     rules: {
       'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
