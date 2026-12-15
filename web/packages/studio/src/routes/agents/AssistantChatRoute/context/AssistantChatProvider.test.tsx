@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   handleReset: vi.fn(),
   getAssistantSessionHistory: vi.fn(),
   isRunning: false,
+  studioNavigationRequest: null as object | null,
   sessionId: null as string | null,
   toastError: vi.fn(),
 }));
@@ -38,6 +39,7 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/useAssistantChatRuntime', () =
     handleReset: mocks.handleReset,
     isRunning: mocks.isRunning,
     sessionId: mocks.sessionId,
+    studioNavigationRequest: mocks.studioNavigationRequest,
   }),
 }));
 
@@ -70,6 +72,7 @@ describe('AssistantChatProvider', () => {
     localStorage.clear();
     mocks.sessionId = null;
     mocks.isRunning = false;
+    mocks.studioNavigationRequest = null;
   });
 
   it('fetches history and loads it into the runtime on loadSession', async () => {
@@ -214,6 +217,39 @@ describe('AssistantChatProvider', () => {
     await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
 
     view.unmount();
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it('drops a pending restore while a submitted prompt awaits the navigation decision', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    // The prompt is in the thread, but isRunning stays false until the user decides.
+    mocks.studioNavigationRequest = { id: 'nav-1' };
+    view.rerender(
+      <MemoryRouter initialEntries={[`/workspaces/${WORKSPACE}/jobs`]}>
+        <AssistantChatProvider workspace={WORKSPACE}>
+          <div />
+        </AssistantChatProvider>
+      </MemoryRouter>
+    );
     await act(async () => {
       resolveHistory({
         session_id: 'session-1',

@@ -59,17 +59,26 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
     studioPathname: `${location.pathname}${location.search}`,
     workspace,
   });
-  const { handleReset, isRunning, loadSession: applySession, sessionId } = chat;
+  const {
+    handleReset,
+    isRunning,
+    loadSession: applySession,
+    sessionId,
+    studioNavigationRequest,
+  } = chat;
+  // The prompt is already in the thread while the user picks between guided navigation and
+  // chat, but isRunning stays false until that decision returns.
+  const hasActiveSend = isRunning || studioNavigationRequest != null;
 
   // A send takes over from a restore still in flight. Otherwise the restore's late history
   // response would replace the thread and abort the run the user just started.
   useEffect(() => {
-    if (!isRunning) {
+    if (!hasActiveSend) {
       return;
     }
     requestedSessionIdRef.current = null;
     setLoadStatus((status) => (status === 'loading' ? 'idle' : status));
-  }, [isRunning]);
+  }, [hasActiveSend]);
 
   const loadSession = useCallback(
     async (nextSessionId: string, forgetIfMissing = false) => {
