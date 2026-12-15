@@ -17,6 +17,7 @@ import {
   getIntakeSessionRoute,
   getIntakeSessionTraceRoute,
   getWorkspaceBaseModelsRoute,
+  getWorkspaceCustomizationJobListRoute,
   getWorkspaceInferenceProvidersRoute,
   getBaseModelDetailRoute,
   getModelDetailRoute,
@@ -126,17 +127,32 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
 
   it('encodes model names with special characters (e.g. slash) for the path', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'org/my-model' })).toBe(
-      '/workspaces/my-workspace/base-models/org%2Fmy-model'
+      '/workspaces/my-workspace/base-models/org%2Fmy-model/details'
     );
   });
 
-  it('appends tab query param when both model and tab are provided', () => {
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/base-models/my-model/details'
+    );
+  });
+
+  it('appends the tab path segment when both model and tab are provided', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat');
+  });
+
+  it('keeps the details path segment when the details tab is provided', () => {
+    expect(
+      getWorkspaceBaseModelsRoute(workspace, {
+        model: 'my-model',
+        tab: ModelDetailTab.Details,
+      })
+    ).toBe('/workspaces/my-workspace/base-models/my-model/details');
   });
 
   it('preserves provided query params on model detail paths', () => {
@@ -147,20 +163,20 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     });
 
     expect(getWorkspaceBaseModelsRoute(workspace, { model: 'my-model', searchParams })).toBe(
-      `/workspaces/my-workspace/base-models/my-model?${searchParams.toString()}`
+      `/workspaces/my-workspace/base-models/my-model/details?${searchParams.toString()}`
     );
   });
 
-  it('combines provided query params with tab query param', () => {
+  it('combines provided query params with the tab path segment', () => {
     const searchParams = new URLSearchParams({ s: 'llama' });
 
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
         searchParams,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?s=llama&tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat?s=llama');
   });
 
   it('preserves provided query params on base models list paths', () => {
@@ -169,6 +185,49 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { searchParams })).toBe(
       '/workspaces/my-workspace/base-models?s=llama&sort=-created_at'
     );
+  });
+});
+
+describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
+  const workspace = 'my-workspace';
+
+  it('returns the fine-tuning list path when no model is provided', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace)).toBe(
+      '/workspaces/my-workspace/fine-tune/models'
+    );
+  });
+
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/fine-tune/models/my-model/details'
+    );
+  });
+
+  it('nests the adapter under its model and appends the tab segment', () => {
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, {
+        model: 'my-model',
+        adapter: 'my-adapter',
+        tab: ModelDetailTab.Chat,
+      })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/adapters/my-adapter/chat');
+  });
+
+  it('ignores an adapter without a model', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { adapter: 'my-adapter' })).toBe(
+      '/workspaces/my-workspace/fine-tune/models'
+    );
+  });
+
+  it('preserves provided query params on list and panel paths', () => {
+    const searchParams = new URLSearchParams({ s: 'qwen', sort: '-created_at' });
+
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { searchParams })).toBe(
+      '/workspaces/my-workspace/fine-tune/models?s=qwen&sort=-created_at'
+    );
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model', searchParams })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/details?s=qwen&sort=-created_at');
   });
 });
 

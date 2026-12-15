@@ -12331,6 +12331,15 @@ components:
           nullable: true
           type: string
           pattern: ^ak_[0-9a-f]{32}$
+        allowed_workspaces:
+          title: Allowed Workspaces
+          description: Workspace names that limit where this key can be used. This
+            option grants no memberships.
+          nullable: true
+          items:
+            type: string
+          type: array
+          minItems: 1
         workspaces:
           title: Workspaces
           description: Optional workspace memberships to grant to the newly created

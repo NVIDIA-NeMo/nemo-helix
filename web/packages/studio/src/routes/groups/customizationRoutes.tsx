@@ -3,7 +3,7 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
+import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
@@ -65,8 +65,18 @@ export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
         element: <NewCustomizationRoute />,
       },
       {
-        path: ROUTES.workspace.customizationJobList,
+        // The Models tab. Without the model details page, a model's URL opens its side panel
+        // over this list, so those paths render the list too and the tab stays selected.
         element: <CustomizationJobListRoute />,
+        children: [
+          { path: ROUTES.workspace.customizationJobList, element: null },
+          ...(MODEL_DETAILS_ENABLED
+            ? []
+            : [
+                { path: ROUTES.workspace.modelDetail, element: null },
+                { path: ROUTES.workspace.modelAdapterDetail, element: null },
+              ]),
+        ],
       },
     ],
   },

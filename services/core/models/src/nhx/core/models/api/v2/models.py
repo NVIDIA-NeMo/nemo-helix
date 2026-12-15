@@ -30,6 +30,7 @@ from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.core.models.api.dependencies import (
@@ -190,6 +191,7 @@ async def create_model(
     status_code=status.HTTP_200_OK,
     response_model=Page[ModelEntity],
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=ModelEntityFilter,
         filter_description=(
@@ -213,6 +215,7 @@ async def list_models(
         description="Whether to include full spec details",
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
+    auth_client: AuthClient = Depends(get_auth_client),
 ) -> Page[ModelEntity]:
     """
     List Models endpoint with filtering, pagination, and sorting.
@@ -223,6 +226,14 @@ async def list_models(
     try:
         # Extract workspace — inject from path param if not in filter
         filter_workspace = parsed_filter.remove("workspace") or workspace
+        workspace_only = auth_client.scoped_workspace_id() is not None
+        if workspace_only and filter_workspace != workspace:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
+        if workspace_only and parsed_filter.has("adapters"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workspace-restricted keys cannot filter on adapter relationships",
+            )
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
@@ -231,6 +242,7 @@ async def list_models(
             page_size=page_params.page_size,
             sort=sort,
             verbose=verbose,
+            workspace_only=workspace_only,
         )
 
         return result
@@ -248,6 +260,7 @@ async def list_models(
 
 @router.get(
     "/v2/workspaces/{workspace}/models/{name}",
+    dependencies=[workspace_scoped_access()],
     summary="Get Model by Workspace and Name",
     response_description="Return model details",
     responses={404: {"model": ErrorResponse, "description": "Model not found"}},
@@ -262,6 +275,7 @@ async def get_model(
         description="Whether to include full spec details",
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
+    auth_client: AuthClient = Depends(get_auth_client),
 ) -> ModelEntity:
     """
     Get Model by Workspace and Name.
@@ -272,8 +286,9 @@ async def get_model(
     logger.debug(f"Getting model entity: {workspace}/{model_name}")
 
     try:
-        # Get the model using service
-        model_entity = await service.get_model_entity(workspace, model_name, verbose=verbose)
+        model_entity = await service.get_model_entity(
+            workspace, model_name, verbose=verbose, workspace_only=auth_client.scoped_workspace_id() is not None
+        )
 
         if model_entity is None:
             logger.debug(f"Model not found: {workspace}/{model_name}")

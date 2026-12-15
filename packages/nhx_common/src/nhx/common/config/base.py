@@ -683,7 +683,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:
         workload = self.oidc.workload
-        if workload is None:
+        if not self.enabled or workload is None:
             return self
 
         key_id = workload.token_key_id or self.token_signing.key_id

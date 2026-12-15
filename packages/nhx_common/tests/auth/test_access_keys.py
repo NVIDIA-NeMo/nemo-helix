@@ -1010,3 +1010,51 @@ async def test_validate_access_key_token_accepts_new_key_for_email_shaped_princi
     assert claims is not None
     assert claims.subject == "svc@corp.test"
     assert claims.email is None
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [
+        None,
+        {},
+        {"future": ["future-123"]},
+        {"workspace": []},
+        {"workspace": ["team-a"]},
+        {"workspace": ["workspace-123", "workspace-123"]},
+        {"workspace": ["fileset-123"]},
+    ],
+)
+def test_invalid_access_key_resources_are_rejected(resources):
+    with pytest.raises(AccessKeyValidationError):
+        access_keys_mod.validate_access_key_resources(resources)
+
+
+async def test_workspace_resource_ids_are_signed(tmp_path):
+    config = _access_key_config(tmp_path)
+    resources = {"workspace": ["workspace-123", "workspace-456"]}
+    service = AccessKeyIssuerService(config=config, principal=Principal(id="alice"))
+    key = await service.create_async(AccessKeyCreateRequest(), resources=resources)
+
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+    claims = await validate_access_key_token(config, key.token, jwks_override=jwks)
+
+    assert claims is not None
+    assert access_keys_mod.is_resource_restricted_jti(key.jti)
+    metadata = claims.raw_claims["nhx_access_key"]
+    assert isinstance(metadata, dict)
+    assert metadata["resources"] == resources
+
+
+async def test_marked_access_key_missing_its_restrictions_is_rejected(tmp_path):
+    config = _access_key_config(tmp_path)
+    service = AccessKeyIssuerService(config=config, principal=Principal(id="alice"))
+    key = await service.create_async(AccessKeyCreateRequest(), resources={"workspace": ["workspace-123"]})
+    payload = jwt.decode(key.token, options={"verify_signature": False})
+    payload["nhx_access_key"].pop("resources")
+    private_key_path = config.token_signing.private_key_file
+    assert private_key_path is not None
+    token = jwt.encode(
+        payload, Path(private_key_path).read_bytes(), algorithm="RS256", headers=jwt.get_unverified_header(key.token)
+    )
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+    assert await validate_access_key_token(config, token, jwks_override=jwks) is None
