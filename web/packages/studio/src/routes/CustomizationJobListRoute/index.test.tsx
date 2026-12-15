@@ -62,7 +62,7 @@ vi.mock('@nemo/common/src/components/DataView/StudioDataView', async () => {
 
 const renderRouteUnderTest = () =>
   renderRoute(<CustomizationJobListRoute />, {
-    history: '/workspaces/ws/fine-tune',
+    history: '/workspaces/ws/fine-tune/models',
     routes: [
       { path: ROUTES.workspace.customizationJobList, element: <CustomizationJobListRoute /> },
       { path: ROUTES.workspace.modelDetail, element: <div>model page</div> },
@@ -148,7 +148,7 @@ describe('CustomizationJobListRoute palette commands', () => {
     server.use(http.get(MODELS_URL, () => HttpResponse.json(modelsPage)));
   });
 
-  it('offers Customize a model, going where the button goes', async () => {
+  it('offers Customize a model, which opens the Create tab', async () => {
     renderRouteUnderTest();
     await screen.findByText(fineTunedBase.name);
 

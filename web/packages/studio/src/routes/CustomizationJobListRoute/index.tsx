@@ -3,7 +3,7 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Button, Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { Button, Flex, Stack } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { CustomModelsDataView } from '@studio/components/dataViews/CustomModelsDataView';
@@ -16,7 +16,6 @@ import {
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useCustomizationJobForModel } from '@studio/hooks/useCustomizationJobForModel';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getEvaluationResultsRoute,
@@ -35,10 +34,6 @@ export const CustomizationJobListRoute: FC = () => {
     'model-details'
   );
 
-  useBreadcrumbs({
-    items: [{ slotLabel: 'Fine-tuning' }],
-  });
-
   usePageCommands([
     {
       id: 'create',
@@ -56,13 +51,7 @@ export const CustomizationJobListRoute: FC = () => {
 
   return (
     <AccessibleTitle title={`Fine-tuning for ${workspace}`}>
-      <Stack className="h-full" gap="density-2xl" padding="density-2xl">
-        <PageHeader
-          className="p-0"
-          slotHeading="Fine-tuning"
-          slotDescription="Create, manage, and deploy fine-tuned models."
-          slotActions={<CustomizeModelButton workspace={workspace} />}
-        />
+      <Stack className="h-full overflow-auto" gap="density-2xl" padding="density-2xl">
         {/*
           Above the catalogue, not merged into it: a run has no model entity until its
           last step, so these rows describe jobs rather than models and cannot share the

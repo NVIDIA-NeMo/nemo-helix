@@ -6,9 +6,19 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
-import { getDataDesignerJobListRoute } from '@studio/routes/utils';
-import type { RouteObject } from 'react-router';
+import { getDataDesignerRoute } from '@studio/routes/utils';
+import { Navigate, type RouteObject } from 'react-router';
 
+const DataDesignerLayout = lazyRoute(() =>
+  import('@studio/routes/DataDesignerLayout').then((m) => ({
+    default: m.DataDesignerLayout,
+  }))
+);
+const LegacyJobDetailsRedirect = lazyRoute(() =>
+  import('@studio/routes/DataDesignerJobDetailsRoute/LegacyJobDetailsRedirect').then((m) => ({
+    default: m.LegacyJobDetailsRedirect,
+  }))
+);
 const DataDesignerJobListRoute = lazyRoute(() =>
   import('@studio/routes/DataDesignerJobListRoute').then((m) => ({
     default: m.DataDesignerJobListRoute,
@@ -37,9 +47,23 @@ const LegacyNewDataDesignerJobRoute = lazyRoute(() =>
 
 export const dataDesignerRoutes: RouteObject[] = [
   {
-    path: ROUTES.workspace.dataDesignerJobList,
-    element: <DataDesignerJobListRoute />,
+    path: ROUTES.workspace.dataDesigner,
+    element: <DataDesignerLayout />,
     errorElement: <RouteErrorPanel title="Data Designer" />,
+    children: [
+      {
+        index: true,
+        element: <Navigate to="new" replace />,
+      },
+      {
+        path: ROUTES.workspace.dataDesignerJobNew,
+        element: <NewDataDesignerJobRoute />,
+      },
+      {
+        path: ROUTES.workspace.dataDesignerJobList,
+        element: <DataDesignerJobListRoute />,
+      },
+    ],
   },
   {
     path: ROUTES.workspace.dataDesignerJobDetails,
@@ -47,9 +71,8 @@ export const dataDesignerRoutes: RouteObject[] = [
     errorElement: <RouteErrorPanel title="Data Designer" />,
   },
   {
-    path: ROUTES.workspace.dataDesignerJobNew,
-    element: <NewDataDesignerJobRoute />,
-    errorElement: <RouteErrorPanel title="Data Designer" />,
+    path: ROUTES.workspace.dataDesignerJobDetailsLegacy,
+    element: <LegacyJobDetailsRedirect />,
   },
   {
     path: ROUTES.workspace.dataDesignerJobBuild,
@@ -63,6 +86,10 @@ export const dataDesignerRoutes: RouteObject[] = [
   },
 ];
 
+const preloadDataDesignerPage = async () => {
+  await Promise.all([DataDesignerLayout.preload(), NewDataDesignerJobRoute.preload()]);
+};
+
 const NavIcon = ENTITY_ICONS.dataDesignerJobs;
 
 export const getDataDesignerSideNavItems = (workspace: string) => [
@@ -70,7 +97,7 @@ export const getDataDesignerSideNavItems = (workspace: string) => [
     id: 'data-designer',
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Data Designer',
-    href: getDataDesignerJobListRoute(workspace),
-    prefetch: DataDesignerJobListRoute.preload,
+    href: getDataDesignerRoute(workspace),
+    prefetch: preloadDataDesignerPage,
   },
 ];

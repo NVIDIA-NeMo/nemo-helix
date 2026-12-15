@@ -9,7 +9,7 @@ import type {
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { flagDefinitions } from '@studio/constants/featureFlags/featureFlags';
 import { isValidElement } from 'react';
-import { matchRoutes, type RouteObject } from 'react-router';
+import { matchRoutes, Navigate, resolvePath, type RouteObject } from 'react-router';
 import type { Mock } from 'vitest';
 
 // Every lazy page becomes an inert stand-in whose preload is a spy, keyed by the component the
@@ -51,12 +51,24 @@ const loadSideNav = async () => {
   return { routes, rows: linkedRows(getWorkspaceNavSections(WORKSPACE, true)) };
 };
 
-/** The preloads of every lazy page the router renders for `href`, layouts included. */
-const routePagePreloadsAt = (routes: RouteObject[], href: string) =>
-  (matchRoutes(routes, href) ?? []).flatMap(({ route }) => {
+/**
+ * The preloads of every lazy page the router renders for `href`, layouts included. An index
+ * `<Navigate>` is followed, as the router would, so a section that lands on a tab counts that
+ * tab's page too.
+ */
+const routePagePreloadsAt = (routes: RouteObject[], href: string): Mock[] => {
+  const matches = matchRoutes(routes, href) ?? [];
+  const pagePreloads = matches.flatMap(({ route }) => {
     const preload = isValidElement(route.element) ? preloads.get(route.element.type) : undefined;
     return preload ? [preload] : [];
   });
+  const leaf = matches.at(-1)?.route.element;
+  if (isValidElement<{ to?: unknown }>(leaf) && leaf.type === Navigate) {
+    const target = resolvePath(String(leaf.props.to), href).pathname;
+    return [...new Set([...pagePreloads, ...routePagePreloadsAt(routes, target)])];
+  }
+  return pagePreloads;
+};
 
 /**
  * Each row's prefetch must load exactly the lazy pages the router renders at its href: the same

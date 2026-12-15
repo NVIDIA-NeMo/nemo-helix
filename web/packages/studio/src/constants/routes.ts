@@ -107,8 +107,14 @@ export const ROUTES = {
     experimentDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}`,
     evaluationDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}/:${P.evaluationName}`,
     evaluationSessionDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}/:${P.evaluationName}/sessions/:${P.sessionId}`,
-    customizationJobList: `/workspaces/:${P.workspace}/fine-tune`,
-    customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/:${P.customizationJobName}`,
+    /** Tabbed section root; redirects to its Create tab, `newCustomizationJob`. */
+    customization: `/workspaces/:${P.workspace}/fine-tune`,
+    /** The Models tab: in-progress runs and the custom model catalog. */
+    customizationJobList: `/workspaces/:${P.workspace}/fine-tune/models`,
+    /** Under `jobs` so no job name can be shadowed by a tab (`new`, `models`). */
+    customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/jobs/:${P.customizationJobName}`,
+    /** Where job details lived before the tabs; redirects to `customizationJobDetails`. */
+    customizationJobDetailsLegacy: `/workspaces/:${P.workspace}/fine-tune/:${P.customizationJobName}`,
     /** Nested under fine-tune so the Fine-tuning nav item stays active. */
     modelDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/:${P.modelTab}?`,
     modelAdapterDetail: `/workspaces/:${P.workspace}/fine-tune/models/:${P.modelName}/adapters/:${P.adapterName}/:${P.modelTab}?`,
@@ -153,8 +159,13 @@ export const ROUTES = {
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
     safeSynthesizerJob: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}`,
     safeSynthesizerJobReport: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}/report`,
-    dataDesignerJobList: `/workspaces/:${P.workspace}/data-designer`,
-    dataDesignerJobDetails: `/workspaces/:${P.workspace}/data-designer/:${P.dataDesignerJobName}`,
+    /** Tabbed section root; redirects to its Create tab, `dataDesignerJobNew`. */
+    dataDesigner: `/workspaces/:${P.workspace}/data-designer`,
+    /** The Jobs tab. */
+    dataDesignerJobList: `/workspaces/:${P.workspace}/data-designer/jobs`,
+    dataDesignerJobDetails: `/workspaces/:${P.workspace}/data-designer/jobs/:${P.dataDesignerJobName}`,
+    /** Where job details lived before the Jobs tab; redirects to `dataDesignerJobDetails`. */
+    dataDesignerJobDetailsLegacy: `/workspaces/:${P.workspace}/data-designer/:${P.dataDesignerJobName}`,
     dataDesignerJobNew: `/workspaces/:${P.workspace}/data-designer/new`,
     dataDesignerJobBuild: `/workspaces/:${P.workspace}/data-designer/new/build`,
     /** Legacy job-creation form, not linked from any UI — reachable only by typing the URL. */

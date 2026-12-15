@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { Block, PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import type { SectionTabsLayoutProps } from '@studio/components/Layouts/SectionTabsLayout/types';
+import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
+import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
+import type { FC } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router';
+
+export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, description, tabs }) => {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+
+  useBreadcrumbs({ items: [{ slotLabel: heading }] });
+
+  const selectedTab = tabs.find(
+    (tab) => pathname === tab.href || pathname.startsWith(`${tab.href}/`)
+  )?.value;
+
+  usePageCommands(
+    tabs.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.label} tab`,
+      keywords: [heading, 'tab'],
+      enabled: tab.value !== selectedTab,
+      perform: () => navigate(tab.href),
+    }))
+  );
+
+  return (
+    <Stack className="h-full">
+      <Stack gap="density-xl" className="shrink-0 px-density-2xl pt-density-2xl">
+        <PageHeader className="p-0" slotHeading={heading} slotDescription={description} />
+        <Tabs
+          // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
+          className="overflow-visible"
+          value={selectedTab}
+          items={tabs.map((tab) => ({ value: tab.value, children: tab.label, href: tab.href }))}
+          renderLink={(item) => <Link to={item.href!}>{item.children}</Link>}
+        />
+      </Stack>
+      {/* Each tab owns its scrolling, so the header and tabs stay put. */}
+      <Block className="min-h-0 flex-1">
+        <SuspenseOutlet />
+      </Block>
+    </Stack>
+  );
+};

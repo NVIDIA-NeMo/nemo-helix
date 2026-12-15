@@ -24,7 +24,7 @@ export const StartPage: FC<StartPageProps> = ({
   <Stack className="h-full">
     {/* Header and cards hold their place; only the panel under them scrolls. */}
     <Stack gap="density-2xl" className="shrink-0 px-6 pt-6">
-      <PageHeader slotHeading={heading} slotDescription={headingDescription} />
+      {heading ? <PageHeader slotHeading={heading} slotDescription={headingDescription} /> : null}
 
       <Flex justify="center" className="w-full">
         <Stack gap="density-2xl" className={CONTENT_WIDTH}>

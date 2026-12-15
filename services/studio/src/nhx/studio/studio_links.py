@@ -267,7 +267,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer": StudioLinkDestination(
         "Data Designer",
-        "/workspaces/{workspace}/data-designer",
+        "/workspaces/{workspace}/data-designer/jobs",
         aliases=("data_designer_jobs",),
     ),
     "data_designer_new": StudioLinkDestination(
@@ -277,7 +277,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer_job": StudioLinkDestination(
         "Data Designer job {name}",
-        "/workspaces/{workspace}/data-designer/{name}",
+        "/workspaces/{workspace}/data-designer/jobs/{name}",
         aliases=("data_designer_job_detail",),
         requires_name=True,
     ),
