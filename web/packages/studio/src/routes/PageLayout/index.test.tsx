@@ -78,7 +78,7 @@ describe('PageLayout authentication state', () => {
     expect(screen.getByText('Checking sign-in status...')).toBeInTheDocument();
   });
 
-  it('starts a fresh sign-in from a server-session verification error', async () => {
+  it('offers only Sign in, not Sign out, when both flows exist', async () => {
     const signIn = vi.fn();
     mocks.signOut.mockClear();
     mocks.useAuthAutoLogin.mockReturnValue({
@@ -96,11 +96,12 @@ describe('PageLayout authentication state', () => {
 
     expect(signIn).toHaveBeenCalledOnce();
     expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument();
   });
 
-  it('lets the user sign out from a server-session verification error', async () => {
+  it('lets the user sign out when there is no sign-in flow', async () => {
     mocks.useAuthAutoLogin.mockReturnValue({
-      canSignIn: true,
+      canSignIn: false,
       canSignOut: true,
       isAuthError: true,
       isAuthPending: false,
@@ -124,12 +125,10 @@ describe('PageLayout authentication state', () => {
     expect(mocks.signOut).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: /Signing out/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Refresh Page' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
 
     await act(async () => finishSignOut());
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Refresh Page' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
   });
 
   it('offers refresh when Studio cannot determine a sign-in or sign-out flow', () => {
