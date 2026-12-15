@@ -435,6 +435,31 @@ curl --fail-with-body \
 Use this to move from "this candidate scores lower" to "these specific cases regressed." In Studio,
 open the Evaluation row to reach its sessions, then follow a session into its trace in Intake.
 
+### See Each Dataset Row on the Agent's Own Trace
+
+A dataset evaluation job that targets an agent records its own trace of each row, with the row's
+scores. When the agent also sends its traces to Intake, the Evaluation shows each row on the agent's
+own trace instead: the agent's status, latency, cost, tokens, and spans, with the scores the job
+recorded. This happens automatically when all of these hold:
+
+- The job publishes to an Evaluation through `publication.intake.evaluation_name`.
+- The target is an agent called through this platform's Agents gateway (a URL under `/apis/agents/`)
+  with no `api_key_secret` of its own.
+- The agent is a NeMo Fabric agent that sends ATIF traces to Intake in the Evaluation's workspace,
+  which is the default for agents NeMo Helix deploys. Refer to
+  [Collect Agent Traces](/documentation/agents/traces-and-insights/collect-agent-traces).
+
+The job sends each row's eval session to the agent in request headers, the agent records it on its
+trace, and Intake matches the two when you read the Evaluation's sessions, leaderboard rollups, or a
+comparison. Each row still counts once. A row with no matching agent trace shows the job's own trace,
+and switches to the agent's trace if that arrives later. If the agent traced a row more than once,
+the newest trace is shown.
+
+With `publication.intake.test_case_id_field` set, two rows with the same test case ID can't be told
+apart, so the job can't publish them. If publication is `required` (the default), the job fails before
+it calls the agent. With `required: false`, the job runs and records the failure in its publication
+outcome.
+
 ### Configure the Pareto View
 
 Each Experiment stores a `pareto` configuration: the default X/Y metrics for its Pareto chart in
