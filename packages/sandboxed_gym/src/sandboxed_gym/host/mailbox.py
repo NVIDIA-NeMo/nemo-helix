@@ -177,6 +177,17 @@ class SandboxMailbox:
             return []
         return [str(line) for line in result.get("host", {}).get("log_tail") or []]
 
+    async def host_exit(self) -> HostExited | None:
+        """Whether the host's process has exited, as a ``HostExited`` with its output, or None while it runs.
+
+        One round that carries no requests. A host reached through port connections instead of the mailbox uses
+        it to tell a host that's still setting up from one that died.
+
+        Raises:
+            MailboxError: The round failed.
+        """
+        return _host_exit(await self._round({"submit": [], "wait": [], "ack": [], "wait_s": 0}))
+
     async def aclose(self) -> None:
         """Stop carrying requests, and fail the ones still waiting."""
         self._closed = True
@@ -270,11 +281,7 @@ class SandboxMailbox:
         self._acks = [request_id for request_id in self._acks if request_id not in order["ack"]]
 
         # Checked before delivering: a forward that failed because the host died is the host's failure.
-        host = result.get("host") or {}
-        exited: HostExited | None = None
-        if not host.get("alive", True):
-            started = " before it ever started" if not host.get("started") else ""
-            exited = HostExited(f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []])
+        exited = _host_exit(result)
 
         await self._deliver(result.get("done") or {}, exited)
 
@@ -352,6 +359,15 @@ class SandboxMailbox:
             if not pending.future.done():
                 pending.future.set_exception(error)
         self._pending.clear()
+
+
+def _host_exit(result: Mapping[str, Any]) -> HostExited | None:
+    """The host's exit, from the status a round reports, or None while it runs."""
+    host = result.get("host") or {}
+    if host.get("alive", True):
+        return None
+    started = " before it ever started" if not host.get("started") else ""
+    return HostExited(f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []])
 
 
 def _submit_item(

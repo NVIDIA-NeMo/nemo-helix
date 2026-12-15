@@ -3,8 +3,10 @@
 
 """The sandbox-backend Gym host provider, end to end on the local test backend.
 
-The mailbox has its own tests (``test_gym_host_mailbox.py``). These cover what the provider adds: creating the
-sandbox, copying the job's files in, launching the host, readiness, and cleanup.
+The mailbox and the port forwarder have their own tests (``test_gym_host_mailbox.py``,
+``test_port_forwarder.py``). These cover what the provider adds: creating the sandbox, copying the job's files
+in, launching the host, choosing how requests reach it, readiness, and cleanup. Tests marked with
+``BOTH_ROUTES`` run once through the mailbox and once through port connections.
 """
 
 from __future__ import annotations
@@ -26,7 +28,14 @@ from typing import Any
 
 import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
-from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef, SandboxSpec, WorkloadNeeds
+from nhx_sandbox.core.backend import (
+    ExecRequest,
+    ExecResult,
+    PortConnection,
+    SandboxRef,
+    SandboxSpec,
+    WorkloadNeeds,
+)
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
@@ -48,10 +57,15 @@ SECRET = "not-a-real-key-7f3a"
 
 
 class RecordingBackend(LocalProcessBackend):
-    """The local backend, recording every command, so tests can check what a backend gets to see."""
+    """The local backend, recording every command, so tests can check what a backend gets to see.
 
-    def __init__(self, base_dir: Path) -> None:
+    ``ports`` decides whether it offers port connections, and with them whether the provider uses them.
+    """
+
+    def __init__(self, base_dir: Path, *, ports: bool = False) -> None:
         super().__init__(base_dir=base_dir)
+        self.capabilities = LocalProcessBackend.capabilities.model_copy(update={"port_connections": ports})
+        self.port_connections = 0
         self.requests: list[ExecRequest] = []
         self.closed = 0
         self.needs: list[WorkloadNeeds] = []
@@ -66,17 +80,29 @@ class RecordingBackend(LocalProcessBackend):
         self.requests.append(request)
         return await super().exec(ref, request)
 
+    async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        """Count the connection, then connect."""
+        self.port_connections += 1
+        return await super().connect_port(ref, port)
+
     async def aclose(self) -> None:
         """Count the close, then close."""
         self.closed += 1
         await super().aclose()
 
 
+#: Runs a test once on a backend without port connections (the mailbox) and once on one with them.
+BOTH_ROUTES = pytest.mark.parametrize("backend", [False, True], ids=["mailbox", "ports"], indirect=True)
+
+
 @pytest.fixture
-def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordingBackend:
-    """One recording backend, which the provider gets whatever backend name it asks for."""
+def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> RecordingBackend:
+    """One recording backend, which the provider gets whatever backend name it asks for.
+
+    Without port connections unless the test is parametrized with ``BOTH_ROUTES`` or its own ``backend`` values.
+    """
     (tmp_path / "sandboxes").mkdir()
-    shared = RecordingBackend(tmp_path / "sandboxes")
+    shared = RecordingBackend(tmp_path / "sandboxes", ports=getattr(request, "param", False))
 
     async def create_backend(name: str, options: Any) -> RecordingBackend:
         assert name == "local-test"
@@ -161,6 +187,7 @@ def _post(handle: GymHostHandle, examples: list[dict[str, Any]]) -> dict[str, An
         return json.loads(response.read())
 
 
+@BOTH_ROUTES
 async def test_runs_a_rollout_and_cleans_up(tmp_path: Path, backend: RecordingBackend, state_dir: Path) -> None:
     provider = _provider(tmp_path)
     async with _running_host(provider, _spec(tmp_path)) as handle:
@@ -189,6 +216,7 @@ async def test_runs_a_rollout_and_cleans_up(tmp_path: Path, backend: RecordingBa
         os.kill(host_pid, 0)
 
 
+@BOTH_ROUTES
 async def test_a_host_that_exits_fails_readiness_with_its_output(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -200,6 +228,7 @@ async def test_a_host_that_exits_fails_readiness_with_its_output(
             await provider.wait_ready(handle, timeout_s=60)
 
 
+@BOTH_ROUTES
 async def test_a_job_that_staged_nothing_starts_without_job_storage(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -263,6 +292,7 @@ async def test_a_host_that_cant_be_connected_to_leaves_no_sandbox(
     assert backend.closed == 1
 
 
+@BOTH_ROUTES
 async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox_fails(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -279,7 +309,11 @@ async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox
         await provider.destroy_host(handle)
     assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
     # The loopback server is closed too: nothing could close it once the host is untracked.
-    assert not host.shim._thread.is_alive()
+    if host.shim is not None:
+        assert not host.shim._thread.is_alive()
+    else:
+        assert host.forwarder is not None and host.forwarder._server is not None
+        assert not host.forwarder._server.is_serving()
 
 
 async def test_a_readiness_timeout_doesnt_wait_long_for_the_hosts_output(
@@ -382,6 +416,7 @@ def test_is_registered_by_name() -> None:
     assert isinstance(provider, SandboxBackendGymHostProvider)
 
 
+@BOTH_ROUTES
 async def test_a_host_that_exits_reports_its_output_with_the_jobs_secrets_masked(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -423,3 +458,59 @@ async def test_the_preflight_asks_about_the_longest_command(tmp_path: Path, back
     # The provider's preflight comes first; the local backend's create checks again with the spec alone.
     # The launch command's timeout, which is longer than a round's at the provider's 2 s wait.
     assert backend.needs[0].longest_command_s == sandbox_backend._START_TIMEOUT_S
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_port_connections_carry_requests_without_running_commands(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """With port connections, a request is bytes on a connection: no mailbox rounds, and nothing added to timeouts."""
+    provider = _provider(tmp_path)
+    spec = _spec(tmp_path)
+    # Several times the backend's read size, to check a large response arrives whole.
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_PADDING": str(3 * 2**20)}})
+    async with _running_host(provider, spec) as handle:
+        assert provider._require(handle).forwarder is not None
+        assert handle.transit_s == 0.0
+        await provider.wait_ready(handle, timeout_s=60)
+        commands_before = len(backend.requests)
+
+        replies = [await asyncio.to_thread(_post, handle, [{"task": n}]) for n in range(3)]
+
+        assert len(backend.requests) == commands_before
+    assert [reply["results"] for reply in replies] == [[{"echo": {"task": n}}] for n in range(3)]
+    assert all(reply["padding"] == "x" * 3 * 2**20 for reply in replies)
+    # Readiness checks and three rollouts, each on its own connection.
+    assert backend.port_connections >= 4
+
+
+async def test_without_port_connections_requests_go_through_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        assert provider._require(handle).shim is not None
+        assert handle.transit_s > 0
+        await provider.wait_ready(handle, timeout_s=60)
+        commands_before = len(backend.requests)
+
+        await asyncio.to_thread(_post, handle, [{"task": 1}])
+
+        assert any("exchange" in request.command for request in backend.requests[commands_before:])
+    assert backend.port_connections == 0
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_a_sandbox_that_refuses_port_connections_fails_readiness_at_once(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backend can offer port connections and still refuse them for one sandbox, such as by its profile."""
+
+    async def refuse(ref: SandboxRef, port: int) -> PortConnection:
+        raise UnsupportedOperation("this sandbox's profile doesn't allow port connections")
+
+    monkeypatch.setattr(backend, "connect_port", refuse)
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        with pytest.raises(UnsupportedOperation, match="profile"):
+            await asyncio.wait_for(provider.wait_ready(handle, timeout_s=60), timeout=20)
