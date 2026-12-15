@@ -523,17 +523,55 @@ def test_upgrade_rejects_existing_secret_missing_key_data(tmp_path: Path, secret
 
 
 def test_upgrade_enabling_workload_auth_first_time_generates_key(tmp_path: Path) -> None:
-    prior_config = yaml.safe_dump({"auth": {"enabled": False}})
+    for idx, prior_auth in enumerate(
+        (
+            {"enabled": False},
+            {"enabled": True},
+            {"enabled": False, "oidc": {"workload": {"client_id": "nemo-helix-workload"}}},
+        )
+    ):
+        case_dir = tmp_path / f"case-{idx}"
+        case_dir.mkdir()
+        prior_config = yaml.safe_dump({"auth": prior_auth})
+        result = _run_token_signing_secret_with_mock_lookup(
+            case_dir,
+            is_upgrade=True,
+            secret_lookup={},
+            configmap_lookup={"metadata": {"name": "test-config"}, "data": {"config.yaml": prior_config}},
+        )
+        assert result.returncode == 0, result.stderr
+        rendered = yaml.safe_load(result.stdout)
+        pem = base64.b64decode(rendered["data"]["private-key.pem"]).decode()
+        assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
+
+
+@pytest.mark.parametrize(
+    ("prior_auth", "workload_mount_enabled"),
+    [
+        (
+            {"enabled": True, "oidc": {"workload": {"client_id": "nemo-helix-workload"}}},
+            True,
+        ),
+        (
+            {"enabled": True, "access_keys": {"enabled": True}},
+            False,
+        ),
+    ],
+)
+def test_upgrade_fails_closed_when_prior_signing_was_active_via_env_without_config_path(
+    tmp_path: Path, prior_auth: dict[str, Any], workload_mount_enabled: bool
+) -> None:
+    prior_config = yaml.safe_dump({"auth": prior_auth})
     result = _run_token_signing_secret_with_mock_lookup(
         tmp_path,
         is_upgrade=True,
+        workload_mount_enabled=workload_mount_enabled,
         secret_lookup={},
         configmap_lookup={"metadata": {"name": "test-config"}, "data": {"config.yaml": prior_config}},
     )
-    assert result.returncode == 0, result.stderr
-    rendered = yaml.safe_load(result.stdout)
-    pem = base64.b64decode(rendered["data"]["private-key.pem"]).decode()
-    assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
+    assert result.returncode != 0
+    assert "token signing Secret" in result.stderr
+    assert "not found on upgrade" in result.stderr
 
 
 @pytest.mark.parametrize(
