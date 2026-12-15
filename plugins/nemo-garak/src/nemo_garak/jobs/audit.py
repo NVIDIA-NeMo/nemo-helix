@@ -24,17 +24,20 @@ import logging
 import os
 import shutil
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 from signal import SIGTERM, signal
 from subprocess import run as run_subprocess
 from sys import exit as sys_exit
 from typing import Annotated, ClassVar, TypeVar, cast
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import garakapi
 import yaml
 from nemo_garak.entities import AuditConfig, AuditTarget
 from nemo_helix_plugin.client.adapter import client_from_platform
+from nemo_helix_plugin.client.auth_proxy_server import platform_auth_proxy
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.constants import (
     ACCESS_TOKEN_ENVVAR,
@@ -250,6 +253,58 @@ def _rewrite_options_uris(
             ) from exc
         node["uri"] = uri
         del node["nhx_uri_spec"]
+
+
+_PLATFORM_IGW_PATH_MARKER = "/apis/inference-gateway/"
+
+
+def _origin(url: str) -> tuple[str, str] | None:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    return parts.scheme, parts.netloc.lower()
+
+
+def _is_platform_gateway_uri(uri: object) -> bool:
+    """Whether ``uri`` is a route on *this* job's platform Inference Gateway.
+
+    Both halves are required. The origin must equal ``NHX_BASE_URL`` -- the one
+    upstream the job's auth proxy forwards to -- and the path must be a gateway
+    route. A matching path on any other host is a lookalike and must never be
+    handed the job's identity.
+    """
+    base_url = os.environ.get("NHX_BASE_URL", "")
+    if not isinstance(uri, str) or not base_url:
+        return False
+    uri_origin = _origin(uri)
+    return (
+        uri_origin is not None
+        and uri_origin == _origin(base_url)
+        and urlsplit(uri).path.startswith(_PLATFORM_IGW_PATH_MARKER)
+    )
+
+
+def _platform_gateway_uri_nodes(options: dict) -> list[dict]:
+    """Option dicts (at any depth) whose ``uri`` targets the platform gateway."""
+    found: list[dict] = []
+    queue: list = [options]
+    while queue:
+        node = queue.pop()
+        if not isinstance(node, dict):
+            continue
+        queue.extend(node.values())
+        if _is_platform_gateway_uri(node.get("uri")):
+            found.append(node)
+    return found
+
+
+def _route_gateway_uris_through_proxy(options: dict, proxy_origin: str) -> dict:
+    """Copy of ``options`` with platform-gateway ``uri`` values moved onto the proxy."""
+    routed = copy.deepcopy(options)
+    proxy = urlsplit(proxy_origin)
+    for node in _platform_gateway_uri_nodes(routed):
+        node["uri"] = urlsplit(node["uri"])._replace(scheme=proxy.scheme, netloc=proxy.netloc).geturl()
+    return routed
 
 
 def _child_env() -> dict[str, str]:
@@ -511,6 +566,7 @@ class AuditJob(NemoJob):
                 "to point at an existing one."
             )
 
+        proxy_stack = ExitStack()
         try:
             # Register SIGTERM handler before the probe loop so partial results
             # are saved if the job is paused by the scheduler.
@@ -564,6 +620,19 @@ class AuditJob(NemoJob):
                         shutil.rmtree(probe_dir)
 
             env = _build_env(persistent)
+            if target_opts_path.exists():
+                # The child's client carries only a placeholder key, which the protected gateway rejects.
+                # Route platform-gateway targets through a loopback proxy that authenticates as this job;
+                # the identity stays in this process. Other targets keep their URI and get no identity.
+                persisted_options = json.loads(target_opts_path.read_text())
+                if _platform_gateway_uri_nodes(persisted_options):
+                    proxy_origin = proxy_stack.enter_context(platform_auth_proxy())
+                    if proxy_origin is not None:
+                        # Per run, not persisted: the proxy port changes when a paused job resumes.
+                        target_opts_path = ctx.storage.ephemeral / "target_options.runtime.json"
+                        target_opts_path.write_text(
+                            json.dumps(_route_gateway_uris_through_proxy(persisted_options, proxy_origin))
+                        )
             base_cmd = [
                 garak_python,
                 "-m",
@@ -684,3 +753,5 @@ class AuditJob(NemoJob):
             logger.error("Audit job failed: %s", exc)
             self.report_progress(ctx, work_done=0, work_total=0, status="failed", details={"error": str(exc)})
             return {"status": "failed", "error": str(exc), "results": {}}
+        finally:
+            proxy_stack.close()
