@@ -109,36 +109,6 @@ describe('useFileActions', () => {
     expect(result.current.rowContents).toEqual([mockFile1, mockFile2, mockFile3]);
   });
 
-  it('should toggle sort order when sorting by same field', () => {
-    const { result } = renderHook(() =>
-      useFileActions({
-        filesList: allFilesList,
-        isUploading: false,
-        isFilesFetching: false,
-      })
-    );
-
-    expect(result.current.sortOrder.order).toBe('asc');
-
-    act(() => {
-      result.current.sortFiles('name');
-    });
-
-    expect(result.current.sortOrder).toEqual({
-      sortBy: 'name',
-      order: 'desc',
-    });
-
-    act(() => {
-      result.current.sortFiles('name');
-    });
-
-    expect(result.current.sortOrder).toEqual({
-      sortBy: 'name',
-      order: 'asc',
-    });
-  });
-
   it('should sort by name descending', () => {
     const { result } = renderHook(() =>
       useFileActions({
@@ -149,29 +119,11 @@ describe('useFileActions', () => {
     );
 
     act(() => {
-      result.current.sortFiles('name');
+      result.current.setSortOrder({ sortBy: 'name', order: 'desc' });
     });
 
+    expect(result.current.sortOrder).toEqual({ sortBy: 'name', order: 'desc' });
     expect(result.current.rowContents).toEqual([mockFile3, mockFile2, mockFile1]);
-  });
-
-  it('should change sort field and default to descending', () => {
-    const { result } = renderHook(() =>
-      useFileActions({
-        filesList: allFilesList,
-        isUploading: false,
-        isFilesFetching: false,
-      })
-    );
-
-    act(() => {
-      result.current.sortFiles('size');
-    });
-
-    expect(result.current.sortOrder).toEqual({
-      sortBy: 'size',
-      order: 'desc',
-    });
   });
 
   it('should sort by size ascending', () => {
@@ -184,14 +136,10 @@ describe('useFileActions', () => {
     );
 
     act(() => {
-      result.current.sortFiles('size');
-      result.current.sortFiles('size');
+      result.current.setSortOrder({ sortBy: 'size', order: 'asc' });
     });
 
-    expect(result.current.sortOrder).toEqual({
-      sortBy: 'size',
-      order: 'asc',
-    });
+    expect(result.current.sortOrder).toEqual({ sortBy: 'size', order: 'asc' });
     expect(result.current.rowContents).toEqual([mockFile3, mockFile1, mockFile2]);
   });
 
@@ -205,14 +153,54 @@ describe('useFileActions', () => {
     );
 
     act(() => {
-      result.current.sortFiles('size');
+      result.current.setSortOrder({ sortBy: 'size', order: 'desc' });
     });
 
-    expect(result.current.sortOrder).toEqual({
-      sortBy: 'size',
-      order: 'desc',
-    });
+    expect(result.current.sortOrder).toEqual({ sortBy: 'size', order: 'desc' });
     expect(result.current.rowContents).toEqual([mockFile2, mockFile1, mockFile3]);
+  });
+
+  it('should fall back to name ascending when sorting is cleared', () => {
+    const { result } = renderHook(() =>
+      useFileActions({
+        filesList: allFilesList,
+        isUploading: false,
+        isFilesFetching: false,
+      })
+    );
+
+    act(() => {
+      result.current.setSortOrder({ sortBy: 'size', order: 'desc' });
+    });
+    act(() => {
+      result.current.setSortOrder(null);
+    });
+
+    expect(result.current.sortOrder).toBeNull();
+    expect(result.current.rowContents).toEqual([mockFile1, mockFile2, mockFile3]);
+  });
+
+  it('should sort search results by the selected order', () => {
+    const { result } = renderHook(() =>
+      useFileActions({
+        filesList: allFilesList,
+        isUploading: false,
+        isFilesFetching: false,
+      })
+    );
+
+    act(() => {
+      result.current.handleSearchQueryChange('.txt', () => {});
+      result.current.setSortOrder({ sortBy: 'size', order: 'desc' });
+    });
+
+    expect(result.current.rowContents).toEqual([mockFile2, mockFile1, mockFile3]);
+
+    act(() => {
+      result.current.setSortOrder(null);
+    });
+
+    expect(result.current.rowContents).toEqual([mockFile1, mockFile2, mockFile3]);
   });
 
   it('should filter files by search query', () => {
@@ -494,7 +482,7 @@ describe('useFileActions', () => {
     expect(pendingRows.length).toBe(2);
   });
 
-  it('should maintain stable sortFiles reference', () => {
+  it('should maintain stable setSortOrder reference', () => {
     const { result, rerender } = renderHook(() =>
       useFileActions({
         filesList: allFilesList,
@@ -503,10 +491,10 @@ describe('useFileActions', () => {
       })
     );
 
-    const firstSortFiles = result.current.sortFiles;
+    const firstSetSortOrder = result.current.setSortOrder;
     rerender();
 
-    expect(result.current.sortFiles).toBe(firstSortFiles);
+    expect(result.current.setSortOrder).toBe(firstSetSortOrder);
   });
 
   it('should maintain stable handleSearchQueryChange reference', () => {
