@@ -127,7 +127,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
       />
       {sideNav && (
         <div
-          className={`h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:sidebar] ${isAssistantChatRoute ? `${sidebarBackground} [&_.nv-vertical-nav-root]:bg-transparent!` : ''}`}
+          className={`min-h-0 overflow-y-auto [grid-area:sidebar] ${isAssistantChatRoute ? `${sidebarBackground} [&_.nv-vertical-nav-root]:bg-transparent!` : ''}`}
           data-tour="sidebar"
         >
           {sideNav(!expanded)}

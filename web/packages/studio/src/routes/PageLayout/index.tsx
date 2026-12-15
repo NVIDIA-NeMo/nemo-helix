@@ -128,17 +128,17 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   const hideSideNav = workspaceCheckActive && (isWorkspaceLoading || isWorkspaceUnauthorized);
 
   const gridAreas = hideSideNav
-    ? "[grid-template-areas:'logobar_navbar''content_content']"
-    : "[grid-template-areas:'logobar_navbar''sidebar_content']";
+    ? "[grid-template-areas:'banner_banner''logobar_navbar''content_content']"
+    : "[grid-template-areas:'banner_banner''logobar_navbar''sidebar_content']";
 
   // Rendered as direct grid children; the provider adds no DOM of its own, so
   // it can wrap both the nav (pop-out chat) and the outlet (full chat) while
   // keeping a single shared chat runtime alive across workspace navigation.
   const content = (
     <>
+      <ConnectionBanner />
       <GlobalNav sideNav={hideSideNav ? undefined : sideNav} />
-      <div className="bg-surface-sunken transition-colors relative h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:content]">
-        <ConnectionBanner />
+      <div className="bg-surface-sunken transition-colors relative min-h-0 overflow-y-auto [grid-area:content]">
         <WorkspaceGuard>
           <SuspenseOutlet />
         </WorkspaceGuard>
@@ -164,7 +164,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
 
   return (
     <div
-      className={`min-h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr] ${gridAreas}`}
+      className={`h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] ${gridAreas}`}
     >
       {layout}
     </div>
