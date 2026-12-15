@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import tempfile
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
@@ -55,7 +56,6 @@ from nemo_evals.jobs.agent_spec import (
     AgentTarget,
     FabricRunnerTarget,
     FilesetTaskSource,
-    FrozenTasksRef,
     GymRunnerTarget,
     HarborBuiltinAgentSource,
     HarborRunnerTarget,
@@ -67,7 +67,13 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_config,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
+from nemo_evals.jobs.attempt_tasks import (
+    FROZEN_TASKS_PATH,
+    AttemptTasks,
+    discard_frozen_tasks_file,
+    freeze_tasks_in_file,
+    load_attempt_tasks,
+)
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
@@ -178,6 +184,8 @@ logger = logging.getLogger(__name__)
 #: Job-result artifact names + the on-disk bundle directory.
 DEFAULT_RESULT_NAME = "agent-eval-results"
 SUMMARY_RESULT_NAME = "summary"
+#: The job's frozen tasks file, kept with its results once the run succeeds.
+FROZEN_TASKS_RESULT_NAME = "frozen-tasks"
 AGENT_BUNDLE_DIR = "agent-eval"
 SUMMARY_FILE_NAME = "summary.json"
 
@@ -1120,16 +1128,30 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
     return None
 
 
-def _discard_tasks_file_after_success(
-    tasks_file: FrozenTasksRef | None, output: dict, client: NemoClient | AsyncNemoClient
+def _keep_tasks_file_with_results(
+    loaded: AttemptTasks, output: dict, ctx: JobContext, client: NemoClient | AsyncNemoClient
 ) -> None:
-    """Delete the job's tasks file once its run has succeeded.
+    """Once the run has succeeded, copy the job's tasks file into its results, then delete the file.
 
+    The copy is the file's exact bytes, so it still hashes to the ``frozen_tasks`` digest on the job's spec.
     The evaluation is the job's last step. A run that scored nothing returns ``status: failed``, which ends the job
-    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it.
+    in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it. The file also
+    stays when the copy fails to save, so the tasks are never lost.
     """
-    if tasks_file is not None and output.get("status") == "completed":
-        discard_frozen_tasks_file(client, tasks_file)
+    if loaded.tasks_file is None or loaded.tasks_bytes is None or output.get("status") != "completed":
+        return
+    try:
+        with tempfile.TemporaryDirectory() as copy_dir:
+            (Path(copy_dir) / FROZEN_TASKS_PATH).write_bytes(loaded.tasks_bytes)
+            ctx.results.save(FROZEN_TASKS_RESULT_NAME, copy_dir)
+    except Exception:
+        logger.warning(
+            "Failed to keep the tasks file %s with the job's results; leaving it in place",
+            loaded.tasks_file.ref,
+            exc_info=True,
+        )
+        return
+    discard_frozen_tasks_file(client, loaded.tasks_file)
 
 
 class AgentEvalJob(_AgentEvalJobBase):
@@ -1145,7 +1167,7 @@ class AgentEvalJob(_AgentEvalJobBase):
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         loaded = load_attempt_tasks(config, ctx=ctx, client=client)
         output = self._run_sync(loaded.config, ctx=ctx, client=client)
-        _discard_tasks_file_after_success(loaded.tasks_file, output, client)
+        _keep_tasks_file_with_results(loaded, output, ctx, client)
         return output
 
 
@@ -1162,5 +1184,5 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
         """Run the agent evaluation in a task container and persist async side effects."""
         loaded = load_attempt_tasks(config, ctx=ctx)
         output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
-        _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
+        _keep_tasks_file_with_results(loaded, output, ctx, async_client)
         return output
