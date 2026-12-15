@@ -20,13 +20,23 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
+from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.intake.publish import PublishError, PublishReport, publish_to_intake
-from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
+from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result, trial_identities
 from nemo_evals.jobs.agent_spec import Target, target_agent_identity
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, RowIntakePublicationSpec
 from nemo_evals.jobs.utils import run_with_isolated_async_client
+from nemo_helix_plugin.agents.eval_headers import (
+    EVAL_SESSION_HEADER,
+    EVAL_TEST_CASE_HEADER,
+    EVAL_WORKSPACE_HEADER,
+    EVALUATION_HEADER,
+    encode_eval_header,
+)
 from nemo_helix_plugin.client.errors import NemoClientError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import EvaluationPatchRequest
@@ -309,7 +319,7 @@ def publish_row_eval_result(
     :func:`publish_agent_eval_result` — the failure semantics, the outcome shape, and the
     ``required`` behaviour are all the same.
 
-    ``run_id`` is the job id and may be ``None`` for in-process calls. Unlike agent eval, whose
+    ``run_id`` comes from the job id and may be ``None`` for in-process calls. Unlike agent eval, whose
     result always carries a generated run id, a row result has none, so there is nothing stable to key
     published sessions on and the run cannot be published.
     """
@@ -336,3 +346,41 @@ def publish_row_eval_result(
         return outcome
 
     return publish_agent_eval_result(adapted, spec=spec, target=target, workspace=workspace, intake=intake)
+
+
+class EvalRowHeaders:
+    """Request headers that tell the agent which eval session each dataset row is.
+
+    The SDK calls this once with every row as evaluated. A Fabric agent that exports to this
+    workspace's Intake tags its trace with them, so Intake can show the row on the agent's own trace.
+    """
+
+    def __init__(self, *, run_id: str, spec: RowIntakePublicationSpec, workspace: str) -> None:
+        self.run_id = run_id
+        self.spec = spec
+        self.workspace = workspace
+
+    def __call__(self, items: Sequence[Mapping[str, Any]]) -> list[dict[str, str]] | None:
+        """Return one header mapping per row, or ``None`` when the rows have no unique ids to tag.
+
+        Publishing needs those ids too, so when it is required the run fails here, before generation.
+        """
+        try:
+            identities = trial_identities(items, self.spec.test_case_id_field)
+        except RowIdentityError as error:
+            if self.spec.required:
+                raise PublicationFailedError(_failed(self.spec.evaluation_name, str(error), None)) from error
+            logger.warning("Sending no eval headers for evaluation %r: %s", self.spec.evaluation_name, error)
+            return None
+        return [
+            {
+                name: encode_eval_header(value)
+                for name, value in (
+                    (EVAL_SESSION_HEADER, session_id_for(self.run_id, trial_id)),
+                    (EVALUATION_HEADER, self.spec.evaluation_name),
+                    (EVAL_TEST_CASE_HEADER, task_id),
+                    (EVAL_WORKSPACE_HEADER, self.workspace),
+                )
+            }
+            for task_id, trial_id in identities
+        ]

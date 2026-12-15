@@ -319,6 +319,32 @@ def rebind_intake_ingest_workspace(config: dict[str, Any], workspace: str) -> di
     return config
 
 
+def intake_ingest_workspaces(config: dict[str, Any]) -> list[str]:
+    """Return the workspace of each Intake ingest endpoint the config exports ATIF to.
+
+    One entry per HTTP storage that points at an Intake ingest URL; other storages
+    are left out. Empty when telemetry is switched off.
+    """
+    telemetry = config.get("telemetry")
+    if not isinstance(telemetry, dict) or telemetry.get("enabled") is False:
+        return []
+    atif = telemetry.get("atif")
+    storage_configs = atif.get("storage", []) if isinstance(atif, dict) else []
+    if not isinstance(storage_configs, list):
+        return []
+    workspaces: list[str] = []
+    for storage_config in storage_configs:
+        if not isinstance(storage_config, dict) or storage_config.get("type") != "http":
+            continue
+        endpoint = storage_config.get("endpoint")
+        if not isinstance(endpoint, str):
+            continue
+        path = urlsplit(endpoint).path
+        if match := _INTAKE_WORKSPACE_RE.search(path):
+            workspaces.append(path[match.end(1) : match.start(2)])
+    return workspaces
+
+
 def inject_fabric_trace_agent_name(
     config: dict[str, Any],
     agent_name: str,

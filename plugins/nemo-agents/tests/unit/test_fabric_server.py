@@ -35,6 +35,12 @@ from nemo_agents_plugin.fabric.session_manager import (
 )
 from nemo_agents_plugin.fabric.session_registry import FabricSessionNotFoundError, FabricSessionRegistry
 from nemo_fabric import Fabric, FabricError, RuntimeStatus
+from nemo_helix_plugin.agents.eval_headers import (
+    EVAL_SESSION_HEADER,
+    EVAL_TEST_CASE_HEADER,
+    EVAL_WORKSPACE_HEADER,
+    EVALUATION_HEADER,
+)
 from starlette.requests import ClientDisconnect
 
 SESSION_ID = "agent-session-RFppQd3GgwudZJeKDx5t8K"
@@ -1371,3 +1377,86 @@ async def test_idle_cleanup_runs_periodically_until_shutdown() -> None:
     await cleanup
 
     assert cleanup_calls == [30.0]
+
+
+_EVAL_HEADERS = {
+    EVAL_SESSION_HEADER: "job-1:case-1",
+    EVALUATION_HEADER: "nightly",
+    EVAL_TEST_CASE_HEADER: "case-1",
+    EVAL_WORKSPACE_HEADER: "team-a",
+}
+
+
+def _exporting_config(workspace: str) -> dict[str, Any]:
+    config = _example_config()
+    config["telemetry"] = {
+        "enabled": True,
+        "provider": "relay",
+        "atif": {
+            "enabled": True,
+            "storage": [
+                {"type": "http", "endpoint": f"http://platform/apis/intake/v2/workspaces/{workspace}/ingest/atif"}
+            ],
+        },
+    }
+    return config
+
+
+@pytest.mark.parametrize(("export_workspace", "tagged"), [("team-a", True), ("team-b", False)])
+def test_one_shot_request_carries_eval_tags_only_into_the_evaluations_workspace(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    export_workspace: str,
+    tagged: bool,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path, _exporting_config(export_workspace)))
+    invocation_calls: list[Any] = []
+
+    async def invoke_once(request: Any) -> FabricRuntimeResult:
+        invocation_calls.append(request)
+        return FabricRuntimeResult(status="succeeded", response="hello")
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "invoke_once", invoke_once)
+        response = client.post(
+            "/v1/chat/completions",
+            headers=_EVAL_HEADERS,
+            json={"messages": [{"role": "user", "content": "hello"}]},
+        )
+        plain = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hello"}]})
+
+    assert (response.status_code, plain.status_code) == (200, 200)
+    eval_request, plain_request = invocation_calls
+    assert (eval_request.atif_extra is not None) is tagged
+    if tagged:
+        assert eval_request.atif_extra["nemo.eval.session_id"] == "job-1:case-1"
+    assert plain_request.atif_extra is None
+
+
+def test_session_bound_request_ignores_eval_headers(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path, _exporting_config("team-a")))
+    session_requests: list[Any] = []
+
+    async def resolve_session(session_id: str) -> Any:
+        return SimpleNamespace(session_id=session_id, runtime=object())
+
+    async def invoke_session(session: Any, request: Any) -> FabricRuntimeResult:
+        session_requests.append(request)
+        return FabricRuntimeResult(status="succeeded", response="hello")
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "resolve_session", resolve_session)
+        monkeypatch.setattr(app.state.session_manager, "invoke_session", invoke_session)
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_EVAL_HEADERS, SESSION_ID_HEADER: "session-1"},
+            json={"messages": [{"role": "user", "content": "hello"}]},
+        )
+
+    assert response.status_code == 200
+    assert session_requests[0].atif_extra is None
