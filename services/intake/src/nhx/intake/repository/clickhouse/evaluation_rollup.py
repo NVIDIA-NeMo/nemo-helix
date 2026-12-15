@@ -11,6 +11,7 @@ from typing import Any
 from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     RESULT_INGESTED_AFTER,
     SPAN_INGESTED_AFTER,
+    attributed_lifetime_sql,
     created_after_bound_sql,
     evaluation_name_parameters,
     joined_lifetime_sql,
@@ -51,7 +52,9 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         evaluation_names_sql, evaluation_parameters = evaluation_name_parameters(evaluation_names)
         created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
         span_after_sql = joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
-        result_after_sql = joined_lifetime_sql(RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        result_after_sql = attributed_lifetime_sql(
+            f"results.{RESULT_INGESTED_AFTER}", "sessions.evaluation_name", evaluation_names, created_after_by_name
+        )
         parameters = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
 
@@ -73,7 +76,7 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                     evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
-                    joined_after_sql=result_after_sql,
+                    result_after_sql=result_after_sql,
                 ),
                 parameters=parameters,
             )
@@ -203,7 +206,7 @@ def _score_rollups_sql(
     evaluator_results_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
-    joined_after_sql: str = "",
+    result_after_sql: str = "",
 ) -> str:
     """Test-case-weighted score distribution per (evaluation, evaluator).
 
@@ -225,13 +228,13 @@ def _score_rollups_sql(
         ),
         {EVAL_SESSION_JOIN_CTES_SQL},
         session_scores AS (
-            {_session_scores_cte(evaluator_results_table, joined_after_sql)}
+            {_session_scores_cte(evaluator_results_table, result_after_sql)}
         ),
         test_case_sessions AS (
             {_test_case_sessions_cte()}
         ),
         evaluators AS (
-            {_evaluators_cte(evaluator_results_table, joined_after_sql)}
+            {_evaluators_cte(evaluator_results_table, result_after_sql)}
         ),
         test_case_scores AS (
             {_test_case_scores_cte()}
@@ -252,13 +255,14 @@ _FAILED_RESULT_PREDICATE = "status = 'FAILED'"
 
 
 def _sessions_join_scored_results(
-    evaluator_results_table: str, *, columns: str, include_failed: bool = False, joined_after_sql: str = ""
+    evaluator_results_table: str, *, columns: str, include_failed: bool = False, result_after_sql: str = ""
 ) -> str:
     """Join displayed ``sessions`` to the scored evaluator_results of the sessions they own (NUMERIC/BOOLEAN, non-null values).
 
     ``columns`` is the projection taken from evaluator_results ("name, value" or "name"). The inner
     subquery pre-filters to scoped sessions so ClickHouse prunes evaluator_results before the join, and
-    the trailing WHERE keeps only sessions that carry a test_case_name — the ones the rollup is over.
+    the trailing WHERE keeps only sessions that carry a test_case_name — the ones the rollup is over — and,
+    through ``result_after_sql``, only results ingested since the displayed session's Evaluation was created.
     ``include_failed`` also admits FAILED results, which carry no value, so a session whose evaluator
     only failed still joins: as a zero in the score pipeline and as a counted failure.
     """
@@ -270,21 +274,21 @@ def _sessions_join_scored_results(
                 ON sessions.evaluation_name = owners.evaluation_name
                 AND sessions.session_id = owners.owner_session_id
             INNER JOIN (
-                SELECT workspace, session_id, {columns}
+                SELECT workspace, session_id, ingested_at, {columns}
                 FROM {evaluator_results_table} FINAL
                 WHERE workspace = %(workspace)s
                     AND (workspace, session_id) IN (
                         SELECT DISTINCT workspace, session_id
                         FROM scoped_sessions
-                    ){joined_after_sql}
+                    )
                     AND {predicate}
             ) AS results
                 ON sessions.workspace = results.workspace
                 AND owners.session_id = results.session_id
-            WHERE sessions.test_case_name != ''"""
+            WHERE sessions.test_case_name != ''{result_after_sql}"""
 
 
-def _session_scores_cte(evaluator_results_table: str, joined_after_sql: str = "") -> str:
+def _session_scores_cte(evaluator_results_table: str, result_after_sql: str = "") -> str:
     """Stage 1 — reduce each (session, evaluator) to one value by averaging its result rows.
 
     Averaging first means a session that emitted the same evaluator more than once counts once, so it
@@ -299,7 +303,7 @@ def _session_scores_cte(evaluator_results_table: str, joined_after_sql: str = ""
                 results.name AS evaluator_name,
                 avg(results.value) AS value,
                 max(results.status = 'FAILED') AS failed
-            {_sessions_join_scored_results(evaluator_results_table, columns="name, value, status", include_failed=True, joined_after_sql=joined_after_sql)}
+            {_sessions_join_scored_results(evaluator_results_table, columns="name, value, status", include_failed=True, result_after_sql=result_after_sql)}
             GROUP BY sessions.evaluation_name, sessions.session_id, sessions.test_case_name, results.name"""
 
 
@@ -319,7 +323,7 @@ def _test_case_sessions_cte() -> str:
             GROUP BY evaluation_name, test_case_name"""
 
 
-def _evaluators_cte(evaluator_results_table: str, joined_after_sql: str = "") -> str:
+def _evaluators_cte(evaluator_results_table: str, result_after_sql: str = "") -> str:
     """Distinct (evaluation, evaluator) pairs — the evaluator axis of the per-test-case grid.
 
     Sourced from evaluator_results rather than ``FROM session_scores``: ClickHouse re-executes a CTE on
@@ -330,7 +334,7 @@ def _evaluators_cte(evaluator_results_table: str, joined_after_sql: str = "") ->
             SELECT DISTINCT
                 sessions.evaluation_name AS evaluation_name,
                 results.name AS evaluator_name
-            {_sessions_join_scored_results(evaluator_results_table, columns="name", include_failed=True, joined_after_sql=joined_after_sql)}"""
+            {_sessions_join_scored_results(evaluator_results_table, columns="name", include_failed=True, result_after_sql=result_after_sql)}"""
 
 
 def _test_case_scores_cte() -> str:

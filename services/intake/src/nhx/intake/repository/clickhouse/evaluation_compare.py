@@ -22,6 +22,7 @@ from nhx.intake.experiments.compare import (
 from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     RESULT_INGESTED_AFTER,
     SPAN_INGESTED_AFTER,
+    attributed_lifetime_sql,
     created_after_bound_sql,
     evaluation_name_parameters,
     joined_lifetime_sql,
@@ -74,8 +75,11 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
                 _evaluator_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
                     evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
-                    result_after_sql=joined_lifetime_sql(
-                        RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name
+                    result_after_sql=attributed_lifetime_sql(
+                        f"results.{RESULT_INGESTED_AFTER}",
+                        "sessions.evaluation_name",
+                        evaluation_names,
+                        created_after_by_name,
                     ),
                 ),
                 "evaluation_compare.evaluator_sessions",
@@ -157,8 +161,8 @@ def _evaluator_sessions_sql(
     # One row per session that has any result for the named evaluator. A session whose
     # evaluator only failed still joins (avgIf over no scored rows is NaN, mapped to a
     # NULL value) and scores 0 in the pairing rules; a session with no result at all
-    # stays absent and is omitted from the mean. ``result_after_sql`` drops results that
-    # a deleted namesake ingested under a reused session id.
+    # stays absent and is omitted from the mean. ``result_after_sql`` drops results ingested
+    # before the Evaluation they would score was created.
     return f"""
         WITH {scoped_sessions_sql}
         SELECT
@@ -171,13 +175,13 @@ def _evaluator_sessions_sql(
             ON sessions.evaluation_name = owners.evaluation_name
             AND sessions.session_id = owners.owner_session_id
         INNER JOIN (
-            SELECT workspace, session_id, value, status
+            SELECT workspace, session_id, ingested_at, value, status
             FROM {evaluator_results_table} FINAL
             WHERE workspace = %(workspace)s
                 AND (workspace, session_id) IN (
                     SELECT DISTINCT workspace, session_id
                     FROM scoped_sessions
-                ){result_after_sql}
+                )
                 AND name = %(evaluator_name)s
                 AND (
                     (data_type IN ('NUMERIC', 'BOOLEAN') AND value IS NOT NULL)
@@ -186,6 +190,7 @@ def _evaluator_sessions_sql(
         ) AS results
             ON sessions.workspace = results.workspace
             AND owners.session_id = results.session_id
+        WHERE 1{result_after_sql}
         GROUP BY
             sessions.workspace,
             sessions.session_id,

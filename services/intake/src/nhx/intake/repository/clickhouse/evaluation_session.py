@@ -280,7 +280,8 @@ def _scoped_sessions_sql(
 # ``start_time``. An agent tags its root with the row's eval session id, which is also the session id of the eval
 # job's copy of the row, and the copy holds the row's scores. ``session_owners`` maps every scoped session to the
 # session that owns its results within its Evaluation: the newest session tagged for a row owns the row's copy and
-# the row's other tagged sessions; any other session owns itself. ``displayed_sessions`` keeps the owners.
+# the row's other tagged sessions; any other session owns itself. A tagged session stays in its own row even when
+# another session is tagged with its id. ``displayed_sessions`` keeps the owners.
 EVAL_SESSION_JOIN_CTES_SQL = """
         session_owners AS (
             SELECT
@@ -291,18 +292,27 @@ EVAL_SESSION_JOIN_CTES_SQL = """
             LEFT JOIN (
                 SELECT
                     evaluation_name,
-                    arrayJoin(arrayDistinct(arrayPushBack(tagged_session_ids, eval_session_id))) AS session_id,
-                    owner_session_id
+                    claim.1 AS session_id,
+                    argMax(row_owner_session_id, claim.2) AS owner_session_id
                 FROM (
                     SELECT
                         evaluation_name,
-                        eval_session_id,
-                        argMax(session_id, (start_time, session_id)) AS owner_session_id,
-                        groupArray(session_id) AS tagged_session_ids
-                    FROM scoped_sessions
-                    WHERE eval_session_id != ''
-                    GROUP BY evaluation_name, eval_session_id
+                        arrayJoin(
+                            arrayPushBack(arrayMap(tagged -> (tagged, 1), tagged_session_ids), (eval_session_id, 0))
+                        ) AS claim,
+                        row_owner_session_id
+                    FROM (
+                        SELECT
+                            evaluation_name,
+                            eval_session_id,
+                            argMax(session_id, (start_time, session_id)) AS row_owner_session_id,
+                            groupArray(session_id) AS tagged_session_ids
+                        FROM scoped_sessions
+                        WHERE eval_session_id != ''
+                        GROUP BY evaluation_name, eval_session_id
+                    )
                 )
+                GROUP BY evaluation_name, session_id
             ) AS row_groups
                 ON scoped.evaluation_name = row_groups.evaluation_name
                 AND scoped.session_id = row_groups.session_id

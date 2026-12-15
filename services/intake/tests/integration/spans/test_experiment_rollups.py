@@ -1052,6 +1052,41 @@ def test_evaluations_that_share_an_agent_session_id_each_join_their_own_rows(cli
     assert compare("latency_ms") == (2, 0, 2, 0)
 
 
+def test_a_pooled_read_scores_each_evaluation_only_with_results_from_its_own_lifetime(client: TestClient) -> None:
+    """A score on a shared agent session id, ingested before the newer Evaluation was created, scores only the older
+    Evaluation, whether the two are read alone or together."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"pooled-lifetime-base-{suffix}", f"pooled-lifetime-cand-{suffix}"
+    group = f"pooled-lifetime-{suffix}"
+    shared = f"pooled-lifetime-session-{suffix}"
+    cand_copy = f"{candidate}-fallback-case-1"
+    _create_named_evaluation(client, baseline, group)
+    _ingest_seeds(
+        client, [{"evaluation": baseline, "run": "agent", "case": "case-1", "session_id": shared, "score": 1.0}]
+    )
+    _create_named_evaluation(client, candidate, group)
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": candidate, "run": "fallback", "case": "case-1", "score": 0.0},
+            {"evaluation": candidate, "run": "agent", "case": "case-1", "session_id": shared, "tag": cand_copy},
+        ],
+    )
+
+    assert _listed_scores(client, candidate) == {shared: {"reward": 0.0}}
+    alone = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert alone["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.0)
+    listed = client.get(EVALUATIONS, params={"filter[experiment_group_id]": _ensure_group(client, group)}).json()
+    assert {evaluation["name"]: evaluation["aggregate_scores"]["reward"]["mean"] for evaluation in listed["data"]} == {
+        baseline: pytest.approx(1.0),
+        candidate: pytest.approx(0.0),
+    }
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "evaluators.reward"}
+    ).json()
+    assert compared["mean_paired_difference"] == pytest.approx(-1.0)
+
+
 def test_a_corrected_agent_trace_without_its_tag_gives_its_row_back_to_the_copy(client: TestClient) -> None:
     """Re-ingesting an agent trace without its tag replaces the tagged version, so the row's copy shows again."""
     evaluation_id = f"corrected-join-{uuid4().hex[:8]}"
@@ -1086,6 +1121,31 @@ def test_each_session_of_a_row_counts_once_toward_its_owner(client: TestClient) 
     assert _listed_scores(client, evaluation_id) == {f"{evaluation_id}-agent-case-1": {"reward": 0.5}}
     evaluation = client.get(f"{EVALUATIONS}/{evaluation_id}").json()
     assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.5)
+
+
+def test_a_tagged_session_stays_in_its_own_row_when_another_session_is_tagged_with_its_id(
+    client: TestClient,
+) -> None:
+    """A session tagged for one row, whose id a newer session uses as its own tag, is owned once: by its own row."""
+    evaluation_id = f"chain-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1, agent_of_case_1 = f"{evaluation_id}-fallback-case-1", f"{evaluation_id}-agent-case-1"
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": evaluation_id, "run": "fallback", "case": "case-1", "score": 1.0},
+            {"evaluation": evaluation_id, "run": "agent", "case": "case-1", "score": 0.0, "tag": copy_of_case_1},
+            {"evaluation": evaluation_id, "run": "retry", "case": "case-2", "score": 1.0, "tag": agent_of_case_1},
+        ],
+    )
+
+    assert _listed_scores(client, evaluation_id) == {
+        agent_of_case_1: {"reward": 0.5},
+        f"{evaluation_id}-retry-case-2": {"reward": 1.0},
+    }
+    evaluation = client.get(f"{EVALUATIONS}/{evaluation_id}").json()
+    assert evaluation["run_count"] == 2
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx((0.5 + 1.0) / 2)
 
 
 def test_agent_and_model_names_cover_every_session_of_a_row(client: TestClient) -> None:
