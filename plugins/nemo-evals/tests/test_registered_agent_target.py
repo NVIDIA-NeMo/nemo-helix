@@ -835,6 +835,7 @@ def test_harbor_timeout_multipliers_reach_the_runtime(tmp_path: Path) -> None:
         config.agent_timeout_multiplier,
         config.verifier_timeout_multiplier,
     ) == (12.0, 5.0, 3.0)
+    assert target.model_dump()["verifier_timeout_multiplier"] == 3.0
 
 
 def test_staged_harbor_agent_files_become_the_fabric_config_bundle(tmp_path: Path) -> None:
