@@ -198,7 +198,8 @@ JSON/JSONL artifacts and skips the HTML. The `.json` and `.jsonl` files are alwa
 
 ## Results from platform jobs
 
-An `agent-evaluate` platform job persists the same JSON and JSONL data without `report.html`. It
+An `agent-evaluate` platform job persists the same JSON and JSONL data without `report.html`. A job
+that keeps its tasks in a file also persists `frozen_tasks.json`, the exact tasks it ran. It
 publishes two named job results:
 
 - `agent-eval-results` — the complete bundle, including tasks, trials, scores, metadata, and summary.
