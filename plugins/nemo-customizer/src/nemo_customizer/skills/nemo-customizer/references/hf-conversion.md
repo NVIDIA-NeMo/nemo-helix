@@ -142,8 +142,8 @@ random.Random(42).shuffle(train_examples)
 n_test = min(500, max(1, len(train_examples) // 10))
 held_out, train_examples = train_examples[:n_test], train_examples[n_test:]
 
-train_images = Path("/tmp/train-data/images")
-test_images = Path("/tmp/test-data/images")
+train_images = Path(f"/tmp/{DATASET_NAME}/images")
+test_images = Path(f"/tmp/{DATASET_NAME}-test/images")
 train_images.mkdir(parents=True, exist_ok=True)
 test_images.mkdir(parents=True, exist_ok=True)
 
@@ -152,13 +152,13 @@ def write_jsonl(path, examples, split, images_dir):
         for index, ex in enumerate(examples):
             f.write(json.dumps(image_row(ex, split, index, images_dir)) + "\n")
 
-write_jsonl(Path("/tmp/train-data/train.jsonl"), train_examples, "train", train_images)
-write_jsonl(Path("/tmp/test-data/test.jsonl"), held_out, "test", test_images)
+write_jsonl(Path(f"/tmp/{DATASET_NAME}/train.jsonl"), train_examples, "train", train_images)
+write_jsonl(Path(f"/tmp/{DATASET_NAME}-test/test.jsonl"), held_out, "test", test_images)
 if "validation" in ds:
-    write_jsonl(Path("/tmp/train-data/validation.jsonl"), ds["validation"], "validation", train_images)
+    write_jsonl(Path(f"/tmp/{DATASET_NAME}/validation.jsonl"), ds["validation"], "validation", train_images)
 ```
 
-Each `image_url.url` is that relative path, or a base64 `data:` URL when the bytes stay inline (PNG, JPEG, GIF or WebP, at most 25 MiB; `dataset-formats.md` § **Image rows**). A row with several images gets one `image_url` part per image, then the text part. Upload `/tmp/train-data/` to the dataset fileset and `/tmp/test-data/` to `<DATASET_NAME>-test`. Each directory holds its JSONL and `images/`. Validate with `nemo files list <DATASET_NAME> --workspace default`.
+Each `image_url.url` is that relative path, or a base64 `data:` URL when the bytes stay inline (PNG, JPEG, GIF or WebP, at most 25 MiB; `dataset-formats.md` § **Image rows**). A row with several images gets one `image_url` part per image, then the text part. Upload `/tmp/<DATASET_NAME>/` to the dataset fileset and `/tmp/<DATASET_NAME>-test/` to `<DATASET_NAME>-test`, with the trailing slash (`nemo files upload /tmp/<DATASET_NAME>/ <DATASET_NAME>`). Each directory holds its JSONL and `images/`. `DATASET_NAME` is the one the text script above sets. Validate with `nemo files list <DATASET_NAME> --workspace default`.
 
 A Gym row that needs an image uses Responses API parts on `responses_create_params.input[].content`: `{type: input_image, image_url: "<string>"}` followed by `{type: input_text, text}`. A string `content` stays one text part. The automodel fileset stays `{type: image_url, image_url: {url}}`. See the **nemo-gym-environments** skill, `references/rollout-rows.md`.
 

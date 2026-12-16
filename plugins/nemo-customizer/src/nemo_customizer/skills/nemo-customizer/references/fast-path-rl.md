@@ -87,7 +87,7 @@ It runs one full epoch; `references/defaults.md` has the bounded-run alternative
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
 ```
 
 Report progress with `references/reporting.md` § **RL (GRPO) example**.
@@ -132,7 +132,7 @@ nemo files list "$DATASET" --workspace default
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json   # add --profile <name> if the default gpu profile is wrong
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
 ```
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>`. `nemo customization rl explain` prints the live schema.
