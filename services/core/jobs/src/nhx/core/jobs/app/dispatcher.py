@@ -1827,12 +1827,13 @@ class JobDispatcher:
                 f"Cannot rerun job '{job_entity.name}': storage has been reclaimed. Create a new job."
             )
 
-        await self._preserve_attempt_identity(job_entity, attempt)
         for step in await self._list_all_entities(
             HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace
         ):
             if step.status_details.get(JOB_TASK_CLEANUP_PENDING_KEY):
                 await self._update_job_status_from_step_locked(step, step.status)
+
+        await self._preserve_attempt_identity(job_entity, attempt)
         seq = attempt.seq + 1
         # Use short ID prefix to stay within 32 char name limit
         attempt_ref_id = get_model_id("att")

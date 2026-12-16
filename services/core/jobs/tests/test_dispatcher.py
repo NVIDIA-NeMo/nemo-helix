@@ -714,6 +714,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
     attempt = await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)
     attempt.status = final_status
     await mock_store.update(attempt)
+    # A legacy attempt still relies on the Job's identity until the rerun can proceed.
+    owner = AuthContext(principal_id="owner@example.com")
+    job = await mock_store.get_by_id(HelixJob, attempt.job)
+    await mock_store.update(job.with_auth_context(owner))
     original_update = mock_store.update
 
     async def fail_cleanup(entity, *args, **kwargs):
@@ -729,8 +733,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
 
     current_attempt = await mock_dispatcher.get_current_attempt(job_name, step.workspace)
     assert current_attempt.id == step.attempt_id
-    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace)
+    assert current_attempt.auth_context is None
+    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace, auth_context=AuthContext(principal_id="other"))
     assert rerun.attempt_id != step.attempt_id
+    assert (await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)).auth_context == owner
     assert rerun.status == HelixJobStatus.CREATED
     assert (await mock_store.get_by_id(HelixJobTask, task.id)).status == final_status
     assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details[JOB_TASK_CLEANUP_PENDING_KEY] is False
