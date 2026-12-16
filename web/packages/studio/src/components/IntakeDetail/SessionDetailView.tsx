@@ -161,18 +161,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     [setSearchParams]
   );
 
-  const deleteAction = (
-    <SessionDeleteButton
-      key={[workspace, sessionId].join('/')}
-      workspace={workspace}
-      sessionId={sessionId}
-    />
-  );
-
   if (sessionError?.response?.status === 404) {
     return (
       <Stack padding="density-2xl" gap="density-lg">
-        {deleteAction}
         <NotFound
           subheader="Session Not Found"
           message="The session does not exist or you do not have permission to view it."
@@ -277,7 +268,14 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
           slotActions={
             <Stack direction="row" gap="density-sm">
               {routeContext?.kind === 'evaluation' ? routeContext.headerActions : null}
-              {deleteAction}
+              {routeContext?.kind !== 'evaluation' && (
+                <SessionDeleteButton
+                  key={[workspace, sessionId].join('/')}
+                  workspace={workspace}
+                  sessionId={sessionId}
+                  agentName={agentName}
+                />
+              )}
             </Stack>
           }
         />

@@ -28,9 +28,14 @@ const DELETION_ERROR_GUIDANCE: Record<number, string> = {
 interface SessionDeleteButtonProps {
   workspace: string;
   sessionId: string;
+  agentName?: string;
 }
 
-export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButtonProps) => {
+export const SessionDeleteButton = ({
+  workspace,
+  sessionId,
+  agentName,
+}: SessionDeleteButtonProps) => {
   const [open, setOpen] = useState(false);
   const [failure, setFailure] = useState<string>();
   const toast = useToast();
@@ -74,7 +79,7 @@ export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButto
             toast.success('Session is missing or already removed.');
           }
           await invalidateSessionDeletion(client, workspace);
-          navigate(getIntakeTracesRoute(workspace), { replace: true });
+          navigate(getIntakeTracesRoute(workspace, { agentName }), { replace: true });
           return true;
         }}
       />

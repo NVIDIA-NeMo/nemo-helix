@@ -15,20 +15,39 @@ import { QueryClient } from '@tanstack/react-query';
 import { waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useLocation } from 'react-router';
 
 const SESSION = 'session-a';
 const PERMISSION = mockApiUrl(getGetSessionDeletionPermissionQueryKey, ':workspace', ':id');
 const DELETE = mockApiUrl(getGetSessionQueryKey, ':workspace', ':id');
 
-const show = () =>
+const TraceRunsDestination = () => {
+  const { pathname, search } = useLocation();
+  return (
+    <div data-testid="trace-runs-destination" data-location={`${pathname}${search}`}>
+      Remaining trace runs
+    </div>
+  );
+};
+
+const show = (agentName?: string) =>
   renderRoute(undefined, {
     history: '/session',
     routes: [
       {
         path: '/session',
-        element: <SessionDeleteButton workspace={DEFAULT_WORKSPACE} sessionId={SESSION} />,
+        element: (
+          <SessionDeleteButton
+            workspace={DEFAULT_WORKSPACE}
+            sessionId={SESSION}
+            agentName={agentName}
+          />
+        ),
       },
-      { path: getIntakeTracesRoute(DEFAULT_WORKSPACE), element: <div>Remaining trace runs</div> },
+      {
+        path: getIntakeTracesRoute(DEFAULT_WORKSPACE, { agentName }).split('?')[0],
+        element: <TraceRunsDestination />,
+      },
     ],
   });
 
@@ -95,6 +114,20 @@ it.each([204, 404])('waits for invalidation before leaving the detail on %s', as
   expect(await screen.findByText('Remaining trace runs')).toBeVisible();
   expect(targets).toEqual([`/apis/intake/v2/workspaces/${DEFAULT_WORKSPACE}/sessions/${SESSION}`]);
 });
+
+it.each([204, 404])(
+  'returns to the agent Traces tab after deletion responds %s',
+  async (status) => {
+    allow();
+    server.use(http.delete(DELETE, () => new HttpResponse(null, { status })));
+    show('research-agent');
+    await confirm();
+    expect(await screen.findByTestId('trace-runs-destination')).toHaveAttribute(
+      'data-location',
+      getIntakeTracesRoute(DEFAULT_WORKSPACE, { agentName: 'research-agent' })
+    );
+  }
+);
 
 it.each([
   [403, 'Deletion requires intake.sessions.delete'],

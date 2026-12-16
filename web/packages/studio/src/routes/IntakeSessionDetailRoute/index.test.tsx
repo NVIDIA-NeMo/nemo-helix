@@ -55,10 +55,8 @@ describe('IntakeSessionDetailRoute', () => {
   });
   afterEach(() => sessionStorage.clear());
 
-  it('offers a confirmed cleanup repair even when session detail already returns 404', async () => {
-    const deleted = vi.fn(() =>
-      HttpResponse.json({ detail: 'storage unavailable' }, { status: 503 })
-    );
+  it('does not offer deletion when session detail returns 404', async () => {
+    const permission = vi.fn(() => HttpResponse.json({ allowed: true }));
     server.use(
       http.get(
         mockApiUrl(getGetSessionQueryKey, ':workspace', ':sessionId'),
@@ -66,18 +64,15 @@ describe('IntakeSessionDetailRoute', () => {
       ),
       http.get(
         mockApiUrl(getGetSessionDeletionPermissionQueryKey, ':workspace', ':sessionId'),
-        () => HttpResponse.json({ allowed: true })
-      ),
-      http.delete(mockApiUrl(getGetSessionQueryKey, ':workspace', ':sessionId'), deleted)
+        permission
+      )
     );
     renderSessionDetail();
     expect(await screen.findByText('Session Not Found')).toBeVisible();
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete session telemetry' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/ALL current traces and spans/)).toBeVisible();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete Session Telemetry' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Cleanup may be incomplete');
-    expect(deleted).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole('button', { name: 'Delete session telemetry' })
+    ).not.toBeInTheDocument();
+    expect(permission).not.toHaveBeenCalled();
   });
 
   it('hydrates the session header and all trace trajectories with summary payloads', async () => {
