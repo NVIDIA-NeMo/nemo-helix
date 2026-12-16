@@ -10,6 +10,7 @@ model-free NIM (NIM 2.x). Smoke checks that the path works, not quality.
 """
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -340,10 +341,18 @@ def test_rl_dpo_smoke(
     _train_and_serve(client, ws, "rl", spec, base_entity=rl_base_entity, output=output, lora=False)
 
 
-# GRPO runs math_with_judge (wheels-v1 and native-v1) and the converted deepscaler-math
-# adapter package, with each policy that should train. Sandbox internet is platform-wide,
-# and turning it on stops forcing the wheels formats offline, so the native-v1 formats
-# (which install from an index) run in a second phase with it on.
+# GRPO runs math_with_judge (wheels-v1, native-v1, and built into an image) and the converted
+# deepscaler-math adapter package, with each policy that should train. Sandbox internet is
+# platform-wide, and turning it on stops forcing the offline formats offline, so the native-v1
+# formats (which install from an index) run in a second phase with it on.
+# The image environment runs nhx-gym-host-rl itself, pinned by digest, which ships math_with_judge
+# built in. The digest is the run's own build, so CI passes it in and adds it to the platform's
+# gym_environment_images.
+GRPO_ENVIRONMENT_IMAGE = os.environ.get("E2E_GRPO_ENVIRONMENT_IMAGE")
+GRPO_IMAGE_CONFIG_PATHS = [
+    "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml",
+    "resources_servers/math_with_judge/configs/math_with_judge.yaml",
+]
 GRPO_POLICIES = {
     "am-fw": {"policy_backend": "automodel", "finetuning_type": "all_weights"},
     "am-lr": {"policy_backend": "automodel", "finetuning_type": "lora"},
@@ -355,7 +364,8 @@ def _grpo_smoke(
     workspace: str,
     *,
     cell: str,
-    environment: str,
+    environment: str | None = None,
+    environment_image: dict[str, Any] | None = None,
     dataset: str,
     policy: str,
     base_entity: str,
@@ -367,7 +377,8 @@ def _grpo_smoke(
         {
             "model": f"{workspace}/{base_entity}",
             "dataset": f"{workspace}/{dataset}",
-            "environment": f"{workspace}/{environment}",
+            "environment": f"{workspace}/{environment}" if environment else None,
+            "environment_image": environment_image,
             "training": {
                 "type": "grpo",
                 **GRPO_POLICIES[policy],
@@ -392,7 +403,7 @@ def _grpo_smoke(
 @pytest.mark.platform("kubernetes")
 @pytest.mark.feature("gpu", "rl", "grpo", "smoke")
 @pytest.mark.parametrize("policy", GRPO_POLICIES)
-@pytest.mark.parametrize("env_format", ["wheels-v1", "adapter-wheels-v1"])
+@pytest.mark.parametrize("env_format", ["wheels-v1", "adapter-wheels-v1", "image"])
 def test_rl_grpo_offline_formats_smoke(
     request: pytest.FixtureRequest,
     client: NemoClient,
@@ -402,8 +413,16 @@ def test_rl_grpo_offline_formats_smoke(
     env_format: str,
     policy: str,
 ) -> None:
-    """Vendored wheels: the sandbox installs them with no package index."""
-    if env_format == "wheels-v1":
+    """Formats that need no package index: vendored wheels, and servers built into an image."""
+    environment_image = None
+    environment = None
+    if env_format == "image":
+        if not GRPO_ENVIRONMENT_IMAGE:
+            pytest.skip("E2E_GRPO_ENVIRONMENT_IMAGE (nhx-gym-host-rl@sha256:..., approved on the platform) is unset")
+        cell = "im"
+        environment_image = {"image": GRPO_ENVIRONMENT_IMAGE, "config_paths": GRPO_IMAGE_CONFIG_PATHS}
+        dataset = request.getfixturevalue("grpo_math_smoke_fileset")
+    elif env_format == "wheels-v1":
         # Resolved only for this case, so an adapter-wheels run does not stage the math package.
         cell = "wv"
         environment = request.getfixturevalue("grpo_math_env_fileset")
@@ -418,6 +437,7 @@ def test_rl_grpo_offline_formats_smoke(
         customizer_workspace,
         cell=cell,
         environment=environment,
+        environment_image=environment_image,
         dataset=dataset,
         policy=policy,
         base_entity=rl_base_entity,
@@ -442,8 +462,7 @@ def test_rl_grpo_internet_formats_smoke(
 ) -> None:
     """native-v1 installs the server's requirements from an index, so it needs sandbox internet.
 
-    Reference-only does too: the image prebuilds no Gym venvs, so its built-in server installs
-    on first use.
+    Reference-only resolves to the image's built-in math_with_judge.
     """
     cell, environment = {
         "native-v1": ("nv", grpo_math_env_native_fileset),

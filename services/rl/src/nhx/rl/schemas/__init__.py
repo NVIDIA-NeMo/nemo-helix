@@ -10,6 +10,7 @@
 from nhx.rl.schemas.job import (
     DPOTraining,
     GRPOTraining,
+    GymEnvironmentImage,
     LoRAParams,
     OutputRequest,
     OutputResponse,
@@ -23,6 +24,7 @@ from nhx.rl.schemas.job import (
 __all__ = [
     "DPOTraining",
     "GRPOTraining",
+    "GymEnvironmentImage",
     "LoRAParams",
     "OutputRequest",
     "OutputResponse",

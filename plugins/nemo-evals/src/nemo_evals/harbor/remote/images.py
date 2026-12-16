@@ -7,7 +7,8 @@ Shared by the run plan (frozen at submit) and the task Job input, so both name t
 """
 
 from nemo_builder_plugin.entities import ImageRuntimeConfig
-from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, ResourceClass
+from nemo_evals.harbor.remote.profile import ResourceClass
+from nemo_helix_plugin.jobs.image import PINNED_IMAGE_REF_PATTERN
 from pydantic import BaseModel, ConfigDict, Field
 
 

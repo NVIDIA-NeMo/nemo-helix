@@ -113,3 +113,57 @@ metadata:
         "default/env",
         "default",
     )
+
+
+IMAGE_ENV = {
+    "image": "registry.example.com/envs/math@sha256:" + "a" * 64,
+    "config_paths": ["resources_servers/math_with_judge/configs/math_with_judge.yaml"],
+}
+
+
+@pytest.mark.parametrize(
+    ("training", "environment", "environment_image", "error"),
+    [
+        ("grpo", "default/env", None, None),
+        ("grpo", None, IMAGE_ENV, None),
+        ("grpo", None, None, "exactly one of environment"),
+        ("grpo", "default/env", IMAGE_ENV, "exactly one of environment"),
+        ("dpo", None, IMAGE_ENV, "applies only to GRPO"),
+    ],
+    ids=["fileset", "image", "neither", "both", "dpo-image"],
+)
+async def test_transform_takes_one_grpo_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    training: str,
+    environment: str | None,
+    environment_image: dict | None,
+    error: str | None,
+) -> None:
+    """An image environment skips the FileSet checks; a GRPO job names exactly one environment."""
+    from nemo_rl_plugin import transform
+    from nemo_rl_plugin.schema import RlJobInput
+
+    environment_checks = AsyncMock()
+    monkeypatch.setattr(transform, "fetch_model_entity", AsyncMock(return_value=SimpleNamespace(spec=None)))
+    monkeypatch.setattr(transform, "check_dataset_access", AsyncMock())
+    monkeypatch.setattr(transform, "check_gym_dataset_layout", AsyncMock())
+    monkeypatch.setattr(transform, "check_environment_access", environment_checks)
+    monkeypatch.setattr(transform, "check_environment_package", environment_checks)
+    spec = RlJobInput.model_validate(
+        {
+            "model": "default/base",
+            "dataset": "default/data",
+            "environment": environment,
+            "environment_image": environment_image,
+            "training": {"type": training},
+        }
+    )
+
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            await transform.transform_input_to_output(spec, "default", MagicMock())
+        return
+    output = await transform.transform_input_to_output(spec, "default", MagicMock())
+    assert output.environment == environment
+    assert output.environment_image == spec.environment_image
+    assert environment_checks.await_count == (2 if environment else 0)

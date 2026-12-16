@@ -11,7 +11,14 @@ import pytest
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from nhx.customization_common.schemas.values import OutputNameType
 from nhx.rl.app.jobs.training.schemas import BatchingStrategy, OptimizerType, PolicyBackend
-from nhx.rl.schemas import DPOTraining, GRPOTraining, OutputResponse, ParallelismParams, RlJobOutput
+from nhx.rl.schemas import (
+    DPOTraining,
+    GRPOTraining,
+    GymEnvironmentImage,
+    OutputResponse,
+    ParallelismParams,
+    RlJobOutput,
+)
 from nhx.rl.schemas.job import GRPO_LEARNING_RATE_DEFAULTS
 
 
@@ -126,15 +133,53 @@ def test_dpo_output_must_be_full_weight_model() -> None:
         _make_job_output(DPOTraining(type="dpo"), out_type=OutputNameType.ADAPTER)
 
 
-def test_grpo_requires_environment() -> None:
-    job = RlJobOutput(
-        model="default/base",
-        dataset="default/gym-data",
-        training=GRPOTraining(type="grpo"),
-        output=_make_output(),
+PINNED_IMAGE = "registry.example.com/envs/math@sha256:" + "a" * 64
+IMAGE_ENV = {"image": PINNED_IMAGE, "config_paths": ["resources_servers/math/configs/math.yaml"]}
+
+
+@pytest.mark.parametrize(
+    ("training", "environment", "environment_image", "error"),
+    [
+        ({"type": "grpo"}, None, None, "exactly one of environment"),
+        ({"type": "grpo"}, "default/env", IMAGE_ENV, "exactly one of environment"),
+        ({"type": "grpo"}, "default/env", None, None),
+        ({"type": "grpo"}, None, IMAGE_ENV, None),
+        ({"type": "dpo"}, None, IMAGE_ENV, "applies only to GRPO"),
+    ],
+)
+def test_grpo_takes_one_environment(
+    training: dict[str, Any], environment: str | None, environment_image: dict | None, error: str | None
+) -> None:
+    job = RlJobOutput.model_validate(
+        {
+            "model": "default/base",
+            "dataset": "default/gym-data",
+            "environment": environment,
+            "environment_image": environment_image,
+            "training": training,
+            "output": _make_output().model_dump(),
+        }
     )
-    with pytest.raises(ValueError, match="environment fileset"):
+    if error is None:
         job.validate_for_training()
+    else:
+        with pytest.raises(ValueError, match=error):
+            job.validate_for_training()
+
+
+@pytest.mark.parametrize(
+    "environment_image",
+    [
+        {**IMAGE_ENV, "image": "registry.example.com/envs/math:latest"},
+        {**IMAGE_ENV, "config_paths": []},
+        {**IMAGE_ENV, "config_paths": ["/abs/config.yaml"]},
+        {**IMAGE_ENV, "config_paths": ["../outside.yaml"]},
+    ],
+    ids=["unpinned", "no-configs", "absolute", "escapes"],
+)
+def test_environment_image_rejects_invalid(environment_image: dict) -> None:
+    with pytest.raises(ValueError):
+        GymEnvironmentImage.model_validate(environment_image)
 
 
 def test_grpo_training_discriminator() -> None:
