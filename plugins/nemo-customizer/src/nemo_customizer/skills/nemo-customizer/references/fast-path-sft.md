@@ -23,6 +23,8 @@ nemo files filesets create "$DATASET-test" --workspace default --purpose dataset
 nemo files upload "/tmp/$DATASET-test/" "$DATASET-test" --workspace default
 ```
 
+**Exception, CORD-v2** (`scripts/import_cord.py`): it writes only `/tmp/cord-v2/` (`train/` and `validation/`), with no `-test` directory. Upload that one directory (`DATASET=cord-v2`) and skip the `$DATASET-test` commands. The Evaluator scores `validation/validation.jsonl` in the same fileset (`references/hf-conversion.md` § **Image rows**, `references/post-training-eval.md` § **CORD-v2**).
+
 **2. Model** — skip if entity exists (`nemo models list --workspace default`).
 
 ```bash
@@ -46,7 +48,7 @@ Instead of steps 1 and 2, `--upload-model <local path or HF repo id>` and `--upl
 - `nemo customization --upload-model nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 --upload-dataset ./sft-data` creates the resources and prints their refs as JSON on stdout, to paste into the job JSON.
 - `nemo customization <plugin> --job-json job.json --upload-model … --upload-dataset …` does the same and fills the refs into the job it submits. The file on disk is **not** rewritten. It may leave out the reference field itself (`model`, `dataset.training`, `dataset.path`; the next section lists them), but keep the rest of the object: unsloth's `dataset.apply_chat_template` and `model.load_in_4bit` reset to their defaults when the whole object is dropped.
 
-- **A ref belongs in one place.** Submit **fails**, before creating anything, when the job JSON sets `model` or `dataset` and you also pass the matching flag: the two name different resources. Remove the field to create it at submit, or drop the flag to use the file's ref.
+- **A ref belongs in one place.** Submit **fails**, before creating anything, when the job JSON sets a reference field (`model`, `model.name`, `dataset.training`, `dataset.path`, `dataset`, `environment`) and you also pass the matching flag: the two name different resources. Remove that reference field to create it at submit, or drop the flag to use the file's ref. Other keys in the same object do not conflict.
 - **A source is one file or one directory**, as with `nemo files upload`; a directory uploads recursively and keeps local file names. `--upload-model` also takes an HF repo id. `--upload-dataset` takes local files only, so convert an HF dataset first.
 - **`--upload-dataset` fills the one dataset reference:** automodel's `dataset.training`, unsloth's `dataset.path`, rl's `dataset`. Upload a directory holding the training file and, optionally, the validation file (`train.jsonl` + `validation.jsonl`); every backend tells them apart by name, and without a validation file holds out a share of the training rows.
 - **`--upload-environment` uploads a Gym package, it does not build one**; the **nemo-gym-environments** skill builds and validates it. automodel and unsloth reject the flag.
@@ -83,8 +85,10 @@ To serve the output when the job finishes, add `deployment_config`: `"default/<c
 ```bash
 nemo customization automodel --job-json /tmp/job.json --workspace default > /tmp/automodel-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/automodel-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
 ```
+
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 Or poll manually: `nemo jobs get-status "$JOB"` every 30–60s.
 
@@ -131,8 +135,10 @@ If the model uses `messages` chat format (preferred when the tokenizer has a cha
 ```bash
 nemo customization unsloth --job-json /tmp/job.json --workspace default > /tmp/unsloth-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/unsloth-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
 ```
+
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>` on submit (default is `gpu`).
 

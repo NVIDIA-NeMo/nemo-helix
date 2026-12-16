@@ -47,7 +47,7 @@ nemo auth status
 nemo jobs list-execution-profiles -f json
 ```
 
-`CLI_NOT_FOUND` → in a source checkout, `uv run nemo --help` from its root works and every command below takes the `uv run` prefix; otherwise stop and route to **nemo-setup**. A connection error from the last two commands is the **Platform URL** case below. The profile list feeds **Plugin pick**.
+`CLI_NOT_FOUND` → in a source checkout, `uv run nemo --help` from its root works: take the `uv run` prefix for every command, and **re-run the last two commands of the batch with it** (they failed without `nemo` on `PATH`, so there is no profile list yet); otherwise stop and route to **nemo-setup**. A connection error from the last two commands is the **Platform URL** case below. The profile list feeds **Plugin pick**.
 
 **Platform URL.** Export `NHX_BASE_URL` only when the user gives a platform URL, and remember whether they did. If a platform call fails with a connection error:
 

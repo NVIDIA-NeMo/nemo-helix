@@ -87,8 +87,10 @@ It runs one full epoch; `references/defaults.md` has the bounded-run alternative
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
 ```
+
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 Report progress with `references/reporting.md` § **RL (GRPO) example**.
 
@@ -132,7 +134,9 @@ nemo files list "$DATASET" --workspace default
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json   # add --profile <name> if the default gpu profile is wrong
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; waits until the job is terminal. Submit above does not wait, because it has no `--wait`.
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
 ```
+
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>`. `nemo customization rl explain` prints the live schema.
