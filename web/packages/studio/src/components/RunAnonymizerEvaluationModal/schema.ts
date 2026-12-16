@@ -90,7 +90,6 @@ export const buildEvaluateRequest = (
   const runModelConfigs = runJob.spec?.request?.model_configs ?? [];
   const alias = unusedJudgeAlias(runModelConfigs);
   request.model_configs = [
-    ...runModelConfigs,
     { alias, ...buildRoleModelConfig(JUDGE_ROLE, form.roleModels[JUDGE_ROLE]) },
   ];
   request.selected_models = {

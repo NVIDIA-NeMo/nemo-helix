@@ -27,7 +27,7 @@ import { JUDGE_ROLE } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import { useAnonymizerModels } from '@studio/routes/AnonymizerBuilderRoute/useAnonymizerModels';
 import { getAnonymizerEvaluateJobRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, type FC } from 'react';
+import { useEffect, useMemo, useRef, type FC } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 
@@ -68,10 +68,12 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
   const runModels = runJudgeModels(runJob);
   const closedRef = useRef(false);
 
-  const handleClose = () => {
-    closedRef.current = true;
-    onClose();
-  };
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+    };
+  }, []);
 
   const { mutateAsync: createEvaluateJob, isPending } = useAnonymizerCreateEvaluateJob({
     mutation: {
@@ -103,7 +105,7 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
   return (
     <FormModal
       open
-      onClose={handleClose}
+      onClose={onClose}
       title={`Run evaluation on '${runJob.name}'?`}
       submitButtonText="Run Evaluation"
       loading={isPending}

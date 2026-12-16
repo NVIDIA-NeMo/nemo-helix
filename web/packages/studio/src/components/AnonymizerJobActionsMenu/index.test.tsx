@@ -9,6 +9,7 @@ import type {
 } from '@nemo/sdk/generated/anonymizer/schema';
 import type { ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
+import { Button } from '@nvidia/foundations-react-core';
 import { AnonymizerJobActionsMenu } from '@studio/components/AnonymizerJobActionsMenu';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
@@ -29,6 +30,7 @@ import { renderRoute } from '@studio/tests/util/render';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useNavigate } from 'react-router';
 
 vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
@@ -44,8 +46,16 @@ const renderMenu = (menu: React.ReactElement) =>
     routes: [
       { path: ROUTES.workspace.anonymizerJob, element: menu },
       { path: ROUTES.workspace.anonymizerEvaluateJob, element: <LocationDisplay /> },
+      { path: '/elsewhere', element: ELSEWHERE },
     ],
   });
+
+const ELSEWHERE = 'Somewhere else';
+
+const LeaveButton = () => {
+  const navigate = useNavigate();
+  return <Button onClick={() => navigate('/elsewhere')}>Leave</Button>;
+};
 
 const job = (status: HelixJobStatus, request?: Partial<AnonymizerRequest>) =>
   ({ name: 'my-job', workspace: 'default', status, spec: { request } }) as unknown as AnonymizerJob;
@@ -154,7 +164,10 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
     await openEvaluationModal(
       job(HelixJobStatus.completed, {
         model_configs: runModelConfigs,
-        selected_models: { rewrite: { evaluator: 'model-1' }, evaluate: { rewrite_judge: 'judge' } },
+        selected_models: {
+          rewrite: { evaluator: 'model-1' },
+          evaluate: { rewrite_judge: 'judge' },
+        },
       })
     );
     const dialog = within(screen.getByRole('dialog'));
@@ -164,7 +177,7 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
     ).toBeChecked();
   });
 
-  it('stays on the run when the modal is closed before the evaluation starts', async () => {
+  const deferEvaluateResponse = () => {
     let respond: () => void = () => {};
     const responded = new Promise<void>((resolve) => {
       respond = resolve;
@@ -180,15 +193,42 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
         return HttpResponse.json(anonymizerEvaluateJob('my-eval', 'my-job'));
       })
     );
+    return async () => {
+      respond();
+      await requestHandled;
+    };
+  };
+
+  it('stays on the run when the modal is closed before the evaluation starts', async () => {
+    const respond = deferEvaluateResponse();
     await openEvaluationModal(job(HelixJobStatus.completed));
     const dialog = within(screen.getByRole('dialog'));
 
     await userEvent.click(dialog.getByRole('button', { name: 'Run Evaluation' }));
     await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
-    respond();
-    await requestHandled;
+    await respond();
 
     expect(await screen.findByText('Evaluation started.')).toBeInTheDocument();
+    expect(screen.queryByTestId(LOCATION_DISPLAY_TEST_ID)).not.toBeInTheDocument();
+  });
+
+  it('stays where the user went when they leave the run before the evaluation starts', async () => {
+    const respond = deferEvaluateResponse();
+    renderMenu(
+      <>
+        <AnonymizerJobActionsMenu job={job(HelixJobStatus.completed)} includeRunEvaluation />
+        <LeaveButton />
+      </>
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+    const dialog = within(await screen.findByRole('dialog'));
+
+    await userEvent.click(dialog.getByRole('button', { name: 'Run Evaluation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Leave', hidden: true }));
+    await respond();
+
+    expect(await screen.findByText('Evaluation started.')).toBeInTheDocument();
+    expect(screen.getByText(ELSEWHERE)).toBeInTheDocument();
     expect(screen.queryByTestId(LOCATION_DISPLAY_TEST_ID)).not.toBeInTheDocument();
   });
 
@@ -223,7 +263,6 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
       spec: {
         job: 'my-job',
         model_configs: [
-          ...runModelConfigs,
           {
             alias: 'judge-2',
             model: 'meta/llama',

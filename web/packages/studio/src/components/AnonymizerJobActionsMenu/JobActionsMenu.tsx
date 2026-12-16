@@ -23,7 +23,6 @@ interface JobActionsMenuProps {
   readonly onDeleted?: () => void;
   readonly actions?: QuickActionItem[];
   readonly slotPrimaryAction?: ReactNode;
-  /** Also offer these actions in the command palette. Set on the details page only. */
   readonly pageCommands?: boolean;
   readonly pageActions?: readonly PageAction[];
 }

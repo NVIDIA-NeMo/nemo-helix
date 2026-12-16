@@ -24,7 +24,6 @@ interface AnonymizerJobActionsMenuProps {
   includeViewDetails?: boolean;
   includeRunEvaluation?: boolean;
   onDeleted?: () => void;
-  /** Also offer Cancel and Run evaluation in the command palette. Set on the details page only. */
   pageCommands?: boolean;
 }
 
