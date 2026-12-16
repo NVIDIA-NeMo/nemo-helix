@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ConfirmationModal } from '@nemo/common/src/components/ConfirmationModal';
-import { useEffect, useRef, type FC } from 'react';
-import { useBlocker } from 'react-router';
+import { useRef, type FC } from 'react';
+import { useBeforeUnload, useBlocker } from 'react-router';
 
 interface LeaveRunningChatGuardProps {
   isRunning: boolean;
@@ -13,14 +13,11 @@ export const LeaveRunningChatGuard: FC<LeaveRunningChatGuardProps> = ({ isRunnin
   const blocker = useBlocker(isRunning);
   const isLeavingRef = useRef(false);
 
-  useEffect(() => {
-    if (!isRunning) {
-      return;
+  useBeforeUnload((event) => {
+    if (isRunning) {
+      event.preventDefault();
     }
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [isRunning]);
+  });
 
   if (blocker.state !== 'blocked') {
     return null;
