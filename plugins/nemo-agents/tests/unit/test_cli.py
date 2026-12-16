@@ -1095,6 +1095,38 @@ def test_local_invoke_runs_fabric_config_once(tmp_path: Path, with_reference: bo
     assert parsed["runtime_id"] == "runtime-1"
 
 
+def test_local_invoke_missing_dependency_exits_without_traceback(tmp_path: Path) -> None:
+    config = tmp_path / "agent.yaml"
+    config.write_text(
+        "\n".join(
+            [
+                "config_format: nemo-agents-spec-v1",
+                "name: fabric-agent",
+                "default_harness: deepagents",
+                "harnesses:",
+                "  deepagents:",
+                "    kind: deepagents",
+                "models:",
+                "  default:",
+                "    provider: openai",
+                "    model: openai/gpt-5.4",
+                "",
+            ]
+        )
+    )
+
+    async def _invoke_agent_config_once(agent_config: Any, inputs: list[Any], *, base_dir: Path):
+        raise ModuleNotFoundError("No module named 'deepagents'", name="deepagents")
+
+    app = AgentsCLI().get_cli()
+    with patch("nemo_agents_plugin.fabric.invocation.invoke_agent_config_once", _invoke_agent_config_once):
+        result = CliRunner().invoke(app, ["invoke", "--agent-config", str(config), "--input", "hello"])
+
+    assert result.exit_code == 1
+    assert "Missing dependency 'deepagents'" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_local_invoke_fabric_config_exits_nonzero_on_failed_result(tmp_path: Path) -> None:
     from nemo_agents_plugin.fabric.runtime import FabricRuntimeResult
 
