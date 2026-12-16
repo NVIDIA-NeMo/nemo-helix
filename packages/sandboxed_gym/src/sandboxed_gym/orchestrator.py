@@ -106,16 +106,17 @@ def _json_bytes(value: Any) -> bytes:
     return json.dumps(value).encode("utf-8")
 
 
-def _error_body(exc: urllib.error.HTTPError) -> str:
-    """An HTTP error's body, or "" if the connection dropped while it was being read.
+def _error_body(exc: urllib.error.HTTPError) -> str | None:
+    """An HTTP error's body, or None if the connection dropped while it was being read.
 
     Read inside an ``except HTTPError`` block, where a second exception would skip the caller's other handlers
-    and escape as itself. Without the body, the error is still classified by its status code.
+    and escape as itself. None is kept apart from an empty body so a caller can tell a body that arrived empty
+    from one that was lost: the body is what says whether the proxy or the host answered.
     """
     try:
         return exc.read().decode("utf-8", errors="replace")
     except (OSError, http.client.HTTPException):
-        return ""
+        return None
 
 
 def _async_http_error(url: str, exc: urllib.error.HTTPError, *, submit: bool) -> RolloutTransportError:
@@ -124,7 +125,8 @@ def _async_http_error(url: str, exc: urllib.error.HTTPError, *, submit: bool) ->
     Every async request is safe to resend, so anything that might pass is retryable; only what the host
     itself refused, or a host without the API, fails the chunk at once.
     """
-    detail = _error_body(exc)
+    # A lost body changes nothing here: every request is resent under its id, so the status decides.
+    detail = _error_body(exc) or ""
     if submit and exc.code == 404:
         return RolloutTransportError(
             f"the Gym host at {url} has no async rollout API (HTTP 404): its image predates it. Use a newer "
@@ -459,7 +461,7 @@ class SandboxedGymSession:
             with open_host(self.host, url, timeout=30) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"gym host /entries failed: HTTP {exc.code} {_error_body(exc)}") from exc
+            raise RuntimeError(f"gym host /entries failed: HTTP {exc.code} {_error_body(exc) or ''}") from exc
         entries = body.get("entries") if isinstance(body, dict) else None
         if not isinstance(entries, dict):
             raise RuntimeError("gym host /entries did not return an entries object")
@@ -569,6 +571,12 @@ class SandboxedGymSession:
                     results = await asyncio.to_thread(self._post_chunk, chunk)
             except RolloutTransportError as exc:
                 if not exc.retryable or attempt == self._max_attempts:
+                    if exc.retryable and self._rollout_protocol == "async":
+                        # Only a submit can end here still retryable, since every error after the host
+                        # accepts a batch is final and has acknowledged it already. A submit whose answers were
+                        # all lost may have started a batch nobody will collect, so release it. An id the host
+                        # never saw is ignored.
+                        await asyncio.to_thread(self._acknowledge_unconfirmed, request_id)
                     raise RolloutTransportError(
                         f"rollout {label} ({len(chunk)} example(s)) failed after {attempt} attempt(s): {exc}",
                         retryable=exc.retryable,
@@ -615,7 +623,14 @@ class SandboxedGymSession:
             ) as response:
                 payload = response.read()
         except urllib.error.HTTPError as exc:
-            raise self._transport_error(_error_body(exc), exc.code, chunk, started) from exc
+            body = _error_body(exc)
+            if body is None:
+                # The body is what says whether the proxy gave up or the host is still working, and this request
+                # has no id to deduplicate a resend against, so a resend could run the examples a second time.
+                raise self._in_transit_error(
+                    f"HTTP {exc.code}, and its body could not be read", chunk, started, retryable=False
+                ) from exc
+            raise self._transport_error(body, exc.code, chunk, started) from exc
         except urllib.error.URLError as exc:
             # Raised before any response headers arrived, so the host almost certainly never began
             # this chunk. Safe to retry.
@@ -649,6 +664,11 @@ class SandboxedGymSession:
         Once the host has accepted the batch, only the results request is retried. Submitting again then would
         hide a host that restarted and lost the batch: its empty registry would take the same id as new work and
         run the chunk a second time, where asking for results gets the ``unknown`` that reports the loss.
+
+        That leaves one case where a chunk can run twice: the host restarts between a lost submit answer and its
+        retry. It is accepted. The host keeps its record of batches only in memory and nothing restarts it, so
+        the batch died with it and running again is the only way to get a result. A restart also takes far
+        longer than the retry backoff, so the retry finds no host at all.
         """
         body = _json_bytes({"request_id": request_id, "examples": chunk})
         self._ensure_request_fits(body)
@@ -777,6 +797,15 @@ class SandboxedGymSession:
                 origin="sandbox",
             )
         return None
+
+    def _acknowledge_unconfirmed(self, request_id: str) -> None:
+        """Release a batch whose submit never got an answer, which the host may or may not have accepted."""
+        try:
+            _, results_url = self._async_urls()
+            self._acknowledge(results_url, request_id)
+        except Exception:
+            # Cleanup must not replace the failure that sent us here.
+            LOGGER.warning("rollout %s: could not release its batch", request_id, exc_info=True)
 
     def _acknowledge(self, results_url: str, request_id: str) -> None:
         """Tell the host it can drop the batch's result.

@@ -327,6 +327,37 @@ def test_a_cut_off_error_body_keeps_its_status(monkeypatch: pytest.MonkeyPatch) 
     assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "submit", "results", "results"]
 
 
+def test_a_chunk_whose_submit_answers_are_all_lost_releases_its_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The host may have accepted a submit whose answer never arrived, and nothing else would ever collect it."""
+    lost = urllib.error.URLError("connection reset")
+    acknowledged: list[list[str]] = []
+
+    def _acknowledge(request: dict[str, Any]) -> bytes:
+        acknowledged.append(request["ack"])
+        return b"{}"
+
+    seen = _answers(monkeypatch, lost, lost, _acknowledge)
+    with pytest.raises(RolloutTransportError):
+        run_coro_sync(_session("http://host/rollouts/run", rollout_max_attempts=2).arun_rollouts([{"id": 1}]))
+    assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "submit", "results"]
+    assert len(acknowledged) == 1 and len(acknowledged[0]) == 1
+
+
+def test_a_submit_the_host_refused_is_not_acknowledged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host without the API never accepted the batch, so there is nothing to release."""
+    seen = _answers(monkeypatch, _status(404, b"not found"))
+    with pytest.raises(RolloutTransportError):
+        run_coro_sync(_session("http://host/rollouts/run").arun_rollouts([{"id": 1}]))
+    assert [url.rsplit("/", 1)[1] for url in seen] == ["submit"]
+
+
+def test_a_failed_release_does_not_replace_the_chunks_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    lost = urllib.error.URLError("connection reset")
+    _answers(monkeypatch, lost, lost, urllib.error.URLError("still down"))
+    with pytest.raises(RolloutTransportError, match="failed after 2 attempt"):
+        run_coro_sync(_session("http://host/rollouts/run", rollout_max_attempts=2).arun_rollouts([{"id": 1}]))
+
+
 def test_more_chunks_in_flight_than_the_host_keeps_is_refused_up_front() -> None:
     with pytest.raises(ValueError, match="rollout_max_in_flight"):
         _session("http://host/rollouts/run", rollout_max_in_flight=runtime.DEFAULT_MAX_PENDING_ROLLOUTS + 1)
