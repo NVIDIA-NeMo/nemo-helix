@@ -11,6 +11,9 @@ FROM ${NHX_PYTHON_BASE} AS builder
 COPY --from=nhx-workspace . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --only-group core-services --no-editable
+# Verify the installed native Cedar extension, policies, and schema.
+RUN /app/.venv/bin/python -c 'from nhx.core.auth.app.embedded_pdp.cedar_engine import load_policies; load_policies()'
+
 # Pre-install DuckDB aws + httpfs so OTLP log ingestion works without outbound network.
 # Download the extension artifacts directly over HTTPS and install from local files
 # because DuckDB's default remote INSTALL path can be blocked or flaky in some build environments.

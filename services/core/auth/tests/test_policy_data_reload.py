@@ -6,6 +6,7 @@
 import asyncio
 import contextvars
 import socket
+import threading
 from datetime import datetime, timezone
 
 import httpx
@@ -315,16 +316,26 @@ async def test_authoritative_reader_is_complete_and_fixed_scope(policy_store):
 
 
 @pytest.mark.asyncio
-async def test_boundary_reads_fresh_grants_and_system_admins_without_publication(policy_store, monkeypatch):
+async def test_boundary_reads_fresh_grants_and_system_admins_without_publication(policy_store, monkeypatch, tmp_path):
     async with policy_store() as session:
         session.add_all([DBWorkspace(id="sys", name="system"), DBWorkspace(id="other", name="other")])
         await session.commit()
 
-    def with_static_grant(data):
-        data["authz"]["principals"] = {"alice": {"workspaces": {"default": ["Viewer"]}}}
-        return data, set()
+    static_file = tmp_path / "static-authz.yaml"
+    static_file.write_text("authz: {principals: {alice: {workspaces: {default: [Viewer]}}}}")
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data._STATIC_DATA_PATH", static_file)
+    monkeypatch.setattr(
+        "nhx.core.auth.app.authorization_data._merge_plugin_authz_contributions",
+        lambda *_: pytest.fail("inspection must not discover plugins"),
+    )
+    loop_thread = threading.get_ident()
+    classify = policy_data.classify_workspace_grants
 
-    monkeypatch.setattr("nhx.core.auth.app.authorization_data._merge_plugin_authz_contributions", with_static_grant)
+    def check_worker(document, workspace, caller):
+        assert threading.get_ident() != loop_thread
+        return classify(document, workspace, caller)
+
+    monkeypatch.setattr(policy_data, "classify_workspace_grants", check_worker)
     await add_binding(policy_store, name="unrelated", stored_workspace="other", granted_at="invalid")
     assert not await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
     await add_binding(policy_store, name="root", principal="alice", stored_workspace="system", role="HelixAdmin")
@@ -337,6 +348,65 @@ async def test_boundary_reads_fresh_grants_and_system_admins_without_publication
     with pytest.raises(ValueError, match="limit"):
         await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
     assert policy_data.get_published_policy_data() is None
+
+
+@pytest.mark.asyncio
+async def test_revoked_history_does_not_exhaust_active_boundary_budget(policy_store, monkeypatch):
+    monkeypatch.setattr(policy_data, "_MAX_BOUNDARY_ROWS", 1)
+    now = datetime.now(timezone.utc).isoformat()
+    # More than one cursor batch of historical rows must not crowd out a live grant.
+    async with policy_store() as session:
+        session.add_all(
+            DBEntity(
+                id=f"old-{i}",
+                name=f"old-{i}",
+                workspace="default",
+                entity_type="role_binding",
+                data={
+                    "principal": "former",
+                    "role": "Viewer",
+                    "granted_by": "admin",
+                    "granted_at": now,
+                    "revoked_at": now,
+                },
+            )
+            for i in range(1025)
+        )
+        await session.commit()
+    await add_binding(policy_store, name="service", principal="service:probe")
+    assert await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    await add_binding(policy_store, name="broken", revoked_at="not-a-date")
+    with pytest.raises(ValueError, match="Invalid role binding"):
+        await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+
+
+@pytest.mark.asyncio
+async def test_malformed_envoy_http_request_is_a_denial(policy_store):
+    app = FastAPI()
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post(
+            "/v2/authz/has_role", json={"input": {"attributes": None, "workspace": "default", "role": "Viewer"}}
+        )
+    assert response.status_code == 200
+    assert response.json()["result"]["has_role"] is False
+
+
+@pytest.mark.asyncio
+async def test_fresh_boundary_does_not_update_serving_replica(policy_store):
+    await add_binding(policy_store)
+    await policy_data.apply_embedded_policy_document()
+    before = policy_data.get_published_policy_data()
+    async with policy_store() as session:
+        row = await session.get_one(DBEntity, "viewer")
+        row.data = {**row.data, "revoked_at": datetime.now(timezone.utc).isoformat()}
+        await session.commit()
+    assert await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    assert policy_data.get_published_policy_data() == before
+    role = {"principal_id": "viewer@example.com", "role": "Viewer", "workspace": "default"}
+    assert evaluate("has_role", role)["has_role"] is True
+    await policy_data.apply_embedded_policy_document()
+    assert evaluate("has_role", role)["has_role"] is False
 
 
 @pytest.mark.asyncio

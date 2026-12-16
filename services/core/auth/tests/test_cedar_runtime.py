@@ -64,6 +64,36 @@ def test_route_document_is_detached_from_evaluator(reader_snapshot):
     assert engine.evaluate("allow", query)["allowed"] is True
 
 
+def test_standalone_and_published_policy_derive_same_scope_families(reader_snapshot):
+    reader_snapshot["authz"]["endpoints"]["/items"]["get"]["scopes"] = ["items:read"]
+    standalone = engine.CedarPolicy()
+    standalone.set_data(reader_snapshot)
+    engine.set_policy_data(reader_snapshot)
+    for scopes, expected in [([], True), (["items:read"], True), (["items:write"], False)]:
+        request = {"principal_id": "member", "method": "GET", "path": "/items", "scopes": scopes}
+        assert standalone.decision("allow", request)["allowed"] is expected
+        assert engine.evaluate("allow", request)["allowed"] is expected
+    assert "scope_families" not in reader_snapshot["authz"]
+
+
+@pytest.mark.usefixtures("reader_snapshot")
+@pytest.mark.parametrize(
+    "attributes", [None, [], {"request": 1}, {"request": {"http": False}}, {"request": {"http": {"headers": []}}}]
+)
+def test_invalid_envoy_record_returns_negative_decision(attributes):
+    query = {"principal_id": "member", "workspace": "system", "role": "Reader"}
+    assert engine.evaluate("has_role", query) == {"has_role": True}
+    assert engine.evaluate("has_role", {**query, "attributes": attributes}) == {"has_role": False}
+
+
+@pytest.mark.usefixtures("reader_snapshot")
+def test_role_budget_includes_final_membership_check(monkeypatch):
+    monkeypatch.setattr(engine, "MAX_CHECKS_PER_DECISION", 1)
+    monkeypatch.setattr(cedar_engine, "is_authorized_batch", lambda *_a, **_kw: pytest.fail("unexpected native call"))
+    with pytest.raises(engine.PolicyEngineError, match="budget"):
+        engine.evaluate("has_role", {"principal_id": "member", "workspace": "system", "role": "Reader"})
+
+
 @pytest.mark.usefixtures("reader_snapshot")
 def test_budget_counts_logical_work_before_deduplication(monkeypatch):
     query = {"principal_id": "member", "permissions": ["items.read"], "workspaces": ["system"] * 4}

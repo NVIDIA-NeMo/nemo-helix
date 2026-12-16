@@ -37,7 +37,9 @@ OpenShell checks its credential storage workspace through `GET /apis/auth/v2/iam
 
 The response contains only `workspace` and `only_service_or_platform_admin_grantees`. The boolean is `true` if every direct grantee is a service principal or has an explicit `HelixAdmin` binding in `system`. A wildcard (`*`) grant makes it `false`. The check includes static grants and a fresh read of active bindings in the named workspace and `system`; it does not expose grantee identities. If auth is disabled or the service cannot obtain trustworthy facts, it returns `503`, not a positive result.
 
-An empty workspace can satisfy the boundary. The result neither proves the workspace exists nor guarantees it will remain private. That is why the credential driver checks before and after preparing the workspace, then checks its own secret permissions separately.
+An empty workspace can satisfy the boundary. The result neither proves the workspace exists nor guarantees it will remain private. The driver checks before and after preparing the workspace, then checks its own secret permissions separately. These checks do not wait for every auth replica to refresh: the boundary can reflect a revocation while a replica serving a Secrets request still uses the previous grant. See [Refresh and propagation](/documentation/access-control/authorization/policy-engine#refresh-and-propagation) for the freshness of PDP evaluations.
+
+Inspection limits the number of **active** bindings in the named workspace and `system` combined. Revoked bindings do not consume this budget. The service still scans and validates stored rows in batches because a malformed revocation marker is not proof of revocation. This bounds memory, not database I/O or total work as history grows.
 
 ## Resource limits
 

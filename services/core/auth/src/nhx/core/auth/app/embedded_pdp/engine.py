@@ -38,7 +38,7 @@ class CedarPolicy:
 
     def set_data(self, data: dict[str, Any]) -> None:
         self._assert_owner_thread()
-        self._snapshot = Snapshot(copy.deepcopy(data))
+        self._snapshot = Snapshot(with_scope_families(copy.deepcopy(data)))
 
     def _current(self) -> tuple[Snapshot | None, PolicySet]:
         return self._snapshot, self._policies

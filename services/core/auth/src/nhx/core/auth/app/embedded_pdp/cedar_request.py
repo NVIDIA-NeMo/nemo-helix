@@ -28,12 +28,19 @@ def strings(values: Any) -> list[str]:
     return [string(s) for s in values]
 
 
+def record(parent: dict[str, Any], key: str) -> dict[str, Any]:
+    value = parent.get(key, {})
+    if not isinstance(value, dict):
+        raise MalformedInput(f"Expected a record for {key}")
+    return value
+
+
 class Claims:
     def __init__(self, data: dict[str, Any]):
-        http = data.get("attributes", {}).get("request", {}).get("http", {})
+        http = record(record(record(data, "attributes"), "request"), "http")
         headers: dict[str, str] = {}
-        for key, value in http.get("headers", {}).items():
-            name = key.lower()
+        for key, value in record(http, "headers").items():
+            name = string(key).lower()
             if name in headers and headers[name] != value:
                 raise MalformedInput("Conflicting values for a case-insensitive header")
             headers[name] = string(value)

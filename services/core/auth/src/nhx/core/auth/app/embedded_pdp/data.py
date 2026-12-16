@@ -18,7 +18,7 @@ from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from ..authorization_data import build_authorization_data
+from ..authorization_data import build_authorization_data, build_workspace_grant_boundary_data
 from .engine import classify_workspace_grants, get_published_policy_data, set_policy_data, set_policy_data_if_version
 
 logger = logging.getLogger(__name__)
@@ -48,16 +48,17 @@ class _RefreshState:
 _refresh_states: WeakKeyDictionary[asyncio.AbstractEventLoop, _RefreshState] = WeakKeyDictionary()
 
 
-def _parse_role_binding_rows(rows: Sequence[DBEntity], *, strict: bool = False) -> list[RoleBindingEntity]:
+def _binding_from_row(workspace: str, name: str, data: dict) -> RoleBindingEntity:
+    # Only the stored workspace determines where a binding grants access.
+    return RoleBindingEntity.model_validate({**data, "workspace": workspace, "name": name})
+
+
+def _parse_role_binding_rows(rows: Sequence[DBEntity]) -> list[RoleBindingEntity]:
     bindings = []
     for row in rows:
-        # Only the stored workspace determines where a binding grants access.
         try:
-            binding = RoleBindingEntity.model_validate({**row.data, "workspace": row.workspace, "name": row.name})
+            binding = _binding_from_row(row.workspace, row.name, row.data)
         except (ValidationError, TypeError):
-            if strict:
-                # Dropping even an ordinary grant could falsely classify a workspace as private.
-                raise ValueError(f"Invalid role binding {row.workspace}/{row.name}") from None
             principal = row.data.get("principal") if isinstance(row.data, dict) else None
             # Omitting an ordinary grant cannot add permissions. But omitting a
             # service restriction restores ServiceSystem, so never skip a row
@@ -85,23 +86,46 @@ async def _read_role_bindings() -> list[RoleBindingEntity]:
         return _parse_role_binding_rows(rows)
 
 
-async def inspect_workspace_grant_boundary(workspace: str, caller: str) -> bool:
-    """Inspect direct grants from a fresh, scoped DB read; never publish this partial view."""
-    session_maker = await get_account_session_maker()
-    async with session_maker() as session:
-        statement = (
-            select(DBEntity)
-            .where(DBEntity.entity_type == "role_binding", DBEntity.workspace.in_({workspace, "system"}))
-            .limit(_MAX_BOUNDARY_ROWS + 1)
-        )
-        rows = (await session.scalars(statement)).all()
-        if len(rows) > _MAX_BOUNDARY_ROWS:
-            raise ValueError("Workspace boundary inspection exceeds the role binding limit")
-        if any(row.workspace not in (workspace, "system") for row in rows):
+def _active_boundary_bindings(workspace: str, rows: Sequence[tuple[str, str, dict]]) -> list[RoleBindingEntity]:
+    active = []
+    for stored_workspace, name, data in rows:
+        if stored_workspace not in (workspace, "system"):
             raise ValueError("Unexpected workspace in grant boundary inspection")
-        bindings = _parse_role_binding_rows(rows, strict=True)
-    document = await build_authorization_data(role_bindings=bindings)
-    return classify_workspace_grants(document, workspace, caller)
+        try:
+            binding = _binding_from_row(stored_workspace, name, data)
+        except (ValidationError, TypeError):
+            # A malformed non-null revoked_at is not evidence that a grant was revoked.
+            raise ValueError(f"Invalid role binding {stored_workspace}/{name}") from None
+        if binding.revoked_at is None:
+            active.append(binding)
+    return active
+
+
+def _classify_boundary(bindings: list[RoleBindingEntity], workspace: str, caller: str) -> bool:
+    return classify_workspace_grants(build_workspace_grant_boundary_data(bindings), workspace, caller)
+
+
+async def inspect_workspace_grant_boundary(workspace: str, caller: str) -> bool:
+    """Inspect one fresh scoped read without publishing it or rebuilding application policy on the event loop."""
+    session_maker = await get_account_session_maker()
+    active: list[RoleBindingEntity] = []
+    async with session_maker() as session:
+        # Stream a single SELECT: bound memory and count only validated active bindings,
+        # without treating arbitrary non-null JSON as a trustworthy revocation timestamp.
+        statement = (
+            select(DBEntity.workspace, DBEntity.name, DBEntity.data)
+            .where(DBEntity.entity_type == "role_binding", DBEntity.workspace.in_({workspace, "system"}))
+            .execution_options(yield_per=1024)
+        )
+        result = (await session.stream(statement)).tuples()
+        try:
+            while rows := await result.fetchmany(1024):
+                active.extend(await asyncio.to_thread(_active_boundary_bindings, workspace, rows))
+                if len(active) > _MAX_BOUNDARY_ROWS:
+                    raise ValueError("Workspace boundary inspection exceeds the role binding limit")
+        finally:
+            await result.close()
+    return await asyncio.to_thread(_classify_boundary, active, workspace, caller)
 
 
 async def _read_workspace_role_bindings(workspace: str) -> list[RoleBindingEntity]:

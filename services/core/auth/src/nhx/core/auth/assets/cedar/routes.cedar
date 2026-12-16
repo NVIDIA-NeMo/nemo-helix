@@ -26,6 +26,8 @@ permit(principal, action == Action::"route", resource) when {
 permit(principal, action == Action::"route", resource) when {
     context.serviceId && !context.delegated && context.pattern == ""
 };
+// Keep route identity selection in sync across permits and forbids: direct calls
+// and delegated branches with actor requirements use actors; otherwise use subjects.
 permit(principal, action == Action::"route", resource) when {
     Role::"HelixAdmin".systemMembers.containsAny(if !context.delegated || !context.actorPerms.isEmpty() then context.actors else context.subjects)
 };

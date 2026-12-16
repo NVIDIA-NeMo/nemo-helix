@@ -225,7 +225,7 @@ class Evaluation:
     def role(self) -> bool:
         ws, role = string(self.data.get("workspace")), string(self.data.get("role"))
         ids = self.claims.role_ids
-        self.check_budget(len(ids))
+        self.check_budget(len(ids) + 1)
         results = self.batch(
             request("role", i, {"role": role, "serviceId": bool(SERVICE_ID.fullmatch(i))}, self.snapshot.binding(i, ws))
             for i in ids

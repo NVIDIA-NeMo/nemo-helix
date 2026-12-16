@@ -3,7 +3,9 @@
 
 """Assemble the authorization document from core, plugin, deployment, and binding data."""
 
+import copy
 import logging
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -17,6 +19,7 @@ from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.entities import RoleBindingEntity
 
 logger = logging.getLogger(__name__)
+_STATIC_DATA_PATH = Path(__file__).resolve().parents[1] / "assets" / "static-authz.yaml"
 
 # Plugin validation failures from the most recent completed discovery pass.
 _degraded_plugins: dict[str, list[str]] = {}
@@ -111,6 +114,29 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
     return merged
 
 
+def _merge_role_bindings(principals: dict, bindings: list[RoleBindingEntity]) -> None:
+    for binding in bindings:
+        if binding.revoked_at is not None:
+            continue
+        workspaces = principals.setdefault(binding.principal, {"workspaces": {}})["workspaces"]
+        roles = workspaces.setdefault(binding.workspace, [])
+        if binding.role not in roles:
+            roles.append(binding.role)
+
+
+@lru_cache(maxsize=1)
+def _static_principals(source: bytes) -> dict:
+    # Key by content so replacing the packaged file cannot leave a stale grant projection.
+    return yaml.safe_load(source)["authz"].get("principals", {})
+
+
+def build_workspace_grant_boundary_data(bindings: list[RoleBindingEntity]) -> dict:
+    """Direct assignments only: plugin discovery and role definitions do not assign principals."""
+    principals = copy.deepcopy(_static_principals(_STATIC_DATA_PATH.read_bytes()))
+    _merge_role_bindings(principals, bindings)
+    return {"authz": {"principals": principals}}
+
+
 async def build_authorization_data(
     entities_client: EntityClient | None = None,
     *,
@@ -122,8 +148,7 @@ async def build_authorization_data(
     over an optional entity client. With neither, return the configured static policy
     data (used by callers that only need role, scope or permission declarations).
     """
-    path = Path(__file__).resolve().parents[1] / "assets" / "static-authz.yaml"
-    with path.open() as source:
+    with _STATIC_DATA_PATH.open() as source:
         static_data = yaml.safe_load(source)
     bundled_roles = static_data["authz"]["roles"]
     static_data, quarantined_permissions = _merge_plugin_authz_contributions(static_data)
@@ -159,11 +184,5 @@ async def build_authorization_data(
                 break
             page += 1
 
-    for binding in role_bindings or []:
-        if binding.revoked_at is not None:
-            continue
-        workspaces = principals.setdefault(binding.principal, {"workspaces": {}})["workspaces"]
-        roles = workspaces.setdefault(binding.workspace, [])
-        if binding.role not in roles:
-            roles.append(binding.role)
+    _merge_role_bindings(principals, role_bindings or [])
     return with_scope_families(static_data)
