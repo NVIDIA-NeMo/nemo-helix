@@ -3,6 +3,7 @@
 
 import json
 import threading
+import traceback
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -276,7 +277,7 @@ def test_inject_secret_env_vars_rejects_missing_value_field():
             inject_secret_env_vars(env.copy())
 
 
-def _access_response(payload: dict[str, str | None]) -> MagicMock:
+def _access_response(payload: dict[str, object]) -> MagicMock:
     response = MagicMock()
     response.read.return_value = json.dumps(payload).encode("utf-8")
     response.__enter__.return_value = response
@@ -284,7 +285,7 @@ def _access_response(payload: dict[str, str | None]) -> MagicMock:
     return response
 
 
-def _inject(secrets_env: str, payload: dict[str, str | None]) -> dict[str, str]:
+def _inject(secrets_env: str, payload: dict[str, object]) -> dict[str, str]:
     env = {NEMO_JOB_SECRETS_ENVVAR: secrets_env, "NHX_SECRETS_URL": "http://secrets.example"}
     auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
     with (
@@ -316,6 +317,15 @@ def test_inject_secret_env_vars_injects_the_env_backed_default_ngc_key_by_name()
 def test_inject_secret_env_vars_refuses_a_response_without_an_id_for_a_stored_secret():
     with pytest.raises(RuntimeError, match="was replaced after the job was submitted"):
         _inject("HF_TOKEN=default/hf-token#secret-1", {"value": "secret-value"})
+
+
+def test_inject_secret_env_vars_keeps_a_malformed_response_out_of_the_error():
+    """The scheduler logs and stores the whole traceback, so the error must not carry the response's content."""
+    marker = "synthetic-credential-4f1c"
+    with pytest.raises(RuntimeError, match="missing string value field") as excinfo:
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": [marker]})
+
+    assert marker not in "".join(traceback.format_exception(excinfo.value))
 
 
 def test_inject_secret_env_vars_rejects_non_http_secrets_url():

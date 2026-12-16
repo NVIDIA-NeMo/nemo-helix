@@ -545,8 +545,10 @@ def _fetch_secret(
 
     try:
         secret = _SecretAccess.model_validate(payload)
-    except ValidationError as exc:
-        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field") from exc
+    except ValidationError:
+        # Without the cause: a validation error quotes the response, which can hold credential material, and the
+        # scheduler logs and stores the whole traceback.
+        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field") from None
     # Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not.
     if (secret.id or None) != secret_id:
         raise RuntimeError(
