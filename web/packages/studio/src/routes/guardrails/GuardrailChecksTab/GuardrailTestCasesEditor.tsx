@@ -4,6 +4,7 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { ListCheckmark, Add } from '@nemo/icons/icons';
 import type { RailsConfig } from '@nemo/sdk/generated/platform/schema';
@@ -20,7 +21,6 @@ import { getMainModelName } from '@studio/routes/guardrails/GuardrailConfigTab/m
 import { getGuardrailChecksSubTabRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { type FC, useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
 
 /** Which config a run is dispatched against. */
 type RunTarget = 'draft' | 'saved';

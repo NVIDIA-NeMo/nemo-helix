@@ -1682,6 +1682,7 @@ envoyProxy:
 #           - iam.read
 #           - iam.delete
 #           - iam.list
+#           - intake.sessions.delete
 #           - workspaces.update
 #           - workspaces.delete
 #           - workspaces.members.list

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
@@ -14,7 +15,6 @@ import { useEvaluationJob } from '@studio/routes/EvaluationDetailRoute/useEvalua
 import { tooltipClassName } from '@studio/styles/common';
 import { formatCost } from '@studio/util/intakeTelemetry';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 const JOB_NAME_MAX_LENGTH = 20;
 

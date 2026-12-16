@@ -6,6 +6,7 @@ import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
+import { HelixAssistant } from '@studio/components/HelixAssistant';
 import { ConnectionBanner } from '@studio/components/Layouts/ConnectionBanner';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
@@ -132,8 +133,8 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     : "[grid-template-areas:'banner_banner''logobar_navbar''sidebar_content']";
 
   // Rendered as direct grid children; the provider adds no DOM of its own, so
-  // it can wrap both the nav (pop-out chat) and the outlet (full chat) while
-  // keeping a single shared chat runtime alive across workspace navigation.
+  // it can wrap the page and the floating assistant while keeping a single
+  // shared chat runtime alive across workspace navigation.
   const content = (
     <>
       <ConnectionBanner />
@@ -150,6 +151,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     ASSISTANT_STUDIO_ENABLED && workspace ? (
       <AssistantChatProvider key={workspace} workspace={workspace}>
         {content}
+        <HelixAssistant />
       </AssistantChatProvider>
     ) : (
       content
