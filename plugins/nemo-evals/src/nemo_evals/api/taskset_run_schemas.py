@@ -283,6 +283,13 @@ class TasksetRunStatus(BaseModel):
     taskset_ref: str = Field(
         description="Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex digest>."
     )
+    frozen_tasks_digest: str | None = Field(
+        default=None,
+        description=(
+            "SHA-256 hex digest of frozen_tasks.json at submission, even when excluded from the bundle. "
+            "Absent on older runs."
+        ),
+    )
     phase: TasksetRunPhase = Field(description="Execution progress. Starts accepted; terminal phases never change.")
     result_state: ResultState = Field(
         description=(

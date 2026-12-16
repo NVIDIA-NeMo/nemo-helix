@@ -11,17 +11,21 @@ which is fine for hundreds of trials. TODO(M5 story 7): stream one task at a tim
 import json
 import tempfile
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from filesets import AsyncFilesetFileSystem, parse_fileset_ref
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
+from nemo_evals.jobs.attempt_tasks import snapshot_bytes
 from nemo_evals.jobs.harbor_scoring import harbor_scoring_task
 from nemo_evals.taskset_runs.plan_storage import load_plan
 from nemo_evals.taskset_runs.specs import TASK_BUNDLE_FILES, AcceptedTaskOutput, TasksetBundleSpec, TasksetRunPlan
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.file_manager import AsyncFilesetFileManager
+from nemo_helix_plugin.jobs.ignore_patterns import matches_ignore_patterns
+from nhx_evals_sdk.agent_eval.persistence import FROZEN_TASKS_FILENAME
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, RunMetadata
 from nhx_evals_sdk.agent_eval.runtimes.harbor.scoring import harbor_scoring_metrics
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
@@ -115,10 +119,18 @@ def merge_task_bundles(spec: TasksetBundleSpec, plan: TasksetRunPlan, parts: lis
 async def write_taskset_bundle(spec: TasksetBundleSpec, out_dir: Path, *, files: AsyncFilesClient) -> AgentEvalResult:
     """Read the plan and every accepted task bundle, then write the merged bundle to ``out_dir``."""
     plan = await load_plan(files, spec.plan_ref, expected_digest=spec.plan_digest)
+    frozen_tasks = None
+    if spec.frozen_tasks_digest is not None and not matches_ignore_patterns(
+        Path(FROZEN_TASKS_FILENAME), plan.spec.result_ignore_patterns
+    ):
+        frozen_tasks = snapshot_bytes(plan.spec)
+        if sha256(frozen_tasks).hexdigest() != spec.frozen_tasks_digest:
+            raise ValueError("Frozen tasks digest mismatch")
+
     with tempfile.TemporaryDirectory(prefix="taskset-bundle-") as scratch:
         parts = [await read_task_bundle(files, accepted, Path(scratch)) for accepted in spec.accepted]
     result = merge_task_bundles(spec, plan, parts)
-    result.persist(out_dir, write_dashboard=True)
+    result.persist(out_dir, write_dashboard=True, frozen_tasks=frozen_tasks)
     return result
 
 

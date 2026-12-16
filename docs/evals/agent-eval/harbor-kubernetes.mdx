@@ -719,8 +719,18 @@ The bundle:
 agent-eval-results/
   report.html     # summary and every score; open in a browser
   summary.json    # the scores `runs results` shows
+  frozen_tasks.json  # all resolved tasks in submission order
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
 ```
+
+Even for partial results, `frozen_tasks.json` includes every planned task. To verify the download, compare its SHA-256 with the digest recorded at submission. The two values should match.
+
+```bash
+nemo evals runs status "$RUN_ID" --workspace "$WS" --json | jq -r '.run.frozen_tasks_digest'
+shasum -a 256 "$RUN_ID/agent-eval-results/frozen_tasks.json"
+```
+
+If `result_ignore_patterns` excludes `frozen_tasks.json`, the bundle omits both the file and its `artifacts.frozen_tasks` entry in `run.json`. The digest remains available in run status. Older runs without a digest omit the file.
 
 Read the trials in Python:
 

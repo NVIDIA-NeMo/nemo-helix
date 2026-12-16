@@ -10860,6 +10860,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -11003,6 +11008,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
