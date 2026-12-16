@@ -24,7 +24,6 @@ export interface FetchFileContentParams {
   range?: [number, number];
   /** The whole file, for editing; refuses files over {@link EDITOR_MAX_BYTES}. Ignored with `range`. */
   fullContent?: boolean;
-  fileSize?: number | null;
 }
 
 export function parseContentLength(header: string | null): number | null {
@@ -38,26 +37,6 @@ export function parseContentLength(header: string | null): number | null {
   return size;
 }
 
-export function getFilesetFilePath(workspace: string, name: string, path: string): string {
-  const [fileUrl] = getFilesDownloadFileQueryKey(
-    encodeURIComponent(workspace),
-    encodeURIComponent(name),
-    encodeURIComponent(path)
-  );
-  return fileUrl;
-}
-
-export async function fetchFilesetFileMetadata(fileUrl: string, signal?: AbortSignal) {
-  const response = await platformFetch(fileUrl, { method: 'HEAD', signal });
-  if (!response.ok) {
-    throw new Error('Unable to find base file.');
-  }
-  return {
-    size: parseContentLength(response.headers.get('content-length')),
-    mimeType: response.headers.get('content-type') ?? undefined,
-  };
-}
-
 /** Without `range` or `fullContent`, text over {@link FILE_PREVIEW_MAX_BYTES} is cut at its last full line. */
 export async function fetchFileContent({
   workspace,
@@ -65,17 +44,24 @@ export async function fetchFileContent({
   path,
   range,
   fullContent,
-  fileSize: knownFileSize,
 }: FetchFileContentParams): Promise<string> {
   if (isBinaryExtension(path)) {
     throw new Error('Text preview not available for binary files.');
   }
 
-  const fileUrl = getFilesetFilePath(workspace, name, path);
-  let fileSize: number | null;
+  const [fileUrl] = getFilesDownloadFileQueryKey(
+    encodeURIComponent(workspace),
+    encodeURIComponent(name),
+    encodeURIComponent(path)
+  );
+
+  let fileSize: number | null = null;
   try {
-    fileSize =
-      knownFileSize === undefined ? (await fetchFilesetFileMetadata(fileUrl)).size : knownFileSize;
+    const headResponse = await platformFetch(fileUrl, { method: 'HEAD' });
+    if (!headResponse.ok) {
+      throw new Error('Unable to find base file.');
+    }
+    fileSize = parseContentLength(headResponse.headers.get('content-length'));
   } catch {
     throw new Error('Unable to find base file.');
   }

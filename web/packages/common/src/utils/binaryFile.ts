@@ -33,17 +33,20 @@ const AUDIO_MIME_TYPES = new Map([
   ['weba', 'audio/webm'],
 ]);
 
-const UNSUPPORTED_AUDIO_EXTENSIONS = new Set(['aif', 'aiff', 'wma', 'amr', 'mid', 'midi']);
-
 export const BINARY_FILE_EXTENSIONS = new Set([
   ...IMAGE_FILE_EXTENSIONS,
   ...VIDEO_MIME_TYPES.keys(),
   ...AUDIO_MIME_TYPES.keys(),
-  ...UNSUPPORTED_AUDIO_EXTENSIONS,
   'avi',
   'mkv',
   'wmv',
   'flv',
+  'aif',
+  'aiff',
+  'wma',
+  'amr',
+  'mid',
+  'midi',
   'zip',
   'tar',
   'gz',
@@ -81,18 +84,7 @@ export function getVideoMimeType(path: string): string | undefined {
   return ext === undefined ? undefined : VIDEO_MIME_TYPES.get(ext);
 }
 
-export function getAudioMimeType(path: string, contentType?: string): string | null | undefined {
-  const extension = getExtension(path) ?? '';
-  if (UNSUPPORTED_AUDIO_EXTENSIONS.has(extension)) {
-    return null;
-  }
-  const mimeType = contentType?.trim();
-  const mediaType = mimeType?.split(';')[0]?.trim().toLowerCase();
-  if (mediaType?.startsWith('audio/')) {
-    return mimeType;
-  }
-  if (mediaType && mediaType !== 'application/octet-stream') {
-    return undefined;
-  }
-  return AUDIO_MIME_TYPES.get(extension);
+export function getAudioMimeType(path: string): string | undefined {
+  const ext = getExtension(path);
+  return ext === undefined ? undefined : AUDIO_MIME_TYPES.get(ext);
 }
