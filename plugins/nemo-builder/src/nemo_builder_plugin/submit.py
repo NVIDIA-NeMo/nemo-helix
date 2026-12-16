@@ -18,7 +18,7 @@ from nemo_builder_plugin.identity import ImageReference
 from nemo_builder_plugin.plan import BuildPlan, PlannedImage
 from nemo_builder_plugin.schema import BuildSet, FileSetSource
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
@@ -299,7 +299,9 @@ async def _job_exists_for(job_name: str, digest: str, get_job_fields: GetJobFiel
     """Whether this request's job already exists, rather than none, or one another request holds."""
     try:
         fields = await get_job_fields(job_name)
-    except NotFoundError:
+    except (NotFoundError, PermissionDeniedError):
+        # A caller who may create jobs but not read them has none to reuse: the submit then checks the filesets
+        # and creates the job, as a first submit does.
         return False
     return fields.get("request_digest") == digest
 

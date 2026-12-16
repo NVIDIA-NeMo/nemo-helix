@@ -511,6 +511,7 @@ class TestAwaitPod:
                 timeouts.append(timeout_seconds)
                 # The client gives up on a silent connection soon after the server would have closed it.
                 assert _request_timeout[1] <= timeout_seconds + supervise._WATCH_READ_SLACK_SECONDS
+                assert timeout_seconds <= supervise._WATCH_WINDOW_SECONDS
                 clock.now += 60
                 stream = remaining.pop(0) if remaining else []
                 if isinstance(stream, Exception):
@@ -543,6 +544,14 @@ class TestAwaitPod:
         phase, timeouts, _ = self._await(monkeypatch, [error, [self._event("Failed")]])
         assert phase == "Failed"
         assert len(timeouts) == 2
+
+    def test_a_silent_watch_is_noticed_within_minutes_not_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A watch the server keeps open while the pod runs sends nothing, so a dead connection looks the same;
+        each watch is short, so the client's read timeout catches one long before the build's hour is up."""
+        _, timeouts, _ = self._await(monkeypatch, [[self._event("Running")], [self._event("Succeeded")]])
+        assert timeouts[0] <= supervise._WATCH_WINDOW_SECONDS < supervise._POD_TIMEOUT_SECONDS / 4
 
     @pytest.mark.parametrize("status", [401, 403, 404])
     def test_a_watch_the_api_server_refuses_is_not_retried(self, monkeypatch: pytest.MonkeyPatch, status: int) -> None:

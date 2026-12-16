@@ -43,6 +43,8 @@ _POD_TIMEOUT_SECONDS = 60 * 60
 _POD_DEADLINE_SECONDS = _POD_TIMEOUT_SECONDS + 5 * 60
 # How long to wait before watching a sandbox again after a watch ends without its result.
 _REWATCH_DELAY_SECONDS = 5
+# How long each watch lasts before the server closes it and it's opened again.
+_WATCH_WINDOW_SECONDS = 5 * 60
 # How much longer than the server's own watch timeout the client waits on a silent connection.
 _WATCH_READ_SLACK_SECONDS = 30
 
@@ -221,11 +223,12 @@ def _await_pod(api: k8s.CoreV1Api, *, name: str, namespace: str) -> str:
                 api.list_namespaced_pod,
                 namespace=namespace,
                 field_selector=f"metadata.name={name}",
-                timeout_seconds=max(int(remaining), 1),
-                # The server closes the watch at `timeout_seconds`; this ends one whose connection went silent.
+                # Short, so the read timeout below notices a dead connection within minutes: a live watch on a
+                # running pod sends nothing either, and the server closes it at `timeout_seconds`.
+                timeout_seconds=(window := max(min(int(remaining), _WATCH_WINDOW_SECONDS), 1)),
                 _request_timeout=(
                     min(_CREATE_TIMEOUT_SECONDS, max(remaining, 1.0)),
-                    max(int(remaining), 1) + _WATCH_READ_SLACK_SECONDS,
+                    window + _WATCH_READ_SLACK_SECONDS,
                 ),
             ):
                 phase = event["object"].status.phase

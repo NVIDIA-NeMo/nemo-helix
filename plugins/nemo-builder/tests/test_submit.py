@@ -33,7 +33,7 @@ from nemo_builder_plugin.submit import (
     submit_build_set,
 )
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
@@ -535,6 +535,24 @@ class TestRefusals:
         jobs.jobs = dict(first.jobs)
         await _submit(client, jobs, unreadable_filesets=frozenset({"default/fs-a"}))
         assert jobs.jobs == {}
+
+    @pytest.mark.asyncio
+    async def test_a_caller_who_may_create_jobs_but_not_read_them_can_still_submit(self) -> None:
+        """The lookup for a job to reuse is refused; a refusal means there's none to reuse, so the filesets are
+        checked and the job created, as on any first submit."""
+
+        class CreateOnlyJobs(FakeJobs):
+            async def get_job_fields(self, name: str) -> Mapping[str, Any]:
+                raise PermissionDeniedError(
+                    httpx.Response(403, json={"detail": "jobs.read"}, request=httpx.Request("GET", "http://j"))
+                )
+
+        client = FakeEntityClient()
+        jobs = CreateOnlyJobs(client.events)
+        checked: list[str] = []
+        result = await _submit(client, jobs, filesets_checked=checked)
+        assert checked == ["default/fs-a"]
+        assert list(jobs.jobs) == [result.job]
 
     @pytest.mark.asyncio
     async def test_a_job_another_request_holds_does_not_excuse_an_unreadable_fileset(self) -> None:
