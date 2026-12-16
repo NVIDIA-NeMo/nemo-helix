@@ -30,7 +30,7 @@ export const LeaveRunningChatGuard: FC<LeaveRunningChatGuardProps> = ({ isRunnin
     <ConfirmationModal
       open
       title="Leave while the agent is running?"
-      description="The agent is still running. Leaving will stop showing its progress."
+      description="The agent is still running. If you leave, the progress in this chat will be lost."
       submitButtonText="Leave"
       cancelButtonText="Stay"
       suppressResultToasts
