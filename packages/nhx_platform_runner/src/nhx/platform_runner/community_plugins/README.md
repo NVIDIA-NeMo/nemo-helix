@@ -45,7 +45,7 @@ This is an operator action, not a workspace-user job submission. Retrying a UUID
 while the run is retained. At most 32 runs are retained per installation; disable/uninstall cancels and removes
 all of them. After re-enabling, use a fresh UUID for new work.
 
-Docker supports one API replica. Standalone controller/task installs are not supported. Use v1 for external services.
+On Docker, `components.api` is optional. A tasks-only install is ready without creating a container; use the task-runs endpoint above to launch a task explicitly. A controller-only install becomes ready when its singleton Deployment is ready. You may combine a controller and tasks without an API. These headless installs expose no gateway route and cannot declare endpoints, UI, workspace credentials, or invocation callback permissions. Controller secret references still require consent. Kubernetes remains API-only; use v1 for external services.
 
 ### Kubernetes API rollout
 

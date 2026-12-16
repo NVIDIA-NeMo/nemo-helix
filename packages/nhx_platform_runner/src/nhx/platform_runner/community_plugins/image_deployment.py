@@ -53,21 +53,30 @@ class ApiDeploymentPlan:
     deployment: CreateDeploymentRequest
 
 
-def validate_api(
+def validate_components(
     manifest: DeploymentManifest[EnvSetting], installation_id: UUID | None, placement: KubernetesPlacement | None = None
 ) -> None:
     plugin = manifest.plugin
     api = plugin.components.api
-    if not api:
-        raise ValueError("Local plugin deployment requires an API component")
+    if api is None and (
+        plugin.endpoints
+        or plugin.credential
+        or plugin.permissions
+        or plugin.callback_workspaces
+        or plugin.bundle
+        or plugin.navigation
+    ):
+        raise ValueError(
+            "Standalone workloads cannot declare HTTP routes, UI, or invocation credentials and permissions"
+        )
     if placement:
         if installation_id is None:
             raise ValueError("Kubernetes plugin APIs require an authenticated installation")
-        if plugin.components.controller or plugin.components.tasks:
+        if api is None or plugin.components.controller or plugin.components.tasks:
             raise ValueError("Kubernetes currently supports API-only plugin installs")
         if api.replicas > 32:
             raise ValueError("Kubernetes plugin APIs support at most 32 replicas")
-    elif api.replicas != 1:
+    elif api and api.replicas != 1:
         raise ValueError("Local plugin deployment supports exactly one API replica")
     controller = plugin.components.controller
     if controller and not isinstance(controller.source, ImageSource):
@@ -80,14 +89,14 @@ def validate_api(
         raise ValueError("Callback permissions require consent to concrete callback_workspaces")
     if plugin.credential and any(isinstance(endpoint, ComponentMapping) for endpoint in plugin.endpoints):
         raise ValueError("Component endpoints use gateway JWTs, not workspace bearer credentials")
-    if any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
+    if api and any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
         raise ValueError("NHX_PLUGIN_* verifier settings are managed by Helix")
 
 
 def plan_image_controller(
     manifest: DeploymentManifest[EnvSetting], *, installation_id: UUID | None
 ) -> ApiDeploymentPlan:
-    validate_api(manifest, installation_id)
+    validate_components(manifest, installation_id)
     controller = manifest.plugin.components.controller
     if not controller or not isinstance(controller.source, ImageSource):
         raise ValueError("Expected a digest-pinned controller")
@@ -121,7 +130,7 @@ def plan_image_api(
     resolved_image: ImageSource | None = None,
     placement: KubernetesPlacement | None = None,
 ) -> ApiDeploymentPlan:
-    validate_api(manifest, installation_id, placement)
+    validate_components(manifest, installation_id, placement)
     plugin = manifest.plugin
     api = plugin.components.api
     assert api is not None

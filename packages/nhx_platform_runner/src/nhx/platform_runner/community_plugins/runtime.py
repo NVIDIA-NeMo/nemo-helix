@@ -44,7 +44,7 @@ from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.platform_runner.community_plugins.build_source import resolve_build
 from nhx.platform_runner.community_plugins.callback_bindings import sync_callback_bindings
-from nhx.platform_runner.community_plugins.image_deployment import KubernetesPlacement, validate_api
+from nhx.platform_runner.community_plugins.image_deployment import KubernetesPlacement, validate_components
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, ResourceCollision
 from nhx.platform_runner.community_plugins.registration import (
     PluginInstallation,
@@ -171,10 +171,8 @@ def public_registration(record: PluginInstallation) -> ExternalPlugin | Installe
     plugin = manifest.plugin
     return InstalledImagePlugin(
         **plugin.model_dump(by_alias=True),
-        enabled=record.desired == "enabled" and (not record.authenticated_workload or record.invocation_callbacks),
-        status="stopping"
-        if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled"
-        else record.phase,
+        enabled=record.desired == "enabled" and not record.legacy_sidecar,
+        status="stopping" if record.legacy_sidecar and record.desired == "enabled" else record.phase,
         manifest_sha256=record.consent_sha256,
         bundle_url=f"/plugin-ui/{record.name}/{plugin.bundle.revision}/index.js"
         if record.allows_traffic and plugin.bundle
@@ -213,7 +211,9 @@ class CommunityRuntime:
                 record = await client.get(PluginInstallation, workspace=SYSTEM_WORKSPACE, name=name)
             except NemoEntityNotFoundError as exc:
                 raise HTTPException(404, "Plugin is not installed") from exc
-            if record.authenticated_workload and not record.invocation_callbacks:
+            if isinstance(record.snapshot, DeploymentManifest) and record.snapshot.plugin.components.api is None:
+                raise HTTPException(404, "Plugin does not expose an API")
+            if record.legacy_sidecar:
                 raise HTTPException(503, "Legacy sidecar installation requires uninstall and reinstall")
             if record.desired != "enabled":
                 raise HTTPException(404, "Plugin is not enabled")
@@ -258,7 +258,9 @@ class CommunityRuntime:
             approved_by=admin,
             consent_sha256=digest,
             authenticated_workload=authenticated,
-            invocation_callbacks=authenticated,
+            invocation_callbacks=authenticated
+            and isinstance(snapshot, DeploymentManifest)
+            and snapshot.plugin.components.api is not None,
             desired="enabled" if active else "disabled",
             phase=("ready" if active else "disabled") if isinstance(snapshot, PluginManifest) else "pending",
         )
@@ -269,7 +271,9 @@ class CommunityRuntime:
                 )
             record.kubernetes = check_executor()
             try:
-                validate_api(snapshot, record.resources.installation_id if authenticated else None, record.kubernetes)
+                validate_components(
+                    snapshot, record.resources.installation_id if authenticated else None, record.kubernetes
+                )
                 api = snapshot.plugin.components.api
                 if api and isinstance(api.source, BootSource):
                     runtime_image = get_platform_config().plugin_wheel_runtime_image
@@ -280,7 +284,8 @@ class CommunityRuntime:
                     record.resolved_image = ImageSource(image=runtime_image)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-            await self._check_plugin_signer()
+            if api:
+                await self._check_plugin_signer()
         elif snapshot.plugin.bundle is not None:
             bundle = snapshot.plugin.bundle
             data = await self.download(bundle.url, MAX_BUNDLE_BYTES)
@@ -385,7 +390,7 @@ class CommunityRuntime:
             await asyncio.to_thread(self.assets.put_bundle, bundle, await self.download(url, MAX_BUNDLE_BYTES))
 
         try:
-            if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":
+            if record.legacy_sidecar and record.desired == "enabled":
                 await set_desired_state(client, record.name, "disabled")
             elif isinstance(record.snapshot, DeploymentManifest) and record.desired == "enabled":
                 if record.authenticated_workload != get_auth_config().enabled:
