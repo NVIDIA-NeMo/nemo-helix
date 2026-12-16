@@ -19,7 +19,6 @@ from nemo_deployments_plugin.backends.openshell.credential_driver.delegated_acce
     DelegatedAccessExchange,
     DelegatedAccessToken,
 )
-from nemo_deployments_plugin.backends.openshell.credential_driver.exchange import ExchangeUnavailable
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
 from nemo_deployments_plugin.backends.openshell.credential_driver.tickets import (
@@ -234,8 +233,8 @@ async def test_exchange_never_forwards_credentials_or_follows_redirects(harness:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(redirect), auth=("user", "pass"), follow_redirects=True
     ) as http_client:
-        harness.exchange.http_client = http_client
-        with pytest.raises(ExchangeUnavailable, match=f"HTTP {status}"):
+        harness.driver.delegated_access = DelegatedAccessExchange(HELIX, http_client)
+        with pytest.raises(ConnectionError, match=f"HTTP {status}"):
             await harness.resolve(harness.register())
 
 
@@ -285,13 +284,13 @@ async def test_exchange_outage_is_unavailable_not_denied(harness: Harness, failu
                 raise httpx.ConnectError(f"cannot connect with {PROOF}")
             return httpx.Response(200, content=b"not json" if failure == "bad-json" else b'{"expires_in": 300}')
 
-        harness.exchange.http_client = httpx.AsyncClient(transport=httpx.MockTransport(broken))
+        harness.driver.delegated_access = DelegatedAccessExchange(
+            HELIX, httpx.AsyncClient(transport=httpx.MockTransport(broken))
+        )
 
-    with pytest.raises(ExchangeUnavailable) as error:
+    with pytest.raises(ConnectionError) as error:
         await harness.resolve(handle)
 
-    # ConnectionError maps to gRPC UNAVAILABLE in dispatch, so the gateway retries.
-    assert isinstance(error.value, OSError)
     assert PROOF not in str(error.value)
     assert error.value.__cause__ is None
 
@@ -370,7 +369,9 @@ async def test_revocation_during_the_exchange_wins(harness: Harness) -> None:
     harness.driver = CredentialDriver(
         harness.registry,
         harness.client,
-        delegated_access=RevokingExchange(HELIX, harness.exchange.http_client),
+        delegated_access=RevokingExchange(
+            HELIX, httpx.AsyncClient(transport=httpx.MockTransport(harness.exchange_http))
+        ),
     )
 
     with pytest.raises(RegistrationDenied, match="not active"):

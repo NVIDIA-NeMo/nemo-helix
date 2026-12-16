@@ -10,9 +10,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
+from nemo_helix_plugin.auth.client import AsyncAuthenticationClient, WorkloadTokenExchangeRefused
+from nemo_helix_plugin.auth.types import WorkloadExchangeSettings
 from nemo_helix_plugin.client.constants import DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
+from nemo_helix_plugin.client.oidc import WorkloadTokenExchangeError
 
-from .exchange import ExchangeDisabled, ExchangeRefused, WorkloadExchange
 from .tickets import RegistrationDenied
 
 REQUEST_TIMEOUT_SECONDS = 10
@@ -37,23 +39,33 @@ class DelegatedAccessExchange:
     def __init__(
         self, helix_url: str, http_client: httpx.AsyncClient, *, clock: Callable[[], float] = time.time
     ) -> None:
-        self.http_client = http_client
-        self._exchange = WorkloadExchange(helix_url, timeout=REQUEST_TIMEOUT_SECONDS, clock=clock)
+        self._client = AsyncAuthenticationClient(
+            base_url=helix_url, http_client=http_client, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+        self._settings: WorkloadExchangeSettings | None = None
+        self._clock = clock
 
-    async def require_available(self) -> None:
-        """Confirm that Helix advertises workload token exchange, without using a proof."""
-        try:
-            await self._exchange.discover(self.http_client)
-        except ExchangeDisabled as exc:
-            raise RegistrationDenied(str(exc)) from None
+    async def require_available(self) -> WorkloadExchangeSettings:
+        """Check availability without presenting a proof. Cache only successful discovery."""
+        if self._settings is None:
+            try:
+                settings = await self._client.discover_workload_exchange()
+            except WorkloadTokenExchangeError as exc:
+                raise ConnectionError(str(exc)) from None
+            if settings is None:
+                raise RegistrationDenied("Helix does not run workload token exchange.")
+            self._settings = settings
+        return self._settings
 
     async def access_token(self, proof: str) -> DelegatedAccessToken:
+        settings = await self.require_available()
+        started = self._clock()
         try:
-            result = await self._exchange.exchange(
-                self.http_client, proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
+            token = await self._client.exchange_token(
+                settings, subject_token=proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
             )
-        except ExchangeDisabled as exc:
-            raise RegistrationDenied(str(exc)) from None
-        except ExchangeRefused:
+        except WorkloadTokenExchangeRefused:
             raise RegistrationDenied("The workload delegation is not active.") from None
-        return DelegatedAccessToken(value=result.value, expires_at=int(result.started) + int(result.expires_in))
+        except WorkloadTokenExchangeError as exc:
+            raise ConnectionError(str(exc)) from None
+        return DelegatedAccessToken(value=token.access_token, expires_at=int(started) + int(token.expires_in))
