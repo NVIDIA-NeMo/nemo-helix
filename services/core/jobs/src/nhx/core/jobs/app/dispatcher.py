@@ -1821,6 +1821,14 @@ class JobDispatcher:
                 )
             raise JobOperationConflictError(detail)
 
+        # A spec edit can clear the Job's grant. The failed attempt still identifies the evaluation.
+        attempt_auth = attempt.execution_auth_context(job_entity)
+        if attempt_auth is not None and "result_publish" in attempt_auth.service_attributes.get("evals", {}):
+            raise JobOperationConflictError(
+                f"Cannot rerun job '{job_entity.name}' because only the original attempt can publish its result. "
+                "Submit a new evaluation through Evals."
+            )
+
         previous_details = dict(attempt.status_details or {})
         if previous_details.get(STORAGE_RECLAIMED_AT):
             raise JobOperationConflictError(

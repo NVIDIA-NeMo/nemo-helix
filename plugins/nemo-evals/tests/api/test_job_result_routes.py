@@ -513,8 +513,7 @@ async def test_a_stalled_write_from_an_attempt_that_never_registered_cant_take_t
 async def test_a_rerun_writes_its_record_and_the_earlier_attempts_token_cant(routes) -> None:
     """User B reruns after attempt 1 failed before registering: the rerun's scores publish, not attempt 1's.
 
-    This checks the attempt rule alone, so the rerun's token is given a grant. A rerun through the Jobs API has
-    none today: see ``test_a_rerun_has_lost_its_grant_and_cant_publish``.
+    Give both tokens a grant to isolate the attempt check. Jobs rejects reruns of granted evaluations.
     """
     job = routes.jobs.put("eval-7", _AGENT, attempt="att-2")
     routes.jobs.register(job, _AGENT)
@@ -529,11 +528,7 @@ async def test_a_rerun_writes_its_record_and_the_earlier_attempts_token_cant(rou
 
 @_KINDS
 async def test_a_rerun_has_lost_its_grant_and_cant_publish(routes, kind) -> None:
-    """The Jobs service drops service attributes on a rerun, so the new attempt's token carries no grant.
-
-    The Job is still the one Evals submitted, registered and on its current attempt; only the grant is gone. Until
-    Evals has a trusted way to tell such a Job from one it never submitted, the write is refused.
-    """
+    """A rerun started by an older Jobs service still needs a grant to publish."""
     job = routes.jobs.put("eval-7", kind, attempt="att-2")
     routes.jobs.register(job, kind)
     routes.as_job(job, grant=None)

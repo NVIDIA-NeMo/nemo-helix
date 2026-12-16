@@ -2475,7 +2475,7 @@ async def test_list_steps_keeps_attempt_identity_when_job_changes_between_reads(
     owner = AuthContext(
         principal_id="service:evals",
         principal_on_behalf_of="owner@example.com",
-        service_attributes={"evals": {"result_publish": {"result_type": "evaluate"}}},
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
     )
     editor = AuthContext(principal_id="editor@example.com")
     created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
@@ -3739,7 +3739,7 @@ async def test_rerun_without_a_caller_keeps_the_owner_but_drops_service_grants(
     owner = AuthContext(
         principal_id="service:evals",
         principal_on_behalf_of="owner@example.com",
-        service_attributes={"evals": {"result_publish": {"result_type": "evaluate"}}},
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
     )
     job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
     step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)

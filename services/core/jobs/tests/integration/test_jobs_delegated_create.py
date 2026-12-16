@@ -13,13 +13,14 @@ from typing import Generator
 
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import ConflictError, PermissionDeniedError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import (
     AuthContext,
     CreateHelixJobRequest,
     HelixJobStatus,
     HelixJobStatusUpdateRequest,
+    HelixJobStepWithContext,
     JobControl,
     UpdateHelixJobRequest,
 )
@@ -61,12 +62,12 @@ def group_workspace(client: NemoClient) -> tuple[str, str]:
     return workspace, group
 
 
-def _on_behalf_of(client: NemoClient, user: Principal) -> NemoClient:
-    """``SERVICE_PRINCIPAL`` acting for ``user``, with the headers ``get_async_nemo_client(on_behalf_of=...)`` sends."""
+def _on_behalf_of(client: NemoClient, user: Principal, *, service: str = SERVICE_PRINCIPAL) -> NemoClient:
+    """A service acting for ``user``, with the headers ``get_async_nemo_client(on_behalf_of=...)`` sends."""
     return client.with_headers(
         Principal(
-            id=SERVICE_PRINCIPAL,
-            authz_aliases=[SERVICE_PRINCIPAL],
+            id=service,
+            authz_aliases=[service],
             on_behalf_of=user.id,
             on_behalf_of_email=user.email,
             on_behalf_of_groups=user.groups,
@@ -94,6 +95,16 @@ def _job(name: str) -> CreateHelixJobRequest:
                 ]
             },
         }
+    )
+
+
+def _fail_step(controller: JobsClient, step: HelixJobStepWithContext) -> None:
+    controller.update_attempt_step_status(
+        workspace=step.workspace,
+        job=step.job,
+        attempt=step.attempt_id,
+        name=step.name,
+        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, expected_step_id=step.id),
     )
 
 
@@ -192,13 +203,7 @@ def test_definition_edit_preserves_the_queued_attempts_identity_and_grant(
     [visible] = editor.list_attempt_steps(job=name, attempt=updated.attempt_id, workspace=workspace).items()
     assert visible.auth_context is None
 
-    controller.update_attempt_step_status(
-        workspace=workspace,
-        job=name,
-        attempt=queued.attempt_id,
-        name=queued.name,
-        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, expected_step_id=queued.id),
-    )
+    _fail_step(controller, queued)
     rerun = editor.rerun_job(workspace=workspace, job=name).data()
     assert rerun.attempt_id is not None and rerun.attempt_id != queued.attempt_id
     steps = {step.attempt_id: step for step in controller.list_steps(name=name, workspace=workspace).items()}
@@ -210,6 +215,36 @@ def test_definition_edit_preserves_the_queued_attempts_identity_and_grant(
     assert new_step.auth_context.principal_id == editor_email
     assert new_step.auth_context.principal_on_behalf_of is None
     assert new_step.auth_context.service_attributes == {}
+
+
+@pytest.mark.parametrize(("result_type", "edit_spec"), [("evaluate", False), ("agent_eval", True)])
+def test_cannot_rerun_an_eval_with_a_result_grant(
+    client: NemoClient, group_workspace: tuple[str, str], result_type: str, edit_spec: bool
+) -> None:
+    workspace, group = group_workspace
+    email = unique_email("creator")
+    user = Principal(id=email, email=email, groups=[group], authz_aliases=[email])
+    evals = JobsClient.from_client(_on_behalf_of(client, user, service="service:evals"))
+    editor = JobsClient.from_client(as_user(client, unique_email("editor"), groups=[group]))
+    controller = JobsClient.from_client(as_user(client, "service:jobs"))
+    name = short_unique_name("eval")
+    request = _job(name)
+    request.service_attributes = {"result_publish": {"result_type": result_type}}
+    job = evals.create_job(workspace=workspace, body=request).data()
+    if edit_spec:
+        # The editor replaces the Job's identity. The failed attempt still carries the grant.
+        editor.update_job(
+            workspace=workspace,
+            name=name,
+            body=UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=request.platform_spec),
+        )
+    [step] = controller.list_steps(name=name, workspace=workspace).items()
+    _fail_step(controller, step)
+
+    with pytest.raises(ConflictError, match="Submit a new evaluation through Evals"):
+        editor.rerun_job(workspace=workspace, job=name)
+    [original] = editor.list_job_attempts(workspace=workspace, job=name).items()
+    assert original.is_current and original.id == job.attempt_id and original.status == HelixJobStatus.ERROR
 
 
 def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:
@@ -225,14 +260,7 @@ def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tu
     [failed] = controller.list_steps(name=name, workspace=workspace).items()
     assert failed.auth_context is not None
     assert failed.auth_context.service_attributes == {"integration-test": grant}
-    # The status write the reconciler makes when a backend reports a failure; rerun needs a failed attempt.
-    controller.update_attempt_step_status(
-        workspace=workspace,
-        job=name,
-        attempt=failed.attempt_id,
-        name=failed.name,
-        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, expected_step_id=failed.id),
-    )
+    _fail_step(controller, failed)
 
     service.rerun_job(workspace=workspace, job=name)
 
