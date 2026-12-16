@@ -20,7 +20,7 @@ from nemo_builder_plugin.completion import Caller, current_caller, submit_refusa
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.service import BuilderService, get_settle
 from nemo_builder_plugin.settle import settle
-from nemo_builder_plugin.submit import ExistingJob, SubmitResult, UnreadableFilesets
+from nemo_builder_plugin.submit import ExistingJob, JobsRefused, SubmitResult, UnreadableFilesets
 from nemo_helix_plugin.authz import CallerKind, get_path_rules
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import get_nemo_client
@@ -528,6 +528,17 @@ class TestFilesetsAreCheckedAsTheCaller:
 
         assert status == 409
         assert "tools/fs-tools" in text
+
+    def test_a_jobs_refusal_is_a_502_with_its_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Not a 409: a client such as Evals reads a 409 as a race lost to another submit, and moves on."""
+
+        async def submit(*_args, **_kwargs) -> SubmitResult:
+            raise JobsRefused("Jobs refused the job: secret default/builder-signing-key")
+
+        status, text, _ = self._post(monkeypatch, submit)
+
+        assert status == 502
+        assert "Jobs refused the job: secret default/builder-signing-key" in text
 
 
 class TestTheSubmitterIsWhomTheStoreRecords:

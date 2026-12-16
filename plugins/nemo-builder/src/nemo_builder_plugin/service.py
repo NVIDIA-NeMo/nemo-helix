@@ -34,6 +34,7 @@ from nemo_builder_plugin.submit import (
     BuildConflict,
     ExistingJob,
     InvalidBuildRequest,
+    JobsRefused,
     MissingSecrets,
     UnreadableFilesets,
     UpstreamUnavailable,
@@ -190,6 +191,8 @@ def _build_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (BackendRejectedError, BuildConflict, MissingSecrets, UnreadableFilesets) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except JobsRefused as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except UpstreamUnavailable as exc:
             raise HTTPException(status_code=502, detail=f"Couldn't resolve an image to copy: {exc}") from exc
         except PermissionDeniedError as exc:

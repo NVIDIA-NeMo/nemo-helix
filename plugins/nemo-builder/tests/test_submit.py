@@ -25,6 +25,7 @@ from nemo_builder_plugin.submit import (
     BuildConflict,
     ExistingJob,
     InvalidBuildRequest,
+    JobsRefused,
     MissingSecrets,
     SubmitResult,
     UnreadableFilesets,
@@ -524,15 +525,49 @@ class TestWhoseRowsAndJobs:
         assert again.job == first.job and list(jobs.jobs) == [first.job]
 
     @pytest.mark.asyncio
-    async def test_a_jobs_409_for_another_reason_is_reported_as_itself(self) -> None:
-        """Not read as a taken name: Jobs also answers 409 for, say, a secret deleted since submit checked it."""
+    async def test_a_jobs_409_for_another_reason_is_reported_as_itself_and_the_rows_left_to_retry(self) -> None:
+        """Not read as a taken name: Jobs also answers 409 for, say, a secret deleted since submit checked it, or
+        storage it's still reclaiming. The rows stay pending, so the same request can be retried; left alone, they
+        fail when a read finds them with no job."""
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
         jobs.refusal = "secret default/builder-signing-key no longer exists"
-        with pytest.raises(BuildConflict, match="Jobs refused the job: secret default/builder-signing-key"):
+        with pytest.raises(JobsRefused, match="Jobs refused the job: secret default/builder-signing-key"):
             await _submit(client, jobs)
-        assert {row.status for row in client.rows.values()} == {"failed"}
-        assert all("Jobs refused the job" in (row.status_detail or "") for row in client.rows.values())
+        assert {row.status for row in client.rows.values()} == {"pending"}
+        jobs.refusal = None
+        retried = await _submit(client, jobs)
+        assert list(jobs.jobs) == [retried.job]
+
+    @pytest.mark.asyncio
+    async def test_a_create_only_callers_retry_leaves_its_live_jobs_rows_alone(self) -> None:
+        """It can't read the job that holds the name, so it can't tell whose it is: it says so, and writes nothing."""
+
+        class CreateOnlyJobs(FakeJobs):
+            async def get_job(self, name: str) -> ExistingJob:
+                raise PermissionDeniedError(
+                    httpx.Response(403, json={"detail": "jobs.read"}, request=httpx.Request("GET", "http://j"))
+                )
+
+        client = FakeEntityClient()
+        jobs = CreateOnlyJobs(client.events)
+        await _submit(client, jobs)
+        with pytest.raises(JobsRefused, match="Jobs refused the job"):
+            await _submit(client, jobs)
+        assert {row.status for row in client.rows.values()} == {"pending"}
+
+    @pytest.mark.asyncio
+    async def test_another_members_ready_build_is_returned_though_its_job_is_gone(self) -> None:
+        """A ready image needs no completing, so whose it is doesn't matter: Evals reuses it rather than rebuild."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs)
+        del jobs.jobs["builder-demo-1"]
+        for row in client.rows.values():
+            row.status = "ready"
+        again = await _submit(client, jobs, as_user="bob")
+        assert [image.name for image in again.images] == [image.name for image in first.images]
+        assert {image.status for image in again.images} == {"ready"}
 
 
 class TestRefusals:

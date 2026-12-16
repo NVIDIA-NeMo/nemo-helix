@@ -83,6 +83,11 @@ class ExistingJob:
 GetJob = Callable[[str], Awaitable[ExistingJob]]
 
 
+class JobsRefused(Exception):
+    """Jobs refused the job, and not because this request's name is taken by another (502). The rows already
+    written stay pending, so the same request can be retried; left alone, they fail once a read finds no job."""
+
+
 class UnreadableFilesets(Exception):
     """The request names filesets that don't exist, or that the caller can't read (409)."""
 
@@ -300,12 +305,9 @@ async def submit_build_set(
         try:
             existing = await get_job(plan.job_name)
         except (NotFoundError, PermissionDeniedError):
-            existing = None
-        if existing is None:
-            # No job holds the name, or none the caller can see: Jobs refused for another reason. Say which.
-            detail = f"Jobs refused the job: {exc.detail}"
-            await fail_rows(entity_client, images, f"not built: {detail}")
-            raise BuildConflict(detail) from None
+            # No job holds the name, or none the caller may read, so this may be its own live job. Say what Jobs
+            # said, and write nothing: a retry of the same request may yet succeed.
+            raise JobsRefused(f"Jobs refused the job: {exc.detail}") from None
         if existing.request_digest != digest or (submitter is not None and existing.created_by != submitter):
             await fail_rows(entity_client, images, f"not built: {_held_by_another(plan.job_name)}")
             raise BuildConflict(_held_by_another(plan.job_name)) from None
@@ -337,8 +339,9 @@ def _unbuildable(adopted: list[ContainerImage], submitter: str | None) -> str | 
     for image in adopted:
         if image.status == "failed":
             return f"{image.name} already failed. Submit a new revision."
-        # The new job's push step acts for this submitter, and may complete only their rows.
-        if submitter is not None and image.created_by != submitter:
+        # The new job's push step acts for this submitter, and may complete only their waiting rows. A ready one
+        # needs no completing, whoever submitted it.
+        if submitter is not None and image.status in ("queued", "pending") and image.created_by != submitter:
             return (
                 f"{image.name} was submitted by {image.created_by}, and only a job they create can complete it. "
                 "Submit a new revision."

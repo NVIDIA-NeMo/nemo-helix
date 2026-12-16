@@ -397,7 +397,7 @@ status is `queued` and the rows stay `pending`.
 | `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. |
 | `409` | The deployment can't take the request, or it conflicts with an earlier submit: see [the list below](#why-a-submit-gets-409). |
 | `422` | The body failed validation: for example a path outside the context or fileset, a set or spec name that doesn't fit, more than 100 specs, duplicate spec names, a `revision` below 1, a repository or tag that isn't valid or is reserved, or an unknown field such as `output.registry`. |
-| `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and fail five minutes on. Or the registry of an image to copy couldn't be reached. |
+| `502` | Another platform service refused the build. If Jobs refused the job, the detail gives Jobs' reason, and the rows already written stay waiting, so the same request can be retried; left alone, they fail five minutes on. Or the registry of an image to copy couldn't be reached. |
 | `500` | Anything else. |
 
 #### Why a submit gets `409`
@@ -411,14 +411,12 @@ status is `queued` and the rows stay `pending`.
 - The job's name is held by a job this request didn't create: one recording another request's digest, or
   created by someone other than whoever submitted its images, since its push step can complete only their rows.
 - A job would be created, but couldn't build an image the request already has: it already failed, or another
-  member submitted it and the job they created no longer exists. While that job exists, their build is
-  returned instead, as for any resubmit.
+  member submitted it, it's still waiting, and the job they created no longer exists. While that job exists,
+  or once their image is ready, their build is returned instead, as for any resubmit.
 - The request's images are still waiting to be published under a `registry` or `repository_prefix` the
   deployment has since changed, and the job this request created no longer exists.
-- Jobs refused the job for another reason, such as a secret deleted since submit checked it. The detail
-  gives Jobs' reason.
 
-In the last five cases, the waiting rows this submit wrote are failed.
+In the last four cases, the waiting rows this submit wrote are failed.
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
 
