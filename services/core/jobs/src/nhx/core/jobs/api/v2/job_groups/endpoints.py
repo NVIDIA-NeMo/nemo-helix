@@ -166,8 +166,7 @@ async def create_job_group(
         request.template, configured_subprocess_translation_profiles()
     )
     validate_job_spec(template, profiles)
-    # Check the template's Secrets as the submitter and record their IDs. The controller creates the members later,
-    # on the submitter's behalf, and they keep these Secrets.
+    # Check the template's Secrets as the submitter and record the IDs its members will keep.
     try:
         await authorize_job_secrets(
             template,

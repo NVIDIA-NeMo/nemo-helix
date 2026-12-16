@@ -584,8 +584,7 @@ def _fetch_secret(
             try:
                 body = response.read()
             except (OSError, HTTPException, ValueError):
-                # Without the cause, as the Go launcher does: a read error can quote what the server sent, such as a
-                # malformed chunk line, and the scheduler logs and stores the whole traceback.
+                # Without the cause: it can quote the response, and the scheduler stores the traceback.
                 raise RuntimeError(
                     f"failed to fetch secret {workspace}/{secret_name}: failed to read the access response"
                 ) from None
@@ -601,11 +600,9 @@ def _fetch_secret(
             if text is not None:
                 text.encode("utf-8")
     except (ValueError, ValidationError):
-        # Without the cause: a validation error quotes the response, which can hold credential material, and the
-        # scheduler logs and stores the whole traceback.
+        # Without the cause: it can quote the response, and the scheduler stores the traceback.
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: malformed access response") from None
-    # Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not. The empty
-    # binding is the env-backed default NGC key's, and only its explicit null ID matches it.
+    # An empty binding (the default NGC key) matches only an explicit null ID.
     if secret.id != secret_id:
         raise RuntimeError(
             f"secret {workspace}/{secret_name} was replaced after the job was submitted: it no longer has the ID the "

@@ -43,11 +43,11 @@ Each secret reference must follow the format: `ENV_VAR=workspace/secret_name#sec
 
 The environment variable name (left side of `=`) is what gets set in the subprocess environment.
 The workspace/secret_name (between `=` and `#`) is what gets fetched from the API.
-The secret ID (after `#`) is the ID the Jobs service recorded for the secret when it authorized the job. Updating a secret's value keeps its ID; a secret deleted and created again under the same name gets a new one, and the launcher refuses it. The ID is empty (`ENV_VAR=system/ngc-api-key#`) for the platform's default NGC API key, which is read from the environment. A reference without `#` comes from a step authorized before IDs were recorded, and the launcher refuses it. The Secrets API must return the ID with the value: a response without one is refused, and only an explicit `null` matches an empty ID.
+The secret ID (after `#`) is the one the Jobs service recorded when it authorized the job. Updating a secret's value keeps its ID; a secret deleted and created again under the same name gets a new one, which the launcher refuses. The ID is empty (`ENV_VAR=system/ngc-api-key#`) for the platform's default NGC API key. A reference without `#` predates recorded IDs and is refused.
 
-The format is strict, and the Python subprocess runtime parses it the same way (`cmd/testdata/secret_references.json` holds the cases both run): entries may be padded with spaces and tabs only; the environment variable name is a plain identifier; the reference has exactly one `=` and one `/`; the workspace and name are percent-encoded, so a name holding `,`, `=`, `#`, a space or `$` survives transport and Kubernetes variable expansion (`ngc api key` is written `ngc%20api%20key`), and must decode to valid UTF-8 with no `/`; and the ID contains only letters, digits, `_`, `.` and `-`. The Secrets API response is read by its exact `id` and `value` keys, and is refused unless it is one JSON value in valid UTF-8 with no lone UTF-16 surrogate escape in either field.
+The workspace and name are percent-encoded (`ngc api key` is written `ngc%20api%20key`). The Python subprocess runtime parses the format the same way; `cmd/testdata/secret_references.json` holds the cases both run.
 
-The Jobs controller and the launcher must understand the same format. A launcher built before secret IDs were added reads `name#id` as part of the Secret's name, so its fetch fails and the step does not start. If an execution profile pins `launcher_image` or `launcher_tool_path`, upgrade that launcher with the platform.
+A launcher built before secret IDs were added cannot read this format, so its steps fail to start. If an execution profile pins `launcher_image` or `launcher_tool_path`, upgrade that launcher with the platform.
 
 Examples:
 

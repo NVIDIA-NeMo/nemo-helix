@@ -148,15 +148,9 @@ var (
 	encodedReferenceSegment = regexp.MustCompile(`^(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+$`)
 )
 
-// parseSecretReferences parses the NEMO_JOB_SECRETS environment variable
-// Format: ENV_VAR=workspace/secret_name#secret_id,ENV_VAR2=workspace/secret_name2#secret_id2
-// The ID after the last '#' is the one the Jobs service recorded when it authorized the Job; it is empty for the
-// environment-backed default NGC API key. A reference without '#' was authorized before IDs were recorded and is
-// refused, because the launcher could not tell a Secret recreated under that name from the one the Job was given.
-//
-// The grammar is strict so this parser and the Python subprocess runtime's accept exactly the same inputs
-// (cmd/testdata/secret_references.json): entries may be padded with spaces and tabs only, the reference has exactly
-// one '=' and one '/', the workspace and name are percent-encoded (and decode to valid UTF-8 with no '/'), and the ID holds only the characters the entity store uses.
+// parseSecretReferences parses NEMO_JOB_SECRETS: comma-separated ENV=workspace/name#id entries, workspace and name
+// percent-encoded. The ID is empty for the default NGC API key; an entry without '#' predates IDs and is refused.
+// The Python subprocess runtime shares this grammar through cmd/testdata/secret_references.json.
 func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	if secretsEnv == "" {
 		return nil, nil

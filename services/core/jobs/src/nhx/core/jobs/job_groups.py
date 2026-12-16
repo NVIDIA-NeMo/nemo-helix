@@ -452,8 +452,7 @@ class HelixJobGroup(EntityBase):
     custom_fields: dict[str, Any] | None = None
     ownership: dict[str, Any] | None = None
     _auth_context: AuthContext | None = PrivateAttr(default=None)
-    # Set when Jobs checked the template's Secrets at submission and recorded their IDs in it. A group stored before
-    # then may hold IDs its caller sent, which bind nothing.
+    # Unset on groups stored before submission recorded IDs: any IDs they hold came from the caller.
     _secret_ids_recorded: bool = PrivateAttr(default=False)
 
     def member_job_name(self, index: int) -> str:

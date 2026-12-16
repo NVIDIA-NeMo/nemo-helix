@@ -134,7 +134,7 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "failed to decode secret response: malformed JSON",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
+			// Go decodes a lone surrogate to U+FFFD and Python keeps it, so both refuse it.
 			name:          "id_lone_high_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -145,7 +145,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "id_lone_low_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -156,7 +155,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "id_embedded_high_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -167,7 +165,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "id_high_then_non_low_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -178,7 +175,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "id_reversed_pair_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -189,7 +185,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "value_lone_high_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -200,7 +195,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "value_lone_low_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -211,7 +205,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "value_embedded_high_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -222,7 +215,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "value_high_then_non_low_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",
@@ -233,7 +225,6 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			errorContains: "lone UTF-16 surrogate",
 		},
 		{
-			// Go would decode it to U+FFFD and Python to a byte no UTF-8 encoder produces.
 			name:          "value_reversed_pair_surrogate_escape",
 			workspace:     "ws",
 			secretName:    "s",

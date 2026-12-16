@@ -457,8 +457,7 @@ class JobDispatcher:
         _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
         reject_inline_job_secrets(platform_spec)
-        # A group member's template carries the IDs recorded when the group was submitted. The controller creates
-        # the member, and re-creates it after setup cleanup, without the user acting, so it keeps them.
+        # A member keeps the Secret IDs recorded when its group was submitted.
         recorded = [dict(step.secret_ids) for step in platform_spec.steps]
         await self.validate_job_secrets(platform_spec, workspace)
         if group_id is not None:
@@ -1917,9 +1916,7 @@ class JobDispatcher:
             raise JobOperationConflictError("The Job's current Attempt is no longer eligible for group Retry.")
         if prior is not None and prior.status_details.get(STORAGE_RECLAIMED_AT):
             raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
-        # The controller prepares this Attempt without the user acting, so it keeps the Secrets the member was
-        # authorized with. An explicit rerun or spec update is the user's choice to bind what a name holds now. A
-        # member stored before IDs were recorded keeps the ones its first Attempt recorded, published or not.
+        # A controller retry keeps the member's Secrets; only an explicit rerun or spec update rebinds them.
         earlier = await self._recorded_secret_ids(job)
         recorded = [earlier.get(step.name, {}) | step.secret_ids for step in request.platform_spec.steps]
         await self.validate_job_secrets(request.platform_spec, job.workspace)
