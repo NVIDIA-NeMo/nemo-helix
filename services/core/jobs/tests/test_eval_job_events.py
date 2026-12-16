@@ -3,19 +3,22 @@
 
 import json
 from collections.abc import Iterator
+from unittest.mock import patch
 
 import pytest
-from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobSubmissionMetadata
+from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobAttribution, JobSubmissionMetadata
+from nhx.common.auth import AuthContext
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.config import AuthConfig
-from nhx.common.entities import DEFAULT_WORKSPACE
+from nhx.common.entities import DEFAULT_WORKSPACE, EntityClient
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs import job_lifecycle_events
 from nhx.core.jobs.api.v2.jobs.endpoints import create_job
 from nhx.core.jobs.api.v2.jobs.schemas import CreateHelixJobRequest, HelixJobResponse, UpdateHelixJobRequest
 from nhx.core.jobs.app.dispatcher import JobDispatcher
-from nhx.core.jobs.entities import HelixJobStep
+from nhx.core.jobs.entities import HelixJob, HelixJobStep
+from nhx.core.jobs.job_groups import HelixJobGroup, JobGroupControllerState, JobGroupMember, JobGroupSubmission
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
@@ -188,6 +191,98 @@ async def test_attributed_rerun_keeps_job_identity_and_runner(
     assert {(event["job_id"], event["runner"], event["job_type"]) for event in events} == {
         (job.id, "harbor", "taskset-task")
     }
+
+
+@pytest.mark.asyncio
+async def test_rerun_reports_the_saved_attempt_when_its_first_step_cannot_be_created(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    eval_log_exporter: InMemoryLogRecordExporter,
+) -> None:
+    job = await submit(mock_dispatcher, with_attribution(sample_platform_job_request, "agent-evaluate", "gym"))
+    step = await first_step(mock_dispatcher, job.id)
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+    create = mock_store.create
+
+    async def create_with_unavailable_step(entity):
+        if isinstance(entity, HelixJobStep):
+            raise RuntimeError("Step write unavailable")
+        return await create(entity)
+
+    with patch.object(mock_store, "create", side_effect=create_with_unavailable_step):
+        with pytest.raises(RuntimeError, match="Step write unavailable"):
+            await mock_dispatcher.rerun_job(job.id, DEFAULT_WORKSPACE)
+
+    attempt = await mock_dispatcher.get_current_attempt(job.id, DEFAULT_WORKSPACE)
+    assert attempt is not None
+    assert (attempt.seq, attempt.status) == (1, HelixJobStatus.CREATED)
+    assert not await mock_dispatcher.has_first_attempt_step(attempt)
+    assert [
+        (event["attempt_seq"], event["status"], event["runner"]) for event in lifecycle_records(eval_log_exporter)
+    ] == [
+        (0, "error", "gym"),
+        (1, "created", "gym"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_group_retry_reports_only_the_persisted_publication(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    eval_log_exporter: InMemoryLogRecordExporter,
+) -> None:
+    request = sample_platform_job_request
+    workspace = DEFAULT_WORKSPACE
+    auth_context = AuthContext(principal_id="alice")
+    group = await mock_store.create(
+        HelixJobGroup(
+            name="evaluation-group",
+            workspace=workspace,
+            controller_state=JobGroupControllerState(),
+            submission=JobGroupSubmission(
+                source=request.source, template=request.platform_spec, members=[JobGroupMember()]
+            ),
+        )
+    )
+    member = await mock_dispatcher.create_group_member(request, workspace, group_id=group.id, auth_context=auth_context)
+    job = await mock_store.get_by_id(HelixJob, member.id)
+    initial = await mock_dispatcher.prepare_group_attempt(job, request, "first")
+    await mock_dispatcher.publish_group_attempt(job, initial, auth_context)
+    step = await first_step(mock_dispatcher, job.id)
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+
+    job = await mock_store.get_by_id(HelixJob, job.id)
+    retry = await mock_dispatcher.prepare_group_attempt(job, request, "retry")
+    # Seed a stored attributed attempt to exercise publication independently of submission.
+    retry.submission_attribution = JobAttribution(plugin="evals", job_type="evaluate", runner="other")
+    retry = await mock_store.update(retry)
+    with patch.object(mock_store, "update", side_effect=RuntimeError("Job write unavailable")):
+        with pytest.raises(RuntimeError, match="Job write unavailable"):
+            await mock_dispatcher.publish_group_attempt(job, retry, auth_context)
+
+    job = await mock_store.get_by_id(HelixJob, job.id)
+    assert job.current_attempt_id == initial.id
+    assert not lifecycle_records(eval_log_exporter)
+
+    await mock_dispatcher.publish_group_attempt(job, retry, auth_context)
+    job = await mock_store.get_by_id(HelixJob, job.id)
+    await mock_dispatcher.publish_group_attempt(job, retry, auth_context)
+
+    assert job.current_attempt_id == retry.id
+    assert await mock_dispatcher.has_first_attempt_step(retry)
+    assert lifecycle_records(eval_log_exporter) == [
+        {
+            "event": _EVENT,
+            "job_id": job.id,
+            "attempt_seq": 1,
+            "status": "created",
+            "plugin": "evals",
+            "job_type": "evaluate",
+            "runner": "other",
+        }
+    ]
 
 
 @pytest.mark.asyncio
