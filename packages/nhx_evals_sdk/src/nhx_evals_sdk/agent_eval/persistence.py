@@ -56,12 +56,12 @@ def persist_run(
         (path / FROZEN_TASKS_FILENAME).write_bytes(frozen_tasks)
 
     location = BundleLocation(output_dir=path, dashboard_path=dashboard_path)
-    _write_json(path / "run.json", _run_manifest(result, location, frozen_tasks=frozen_tasks is not None))
+    _write_json(path / "run.json", _run_manifest(result, location, has_frozen_tasks=frozen_tasks is not None))
     return location
 
 
-def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, frozen_tasks: bool) -> dict[str, Any]:
-    return {
+def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, has_frozen_tasks: bool) -> dict[str, Any]:
+    manifest = {
         "run_id": result.run_id,
         "output_dir": str(location.output_dir),
         "dashboard_path": str(location.dashboard_path) if location.dashboard_path is not None else None,
@@ -71,9 +71,11 @@ def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, frozen_t
             "trials": "trials.jsonl",
             "scores": "scores.jsonl",
             "summary": "summary.json",
-            **({"frozen_tasks": FROZEN_TASKS_FILENAME} if frozen_tasks else {}),
         },
     }
+    if has_frozen_tasks:
+        manifest["artifacts"]["frozen_tasks"] = FROZEN_TASKS_FILENAME
+    return manifest
 
 
 def _write_json(path: Path, value: BaseModel | dict[str, Any]) -> None:
