@@ -528,12 +528,7 @@ def list_pod_status(core_v1: client.CoreV1Api, namespace: str, labels: dict[str,
 
 
 def step_pod_has_started(core_v1: client.CoreV1Api, namespace: str, step: HelixJobStepWithContext) -> bool:
-    """Whether every pod of ``step`` is running or succeeded, so the pre-start timeouts no longer apply to it.
-
-    The reconciler can reach a step long after its pods started while its record still says PENDING; timing
-    it out then would delete a workload that is running or done. A failed pod or a replica still pending keeps
-    the timeouts, which are the only deadline for those states; a finished workload is spared by the TTL check.
-    """
+    """Whether every pod of ``step`` is running or succeeded, so the pre-start timeouts no longer apply to it."""
     pods = list_pods_by_labels(core_v1, namespace, common_labels_for_step(step))
     phases = [pod.status.phase if pod.status is not None else None for pod in pods]
     return bool(phases) and all(phase in ("Running", "Succeeded") for phase in phases)
