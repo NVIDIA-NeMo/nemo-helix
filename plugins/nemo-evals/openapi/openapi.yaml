@@ -6829,6 +6829,21 @@ components:
             holds the permission. It answers for the profile only: submitting a run
             also needs the permission to create taskset runs. With authentication
             off no restricted profile can be used.'
+        backend:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Backend
+          description: 'Where the profile''s sandboxes run: a registered sandbox backend,
+            by name, or null for the platform''s OpenSandbox server. A backend runs
+            single-container tasks only.'
+        platform_egress:
+          type: boolean
+          title: Platform Egress
+          description: True when the profile's sandboxes run under their platform's
+            own network rules rather than egress_allow and agent_channel, which are
+            then empty. Only tasks with public network access run on it.
+          default: false
         egress_allow:
           items:
             type: string
@@ -6859,22 +6874,25 @@ components:
             agent is already installed on the task''s image, or when egress_verification
             is off.'
         egress_verification:
-          type: string
-          enum:
-          - strict
-          - default_action
-          - 'off'
+          oneOf:
+          - type: string
+            enum:
+            - 'off'
+            - default_action
+            - strict
+          - type: 'null'
           title: Egress Verification
-          description: 'How the egress rules are checked on each sandbox after it
-            is created. With strict and default_action the sandbox''s egress policy
-            is read back, and the trial fails if it can''t be read or its default
-            isn''t deny. strict also fails the trial if a requested rule is missing
-            or the sandbox allows a host that wasn''t requested; an extra deny rule
-            is accepted. default_action only logs those two differences. off: the
-            rules are still sent to the sandbox, but its policy is never read back,
-            so nothing confirms the sandbox enforces them; it is for a cluster whose
-            sandboxes can''t run the egress sidecar. Treat such a profile''s rules
-            as unenforced.'
+          description: 'How the egress rules are checked on each OpenSandbox sandbox
+            after it is created; null on a backend profile, whose backend applies
+            the rules itself and isn''t read back. With strict and default_action
+            the sandbox''s egress policy is read back, and the trial fails if it can''t
+            be read or its default isn''t deny. strict also fails the trial if a requested
+            rule is missing or the sandbox allows a host that wasn''t requested; an
+            extra deny rule is accepted. default_action only logs those two differences.
+            off: the rules are still sent to the sandbox, but its policy is never
+            read back, so nothing confirms the sandbox enforces them; it is for a
+            cluster whose sandboxes can''t run the egress sidecar. Treat such a profile''s
+            rules as unenforced.'
         max_cpus:
           oneOf:
           - type: integer
