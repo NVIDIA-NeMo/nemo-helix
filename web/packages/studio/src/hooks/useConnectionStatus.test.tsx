@@ -115,6 +115,27 @@ describe('useConnectionStatus', () => {
     unsubscribe();
   });
 
+  it('still refetches failed queries when it mounts while the cached probe is unreachable', async () => {
+    const queryFn = vi.fn().mockRejectedValueOnce(networkError()).mockResolvedValue('ok');
+    const unsubscribe = new QueryObserver(client, {
+      queryKey: ['other'],
+      queryFn,
+      retry: false,
+    }).subscribe(() => {});
+    await settle();
+    // A previous mount saw the outage; this one (e.g. after an auth-error view) starts mid-outage.
+    client.setQueryData(['connection-probe'], 'unreachable');
+    probe.mockResolvedValue('live');
+    const { result } = setup();
+    expect(result.current).toBe('unreachable');
+
+    await act(() => vi.advanceTimersByTimeAsync(PLATFORM_HEALTH_RETRY_INTERVAL_MS));
+    await settle();
+    expect(result.current).toBe('online');
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
   it('probes after a mutation network error', async () => {
     probe.mockResolvedValue('unreachable');
     const { result } = setup();

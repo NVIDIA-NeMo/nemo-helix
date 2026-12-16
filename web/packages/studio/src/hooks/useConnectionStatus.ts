@@ -51,7 +51,8 @@ export const useConnectionStatus = (): ConnectionStatus => {
   // The query cache is the external system: other queries' network failures trigger a probe,
   // and a probe that finds the platform back refetches what failed while it was down.
   useEffect(() => {
-    let wasUnreachable = false;
+    // Seeded from the cache: a remount mid-outage must still run the recovery refetch.
+    let wasUnreachable = queryClient.getQueryData(PROBE_KEY) === 'unreachable';
     const onEvent = (event: QueryCacheNotifyEvent | MutationCacheNotifyEvent) => {
       if (event.type !== 'updated') {
         return;
