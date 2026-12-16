@@ -190,8 +190,8 @@ def main() -> int:
     config = FetchStepConfig.model_validate(read_step_config())
     workspace, _ = job_identity()
 
-    # As `service:builder`, acting for the submitter. Files refuses a fileset in a workspace where the
-    # submitter has no role; nothing checks that the submitter's role there may read filesets.
+    # As `service:builder`, acting for the submitter. Files checks only that the submitter has a role in the
+    # fileset's workspace; submit has already checked, as the submitter, that they may read each fileset.
     client = client_from_platform(get_task_nemo_client("builder"), FilesClient)
     layout = WorkLayout(PurePosixPath(work_mount()))
     clear_earlier_attempts(layout)

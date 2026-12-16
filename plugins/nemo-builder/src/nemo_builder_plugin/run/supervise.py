@@ -22,6 +22,7 @@ from nemo_builder_plugin.run.utils import job_identity, read_step_config
 from nemo_builder_plugin.steps import SandboxGroup, SandboxSpec, SuperviseStepConfig, WorkLayout
 from nemo_helix_plugin.jobs.constants import job_storage_subpath
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from urllib3.exceptions import HTTPError
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ _POD_TIMEOUT_SECONDS = 60 * 60
 
 #: Enforced by the kubelet, so a sandbox ends even if this step is killed before it can delete it.
 _POD_DEADLINE_SECONDS = _POD_TIMEOUT_SECONDS + 5 * 60
+# How long to wait before watching a sandbox again after a watch ends without its result.
+_REWATCH_DELAY_SECONDS = 5
 
 #: (status, text in the body) of the create errors a sandbox retries.
 _RETRYABLE_ERRORS = ((403, "exceeded quota"), (429, ""))
@@ -203,24 +206,33 @@ def _pod_manifest(
 
 
 def _await_pod(api: k8s.CoreV1Api, *, name: str, namespace: str) -> str:
-    watcher = Watch()
+    """The sandbox's final phase, or ``Unknown`` once the deadline passes.
+
+    The API server closes watches early as a matter of course, so a watch that ends, or fails, is opened
+    again. Each new watch starts by listing the pod, so a sandbox that ended in between is still seen.
+    """
     deadline = monotonic() + _POD_TIMEOUT_SECONDS
-    try:
-        for event in watcher.stream(
-            api.list_namespaced_pod,
-            namespace=namespace,
-            field_selector=f"metadata.name={name}",
-            timeout_seconds=_POD_TIMEOUT_SECONDS,
-        ):
-            phase = event["object"].status.phase
-            logger.info("sandbox %s: %s", sanitize_for_log(name), sanitize_for_log(phase))
-            if phase in ("Succeeded", "Failed"):
-                watcher.stop()
-                return phase + _terminations(event["object"])
-            if monotonic() > deadline:
-                break
-    finally:
-        watcher.stop()
+    while (remaining := deadline - monotonic()) > 0:
+        watcher = Watch()
+        try:
+            for event in watcher.stream(
+                api.list_namespaced_pod,
+                namespace=namespace,
+                field_selector=f"metadata.name={name}",
+                timeout_seconds=max(int(remaining), 1),
+            ):
+                phase = event["object"].status.phase
+                logger.info("sandbox %s: %s", sanitize_for_log(name), sanitize_for_log(phase))
+                if phase in ("Succeeded", "Failed"):
+                    return phase + _terminations(event["object"])
+                if monotonic() > deadline:
+                    break
+        except (ApiException, HTTPError) as exc:
+            logger.warning("watch on sandbox %s failed (%s); watching again", sanitize_for_log(name), exc)
+        finally:
+            watcher.stop()
+        # Not straight back: a watch that keeps closing at once would otherwise spin.
+        sleep(min(_REWATCH_DELAY_SECONDS, max(deadline - monotonic(), 0)))
     return "Unknown"
 
 

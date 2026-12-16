@@ -27,6 +27,7 @@ from nemo_builder_plugin.submit import (
     InvalidBuildRequest,
     MissingSecrets,
     SubmitResult,
+    UnreadableFilesets,
     UpstreamUnavailable,
     request_digest,
     submit_build_set,
@@ -188,6 +189,8 @@ async def _submit(
     build_set: BuildSet | None = None,
     config: BuilderConfig | None = None,
     unreadable: frozenset[str] = frozenset(),
+    unreadable_filesets: frozenset[str] = frozenset(),
+    filesets_checked: list[str] | None = None,
     upstream: Mapping[str, str | Exception] | None = None,
     backend: Backend | None = None,
 ) -> SubmitResult:
@@ -198,6 +201,11 @@ async def _submit(
 
     async def secret_readable(workspace: str, name: str) -> bool:
         return f"{workspace}/{name}" not in unreadable
+
+    async def fileset_readable(workspace: str, name: str) -> bool:
+        if filesets_checked is not None:
+            filesets_checked.append(f"{workspace}/{name}")
+        return f"{workspace}/{name}" not in unreadable_filesets
 
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         entity_client.events.append(f"resolve:{reference}:{platform}")
@@ -214,6 +222,7 @@ async def _submit(
         create_job=jobs.create_job,
         get_job_fields=jobs.get_job_fields,
         secret_readable=secret_readable,
+        fileset_readable=fileset_readable,
         resolve_upstream=resolve_upstream,
         default_platform=(config or _config()).default_platform,
     )
@@ -453,6 +462,41 @@ class TestRefusals:
         with pytest.raises(MissingSecrets, match="system/builder-signing-key$"):
             await _submit(client, config=config, unreadable=frozenset({"system/builder-signing-key"}))
         assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_context_fileset_the_caller_cannot_read_writes_nothing(self, case: Case) -> None:
+        client = FakeEntityClient()
+        with pytest.raises(UnreadableFilesets, match="default/fs-a$"):
+            await _submit(
+                client, build_set=case.request(), backend=case.backend, unreadable_filesets=frozenset({"default/fs-a"})
+            )
+        assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_mount_fileset_the_caller_cannot_read_writes_nothing(self) -> None:
+        client = FakeEntityClient()
+        build_set = BuildSet(
+            name="demo",
+            revision=1,
+            build_specs=[
+                BuildSpec(
+                    name="img0",
+                    source=FileSetSource(fileset="fs-a"),
+                    output=BuildOutput(repository="team/img0", tag="v1"),
+                    mounts=[BuildMount(source=FileSetSource(fileset="tools/fs-tools"), target="/mnt/tools")],
+                )
+            ],
+        )
+        with pytest.raises(UnreadableFilesets, match="tools/fs-tools$"):
+            await _submit(client, build_set=build_set, unreadable_filesets=frozenset({"tools/fs-tools"}))
+        assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_each_fileset_is_checked_once_in_its_own_workspace(self) -> None:
+        client = FakeEntityClient()
+        checked: list[str] = []
+        await _submit(client, build_set=_set(3, fileset="shared/fs-a"), filesets_checked=checked)
+        assert checked == ["shared/fs-a"]
 
     @pytest.mark.asyncio
     async def test_a_secret_the_deployment_turned_off_is_not_required(self) -> None:

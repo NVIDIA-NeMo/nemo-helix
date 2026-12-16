@@ -16,7 +16,7 @@ from nemo_builder_plugin.backend import Backend, BackendRejectedError
 from nemo_builder_plugin.entities import ContainerImage, Provenance, UpstreamImage
 from nemo_builder_plugin.identity import ImageReference
 from nemo_builder_plugin.plan import BuildPlan, PlannedImage
-from nemo_builder_plugin.schema import BuildSet
+from nemo_builder_plugin.schema import BuildSet, FileSetSource
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
 from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
@@ -43,6 +43,7 @@ CreateJob = Callable[[CreateHelixJobRequest], Awaitable[object]]
 GetJobFields = Callable[[str], Awaitable[Mapping[str, Any]]]
 #: Whether the caller can read the platform secret ``(workspace, name)``.
 SecretReadable = Callable[[str, str], Awaitable[bool]]
+FilesetReadable = Callable[[str, str], Awaitable[bool]]
 
 #: The manifest digest an image reference names for a platform. Raises :class:`UpstreamNotFound` or
 #: :class:`UpstreamError`.
@@ -66,6 +67,24 @@ class UpstreamUnavailable(Exception):
 
 class MissingSecrets(Exception):
     """The job would read platform secrets that don't exist, or that the caller can't read (409)."""
+
+
+class UnreadableFilesets(Exception):
+    """The request names filesets that don't exist, or that the caller can't read (409)."""
+
+
+def referenced_filesets(plan: BuildPlan) -> list[tuple[str, str]]:
+    """``(workspace, name)`` of each fileset the plan's builds read, contexts and mounts alike, once each."""
+    found: list[tuple[str, str]] = []
+    for image in plan.images:
+        sources = [mount.source for mount in image.mounts]
+        if isinstance(image.spec.source, FileSetSource):
+            sources.insert(0, image.source)
+        for source in sources:
+            workspace, _, name = source.fileset.partition("/")
+            if (ref := (workspace, name)) not in found:
+                found.append(ref)
+    return found
 
 
 def referenced_secrets(spec: HelixJobSpec, workspace: str) -> list[tuple[str, str]]:
@@ -173,6 +192,7 @@ async def submit_build_set(
     create_job: CreateJob,
     get_job_fields: GetJobFields,
     secret_readable: SecretReadable,
+    fileset_readable: FilesetReadable,
     resolve_upstream: ResolveUpstream,
     default_platform: str,
 ) -> SubmitResult:
@@ -201,6 +221,17 @@ async def submit_build_set(
     if missing:
         raise MissingSecrets(
             "the push step needs platform secrets that don't exist, or that you can't read: " + ", ".join(missing)
+        )
+    # `fetch` reads them as the builder, acting for the caller, and Files then checks only that the caller has a
+    # role in the fileset's workspace; so check here, as the caller, that they may read each one.
+    unreadable = [
+        f"{fileset_workspace}/{name}"
+        for fileset_workspace, name in referenced_filesets(plan)
+        if not await fileset_readable(fileset_workspace, name)
+    ]
+    if unreadable:
+        raise UnreadableFilesets(
+            "the build reads filesets that don't exist, or that you can't read: " + ", ".join(unreadable)
         )
 
     images: list[ContainerImage] = []

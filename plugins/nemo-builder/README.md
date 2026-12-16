@@ -406,6 +406,7 @@ status is `queued` and the rows stay `pending`.
 - The deployment can't build: `registry` is unset, or the build's
   [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree.
 - The push step's secrets don't exist in the workspace, or you can't read them.
+- A fileset the build reads, as a context or a mount, doesn't exist, or you can't read it.
 - This `name` and `revision` were already submitted with a different request.
 - The job's name is held by a job this request didn't create.
 - The request's images are still waiting to be published under a `registry` or `repository_prefix` the
@@ -539,14 +540,14 @@ sequenceDiagram
 
 1. **Submit.** The request is resolved into a job name and a row name per image, and each image is
    placed: registry, repository and system tag. Anything the deployment can't honor is refused
-   before anything is written, including a push step secret the caller can't read, and execution
+   before anything is written, including a push step secret or a fileset the caller can't read, and execution
    profiles the sandbox can't follow. Then one `pending` row per image is written, then the job.
    Each row records a digest of the request, so the same request submitted again returns the same
    rows, and a different request under the same `name` and `revision` is refused.
 2. **`fetch`** clears what an earlier run left behind, then copies each fileset, or just its
    `context_path`, onto the work volume, for both contexts and mounts. It calls Files as `service:builder`, acting for the
-   submitter: a fileset in a workspace where the submitter has no role fails here, and so the whole
-   set does. It downloads each archive to the work volume and unpacks it, once, with Python's
+   submitter. Submit has already checked that the submitter may read each fileset; one that has
+   since become unreadable fails here, and so the whole set does. It downloads each archive to the work volume and unpacks it, once, with Python's
    `data` filter, which keeps every entry inside the archive's directory. It refuses an archive that
    unpacks to more than 4 GiB or 100,000 entries.
 3. **`build`** creates one sandbox per distinct context and set of mounts, one at a time,
@@ -950,8 +951,7 @@ generic (the cause is in the step's log), and `Succeeded.attributes` is logged b
 - **A sandbox has an hour.** The images from one context build one after another in one sandbox.
   `build` stops watching it after an hour, and the kubelet ends it five minutes later; its
   unfinished images fail.
-- **`build` gives up on a dropped watch, and on a leftover sandbox.** If its watch on a sandbox
-  closes early, the sandbox's unfinished images fail. A retried `build` step fails while the
+- **`build` gives up on a leftover sandbox.** A retried `build` step fails while the
   previous attempt's sandbox still exists, and a sandbox whose `build` was killed is never deleted:
   it stays until someone deletes it.
 - **A failed build holds its space for hours.** Jobs deletes a build's directory on the work

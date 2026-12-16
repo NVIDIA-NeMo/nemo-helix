@@ -127,6 +127,9 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
     async def secret_readable(workspace: str, name: str) -> bool:
         return f"{workspace}/{name}" not in unreadable
 
+    async def fileset_readable(workspace: str, name: str) -> bool:
+        return True
+
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         raise AssertionError("nothing is copied")
 
@@ -139,6 +142,7 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
         create_job=jobs.create_job,
         get_job_fields=jobs.get_job_fields,
         secret_readable=secret_readable,
+        fileset_readable=fileset_readable,
         resolve_upstream=resolve_upstream,
         default_platform="linux/amd64",
     )
