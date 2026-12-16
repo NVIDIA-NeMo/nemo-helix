@@ -12,7 +12,7 @@ import type {
   ModelEntitysPage,
 } from '@nemo/sdk/generated/platform/schema';
 import { ModelEntitySortField } from '@nemo/sdk/generated/platform/schema/ModelEntitySortField';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 const SORT_COMPARATORS: Record<ModelEntitySortField, (a: ModelEntity, b: ModelEntity) => number> = {
@@ -59,7 +59,6 @@ export interface UseBaseModelsResult {
 export const getBaseModelsQueryKeyPrefix = (workspace: string) => [
   QUERY_PREFIX_ENTITY_STORE,
   'base-models',
-  'infinite',
   workspace,
 ];
 
@@ -67,7 +66,16 @@ const getBaseModelsQueryKey = (
   workspace: string,
   filter?: ModelEntityFilterInput,
   sort?: ModelEntitySortField
-) => [...getBaseModelsQueryKeyPrefix(workspace), filter, sort];
+) => [...getBaseModelsQueryKeyPrefix(workspace), 'infinite', filter, sort];
+
+const getBaseModelsCountQueryKey = (workspace: string, filter?: ModelEntityFilterInput) => [
+  ...getBaseModelsQueryKeyPrefix(workspace),
+  'count',
+  filter,
+];
+
+const getTotalResults = (page: ModelEntitysPage) =>
+  page.pagination?.total_results ?? page.data.length;
 
 const getNextPageParam = (lastPage: ModelEntitysPage) => {
   if (!lastPage.pagination) {
@@ -180,4 +188,37 @@ export function useBaseModels({
       }
     },
   };
+}
+
+export interface UseBaseModelsCountOptions {
+  workspace: string;
+  filter?: ModelEntityFilterInput;
+  enabled?: boolean;
+}
+
+export function useBaseModelsCount({
+  workspace,
+  filter,
+  enabled = true,
+}: UseBaseModelsCountOptions): number | undefined {
+  const workspaces = workspace === DEFAULT_NAMESPACE ? [workspace] : [workspace, DEFAULT_NAMESPACE];
+
+  return useQueries({
+    queries: workspaces.map((name) => ({
+      queryKey: getBaseModelsCountQueryKey(name, filter),
+      queryFn: () =>
+        modelsListModels(name, {
+          filter: { base_model: false, ...filter } as ModelEntityFilter,
+          page_size: 1,
+        }),
+      select: getTotalResults,
+      enabled,
+    })),
+    combine: (results) => {
+      if (results.some((result) => result.data === undefined)) {
+        return undefined;
+      }
+      return results.reduce((total, result) => total + (result.data ?? 0), 0);
+    },
+  });
 }

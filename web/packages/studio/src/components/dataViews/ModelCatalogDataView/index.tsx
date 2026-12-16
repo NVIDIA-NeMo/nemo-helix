@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import type { UseBaseModelsResult } from '@nemo/common/src/api/entity-store/useBaseModels';
+import {
+  useBaseModelsCount,
+  type UseBaseModelsResult,
+} from '@nemo/common/src/api/entity-store/useBaseModels';
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import {
   StudioDataView,
@@ -24,10 +27,7 @@ import { VirtualizedCardGrid } from '@studio/components/VirtualizedCardGrid';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { useMemo, useRef, type FC } from 'react';
 
-const TABS: StudioDataViewTab[] = [
-  { value: ALL_MODELS_TAB, label: 'All' },
-  { value: FINE_TUNABLE_TAB, label: 'Fine-tunable' },
-];
+const FINE_TUNABLE_COUNT_FILTER = { fileset: true };
 
 const SORT_OPTIONS = [
   { value: 'name', children: 'Alphabetical (A-Z)' },
@@ -67,6 +67,20 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const makeColumns = useMemo(() => makeFilterColumns(workspace), [workspace]);
 
+  const allModelsTotal = useBaseModelsCount({ workspace, enabled: CUSTOMIZER_ENABLED });
+  const fineTunableTotal = useBaseModelsCount({
+    workspace,
+    filter: FINE_TUNABLE_COUNT_FILTER,
+    enabled: CUSTOMIZER_ENABLED,
+  });
+  const tabs = useMemo<StudioDataViewTab[]>(
+    () => [
+      { value: ALL_MODELS_TAB, label: 'All', total: allModelsTotal },
+      { value: FINE_TUNABLE_TAB, label: 'Fine-tunable', total: fineTunableTotal },
+    ],
+    [allModelsTotal, fineTunableTotal]
+  );
+
   const clearFilters = () => {
     dataViewState.resetFilters();
     dataViewState.tab.set(ALL_MODELS_TAB);
@@ -84,7 +98,7 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
       makeColumns={makeColumns}
       searchField="name"
       scrollContainerRef={scrollContainerRef}
-      tabs={CUSTOMIZER_ENABLED ? TABS : undefined}
+      tabs={CUSTOMIZER_ENABLED ? tabs : undefined}
       toolbarSlotEnd={
         <Flex gap="density-md" align="center">
           <Select
