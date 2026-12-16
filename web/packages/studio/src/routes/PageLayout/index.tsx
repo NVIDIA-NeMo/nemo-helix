@@ -137,7 +137,6 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   // shared chat runtime alive across workspace navigation.
   const content = (
     <>
-      <ConnectionBanner />
       <GlobalNav sideNav={hideSideNav ? undefined : sideNav} />
       <div className="bg-surface-sunken transition-colors relative min-h-0 overflow-y-auto [grid-area:content]">
         <WorkspaceGuard>
@@ -168,6 +167,8 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
     <div
       className={`h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] ${gridAreas}`}
     >
+      {/* Outside the workspace-keyed provider: a remount would reset an active outage and stop its recovery polling. */}
+      <ConnectionBanner />
       {layout}
     </div>
   );
