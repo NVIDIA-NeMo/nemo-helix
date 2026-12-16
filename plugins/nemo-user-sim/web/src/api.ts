@@ -55,6 +55,21 @@ const useRequest = () => {
   );
 };
 
+type Request = ReturnType<typeof useRequest>;
+
+/** Every item of a paged list, read page by page, so a long list isn't cut off at one page. */
+const listAll = async <T>(request: Request, path: string, pageSize: number): Promise<T[]> => {
+  const items: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const { data, pagination } = await request<{
+      data: T[];
+      pagination?: { total_pages: number } | null;
+    }>(`${path}?page=${page}&page_size=${pageSize}`);
+    items.push(...data);
+    if (!data.length || page >= (pagination?.total_pages ?? 1)) return items;
+  }
+};
+
 /** The probes a run can use, from the plugin's catalog. */
 export const useProbes = () => {
   const request = useRequest();
@@ -71,10 +86,9 @@ export const useSimulateJobs = () => {
   return useQuery({
     queryKey: ['user-sim', workspaceId, 'simulate'],
     queryFn: async () => {
-      const page = await request<{ data: Job[] }>(
-        `${jobsPath(workspaceId, 'simulate')}?page_size=100`
-      );
-      return [...page.data].sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+      // 1000 is the most the jobs API returns in a page.
+      const jobs = await listAll<Job>(request, jobsPath(workspaceId, 'simulate'), 1000);
+      return jobs.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
     },
     refetchInterval: (query) =>
       query.state.data?.some((job) => !isFinished(job.status)) ? JOB_POLLING_INTERVAL_MS : false,
@@ -93,19 +107,26 @@ export const useSimulateJob = (name: string) => {
 };
 
 /**
- * A simulate job's JSON result. The job rewrites `summary` and `transcripts` as conversations finish, so
- * results are polled until the run ends. A missing result is null: `scores` only exists once evaluation ran.
+ * A simulate job's JSON result. A missing result is null: `scores` only exists once evaluation ran.
+ * `when` says whether to fetch it at all and whether to keep polling it while the run is going.
  */
 const useResult = <T>(
   job: string,
   result: 'summary' | 'scores' | 'transcripts' | 'scoring_error',
-  finished: boolean
+  finished: boolean,
+  when: { enabled: boolean; poll: boolean }
 ) => {
   const { workspaceId } = useHost();
   const request = useRequest();
+  const key = ['user-sim', workspaceId, 'simulate', job, result];
   return useQuery({
     // Keyed on `finished` so the final version is fetched once when the run ends.
-    queryKey: ['user-sim', workspaceId, 'simulate', job, result, finished],
+    queryKey: [...key, finished],
+    // Until that final version arrives, keep showing this run's last one. Without it the page would
+    // drop back to loading and close the conversation someone is reading.
+    placeholderData: (previous, previousQuery) =>
+      key.every((part, index) => previousQuery?.queryKey[index] === part) ? previous : undefined,
+    enabled: when.enabled,
     queryFn: () =>
       request<T>(
         `${jobsPath(workspaceId, 'simulate')}/${encodeURIComponent(job)}/results/${result}/download`
@@ -113,18 +134,29 @@ const useResult = <T>(
         if (error instanceof ApiError && error.status === 404) return null;
         throw error;
       }),
-    refetchInterval: finished ? false : JOB_POLLING_INTERVAL_MS,
+    refetchInterval: !finished && when.poll ? JOB_POLLING_INTERVAL_MS : false,
     staleTime: finished ? Infinity : 0,
   });
 };
 
-export const useRunResults = (job: string, finished: boolean) => ({
-  summary: useResult<Summary>(job, 'summary', finished),
-  scores: useResult<Scores>(job, 'scores', finished),
-  transcripts: useResult<Transcripts>(job, 'transcripts', finished),
-  // Saved only when the judge couldn't score; says why in place of the job's bare exit code.
-  scoringError: useResult<{ message: string }>(job, 'scoring_error', finished),
-});
+/**
+ * A run's results. While the run is going only `summary` is polled: the job rewrites it as conversations
+ * finish. `transcripts` grows with the run, so it's fetched only while someone is `reading` a conversation,
+ * and the scoring results don't exist until the run ends.
+ */
+export const useRunResults = (job: string, finished: boolean, reading: boolean) => {
+  const atEnd = { enabled: finished, poll: false };
+  return {
+    summary: useResult<Summary>(job, 'summary', finished, { enabled: true, poll: true }),
+    scores: useResult<Scores>(job, 'scores', finished, atEnd),
+    transcripts: useResult<Transcripts>(job, 'transcripts', finished, {
+      enabled: finished || reading,
+      poll: reading,
+    }),
+    // Saved only when the judge couldn't score; says why in place of the job's bare exit code.
+    scoringError: useResult<{ message: string }>(job, 'scoring_error', finished, atEnd),
+  };
+};
 
 export const useCreateJob = <Spec>(collection: JobCollection) => {
   const { workspaceId } = useHost();
@@ -174,12 +206,13 @@ export const useAgents = () => {
   const request = useRequest();
   return useQuery({
     queryKey: ['user-sim', workspaceId, 'agents'],
-    queryFn: async () => {
-      const page = await request<{ data: { name: string; description?: string }[] }>(
-        `/apis/agents/v2/workspaces/${encodeURIComponent(workspaceId)}/agents?page_size=100`
-      );
-      return page.data;
-    },
+    // 100 is the most the agents API returns in a page.
+    queryFn: () =>
+      listAll<{ name: string; description?: string }>(
+        request,
+        `/apis/agents/v2/workspaces/${encodeURIComponent(workspaceId)}/agents`,
+        100
+      ),
   });
 };
 
@@ -260,18 +293,41 @@ export const useFeedback = (sessionId: string | null) => {
   });
 };
 
-/** Record a thumbs or a note on a conversation's Intake session, as Studio's trace view does. */
+/**
+ * Record a thumbs or a note on a conversation's Intake session, as Studio's trace view does. Intake adds
+ * a row per call, so a new thumbs replaces the session's earlier ones. The new one is saved first: a
+ * failed cleanup leaves an extra row, never a conversation without its review.
+ */
 export const useAnnotate = () => {
   const { workspaceId } = useHost();
   const request = useRequest();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (
+    mutationFn: async (
       annotation:
         | { session_id: string; kind: 'feedback'; value: 'positive' | 'negative' }
         | { session_id: string; kind: 'note'; text: string }
-    ) =>
-      request(annotationsPath(workspaceId), { method: 'POST', body: JSON.stringify(annotation) }),
+    ) => {
+      const path = annotationsPath(workspaceId);
+      const create = () => request(path, { method: 'POST', body: JSON.stringify(annotation) });
+      if (annotation.kind !== 'feedback') return create();
+      const filter = encodeURIComponent(
+        JSON.stringify({ session_id: annotation.session_id, kind: 'feedback' })
+      );
+      const earlier = await request<{ data: { annotation_id: string; span_id?: string }[] }>(
+        `${path}?filter=${filter}&page_size=100`
+      );
+      const created = await create();
+      await Promise.all(
+        earlier.data
+          // Thumbs left on one span in the trace view aren't this conversation's review.
+          .filter((old) => !old.span_id)
+          .map((old) =>
+            request(`${path}/${encodeURIComponent(old.annotation_id)}`, { method: 'DELETE' })
+          )
+      );
+      return created;
+    },
     onSuccess: (_, annotation) =>
       queryClient.invalidateQueries({
         queryKey: ['user-sim', workspaceId, 'feedback', annotation.session_id],
