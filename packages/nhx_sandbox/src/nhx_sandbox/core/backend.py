@@ -572,7 +572,11 @@ class PortConnection(Protocol):
         ...
 
     async def aclose(self) -> None:
-        """Close the connection. Safe to call more than once."""
+        """Close the connection. Safe to call more than once.
+
+        Returns without waiting for the server to read what was written: a caller closes while tearing down, and
+        a server that stopped reading would otherwise hold that teardown up for good. Bytes not yet sent are dropped.
+        """
         ...
 
 

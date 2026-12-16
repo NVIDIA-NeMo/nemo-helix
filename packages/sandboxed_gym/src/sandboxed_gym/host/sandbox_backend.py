@@ -72,7 +72,7 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from nhx_sandbox.backends.registry import create_backend
 from nhx_sandbox.core.archive import upload_dir
@@ -121,6 +121,10 @@ _DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtim
 _HEALTH_POLL_S = 2.0
 #: How long one readiness check through port connections may wait for the host's answer.
 _HEALTH_REQUEST_S = 30.0
+#: The most of a ``/health`` response that is read. The body comes from the sandbox, so it is bounded. The largest
+#: real one is a failed setup's error with the end of the host's output, about 40 KB and a few times that once
+#: escaped, so this leaves room.
+_MAX_HEALTH_BODY_BYTES = 1024 * 1024
 #: How long the command that launches the host may take. It only starts the host in the background.
 _START_TIMEOUT_S = 120.0
 #: How long the command that stops the host may take before the sandbox is deleted anyway.
@@ -521,7 +525,13 @@ class SandboxBackendGymHostProvider:
         deadline = loop.time() + timeout_s
         try:
             # A blocking client on a thread, as the orchestrator's is; the forwarder serves it on this loop.
-            response = await asyncio.to_thread(_get, url, min(timeout_s, _HEALTH_REQUEST_S))
+            # Its socket timeout limits each wait, not the whole response, so a sandbox sending a byte at a time
+            # would hold the wait past its deadline. The deadline ends the wait here instead. The thread keeps
+            # reading until the forwarder is closed, which readiness's caller does when it gives up on the host.
+            # Running out lands in the handler below, where the status read has no time left and ends the wait.
+            response = await asyncio.wait_for(
+                asyncio.to_thread(_get, url, min(timeout_s, _HEALTH_REQUEST_S)), timeout=timeout_s
+            )
         except (OSError, http.client.HTTPException) as exc:
             # The forwarder only drops the connection, so the reason it couldn't open one is kept there.
             # Readiness is the only caller while the host boots, so the most recent failure is this one's.
@@ -736,14 +746,28 @@ def _get(url: str, timeout_s: float) -> MailboxResponse:
 
     Raises:
         OSError: No answer, such as a connection the forwarder dropped because nothing listens yet.
-        http.client.HTTPException: The connection closed before a whole response arrived.
+        http.client.HTTPException: The connection closed before a whole response arrived, or the body is larger
+            than ``_MAX_HEALTH_BODY_BYTES``.
     """
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects)
     try:
         with opener.open(url, timeout=timeout_s) as response:
-            return MailboxResponse(status=response.status, headers=list(response.headers.items()), body=response.read())
+            return MailboxResponse(
+                status=response.status, headers=list(response.headers.items()), body=_read_health_body(response)
+            )
     except urllib.error.HTTPError as exc:
-        return MailboxResponse(status=exc.code, headers=list(exc.headers.items()), body=exc.read())
+        return MailboxResponse(status=exc.code, headers=list(exc.headers.items()), body=_read_health_body(exc))
+
+
+def _read_health_body(response: IO[bytes]) -> bytes:
+    """The response's body, refusing one larger than ``_MAX_HEALTH_BODY_BYTES``.
+
+    One byte past the limit is read, so a body of exactly the limit is told apart from a larger one.
+    """
+    body = response.read(_MAX_HEALTH_BODY_BYTES + 1)
+    if len(body) > _MAX_HEALTH_BODY_BYTES:
+        raise http.client.HTTPException(f"the /health response is larger than {_MAX_HEALTH_BODY_BYTES} bytes")
+    return body
 
 
 def _health_reason(ref: SandboxRef, response: MailboxResponse) -> str | None:

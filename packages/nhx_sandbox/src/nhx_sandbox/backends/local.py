@@ -304,7 +304,13 @@ class _StreamConnection:
 
     async def aclose(self) -> None:
         """Close the socket. Closing twice is harmless, as the protocol requires."""
-        self._writer.close()
+        transport = self._writer.transport
+        # An orderly close waits for unsent bytes to reach the server, which a server that stopped reading never
+        # allows. Closing is teardown, so no caller is waiting on those bytes: drop them.
+        if transport.get_write_buffer_size() > 0:
+            transport.abort()
+        else:
+            self._writer.close()
         with contextlib.suppress(OSError):
             await self._writer.wait_closed()
 

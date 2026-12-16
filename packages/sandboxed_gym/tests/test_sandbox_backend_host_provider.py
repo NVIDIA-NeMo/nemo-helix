@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -610,3 +611,83 @@ async def test_the_port_readiness_status_read_stops_at_the_deadline(tmp_path: Pa
     with pytest.raises(TimeoutError):
         await _provider(tmp_path)._not_ready_through_port(cast(Any, host), cast(Any, forwarder), timeout_s=0.5)
     assert time.monotonic() - started < 5
+
+
+@contextlib.contextmanager
+def _serving(handler: type[BaseHTTPRequestHandler]) -> Iterator[str]:
+    """``handler`` on a loopback port, as the URL of its /health."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/health"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _answering(status: int, body: bytes) -> type[BaseHTTPRequestHandler]:
+    class _Answer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    return _Answer
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_refuses_a_body_past_its_limit(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The body comes from the sandbox, so a status that carries one is no reason to read all of it."""
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    with _serving(_answering(status, b"x" * 101)) as url, pytest.raises(http.client.HTTPException, match="larger"):
+        sandbox_backend._get(url, 5)
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_reads_a_body_of_exactly_its_limit(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    with _serving(_answering(status, b"x" * 100)) as url:
+        response = sandbox_backend._get(url, 5)
+    assert (response.status, len(response.body)) == (status, 100)
+
+
+async def test_a_port_readiness_response_that_never_ends_stops_at_the_deadline(tmp_path: Path) -> None:
+    """A socket timeout limits each wait, so a sandbox sending a byte at a time must be stopped by the deadline."""
+    stop = threading.Event()
+
+    class _Trickle(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            while not stop.is_set():
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                time.sleep(0.1)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    async def host_exit() -> None:
+        await asyncio.sleep(60)
+
+    with _serving(_Trickle) as health_url:
+        forwarder = SimpleNamespace(url=health_url.removesuffix("/health"), last_error=None)
+        host = SimpleNamespace(
+            ref=SandboxRef(backend="local-test", id="s", name="s"), mailbox=SimpleNamespace(host_exit=host_exit)
+        )
+        started = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                await _provider(tmp_path)._not_ready_through_port(cast(Any, host), cast(Any, forwarder), timeout_s=1)
+            assert time.monotonic() - started < 5
+        finally:
+            # Ends the reading thread, which readiness leaves running until the forwarder is closed.
+            stop.set()
