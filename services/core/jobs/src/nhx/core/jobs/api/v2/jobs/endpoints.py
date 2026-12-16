@@ -18,6 +18,7 @@ from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
 from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.files.client import AsyncFilesClient
+from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobAttribution, JobSubmissionMetadata
 from nemo_helix_plugin.jobs.result_manager import download_from_result_info
 from nemo_helix_plugin.jobs.types import JobControl
 from nemo_helix_plugin.log_utils import sanitize_for_log
@@ -417,6 +418,28 @@ def creation_auth_context(auth_client: AuthClient, request: CreateHelixJobReques
     return auth_context
 
 
+def _pop_job_attribution(
+    auth_client: AuthClient, request: CreateHelixJobRequest
+) -> tuple[CreateHelixJobRequest, JobAttribution | None]:
+    """Consume internal submission metadata and derive its owner from the authenticated service."""
+    fields = request.custom_fields
+    if fields is None or JOB_SUBMISSION_METADATA_KEY not in fields:
+        return request, None
+    fields = dict(fields)
+    raw = fields.pop(JOB_SUBMISSION_METADATA_KEY)
+    request = request.model_copy(update={"custom_fields": fields or None})
+
+    service = auth_client.caller_service_name
+    if service is None or service in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES or not auth_client.principal.is_delegated:
+        return request, None
+    try:
+        submitted = JobSubmissionMetadata.model_validate(raw)
+        return request, JobAttribution(plugin=service, **submitted.model_dump())
+    except ValidationError:
+        # Ignore invalid attribution so optional telemetry cannot block a Job create.
+        return request, None
+
+
 # Execution Profiles Endpoint
 @router.get("/v2/execution-profiles")
 async def get_execution_profiles() -> list[ExecutionProfileT]:
@@ -443,6 +466,7 @@ async def create_job(
     """Create a new platform job."""
     auth_context = creation_auth_context(auth_client, request)
     await require_delegated_create_permission(auth_client, workspace)
+    request, submission_attribution = _pop_job_attribution(auth_client, request)
     platform_spec = translate_cpu_container_steps_to_subprocess(
         request.platform_spec, configured_subprocess_translation_profiles()
     )
@@ -450,7 +474,9 @@ async def create_job(
     validate_job_spec(request.platform_spec, profiles)
 
     try:
-        return await dispatcher.create_job(request, workspace, auth_context=auth_context)
+        return await dispatcher.create_job(
+            request, workspace, auth_context=auth_context, submission_attribution=submission_attribution
+        )
     except PauseTTLLimitError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail) from exc
     except (InlineJobSecretError, JobEnvironmentValidationError) as exc:

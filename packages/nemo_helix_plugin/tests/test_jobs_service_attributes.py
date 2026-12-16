@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI, HTTPException, status
 from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client, get_submission_authorizer
+from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
     GPUExecutionProviderSpec,
@@ -24,6 +26,8 @@ from nemo_helix_plugin.jobs.api_factory import (
     ServiceAttributesProvider,
     job_route_factory,
 )
+from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobSubmissionMetadata
+from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.jobs.types import StoredJobSpec
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from pydantic import BaseModel
@@ -64,6 +68,25 @@ def _grant(spec: _Spec, workspace: str, job_name: str | None) -> dict[str, Any]:
     return {"widget_grant": {"kind": spec.label}}
 
 
+class _WidgetJob(NemoJob):
+    name = "widget"
+    spec_schema = _Spec
+    job_collection_path = "/jobs"
+
+    def run(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    @classmethod
+    async def compile(cls, *, spec: BaseModel, **kwargs: Any) -> HelixJobSpec:
+        assert isinstance(spec, _Spec)
+        return _compile("", spec, spec)
+
+    @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str | None:
+        assert isinstance(spec, _Spec)
+        return "gym" if spec.label == "x" else "harbor"
+
+
 class _Submission:
     """One create request, and what the route did with it."""
 
@@ -102,6 +125,11 @@ def _post(
     compiler: Any = _compile,
     output_location: str | None = None,
     transformer: Any = None,
+    submission_metadata: Callable[[BaseModel], JobSubmissionMetadata] | None = None,
+    generated_route: bool = False,
+    attribute_submissions: bool = True,
+    authorize_available: bool = True,
+    custom_fields: dict[str, Any] | None = None,
 ) -> _Submission:
     """Post one create request. ``denied`` refuses every operation, or only those whose path contains it."""
     submission = _Submission()
@@ -133,13 +161,22 @@ def _post(
         route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
         store_spec=store_spec if stores_spec else None,
         service_attributes=provider,
-        acting_service="widgets" if provider is not None else None,
+        acting_service="widgets" if provider is not None or submission_metadata is not None else None,
+        submission_metadata=submission_metadata,
     )
+    if generated_route:
+        router = add_job_routes(
+            _WidgetJob,
+            service_name="widgets-source",
+            acting_service="widgets",
+            attribute_submissions=attribute_submissions,
+        )
     app = FastAPI()
     app.include_router(router, prefix="/apis/widgets/v2/workspaces/{workspace:path}")
     app.dependency_overrides[get_nemo_client] = lambda: submission.caller_client
     app.dependency_overrides[get_entity_client] = lambda: MagicMock()
-    app.dependency_overrides[get_submission_authorizer] = lambda: authorize
+    if authorize_available:
+        app.dependency_overrides[get_submission_authorizer] = lambda: authorize
     with (
         patch(f"{_FACTORY}.AsyncJobsClient.from_client", submission.from_client),
         patch(f"{_FACTORY}.get_async_nemo_client", service_client),
@@ -151,7 +188,8 @@ def _post(
             _CREATE_URL,
             params={"dry_run": "true"} if dry_run else None,
             json={"name": "widget-1", "spec": {"label": "x"}}
-            | ({"output_location": output_location} if output_location else {}),
+            | ({"output_location": output_location} if output_location else {})
+            | ({"custom_fields": custom_fields} if custom_fields else {}),
         )
     return submission
 
@@ -335,14 +373,16 @@ def test_a_refused_token_stops_the_create_before_the_writes_it_deferred() -> Non
     assert allowed.sender is allowed.service_client
 
 
-def test_a_dry_run_asks_for_no_attributes() -> None:
+def test_a_dry_run_asks_for_no_attributes_or_lifecycle_metadata() -> None:
     provider = MagicMock(return_value=_GRANT)
+    metadata = MagicMock(return_value=JobSubmissionMetadata(job_type="widget"))
 
-    submission = _post(provider, caller=_caller(), dry_run=True)
+    submission = _post(provider, caller=_caller(), dry_run=True, submission_metadata=metadata)
 
     assert submission.response.status_code == 200
     assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
     provider.assert_not_called()
+    metadata.assert_not_called()
     assert submission.service_clients == []
 
 
@@ -362,3 +402,99 @@ def test_a_hook_needs_the_service_that_creates_its_jobs() -> None:
             platform_job_config_compiler=_compile,
             service_attributes=_grant,
         )
+
+
+def test_generated_job_route_attaches_its_job_type_and_runner_on_the_delegated_create() -> None:
+    submission = _post(
+        None,
+        caller=_caller(),
+        generated_route=True,
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed"}, "team": "example"},
+    )
+
+    assert submission.sender is submission.service_client
+    assert submission.service_clients == [{"as_service": "widgets", "internal": True, "on_behalf_of": "user-principal"}]
+    assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
+    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == {"job_type": "widget", "runner": "gym"}
+    assert submission.sent.custom_fields["team"] == "example"
+    assert submission.sent.service_attributes is None
+
+
+@pytest.mark.parametrize(
+    ("auth_enabled", "authorize_available"),
+    [(False, True), (True, False)],
+    ids=["auth disabled", "no caller authorizer"],
+)
+def test_generated_route_with_no_scoped_delegation_uses_caller_and_strips_attribution(
+    auth_enabled: bool, authorize_available: bool
+) -> None:
+    submission = _post(
+        None,
+        caller=_caller(),
+        generated_route=True,
+        auth_enabled=auth_enabled,
+        authorize_available=authorize_available,
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed"}},
+    )
+
+    assert submission.service_clients == []
+    assert submission.sender is submission.caller_client
+    assert submission.authorized == []
+    assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields
+
+
+def test_delegated_job_grant_does_not_forward_user_supplied_lifecycle_attribution() -> None:
+    submission = _post(
+        _grant,
+        caller=_caller(),
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "runner": "harbor"}},
+    )
+
+    assert submission.sender is submission.service_client
+    assert submission.sent.service_attributes == _GRANT
+    assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields
+
+
+def test_attributed_submission_rechecks_the_callers_scopes_when_deferred_writes_change_the_spec() -> None:
+    async def transform(spec: _Spec, *args: object, defer: Any) -> _Spec:
+        del args
+
+        async def deferred_write(canonical: _Spec) -> _Spec:
+            return canonical.model_copy(update={"label": "needs-secret"})
+
+        defer(deferred_write)
+        return spec
+
+    def compile_job(workspace: str, input_spec: _Spec, spec: _Spec, *args: object) -> HelixJobSpec:
+        compiler = _compile_with_references if spec.label == "needs-secret" else _compile
+        return compiler(workspace, input_spec, spec, *args)
+
+    submission = _post(
+        None,
+        caller=_caller(),
+        submission_metadata=lambda _: JobSubmissionMetadata(job_type="widget"),
+        compiler=compile_job,
+        transformer=transform,
+        denied="/secrets/api-key",
+    )
+
+    assert submission.response.status_code == 403
+    assert submission.authorized[:2] == [_CREATE_JOBS, _CREATE_FILESETS]
+    assert ("GET", "/apis/secrets/v2/workspaces/team%2Fa/secrets/api-key") in submission.authorized
+    assert submission.service_clients == []
+    submission.jobs.create_job.assert_not_awaited()
+
+
+def test_an_acting_service_alone_keeps_generated_jobs_on_the_original_caller_path() -> None:
+    submission = _post(
+        None,
+        caller=_caller(),
+        generated_route=True,
+        attribute_submissions=False,
+        denied=True,
+    )
+
+    assert submission.sender is submission.caller_client
+    assert submission.service_clients == []
+    assert submission.authorized == []
+    assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields

@@ -15,6 +15,7 @@ from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermi
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
+from nemo_helix_plugin.jobs.lifecycle import JobAttribution
 from nemo_helix_plugin.jobs.types import JobControl, derive_job_fileset_name
 from nemo_helix_plugin.openshell.authorization import authorize_provider_references
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -406,9 +407,13 @@ class JobDispatcher:
         job_req: CreateHelixJobRequest,
         workspace: str,
         auth_context: Optional[AuthContext] = None,
+        *,
+        submission_attribution: JobAttribution | None = None,
     ) -> HelixJobResponse:
         """Create a new job and its first step."""
-        return await self._create_job(job_req, workspace, auth_context=auth_context)
+        return await self._create_job(
+            job_req, workspace, auth_context=auth_context, submission_attribution=submission_attribution
+        )
 
     async def create_group_member(
         self,
@@ -434,6 +439,7 @@ class JobDispatcher:
         auth_context: Optional[AuthContext] = None,
         *,
         group_id: str | None = None,
+        submission_attribution: JobAttribution | None = None,
     ) -> HelixJobResponse:
         """Reserve the Job name through store uniqueness, then publish setup through its version fence."""
         job_name = job_req.name
@@ -489,6 +495,7 @@ class JobDispatcher:
             project=job_req.project,
             description=job_req.description,
             source=job_req.source,
+            submission_attribution=submission_attribution,
             spec=job_req.spec,
             platform_spec=platform_spec,
             control=control,
@@ -542,6 +549,7 @@ class JobDispatcher:
                     status=HelixJobStatus.CREATED,
                     spec=job.spec,
                     platform_spec=job.platform_spec,
+                    submission_attribution=job.submission_attribution,
                 ).with_auth_context(auth_context)
             )
             await self._start_attempt(job, attempt)
@@ -650,6 +658,9 @@ class JobDispatcher:
                 assert update.platform_spec is not None
                 if attempt is not None:
                     await self._preserve_attempt_identity(job, attempt)
+                if job.spec != update.spec or job.platform_spec != update.platform_spec:
+                    # A replacement definition has no verified submission for future attempts.
+                    job.submission_attribution = None
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
                 # A replacement definition runs as its author, without the original service's grants.
@@ -1890,6 +1901,7 @@ class JobDispatcher:
                 status=HelixJobStatus.CREATED,
                 spec=job_entity.spec,
                 platform_spec=job_entity.platform_spec,
+                submission_attribution=job_entity.submission_attribution,
                 status_details=next_details,
             ).with_auth_context(auth_context)
         )
@@ -1913,7 +1925,7 @@ class JobDispatcher:
             except Exception:
                 logger.exception("Could not terminalize interrupted rerun", extra={"attempt": next_attempt.id})
             raise
-        emit_job_lifecycle_event(job_entity, next_attempt)
+        emit_job_lifecycle_event(job_entity, next_attempt, previous_attribution=attempt.submission_attribution)
         job_entity.with_auth_context(auth_context)
         await self._start_attempt(job_entity, next_attempt)
         operations_counter.add(1, attributes={"operation": "rerun_job"})

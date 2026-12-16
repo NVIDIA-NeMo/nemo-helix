@@ -304,6 +304,10 @@ class _EvaluateJobBase(NemoJob):
         return encode(ResultPublishGrant(result_type=ResultType.EVALUATE))
 
     @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str:
+        return "other"
+
+    @classmethod
     async def compile(
         cls,
         *,

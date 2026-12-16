@@ -415,6 +415,12 @@ class NemoJob(_NamedPlugin):
         del spec, workspace, job_name
         return None
 
+    @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str | None:
+        """Return a bounded runner label for lifecycle telemetry from the validated canonical spec."""
+        del spec
+        return None
+
     # ------------------------------------------------------------------ #
     # Progress reporting (virtual; default = log only)                   #
     # ------------------------------------------------------------------ #

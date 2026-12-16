@@ -79,6 +79,7 @@ class EvaluatorPluginService(NemoService):
             get_job_filter=lambda job: (
                 job.source == EVALUATE_JOB_SOURCE or (job.source == "nemo-evaluator" and "dataset" in job.spec)
             ),
+            attribute_submissions=True,
         )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
@@ -88,6 +89,7 @@ class EvaluatorPluginService(NemoService):
             AgentEvalJob,
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
+            attribute_submissions=True,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
             acting_service=EVALS_SERVICE,
             get_job_filter=lambda job: job.source in (AGENT_EVAL_JOB_SOURCE, "nemo-evaluator.agent-evaluate"),
@@ -97,6 +99,8 @@ class EvaluatorPluginService(NemoService):
             service_name=RETRIEVE_EVAL_JOB_SOURCE,
             authz=scope,
             get_job_filter=lambda job: job.source in (RETRIEVE_EVAL_JOB_SOURCE, "nemo-evaluator.retrieve-eval"),
+            acting_service=EVALS_SERVICE,
+            attribute_submissions=True,
         )
 
         @router.get("/healthz")
