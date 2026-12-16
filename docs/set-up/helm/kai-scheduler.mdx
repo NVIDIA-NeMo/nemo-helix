@@ -102,7 +102,7 @@ Multi-node NCCL injection still requires [Kyverno](/documentation/kubernetes-dep
 
 Ranks connect to each other directly. When network policies are on (`networkPolicies.enabled` and `networkPolicies.jobs.enabled`), the chart's job policy denies egress to private addresses, so ranks cannot reach each other until you allow it.
 
-Do not allow it through `networkPolicies.jobs.extraEgress`. That policy selects every managed job pod, so the rule would let each job pod reach every other managed job pod in the namespace. Apply your own policy that selects only the pods of multi-node Jobs. The Job controller labels them with `batch.kubernetes.io/job-completion-index`:
+Do not allow it through `networkPolicies.jobs.extraEgress`. That policy selects every managed job pod, so the rule would let each job pod reach every other managed job pod in the namespace. Apply your own policy instead. This example selects only the pods of multi-node Jobs, which the Job controller labels with `batch.kubernetes.io/job-completion-index`. It is not scoped to one job (see the note after it):
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -130,7 +130,33 @@ spec:
                 operator: Exists
 ```
 
-A NetworkPolicy cannot tell one job from another, so this lets the ranks of any multi-node job reach the ranks of any other in the namespace, on any port. A step that declares `network` with `networkPolicies.jobSteps.enabled` still accepts ingress only from its own job and its declared peers.
+This static policy does not isolate jobs from each other. It admits traffic from the ranks of any multi-node job to the ranks of any other multi-node job in the namespace, on any port. A fixed policy cannot name a single job, because the job's UID is only known after the job is created.
+
+To isolate jobs, enable `networkPolicies.jobSteps.enabled` (Kubernetes 1.30+, or 1.28+ with the `ValidatingAdmissionPolicy` feature). For each step that declares `network`, the jobs controller then creates an ingress policy that admits only pods with the same job UID label (`nhx.nvidia.com/job_uid`) plus the peers the step declares. That ingress policy blocks the cross-job connections this egress example allows. It does not apply to a step that does not declare `network`.
+
+To also restrict egress, create one policy per job after the job starts. Set both the selected pods and the egress peers to that job's UID label, and replace `<job-uid>` with the job's UID:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nemo-ranks-<job-uid>
+spec:
+  podSelector:
+    matchLabels:
+      nhx.nvidia.com/managed_by: jobs-controller
+      nhx.nvidia.com/job_uid: <job-uid>
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              nhx.nvidia.com/managed_by: jobs-controller
+              nhx.nvidia.com/job_uid: <job-uid>
+```
+
+The jobs controller does not create these egress policies. Delete each one when its job ends.
 
 ### Autoscaling
 
