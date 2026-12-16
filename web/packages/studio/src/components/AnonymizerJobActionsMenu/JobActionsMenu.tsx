@@ -62,13 +62,7 @@ export const JobActionsMenu: FC<JobActionsMenuProps> = ({
   };
 
   const handleDelete = async () => {
-    try {
-      await deleteJob();
-    } catch (error) {
-      throw new Error(
-        `Failed to delete job "${job.name}": ${error instanceof Error ? error.message : 'Unknown error'}`
-      );
-    }
+    await deleteJob();
     onDeleted?.();
     return true;
   };

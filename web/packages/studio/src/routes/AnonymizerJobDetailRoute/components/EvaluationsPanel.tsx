@@ -18,7 +18,7 @@ import { ANONYMIZER_POLLING_INTERVAL_MS } from '@studio/routes/AnonymizerJobDeta
 import { getAnonymizerEvaluateJobRoute } from '@studio/routes/utils';
 import { isJobTerminated } from '@studio/util/safeSynthesizer';
 import { keepPreviousData } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useCallback } from 'react';
+import { type ComponentProps, type FC, useCallback, useEffect } from 'react';
 
 const EVALUATIONS_PAGE_SIZE = 10;
 
@@ -33,6 +33,7 @@ export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobN
     pagination: { pageSize: EVALUATIONS_PAGE_SIZE },
   });
   const { pageIndex, pageSize } = dataViewState.pagination.state;
+  const setPagination = dataViewState.pagination.set;
 
   const { data, isLoading, error } = useAnonymizerListEvaluateJobs(
     workspace,
@@ -54,6 +55,18 @@ export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobN
   );
 
   const jobs = data?.data ?? [];
+  const totalResults = data?.pagination?.total_results ?? 0;
+  const pageIsEmpty = !isLoading && !error && jobs.length === 0;
+  const lastPageIndex = Math.max(0, Math.ceil(totalResults / pageSize) - 1);
+
+  useEffect(() => {
+    if (pageIsEmpty && pageIndex > 0) {
+      setPagination((pagination) => ({
+        ...pagination,
+        pageIndex: Math.min(pagination.pageIndex - 1, lastPageIndex),
+      }));
+    }
+  }, [pageIsEmpty, pageIndex, lastPageIndex, setPagination]);
 
   const makeColumns = useCallback<
     ComponentProps<typeof StudioDataView<EvaluateJob>>['makeColumns']
@@ -80,7 +93,7 @@ export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobN
     []
   );
 
-  if (!isLoading && !error && jobs.length === 0) {
+  if (pageIsEmpty && pageIndex === 0) {
     return null;
   }
 
@@ -100,7 +113,7 @@ export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobN
           attributes={{
             DataViewRoot: {
               data: jobs,
-              totalCount: data?.pagination?.total_results ?? 0,
+              totalCount: totalResults,
               requestStatus: isLoading ? 'loading' : undefined,
             },
             DataViewPagination: { showWhileEmpty: false, showWhileLessThanPageSize: false },
