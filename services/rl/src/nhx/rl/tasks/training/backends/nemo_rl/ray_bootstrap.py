@@ -10,7 +10,7 @@
 """Python equivalent of run-ray.sh for Ray cluster bootstrap.
 
 This module provides a Python implementation of Ray cluster bootstrapping
-on Volcano-provisioned pods, replacing the shell script approach for
+on the pods of a multi-node job (Volcano or an indexed Kubernetes Job), replacing the shell script approach for
 better integration and error handling.
 """
 
@@ -28,6 +28,7 @@ from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from socket import gaierror, getaddrinfo
 from subprocess import Popen, run
 from types import FrameType
 
@@ -81,10 +82,11 @@ class RayPortConfig:
 
 @dataclass
 class RayClusterBootstrap:
-    """Bootstrap Ray cluster on Volcano-provisioned pods.
+    """Bootstrap Ray cluster on the pods of a multi-node job.
 
     This class handles starting Ray head nodes and worker nodes in a
-    distributed training environment managed by Volcano job scheduler.
+    distributed training environment where the jobs service sets RANK,
+    WORLD_SIZE, MASTER_ADDR and MASTER_PORT on every pod.
 
     The bootstrap process:
     - Head (rank 0): Start Ray head -> wait for workers -> run driver -> cleanup
@@ -93,7 +95,7 @@ class RayClusterBootstrap:
     Attributes:
         rank: The rank of this node (0 = head, >0 = worker)
         world_size: Total number of nodes in the cluster
-        master_addr: IP address of the head node
+        master_addr: IP address of the head node (``create_bootstrap_from_env`` resolves a DNS name)
         gpus_per_node: Number of GPUs per node
         log_dir: Directory for logs and coordination files. For multi-node clusters,
             this MUST be a shared filesystem (e.g., NFS) accessible by all nodes.
@@ -110,9 +112,9 @@ class RayClusterBootstrap:
             Defaults to DRIVER_EXTRA_PYTHONPATH env var.
 
     Example:
-        Basic usage with environment variables (recommended for Volcano jobs)::
+        Basic usage with environment variables (recommended for multi-node jobs)::
 
-            # Environment variables set by Volcano: RANK, WORLD_SIZE, MASTER_ADDR
+            # Environment variables set by the jobs service: RANK, WORLD_SIZE, MASTER_ADDR
             bootstrap = create_bootstrap_from_env()
             exit_code = bootstrap.run_with_driver(
                 driver_script="/path/to/dpo_driver.py",
@@ -861,13 +863,29 @@ class RayClusterBootstrap:
         self._cleanup_with_timeout()
 
 
+def resolve_master_addr(addr: str, *, timeout: float = 120, interval: float = 2) -> str:
+    """Resolve ``MASTER_ADDR`` to an IP, which Ray needs for ``--node-ip-address``.
+
+    The jobs service may set it to the head pod's DNS name, which workers can try to resolve before it exists,
+    so resolution is retried until ``timeout``. An IP address resolves to itself.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return getaddrinfo(addr, None)[0][4][0]
+        except gaierror:
+            if time.monotonic() >= deadline:
+                raise
+            _pause(interval)
+
+
 def create_bootstrap_from_env() -> RayClusterBootstrap:
     """Create RayClusterBootstrap from environment variables.
 
     Expected environment variables:
         RANK: Node rank (0 for head, >0 for workers)
         WORLD_SIZE: Total number of nodes
-        MASTER_ADDR: IP address of the head node
+        MASTER_ADDR: IP address or DNS name of the head node. A name is resolved to an IP address.
         GPUS_PER_NODE: Number of GPUs per node (optional, default 1)
         BASE_LOG_DIR: Base directory for logs (optional, default /tmp)
 
@@ -877,7 +895,7 @@ def create_bootstrap_from_env() -> RayClusterBootstrap:
     return RayClusterBootstrap(
         rank=int(os.getenv("RANK", "0")),
         world_size=int(os.getenv("WORLD_SIZE", "1")),
-        master_addr=os.getenv("MASTER_ADDR", "127.0.0.1"),
+        master_addr=resolve_master_addr(os.getenv("MASTER_ADDR", "127.0.0.1")),
         driver_python=os.getenv("DRIVER_PYTHON", sys.executable),
         driver_extra_pythonpath=os.getenv("DRIVER_EXTRA_PYTHONPATH", ""),
     )
