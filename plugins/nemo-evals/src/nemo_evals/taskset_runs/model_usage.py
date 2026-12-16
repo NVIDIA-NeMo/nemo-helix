@@ -111,6 +111,9 @@ class TaskModelUsage(BaseModel):
     status: Literal["observed", "partial", "unavailable"] = "unavailable"
     models: dict[str, ModelUsage] = Field(default_factory=dict)
     unattributed: dict[str, int] = Field(default_factory=dict, description="Gateway calls by exclusion reason.")
+    unattributed_routing: dict[str, int] = Field(
+        default_factory=dict, description="Excluded callback routing decisions by reason; excludes token totals."
+    )
     routing: list[RoutingSession] = Field(default_factory=list)
     missing_sessions: list[str] = Field(
         default_factory=list, description="Intake sessions with no readable gateway calls."
@@ -301,6 +304,8 @@ async def _read_session(
                         (_intake_time(span.started_at), span.span_id, decision)
                     )
                 if parent:
+                    if reason:
+                        usage.unattributed_routing[reason] = usage.unattributed_routing.get(reason, 0) + 1
                     continue
                 has_calls = True
                 # Intake exposes a distinct response model in raw attributes, otherwise the forwarded model.
@@ -350,11 +355,12 @@ async def _read_task(
                 logger.info("Cannot read task %d sandbox evidence (%s)", source.task_index, type(exc).__name__)
                 error = "unreadable_evidence"
         await _read_session(usage, intake, workspace, session, boxes, error)
-    if usage.models or usage.unattributed or usage.routing:
+    if usage.models or usage.unattributed or usage.unattributed_routing or usage.routing:
         incomplete = (
             usage.missing_sessions
             or usage.incomplete_sessions
             or usage.unattributed
+            or usage.unattributed_routing
             or any(m.calls_missing_usage for m in usage.models.values())
         )
         usage.status = "partial" if incomplete else "observed"

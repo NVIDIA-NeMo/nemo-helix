@@ -265,7 +265,8 @@ async def test_routing_uses_actual_choices_in_session_order_and_counts_only_leaf
         call(11, routing=True, attrs=parent | {SELECTED_MODEL: "late"}),
     ]
     usage = await read(files, intake)
-    assert usage.status == "observed"
+    assert usage.status == "partial"
+    assert usage.unattributed_routing == {"outside_lifetime": 1}
     assert {model: counts.calls for model, counts in usage.models.items()} == {"served": 1, "judge": 1}
     sessions = {s.router_session_id: s for s in usage.routing}
     assert all(s.session_id == SESSION for s in usage.routing)
@@ -415,3 +416,21 @@ async def test_page_and_record_limits_are_explicit(monkeypatch, files, intake, s
     monkeypatch.setattr(model_usage, "_MAX_RECORD_BYTES", 10)
     spans.rows = [call()]
     assert (await read(files, intake)).unattributed == {"unreadable_evidence": 1}
+
+
+async def test_excluded_callback_decisions_mark_usage_partial_without_counting_parent_tokens(files, intake, spans):
+    spans.rows = [
+        call(attrs={"gen_ai.response.model": "served"}),
+        call(-1, routing=True, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "small"}),
+    ]
+    usage = await read(files, intake)
+    assert usage.status == "partial"
+    assert usage.unattributed_routing == {"outside_lifetime": 1}
+    assert not usage.unattributed and not usage.routing
+    assert usage.models["served"].calls == 1
+    assert usage.models["served"].output_tokens == 4
+    spans.rows = spans.rows[1:]
+    excluded_only = await read(files, intake)
+    assert excluded_only.status == "partial"
+    assert excluded_only.unattributed_routing == {"outside_lifetime": 1}
+    assert not excluded_only.models

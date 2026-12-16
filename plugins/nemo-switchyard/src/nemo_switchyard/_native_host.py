@@ -297,6 +297,11 @@ async def _run_native_stream(
     # The trial recorder can read the choice without adding private fields to the provider request.
     if state is not None:
         state.set("selected_model", request.body["model"])
+        state.delete("session_id")
+        for key, value in libsy_headers.items():
+            if key.lower() == _SESSION_HEADER:
+                state.set("session_id", value)
+                break
         state.delete("judge_score")
         state.delete("judge_threshold")
         evidence = getattr(getattr(outcome, "metadata", None), "evidence", None)

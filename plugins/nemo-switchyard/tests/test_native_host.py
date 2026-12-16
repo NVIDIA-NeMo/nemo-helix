@@ -368,10 +368,15 @@ async def test_routing_exposes_only_the_current_selection_in_request_state() -> 
     ctx = _ctx()
     state = ctx.state("nemo-switchyard")
     state.set("judge_score", 0.7)  # A previous middleware stage used a classifier.
-    request = await middleware.process_request(ctx, _request(), {"config_type": "random_routing"})
+    forwarded = _request()
+    forwarded.headers["x-switchyard-session-id"] = "forwarded-session"
+    request = await middleware.process_request(ctx, forwarded, {"config_type": "random_routing"})
+    assert state.get("session_id") == "forwarded-session"
     assert state.get("selected_model") == request.body["model"] == "ws/strong"
     assert not state.has("judge_score")
     assert set(request.body) == {"model", "messages"}
+    await middleware.process_request(ctx, _request(), {"config_type": "random_routing"})
+    assert not state.has("session_id")
 
 
 @pytest.mark.asyncio

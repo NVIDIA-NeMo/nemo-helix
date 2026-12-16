@@ -767,6 +767,7 @@ The default response omits `model_usage`. With the flag, each accepted task incl
 | `status` | `observed` means the read found gateway calls with no known gaps. `partial` means some counts, calls or sessions are missing or excluded. `unavailable` means no usable telemetry was read. |
 | `models` | Calls and provider token subtotals by served model across the task's trials. Cache reads and writes are separate from uncached input. An absent count is unknown. An explicit zero is a measured zero. `calls_missing_usage` counts calls with incomplete or inconsistent token data. |
 | `unattributed` | Counts of excluded gateway calls by reason, including `missing_ip`, `incomplete_lifetime`, `outside_lifetime`, `address_mismatch` and `ambiguous_sandbox`. |
+| `unattributed_routing` | Excluded callback routing decisions by reason. These mark the report partial and contribute no calls or tokens. |
 | `missing_sessions`, `incomplete_sessions` | Intake session IDs with no readable gateway calls or with a failed or truncated read, respectively. |
 | `routing` | Reported selections in request order and model switches within each trial's Intake session. A router session ID, when available, separates conversations within the trial. Native Switchyard classifiers can also report a `judge_verdict` with the score and threshold. |
 

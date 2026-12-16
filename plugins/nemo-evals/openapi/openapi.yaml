@@ -10189,6 +10189,13 @@ components:
           type: object
           title: Unattributed
           description: Gateway calls by exclusion reason.
+        unattributed_routing:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed Routing
+          description: Excluded callback routing decisions by reason; excludes token
+            totals.
         routing:
           items:
             $ref: '#/components/schemas/RoutingSession'

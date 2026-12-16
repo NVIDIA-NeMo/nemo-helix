@@ -112,7 +112,12 @@ class _ObservedCall:
         if not (model := route_label(selected)):
             return
         self.routing[SELECTED_MODEL] = model
-        if session := router_session(self.ctx.original_request.headers, native=not callback):
+        session = (
+            router_session(self.ctx.original_request.headers, native=False)
+            if callback
+            else route_label(native.get("session_id"))
+        )
+        if session:
             self.routing[ROUTER_SESSION] = session
         if callback:
             self.routing[ROUTER_OUTCOME] = True
