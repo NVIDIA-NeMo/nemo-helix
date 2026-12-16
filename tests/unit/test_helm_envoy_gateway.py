@@ -91,7 +91,7 @@ def test_direct_bearer_profile_routes_to_hardened_api_without_envoy(route: bool)
             "direct",
             str(HELM_DIR),
             "-f",
-            str(HELM_DIR / "ci/38-direct-bearer-ingress.yaml"),
+            str(HELM_DIR / "ci/39-direct-bearer-ingress.yaml"),
             *overrides,
         ],
         check=True,

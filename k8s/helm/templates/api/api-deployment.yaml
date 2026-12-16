@@ -113,6 +113,13 @@ spec:
                   name: {{ include "nemo-helix.defaultEncryptionKeyExistingSecretName" . | quote }}
                   key: {{ include "nemo-helix.defaultEncryptionKeySecretKey" . | quote }}
             {{- end }}
+            {{- with include "nemo-helix.sessionEncryptionSecretName" . }}
+            - name: NHX_AUTH_SESSION_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ required "secrets.sessionEncryptionKey.existingSecret.key is required" (ternary "session-encryption-key" $.Values.secrets.sessionEncryptionKey.existingSecret.key $.Values.secrets.sessionEncryptionKey.generate) | quote }}
+            {{- end }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
             {{- if include "nhx-api.intakeEnabled" . }}

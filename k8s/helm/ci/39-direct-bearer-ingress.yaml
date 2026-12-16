@@ -5,7 +5,7 @@
 envoyProxy:
   enabled: false
 secrets:
-  tokenSigningKey:
+  tokenSigning:
     existingSecret:
       name: helix-signing
 ingress:
