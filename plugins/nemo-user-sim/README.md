@@ -133,9 +133,9 @@ The routes live under `/apis/user-sim/v2/workspaces/{workspace}/jobs/{simulate,e
 
 Every conversation is published to Intake as one session, with the UserSim trajectory ID as its session ID and the persona on the session's metadata. In Studio a reviewer can read the transcript, see each tool call and give the session a thumbs up or thumbs down.
 
-The plugin also adds a Simulations page to Studio:
+The plugin also adds a User Simulation page to Studio, under Agent Development:
 
-- a list of runs with their target, probes and status, plus a dialog to start a new one, with any custom topic set uploaded by `run --scenarios`
+- a list of runs with their target, probes and status, plus a page to start a new one, with any custom topic set uploaded by `run --scenarios`
 - a run page with totals and failure rates by age, education, interaction style and probe
 - every conversation in the run with its persona, its outcome and a link to its Intake session
 - an export dialog that starts an export job
