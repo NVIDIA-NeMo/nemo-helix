@@ -1467,7 +1467,7 @@ def test_auth_login_without_refresh_token_uses_provider_neutral_guidance(
     async def device_flow(**_kwargs) -> TokenResponse:
         return TokenResponse(
             access_token="opaque-access-token",
-            id_token="signed-id-token",
+            id_token=generate_unsigned_jwt("alice", expires_in_seconds=3600),
             token_type="Bearer",
             bearer_token_source="id_token",
             refresh_token=None,
