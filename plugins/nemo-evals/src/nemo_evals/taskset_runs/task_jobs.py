@@ -14,12 +14,12 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Protocol
 
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE, HarborTaskDispatchJob
+from nemo_evals.job_sources import TASK_JOB_SOURCE
+from nemo_evals.jobs.harbor_task_dispatch import HarborTaskDispatchJob
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, build_task_job_input
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity
 from nemo_evals.taskset_runs.identifiers import task_job_name
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.client.errors import (
     BadRequestError,
     ConflictError,
@@ -105,15 +105,17 @@ def member_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> 
 
 
 def runs_request(job: HelixJobResponse, body: CreateHelixJobRequest) -> bool:
-    """True when ``job`` has ``body``'s ``source``, ``spec`` and ``platform_spec``: it runs what ``body`` asks for.
+    """True when ``job`` has ``body``'s ``source``, ``spec``, ``platform_spec`` and ``output_location``.
 
-    Jobs copies all three from the create request, so a Job someone else made under the same name differs
-    in at least one of them unless it runs exactly this work.
+    Jobs copies all four from the create request, so a Job someone else made under the same name differs
+    in at least one of them unless it runs exactly this work. ``output_location`` decides where the Job's
+    results go: a Job writing them to a fileset of its creator's choosing isn't ours.
     """
     return (
         job.source == body.source
         and job.spec == body.spec
         and job.platform_spec.model_dump(mode="json") == body.platform_spec.model_dump(mode="json")
+        and job.output_location == body.output_location
     )
 
 
@@ -131,6 +133,13 @@ def past_grace(sent_at: datetime | None, now: datetime, grace: timedelta) -> boo
 def sent_at_after_refusal(overwritten: datetime | None, this_post: datetime) -> datetime:
     """A refusal (400/403/404/409/422) started nothing: a retry writes back the value it overwrote; the first POST keeps its own."""
     return overwritten or this_post
+
+
+class MemberWrites(Protocol):
+    """Where a registration writes its member: ``TasksetRunStore``, or the run controller's per-run state, which
+    also applies each stored result to the members it holds for the cycle."""
+
+    async def update_member(self, member: TasksetRunMemberEntity, **changes: object) -> TasksetRunMemberEntity: ...
 
 
 class RegistrationJobs(Protocol):
@@ -180,7 +189,7 @@ async def register_member(
     run: TasksetRunEntity,
     plan: TasksetRunPlan,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -235,7 +244,7 @@ async def _after_conflict(
     member: TasksetRunMemberEntity,
     request: CreateHelixJobRequest,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -269,7 +278,7 @@ async def _after_conflict(
 
 async def _refused_retry(
     member: TasksetRunMemberEntity,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,

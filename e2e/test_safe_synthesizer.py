@@ -66,10 +66,10 @@ def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _deterministic_pii_replacement_config() -> dict[str, Any]:
+def _deterministic_pii_replacement_config(*, enable_synthesis: bool) -> dict[str, Any]:
     # An inline plan keeps this e2e independent of an LLM provider for plan discovery.
     return {
-        "enable_synthesis": False,
+        "enable_synthesis": enable_synthesis,
         "enable_replace_pii": True,
         "replace_pii": {
             "seed": 7,
@@ -85,17 +85,18 @@ def _deterministic_pii_replacement_config() -> dict[str, Any]:
     }
 
 
-def test_safe_synthesizer_pii_replacement_config_validates() -> None:
+@pytest.mark.parametrize("enable_synthesis", [False, True])
+def test_safe_synthesizer_pii_replacement_config_validates(enable_synthesis: bool) -> None:
     from nemo_safe_synthesizer_plugin.job_config import SafeSynthesizerJobConfig
 
     spec = SafeSynthesizerJobConfig.model_validate(
         {
             "data_source": "default/data#file.csv",
-            "config": _deterministic_pii_replacement_config(),
+            "config": _deterministic_pii_replacement_config(enable_synthesis=enable_synthesis),
         }
     )
 
-    assert spec.enable_synthesis is False
+    assert spec.enable_synthesis is enable_synthesis
     assert spec.config.replace_pii is not None
     plan = spec.config.replace_pii.inline_plan
     assert plan is not None
@@ -763,7 +764,7 @@ def test_safe_synthesizer_pii_replacement_job_completes(
     job = nss_job(
         "nss-pii",
         data_source,
-        _deterministic_pii_replacement_config(),
+        _deterministic_pii_replacement_config(enable_synthesis=False),
     )
     job_name = str(job["name"])
 
@@ -798,8 +799,7 @@ def test_safe_synthesizer_full_workflow_downloads_artifacts(
         "nss-full",
         data_source,
         {
-            "enable_synthesis": True,
-            "enable_replace_pii": True,
+            **_deterministic_pii_replacement_config(enable_synthesis=True),
             "generation": {"num_records": DEFAULT_NUM_RECORDS},
             "evaluation": {"enabled": True},
             "privacy": {"dp_enabled": False},

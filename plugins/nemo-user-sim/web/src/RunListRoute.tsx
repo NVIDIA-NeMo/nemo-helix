@@ -104,11 +104,12 @@ const makeColumns =
 
 /** Search, filters and sorting run here: the list holds every run, so Studio's table leaves them to us. */
 const useVisibleRuns = (jobs: Job[], state: ReturnType<typeof useStudioDataViewState>) => {
-  const { debouncedSearchBar, debouncedColumnFilters } = state;
+  const searchText = state.searchBar.state;
+  const columnFilters = state.columnFiltering.state;
   const filtered = useMemo(() => {
-    const search = debouncedSearchBar.trim().toLowerCase();
+    const search = searchText.trim().toLowerCase();
     const ticked: Ticked = Object.fromEntries(
-      debouncedColumnFilters.map((filter) => [filter.id, filter.value as Record<string, boolean>])
+      columnFilters.map((filter) => [filter.id, filter.value as Record<string, boolean>])
     );
     const allows = (id: string, values: string[]) => {
       const chosen = Object.keys(ticked[id] ?? {}).filter((value) => ticked[id]?.[value]);
@@ -121,7 +122,7 @@ const useVisibleRuns = (jobs: Job[], state: ReturnType<typeof useStudioDataViewS
         allows('probes', job.spec?.probes ?? []) &&
         allows('status', job.status ? [job.status] : [])
     );
-  }, [jobs, debouncedSearchBar, debouncedColumnFilters]);
+  }, [jobs, searchText, columnFilters]);
 
   const sort = state.sorting.state[0];
   const sorted = useMemo(() => {
@@ -142,7 +143,7 @@ const useVisibleRuns = (jobs: Job[], state: ReturnType<typeof useStudioDataViewS
       [sorted, pageIndex, pageSize]
     ),
     total: filtered.length,
-    narrowed: !!debouncedSearchBar.trim() || debouncedColumnFilters.length > 0,
+    narrowed: !!searchText.trim() || columnFilters.length > 0,
   };
 };
 

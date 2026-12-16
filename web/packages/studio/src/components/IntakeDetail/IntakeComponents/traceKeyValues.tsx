@@ -5,6 +5,7 @@
 // produce JSX such as status badges and links. Not a component module.
 /* eslint-disable react-refresh/only-export-components */
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import type { EvaluationContext, Session, Trace } from '@nemo/sdk/generated/platform/schema';
 import {
   formatUnknownKeyValue,
@@ -23,7 +24,6 @@ import {
   formatMaybe,
 } from '@studio/util/intakeTelemetry';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router';
 
 interface TraceKeyValueContext {
   workspace: string;

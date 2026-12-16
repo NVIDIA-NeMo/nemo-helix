@@ -73,9 +73,9 @@ export interface CustomizationTemplate {
  *
  * Deliberately not carried over: the cookbooks' `backend` block (Transformer Engine
  * kernels, grouped-matmul experts, DeepEP dispatch). The schema accepts it, but
- * `dispatcher: deepep` requires the DeepEP library on the training node, and a one-click
- * recipe that fails on a cluster without it is worse than automodel's own hardware-aware
- * default. Add it per-cluster, not per-template.
+ * `dispatcher: deepep` needs Hopper or Blackwell GPUs, and a one-click recipe that fails
+ * on an older cluster is worse than the default `torch` dispatcher. Add it per-cluster,
+ * not per-template.
  */
 
 /** Every cookbook fixes `rng.seed`, so a rerun of a recipe reproduces the first run. */
@@ -102,7 +102,9 @@ const birdSqlConvertRow = (row: Record<string, unknown>): Record<string, unknown
   const question = typeof row.question === 'string' ? row.question : '';
   const evidence = typeof row.evidence === 'string' ? row.evidence : '';
   const sql = typeof row.SQL === 'string' ? row.SQL : '';
-  if (!schema || !question || !sql) return null;
+  if (!schema || !question || !sql) {
+    return null;
+  }
   return { prompt: `${schema}\n\n${question}\n${evidence}`, completion: sql };
 };
 

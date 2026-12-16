@@ -264,7 +264,8 @@ def test_authenticate_rejects_revoked_access_key(tmp_path):
 
 @pytest.mark.parametrize("method", ["DELETE", "HEAD"])
 @pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
-def test_ext_authz_accepts_original_request_methods_and_returns_principal_headers(tmp_path, method: str, path: str):
+@pytest.mark.parametrize("restricted", [False, True])
+def test_ext_authz_preserves_the_credential_for_resource_checks(tmp_path, method: str, path: str, restricted: bool):
     config = AuthConfig(
         enabled=True,
         token_signing=TokenSigningConfig(private_key_file=str(tmp_path / "private.pem")),
@@ -278,6 +279,8 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
         scopes=["models:write"],
         raw_claims={"jti": "ak_writer", "nhx_token_type": "access_key"},
     )
+    if restricted:
+        claims.raw_claims["nhx_access_key"] = {"resources": {"workspace": ["workspace-123"]}}
     resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
     with (
         _test_client(config) as client,
@@ -294,10 +297,30 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
 
     assert response.status_code == 200
     assert response.content == b""
-    assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
-    assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
-    assert response.headers["X-NHX-Scopes"] == "models:write"
+    if restricted:
+        _assert_no_principal_response_headers(response)
+    else:
+        assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert response.headers["X-NHX-Actor-Aliases"] == "writer@example.com"
+        assert response.headers["X-NHX-Scopes"] == "models:write"
     resolver.assert_awaited_once()
+
+
+def test_ext_authz_leaves_direct_access_grant_for_service_authorization():
+    config = AuthConfig(enabled=True)
+    claims = TokenClaims(subject="reader@example.com", email=None, groups=[], scopes=["platform:read"], raw_claims={})
+    resolved = ResolvedBearerToken(
+        claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+    )
+    with (
+        _test_client(config) as client,
+        patch("nhx.core.auth.api.v2.authenticate.resolve_bearer_token", new=AsyncMock(return_value=resolved)),
+    ):
+        response = client.get("/ext-authz", headers={"Authorization": "Bearer access-token"})
+
+    assert response.status_code == 200
+    assert "X-NHX-Principal-Id" not in response.headers
+    assert "X-NHX-Scopes" not in response.headers
 
 
 @pytest.mark.parametrize(
@@ -336,6 +359,7 @@ def test_ext_authz_reads_x_api_key_only_for_model_routes(tmp_path, path: str, ac
     if accepted:
         assert response.status_code == 200
         assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert resolver.await_args is not None
         assert resolver.await_args.args[1] == "signed.jwt.token"
     else:
         assert response.status_code == 401
@@ -405,8 +429,12 @@ def test_web_session_without_session_version_is_rejected():
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
-def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path, method: str, path: str):
+@pytest.mark.parametrize("with_external_exchange", [False, True])
+def test_ext_authz_resolves_web_session_to_principal_headers(
+    tmp_path, method: str, path: str, with_external_exchange: bool
+):
     config = _web_session_config(tmp_path)
+    config.oidc.public_client = OIDCPublicClientConfig(client_id="public", token_exchange=with_external_exchange)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = _web_session_record()
@@ -419,6 +447,7 @@ def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path, method: s
         )
 
     assert response.status_code == 200
+    assert "Authorization" not in response.headers
     assert response.content == b""
     assert response.headers["X-NHX-Principal-Id"] == "user-1"
     assert response.headers["X-NHX-Actor-Account-Id"] == "account-1"

@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import sys
 from collections.abc import Iterable, Iterator
 from importlib.metadata import EntryPoint
 
 import pytest
 from fastapi.routing import APIRoute
 from nemo_helix_plugin import discovery as plugin_discovery
+from nhx.common.controller.registry import BUILT_IN_CONTROLLERS, MODEL_METADATA_CONTROLLER_NAME, ControllerRegistration
 from nhx.core.auth.api.v2.access_keys import endpoints as access_key_endpoints
 from nhx.core.auth.app import account_resolution
 from nhx.core.auth.app.account_resolution import (
@@ -189,6 +191,32 @@ async def test_platform_controller_service_principal_is_allowed(fake_store: _Fak
     }
     assert fake_store.calls[0]["subject"] == service_name
     assert fake_store.calls[0]["account_type"] == "service"
+
+
+@pytest.mark.asyncio
+async def test_controller_identity_registration_without_platform_runner(
+    fake_store: _FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "nhx.platform_runner.registry", None)
+    monkeypatch.setitem(BUILT_IN_CONTROLLERS, "with-service-identity", ControllerRegistration("test:run", True))
+    monkeypatch.setitem(BUILT_IN_CONTROLLERS, "without-service-identity", ControllerRegistration("test:run"))
+    resolver = AccountResolver(AuthServiceConfig(allowed_service_principals=["configured-service"]))
+
+    for name in (
+        MODEL_METADATA_CONTROLLER_NAME,
+        "with-service-identity",
+        "jobs",
+        "models",
+        "entities",
+        "configured-service",
+    ):
+        context = await resolver.resolve_authz_input({"principal_id": f"service:{name}"})
+        assert context.caller_kind == "service_principal"
+
+    with pytest.raises(ServicePrincipalNotAllowedError):
+        await resolver.resolve_authz_input({"principal_id": "service:without-service-identity"})
+
+    assert len(fake_store.calls) == 6
 
 
 @pytest.mark.asyncio

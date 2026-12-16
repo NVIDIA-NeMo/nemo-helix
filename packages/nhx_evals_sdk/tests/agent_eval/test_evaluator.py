@@ -43,7 +43,10 @@ from nhx_evals_sdk.agent_eval.trials import (
 )
 from nhx_evals_sdk.agent_inference import AgentInferenceContext, AgentInvocationResult, AgentInvocationStatus
 from nhx_evals_sdk.enums import AgentFormat, ModelFormat
+from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import (
+    BooleanValue,
     Metric,
     MetricDiagnostic,
     MetricInput,
@@ -63,7 +66,7 @@ from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from pydantic import ValidationError
 
 
-def test_trial_from_sample_falls_back_to_reasoning_content() -> None:
+def test_trial_from_sample_falls_back_to_reasoning_content(caplog) -> None:
     task = AgentEvalTask(id="task-1", intent="Answer.", inputs={"instruction": "Q?"})
     target = Model(name="reasoning-model", url="https://example/v1/chat/completions")
     response = {"choices": [{"message": {"content": None, "reasoning_content": "the reasoned answer"}}]}
@@ -76,6 +79,10 @@ def test_trial_from_sample_falls_back_to_reasoning_content() -> None:
     explicit = _trial_from_sample(task, target, {"output_text": "final answer", "response": response})
     assert explicit.output is not None
     assert explicit.output.output_text == "final answer"
+    _trial_from_sample(task, target, {"output_text": None, "response": {}})
+    assert len(caplog.messages) == 1
+    assert "task-1:reasoning-model" in caplog.text and "reasoning_content" in caplog.text
+    assert "the reasoned answer" not in caplog.text
 
 
 def test_trial_from_sample_fallback_trace_has_trace_kind() -> None:
@@ -1071,6 +1078,43 @@ async def test_live_model_generation_with_mocked_inference() -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_model_generation_preserves_reasoning_content_fallback() -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": None, "reasoning_content": "reasoned answer"}}]}
+
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[_task()],
+        target=Model(url="https://model.test/v1/chat/completions", name="target-model"),
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(ignore_request_failure=True)),
+    )
+    assert result.trials[0].output is not None
+    assert result.trials[0].output.output_text == "reasoned answer"
+
+
+@pytest.mark.asyncio
+async def test_live_model_generation_without_fallback_text_is_a_budget_error() -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": None, "reasoning": "thought"}, "finish_reason": "length"}]}
+
+    evaluator = AgentEvaluator(inference_fn=inference_fn)
+    target = Model(url="https://model.test/v1/chat/completions", name="target-model")
+    result = await evaluator.run(
+        tasks=[_task()],
+        target=target,
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(ignore_request_failure=True)),
+    )
+    trial = result.trials[0]
+    assert trial.status is AgentEvalTrialStatus.FAILED
+    assert trial.error and trial.error.message and "max_tokens" in trial.error.message
+    assert result.scores[0].status is AgentEvalScoreStatus.FAILED
+
+    with pytest.raises(EvaluationError, match="max_tokens") as error:
+        await evaluator.run(tasks=[_task()], target=target)
+    assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
+@pytest.mark.asyncio
 async def test_live_model_generation_completions_endpoint_prompts_with_instruction() -> None:
     # A bare /v1/completions endpoint uses the `{"prompt": ...}` request shape; the task instruction
     # is rendered into that wire field (there is no chat `messages` wrapper).
@@ -1148,6 +1192,62 @@ async def test_success_metric_diagnostics_are_persisted() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ignored_judge_budget_error_preserves_sibling_agent_score() -> None:
+    class WrappedJudge(_ConstantMetric):
+        async def compute_scores(self, input: MetricInput) -> MetricResult:
+            raise ValueError("PRIVATE wrapper") from TokenBudgetExhaustedError("increase max_tokens")
+
+    task = _task(WrappedJudge())
+    task.metrics.append(_OtherMetric())
+    result = await AgentEvaluator().run(
+        tasks=[task],
+        trials=[_candidate_trial()],
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(ignore_request_failure=True)),
+    )
+    failed, sibling = result.scores
+    assert failed.status is AgentEvalScoreStatus.FAILED
+    assert "increase max_tokens" in failed.diagnostics[0].message
+    assert "PRIVATE" not in str(failed.diagnostics)
+    assert sibling.status is AgentEvalScoreStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_fast", [False, True])
+async def test_judge_budget_error_aborts_agent_scoring(fail_fast: bool) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class BlockedMetric(_OtherMetric):
+        async def compute_scores(self, input: MetricInput) -> MetricResult:
+            started.set()
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), timeout=5)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            pytest.fail("Expected scoring to be cancelled")
+
+    class WrappedJudge(_ConstantMetric):
+        async def compute_scores(self, input: MetricInput) -> MetricResult:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            raise ValueError("wrapper") from TokenBudgetExhaustedError("increase max_tokens")
+
+    task = _task(WrappedJudge())
+    task.metrics.append(BlockedMetric())
+    with pytest.raises(EvaluationError, match="increase max_tokens") as error:
+        await AgentEvaluator().run(
+            tasks=[task],
+            trials=[_candidate_trial()],
+            config=AgentEvalRunConfig(fail_fast=fail_fast, parallelism=2),
+        )
+    assert cancelled.is_set()
+    assert error.value.phase is EvaluationPhase.METRIC_SCORING
+    assert error.value.index == 0
+    assert error.value.metric_key == "constant_metric"
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
+@pytest.mark.asyncio
 async def test_metric_failure_can_fail_fast_for_development() -> None:
     with pytest.raises(RuntimeError, match="missing final_state evidence"):
         await AgentEvaluator().run(
@@ -1155,6 +1255,28 @@ async def test_metric_failure_can_fail_fast_for_development() -> None:
             trials=[_candidate_trial()],
             config=AgentEvalRunConfig(fail_fast=True),
         )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_agent_scorer_releases_sibling(mocker) -> None:
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def score(*, trial, **kwargs):
+        if trial.id == "cancelled":
+            await started.wait()
+            raise asyncio.CancelledError
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    mocker.patch("nhx_evals_sdk.agent_eval.evaluator._score_metric", side_effect=score)
+    trial = _candidate_trial()
+    with pytest.raises(RuntimeError, match="pipeline worker was cancelled unexpectedly"):
+        await AgentEvaluator().run(tasks=[_task()], trials=[trial, trial.model_copy(update={"id": "cancelled"})])
+    assert stopped.is_set()
 
 
 def test_summary_reports_coverage_and_merges_views_into_scores() -> None:
@@ -1185,6 +1307,56 @@ def test_summary_reports_coverage_and_merges_views_into_scores() -> None:
     assert summary.score("view.outcome_correctness").mean == 0.5
     assert summary.metric_coverage["constant_metric"]["score"].total == 1
     assert summary.metric_coverage["constant_metric"]["score"].scored == 1
+
+
+class _BooleanCheckMetric:
+    @property
+    def type(self) -> str:
+        return "check_metric"
+
+    def output_spec(self) -> list[MetricOutputSpec]:
+        return [MetricOutputSpec.boolean("passed")]
+
+    async def compute_scores(self, input: MetricInput) -> MetricResult:  # pragma: no cover
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["bool", "boolean_value"])
+def test_summary_aggregates_boolean_outputs_as_pass_rates(wrap: bool) -> None:
+    # A boolean output is a pass/fail flag. Its per-output aggregate must count every scored trial and
+    # report the pass rate, agreeing with the pass@1 and semantic view computed from the same values.
+    task = AgentEvalTask(
+        id="task-1",
+        intent="Answer a prompt.",
+        inputs={"instruction": "Question?"},
+        metrics=[_BooleanCheckMetric()],
+        views={
+            "passed": SemanticView(
+                reducer=SemanticReducer.SINGLE,
+                signals=[ViewSignal(metric="check_metric", output="passed")],
+            )
+        },
+    )
+    flags = [True, False, True, True]
+    scores = [
+        AgentEvalTaskScore(
+            id=f"run-1:task-1:trial-{index}:check_metric",
+            run_id="run-1",
+            task_id="task-1",
+            trial_id=f"trial-{index}",
+            metric_type="check_metric",
+            status=AgentEvalScoreStatus.COMPLETED,
+            outputs=[MetricOutput(name="passed", value=BooleanValue(flag) if wrap else flag)],
+        )
+        for index, flag in enumerate(flags)
+    ]
+
+    summary = AgentEvalSummary.from_scores(scores, tasks=[task])
+
+    passed = summary.score("check_metric.passed")
+    assert (passed.count, passed.nan_count, passed.mean, passed.min, passed.max) == (4, 0, 0.75, 0.0, 1.0)
+    assert summary.score("check_metric.passed.pass@1").mean == passed.mean
+    assert summary.score("view.passed").mean == passed.mean
 
 
 @pytest.mark.asyncio

@@ -88,7 +88,9 @@ export function VirtualizedTableContent({
   });
 
   useLayoutEffect(() => {
-    if (!tableContainerRef.current) return;
+    if (!tableContainerRef.current) {
+      return;
+    }
     const tbody = tableContainerRef.current?.getElementsByTagName('tbody');
     rowVirtualizer.getVirtualItems().forEach((_, index) => {
       const element = tbody?.[0]?.children[index] as HTMLElement | undefined;

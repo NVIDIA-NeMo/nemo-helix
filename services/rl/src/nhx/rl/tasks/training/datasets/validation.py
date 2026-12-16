@@ -196,6 +196,8 @@ class DatasetValidator:
         # Widest image-part count across files this validator has read. Callers that
         # need it (the vLLM per-prompt image limit) reuse this instead of scanning again.
         self.max_images_per_prompt = 0
+        # Like the above, but without the ``tool_images`` hint.
+        self.max_inline_images_per_prompt = 0
 
     def _validate_json_object(self, obj: dict, validator: Validator) -> None:
         """Validate a JSON object against a compiled JSON Schema validator.
@@ -342,6 +344,9 @@ class DatasetValidator:
                 raise DatasetFormatError(f"{source} line {line_number} does not conform to the expected schema: {e}")
             validated_rows += 1
             self.max_images_per_prompt = max(self.max_images_per_prompt, _count_prompt_images(obj))
+            self.max_inline_images_per_prompt = max(
+                self.max_inline_images_per_prompt, _count_prompt_images(obj, include_tool_images=False)
+            )
             if validated_rows % _VALIDATE_PROGRESS_INTERVAL == 0:
                 logger.info("Validated %s rows in %s", validated_rows, source)
 
@@ -352,10 +357,8 @@ class DatasetValidator:
         return validated_rows
 
 
-def _count_prompt_images(row: Any) -> int:
+def _count_prompt_images(row: dict[str, Any], include_tool_images: bool = True) -> int:
     """Image parts in the Gym prompt. ``info`` and the rest of the row are metadata."""
-    if not isinstance(row, dict):
-        return 0
     params = row.get("responses_create_params")
     if not isinstance(params, dict):
         return 0
@@ -363,7 +366,7 @@ def _count_prompt_images(row: Any) -> int:
     # A tool can hand the model another image on a later turn. The prompt image
     # is still in that turn's context, so the vLLM cap has to cover both.
     tool_images = row.get("tool_images", 0)
-    if type(tool_images) is int and tool_images > 0:
+    if include_tool_images and type(tool_images) is int and tool_images > 0:
         return prompt_images + tool_images
     return prompt_images
 

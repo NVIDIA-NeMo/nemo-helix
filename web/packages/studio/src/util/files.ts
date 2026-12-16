@@ -61,7 +61,9 @@ export const resolveDatasetFilePath = (filepath: string, folder?: string) => {
 export const collectFolderPathsFromDatasetFiles = (
   files: ReadonlyArray<{ path: string }> | undefined
 ): string[] => {
-  if (!files?.length) return [];
+  if (!files?.length) {
+    return [];
+  }
   const folders = new Set<string>();
   for (const f of files) {
     const parts = f.path.split('/');
@@ -160,7 +162,9 @@ interface ContentSchemaOptions {
  * @param opts.oneRow - Parse only one row. Efficient at the cost of evaluating the whole file.
  */
 export const getContentSchema = (content?: string, opts?: ContentSchemaOptions) => {
-  if (!content) return {} as Partial<GetContentSchemaReturn>;
+  if (!content) {
+    return {} as Partial<GetContentSchemaReturn>;
+  }
   const { rows } = parseFileContent({ content, fileType: opts?.fileType });
   const ret: GetContentSchemaReturn = { schema: {}, total_rows: rows.length };
   const parseRow = (row: object) => {
@@ -190,7 +194,9 @@ export const getContentSchema = (content?: string, opts?: ContentSchemaOptions) 
 };
 
 export const getContentColumns = (content?: string, fileType?: string): string[] => {
-  if (!content) return [];
+  if (!content) {
+    return [];
+  }
   if (fileType?.includes('csv')) {
     return parseCSVTable(content).columns.map((column) => column.children);
   }
@@ -257,7 +263,9 @@ export const getDatasetDisplayNameFromFilesUrl = (
   filesUrl: string | undefined
 ): string | undefined => {
   // Handle undefined/null/empty input
-  if (!filesUrl) return undefined;
+  if (!filesUrl) {
+    return undefined;
+  }
 
   // Remove the protocol prefix (hf://, nds:, etc.)
   const url = filesUrl.replace(/^[a-z]+:\/\/|^[a-z]+:/, '');

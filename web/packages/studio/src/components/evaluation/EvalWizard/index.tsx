@@ -15,7 +15,7 @@ import {
 } from '@nvidia/foundations-react-core';
 import '@studio/components/evaluation/EvalWizard/evalWizard.css';
 import { CONTENT_WIDTH } from '@studio/components/StartOptions/tile';
-import type { FC, FormEvent, ReactNode } from 'react';
+import { type FC, type FormEvent, type ReactNode, useId } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 interface EvalWizardProps {
@@ -62,6 +62,8 @@ export const EvalWizard: FC<EvalWizardProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+  const hintId = useId();
+  const showHint = !canContinue && Boolean(blockedHint);
   // Back to wherever the wizard was opened from, so a cancelled form is not left in history.
   const cancel = () =>
     location.key === 'default' ? navigate(cancelTo, { replace: true }) : navigate(-1);
@@ -105,8 +107,8 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                       {slotFooterStart}
                     </Flex>
                     <Flex align="center" gap="density-md">
-                      {!canContinue && blockedHint ? (
-                        <Text kind="label/regular/md" className="text-secondary">
+                      {showHint ? (
+                        <Text id={hintId} kind="label/regular/md" className="text-secondary">
                           {blockedHint}
                         </Text>
                       ) : null}
@@ -117,8 +119,9 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                         color="brand"
                         kind="primary"
                         loading={continueLoading}
-                        onClick={onContinue}
-                        disabled={!canContinue}
+                        onClick={canContinue ? onContinue : undefined}
+                        disabled={!canContinue && 'focusable'}
+                        aria-describedby={showHint ? hintId : undefined}
                       >
                         {continueLabel}
                       </LoadingButton>

@@ -3,11 +3,8 @@
 
 """Project one NeMo-Gym rollout record onto OTLP spans.
 
-Gym records a rollout as an OpenAI Responses API request/response pair, not as a trace: there is no
-span tree and no timing anywhere in the record. What can be said honestly is that the agent ran
-(one AGENT span), that a model was called (one LLM span carrying the usage the response reports),
-and that any tool the model invoked was executed (one TOOL span per call). That is what this
-builds; it does not synthesise structure the record does not evidence.
+The response supplies model output and tool call IDs. Model captures and Gym tool observations
+supply measured intervals when the rollout records them.
 
 The result is the generated protobuf message rather than its JSON rendering, so a mistyped field or
 a wrong-width id fails here rather than somewhere downstream, and ids stay bytes instead of picking
@@ -19,9 +16,10 @@ spans are ever sent over a wire is the caller's business, not this projection's.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from decimal import Decimal
 from hashlib import sha256
-from math import isfinite
 from typing import Any
 
 from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
@@ -95,12 +93,12 @@ def rollout_to_resource_spans(
         for ordinal, call in enumerate(model_calls)
     ] or [_llm_span(record, response, trace_id=trace_id, parent_id=root_id, seed=identity, answer=answer)]
     root = _root_span(record, response, trace_id=trace_id, span_id=root_id, task_id=task_id, answer=answer)
-    _span_root_over_children(root, llm_spans)
     spans = [
         root,
         *llm_spans,
-        *_tool_spans(response, trace_id=trace_id, parent_id=root_id, seed=identity),
+        *_tool_spans(record, trace_id=trace_id, parent_id=root_id, seed=identity),
     ]
+    _span_root_over_children(root, spans[1:])
     return [
         ResourceSpans(
             resource=Resource(attributes=_attributes({"service.name": _SCOPE_NAME})),
@@ -243,24 +241,27 @@ def _captured_llm_span(call: Mapping[str, Any], *, trace_id: bytes, parent_id: b
 
 
 def _nanos(value: Any) -> int | None:
-    """Convert a capture's epoch-seconds timestamp to the unix nanos OTLP spans carry.
-
-    Scales the whole and fractional parts separately. Multiplying an epoch float by a billion in
-    one step spends the mantissa on the seconds and rounds the nanoseconds: 1788534870.75 comes
-    back as ...750000128.
-    """
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0:
-        # ``json.loads`` accepts ``Infinity`` and ``NaN``, and ``int(inf)`` raises OverflowError --
-        # which is neither a TypeError nor a ValueError, so it would escape the caller's guard and
-        # take the whole rollout with it rather than costing this one timestamp.
+    """Preserve the recorded decimal epoch seconds at OTLP nanosecond precision."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 2**64 / 1_000_000_000:
         return None
-    seconds = int(value)
-    return seconds * 1_000_000_000 + round((value - seconds) * 1_000_000_000)
+    return round(Decimal(str(value)) * 1_000_000_000)
 
 
-def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: bytes, seed: str) -> Iterator[Span]:
+def _tool_times(row: Mapping[str, Any]) -> tuple[int, int]:
+    # Gym v1 has flat endpoints. Only a single v2 measurement has an unambiguous boundary.
+    timings = row.get("timings", [row])
+    if not isinstance(timings, list) or len(timings) != 1 or not isinstance(timings[0], Mapping):
+        return 0, 0
+    start = _nanos(timings[0].get("started_at")) or 0
+    end = _nanos(timings[0].get("completed_at")) or 0
+    # Intake supplies the trial start when OTLP omits it. An end alone would turn into an invented duration.
+    return start, end if start and end >= start else 0
+
+
+def _tool_spans(record: Mapping[str, Any], *, trace_id: bytes, parent_id: bytes, seed: str) -> Iterator[Span]:
     """One TOOL span per function call the model made, paired with its result where recorded."""
-    items = response.get("output")
+    response = record.get("response")
+    items = response.get("output") if isinstance(response, Mapping) else None
     if not isinstance(items, list):
         return
     # Keyed on the call id, so an output without a usable one is dropped rather than filed under
@@ -273,10 +274,19 @@ def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: byte
         and item.get("type") == "function_call_output"
         and isinstance(item.get("call_id"), str)
     }
+    # Call IDs can recur across nested agents and retries. Require a unique match on both sides.
+    by_id: dict[str, Mapping[str, Any] | None] = {}
+    trajectory = record.get("ng_trajectory")
+    observations = trajectory.get("tool_calls") if isinstance(trajectory, Mapping) else None
+    for row in observations if isinstance(observations, list) else ():
+        if isinstance(row, Mapping):
+            key = row.get("native_tool_call_id") or row.get("tool_call_id")
+            if isinstance(key, str) and key:
+                by_id[key] = row if key not in by_id else None
+    calls = [item for item in items if isinstance(item, Mapping) and item.get("type") == "function_call"]
+    call_counts = Counter(item["call_id"] for item in calls if isinstance(item.get("call_id"), str))
     ordinal = 0
-    for item in items:
-        if not isinstance(item, Mapping) or item.get("type") != "function_call":
-            continue
+    for item in calls:
         name = item.get("name")
         if not isinstance(name, str) or not name:
             # A call with no usable name cannot be attributed to a tool, and inventing one would
@@ -287,9 +297,13 @@ def _tool_spans(response: Mapping[str, Any], *, trace_id: bytes, parent_id: byte
             attributes["tool_call.id"] = call_id
         if isinstance(arguments := item.get("arguments"), str):
             attributes["input.value"] = arguments
-        if isinstance(result := results.get(item.get("call_id")), str):
+        if isinstance(call_id, str) and isinstance(result := results.get(call_id), str):
             attributes["output.value"] = result
+        row = by_id.get(call_id) if isinstance(call_id, str) and call_counts[call_id] == 1 else None
+        start, end = _tool_times(row) if row and row.get("tool_name") in (None, name) else (0, 0)
         yield Span(
+            start_time_unix_nano=start,
+            end_time_unix_nano=end,
             trace_id=trace_id,
             span_id=_id_bytes(seed, f"tool:{ordinal}", width=_SPAN_ID_BYTES),
             parent_span_id=parent_id,

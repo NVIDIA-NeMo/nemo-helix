@@ -90,8 +90,9 @@ failure. Pass `--no-wait` to return immediately.
 ### Docker
 
 The bundled local configuration defines a `local-docker` executor and makes it the default, so
-`--mode docker` works without extra configuration. Deploy with an
-[agent image](#build-and-publish-agent-images):
+`--mode docker` works without extra configuration. The executor pulls missing images by default
+(`pull_images: true`); set `pull_images: false` on the executor to use only images already in the
+local Docker daemon. Deploy with an [agent image](#build-and-publish-agent-images):
 
 <Tabs>
 
@@ -167,7 +168,7 @@ deployments:
     - name: local-docker               # keep existing executors
       backend: docker
       config:
-        pull_images: false
+        pull_images: true              # default; set to false to use only images already in the local daemon
     - name: k8s-local
       backend: k8s
       config:
@@ -314,6 +315,10 @@ nemo agents environments create research \
 
 nemo agents deploy --agent research-agent --environment default/research
 ```
+
+In [NeMo Studio](/documentation/studio/agents), choose the environment in the **Environment** field of
+the **Deploy Agent** dialog. For a Docker or Kubernetes runtime, the dialog warns when an MCP server
+reads a `${VAR}` that neither the agent config nor the chosen environment sets.
 
 The environment is merged into the agent config and snapshotted onto the deployment when it is
 created. Where both set the same field, the environment wins. The same environments work for

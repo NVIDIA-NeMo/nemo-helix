@@ -48,4 +48,9 @@ def get_host_provider(name: str, options: dict | None = None) -> SandboxedGymHos
         from sandboxed_gym.host.docker import DockerGymHostProvider
 
         return DockerGymHostProvider(**options)
+    if name == "sandbox-backend":
+        # Imported only when chosen: it needs nhx_sandbox, which the published package doesn't depend on.
+        from sandboxed_gym.host.sandbox_backend import SandboxBackendGymHostProvider
+
+        return SandboxBackendGymHostProvider(**options)
     raise ValueError(f"Unknown sandboxed gym host provider: {name!r}")

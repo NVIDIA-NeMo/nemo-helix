@@ -2,41 +2,91 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { CustomModelsDataView } from '@studio/components/dataViews/CustomModelsDataView';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import { InProgressCustomizationsTable } from '@studio/components/dataViews/InProgressCustomizationsTable';
+import { ModelPanel } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
 import {
-  ModelPanel,
+  isModelPanelTab,
+  MODEL_PANEL_DEFAULT_TAB,
   type ModelPanelTab,
-} from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
+import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useCustomizationJobForModel } from '@studio/hooks/useCustomizationJobForModel';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import { getEvaluationResultsRoute, getModelDetailRoute } from '@studio/routes/utils';
-import { type FC, useState } from 'react';
-import { useNavigate } from 'react-router';
+import {
+  getEvaluationResultsRoute,
+  getModelDetailRoute,
+  getNewCustomizationJobRoute,
+  getWorkspaceCustomizationJobListRoute,
+} from '@studio/routes/utils';
+import type { FC } from 'react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const CustomizationJobListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
-  const [selectedModel, setSelectedModel] = useState<ModelEntity | null>(null);
-  const [selectedAdapter, setSelectedAdapter] = useState<Adapter | null>(null);
-  const [selectedTab, setSelectedTab] = useState<'model-details' | 'chat-playground'>(
-    'model-details'
+  const [searchParams] = useSearchParams();
+  const params = useParams();
+  const modelName = params[ROUTE_PARAMS.modelName];
+  const adapterName = params[ROUTE_PARAMS.adapterName];
+  const modelTab = params[ROUTE_PARAMS.modelTab];
+  const isValidTab = isModelPanelTab(modelTab);
+
+  const { data: selectedModel, isLoading: isModelLoading } = useModelsGetModel(
+    workspace,
+    modelName ?? '',
+    undefined,
+    { query: { enabled: isValidTab && !!workspace && !!modelName } }
   );
+  const selectedAdapter = adapterName
+    ? (selectedModel?.adapters?.find((a) => a.name === adapterName) ?? null)
+    : null;
+  const isPanelResolved = !!selectedModel && (!adapterName || !!selectedAdapter);
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Fine-tuning' }],
   });
 
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Customize a model',
+      keywords: ['new', 'create', 'fine-tune', 'train', 'customization', 'job'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => navigate(getNewCustomizationJobRoute(workspace)),
+    },
+  ]);
+
   // Resolved from each entity in its own right: an adapter's run is not its base model's
   // run, and the two may even live in different workspaces.
   const { jobName: modelJobName } = useCustomizationJobForModel(selectedModel);
   const { jobName: adapterJobName } = useCustomizationJobForModel(selectedAdapter);
+
+  const handleClosePanel = () => {
+    navigate(getWorkspaceCustomizationJobListRoute(workspace, { searchParams }));
+  };
+
+  if ((modelName || modelTab !== undefined) && !isValidTab) {
+    return (
+      <Navigate
+        replace
+        to={getWorkspaceCustomizationJobListRoute(workspace, {
+          model: modelName,
+          adapter: adapterName,
+          tab: MODEL_PANEL_DEFAULT_TAB,
+          searchParams,
+        })}
+      />
+    );
+  }
 
   return (
     <AccessibleTitle title={`Fine-tuning for ${workspace}`}>
@@ -60,34 +110,45 @@ export const CustomizationJobListRoute: FC = () => {
               navigate(
                 getModelDetailRoute(workspace, model.name, {
                   adapterName: adapter?.name,
-                  tab: tab === 'chat-playground' ? ModelDetailTab.Chat : undefined,
+                  tab,
                 })
               );
               return;
             }
-            setSelectedModel(model);
-            setSelectedAdapter(adapter ?? null);
-            setSelectedTab(tab);
+            navigate(
+              getWorkspaceCustomizationJobListRoute(workspace, {
+                model: model.name,
+                adapter: adapter?.name,
+                tab,
+                searchParams,
+              })
+            );
           }}
         />
       </Stack>
 
       <ModelPanel
-        open={!!selectedModel}
-        model={selectedModel ?? undefined}
+        open={!!modelName && (isModelLoading || isPanelResolved)}
+        loading={isModelLoading}
+        model={isPanelResolved ? selectedModel : undefined}
         // An adapter row shows that adapter's run and nothing else: the user asked about
         // the adapter, and offering the base's run alongside invites attributing one to
         // the other. The panel itself stays agnostic -- this is the caller's choice.
         customizationJobId={selectedAdapter ? undefined : modelJobName}
         adapter={selectedAdapter}
         adapterJobId={adapterJobName}
-        onOpenChange={(open) => {
-          if (!open) {
-            setSelectedModel(null);
-            setSelectedAdapter(null);
-          }
-        }}
-        defaultTab={selectedTab}
+        onOpenChange={(open) => !open && handleClosePanel()}
+        defaultTab={modelTab}
+        onTabChange={(tab) =>
+          navigate(
+            getWorkspaceCustomizationJobListRoute(workspace, {
+              model: modelName,
+              adapter: adapterName,
+              tab,
+              searchParams,
+            })
+          )
+        }
         overviewProps={{
           slotActions: (
             <Flex gap="density-md" align="center">

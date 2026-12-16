@@ -146,13 +146,13 @@ If `nemo setup` is too high-level for the task (e.g. debugging startup, custom s
 `nemo setup --auto` picks the default model in this order:
 
 1. `$NEMO_DEFAULT_MODEL` (if set) — used as-is. The user may have exported this from a previous session; it takes precedence over anything discovered from the registered provider.
-2. Otherwise, the first model entity returned by provider discovery.
+2. Otherwise, setup tests discovered chat models with a chat request and a tool round trip. For both roles, it tries NVIDIA models first (names starting with `nvidia-`, `nvidia/`, `nv-`, or `nv/`, or containing `nemotron`). Within each group, it tries larger models first for the default and smaller models first for the fast role, using the parameter counts in their names. If no candidate passes for the default, setup does not save a model pair.
 
-The fast model uses `$NEMO_FAST_MODEL` when set and otherwise reuses the effective default. Interactive setup prompts for both and defaults the fast choice to the selected default. Existing contexts without `fast_model` also reuse `default_model`.
+An explicit default also becomes the fast model unless `$NEMO_FAST_MODEL` is set. When setup selects both models and finds no separate fast model, it reuses the verified default. Interactive setup prompts for both and defaults the fast choice to the selected default. Existing contexts without `fast_model` also reuse `default_model`.
 
 If the user is surprised by which model got picked, check `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` first — that's the most common cause.
 
-The first-discovered fallback is intentionally simple — providers like OpenRouter and NVIDIA Build expose many models and "first one" rarely matches the user's intent. If the user wants specific models (or wants to compare options before committing), don't rely on the `--auto` fallback. After setup finishes, the `inference` skill's "Step 2 — Discover available models" enumerates entity IDs and shows the jq filters for picking one out by vendor or family. The user can then pin the pair via `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL`, or override `body["model"]` per request.
+To choose specific models after setup finishes, follow the `inference` skill's "Step 2 — Discover available models" to list entity IDs and filter by vendor or family. The user can then pin the pair via `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL`, or override `body["model"]` per request.
 
 If `nemo agents invoke …` fails with HTTP 422 in under a second on the first call, the cause is almost always a slash-with-dots model name reaching the gateway (e.g. via a stale `NEMO_DEFAULT_MODEL` or an agent config that hardcoded the upstream catalog form). The `inference` skill's "Common failure: HTTP 422 from chat completion" subsection has the diagnose-and-recover steps — don't conclude the platform is broken.
 

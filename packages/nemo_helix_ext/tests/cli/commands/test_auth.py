@@ -28,6 +28,7 @@ from nemo_helix_plugin.auth.access_keys.types import (
     AccessKeyStatusChangeResponse,
     AccessKeyWorkspaceGrant,
 )
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.client.oidc import AdvertisedOidcClient, BearerTokenSource, NHXOIDCConfig
@@ -763,6 +764,38 @@ def test_auth_access_keys_create_sends_scope_rotation_and_workspace_grants(
     )
 
 
+def test_auth_access_keys_create_sends_repeated_workspace_limits() -> None:
+    requests: list[httpx.Request] = []
+    created = _created_access_key("workspace-worker")
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=created.model_dump(mode="json"))
+
+    with httpx.Client(transport=httpx.MockTransport(record)) as http_client:
+        client = NemoClient(base_url="http://test", http_client=http_client)
+        result = runner.invoke(
+            app,
+            ["auth", "access-keys", "create", "--allow-workspace", "team-a", "--allow-workspace", "team-b"],
+            obj=CLIContext(_client=client),
+        )
+
+    assert_exit_code(result, 0)
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url.path == "/apis/auth/v2/access-keys"
+    assert json.loads(request.content) == {
+        "name": None,
+        "description": None,
+        "service_account_id": None,
+        "scope": None,
+        "rotates": None,
+        "workspaces": None,
+        "allowed_workspaces": ["team-a", "team-b"],
+    }
+    assert result.stdout == f"{created.token}\n"
+
+
 @pytest.mark.parametrize("workspace_value", ["team-a:", "team-a:,,"])
 def test_auth_access_keys_create_rejects_workspace_grant_with_empty_roles(
     monkeypatch: pytest.MonkeyPatch, workspace_value: str
@@ -1434,7 +1467,7 @@ def test_auth_login_without_refresh_token_uses_provider_neutral_guidance(
     async def device_flow(**_kwargs) -> TokenResponse:
         return TokenResponse(
             access_token="opaque-access-token",
-            id_token="signed-id-token",
+            id_token=generate_unsigned_jwt("alice", expires_in_seconds=3600),
             token_type="Bearer",
             bearer_token_source="id_token",
             refresh_token=None,

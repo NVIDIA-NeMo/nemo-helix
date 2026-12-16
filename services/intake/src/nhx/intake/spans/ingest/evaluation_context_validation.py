@@ -5,7 +5,7 @@
 
 from fastapi import HTTPException, status
 from nhx.common.entities.client import EntityClient, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 
 
@@ -21,13 +21,13 @@ async def validate_evaluation_context(
     if not evaluation_name:
         return
     try:
-        experiment = await entity_client.get(Experiment, name=evaluation_name, workspace=workspace)
+        evaluation = await entity_client.get(Evaluation, name=evaluation_name, workspace=workspace)
     except EntityNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Evaluation '{evaluation_name}' must be created before it can be logged.",
         ) from exc
-    if experiment.is_deleted:
+    if evaluation.is_deleted:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Evaluation '{evaluation_name}' has been deleted and cannot accept new sessions.",

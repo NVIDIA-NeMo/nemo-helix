@@ -37,7 +37,7 @@ from nemo_evals.jobs.publication_spec import RowPublicationSpec
 from nemo_evals.jobs.result_persistence import persist_evaluate_result
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, RunOutcome, report_run_outcome, row_eval_outcome
 from nemo_evals.jobs.token_usage import report_row_evaluation_usage
-from nemo_evals.jobs.utils import async_client_from_sync_client, job_evaluator, run_with_isolated_async_client
+from nemo_evals.jobs.utils import async_client_from_sync_client, run_with_isolated_async_client
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_evals.shared.metric_bundles.bundles import unbundle_metric
 from nemo_evals.shared.metric_bundles.inline import INLINE_KIND
@@ -181,11 +181,16 @@ def _validated_params(
 def _require_resolvable_publication_identity(
     publication: RowPublicationSpec | None, target: SubmitTargetSpec | None
 ) -> None:
-    # Publishing needs an agent name and only some targets carry one. Rejecting here makes it a
-    # 422 on submit rather than a failure discovered after the evaluation has already run — and
-    # without it a target that names nothing publishes every trajectory under an empty name.
+    # Publishing needs an identity to record, and only some targets carry one. Rejecting here makes
+    # it a 422 on submit rather than a failure discovered after the evaluation has already run — and
+    # without it a target that names nothing publishes every trajectory with no identity at all.
     intake = publication.intake if publication is not None else None
     if intake is None or intake.agent_name is not None:
+        return
+    if isinstance(target, ModelRef) or (isinstance(target, Model) and target.name.strip()):
+        # A model is evaluated as a model: it publishes under its model name alone, with no agent.
+        # A ``ModelRef`` has no name until the service resolves it, but it resolves to a ``Model``.
+        # An inline ``Model`` must already carry a name, or the run would publish with no identity.
         return
     if target_agent_identity(target)[0] is None:
         source = "an offline evaluation" if target is None else f"a {type(target).__name__} target"
@@ -406,6 +411,8 @@ class _EvaluateJobBase(NemoJob):
         dataset: InlineDataset | Path,
     ) -> EvaluationRunResult:
         """Run the SDK evaluator and save the result files."""
+        from nemo_evals.jobs.job_evaluator import job_evaluator
+
         # Stamped here because the row evaluator records no timing at all and `EvaluationResult` has
         # nowhere to put it. Publication needs a start time that is a function of the run, not of
         # when it was published, or re-ingest duplicates spans instead of replacing them.
@@ -466,6 +473,8 @@ class _EvaluateJobBase(NemoJob):
         outcome = row_eval_outcome(result)
         if outcome.failed:
             logger.error(outcome.message)
+        elif outcome.errored:
+            logger.warning(outcome.message)
         output: dict[str, object] = {
             "status": "failed" if outcome.failed else "completed",
             "artifact": artifact.model_dump(),

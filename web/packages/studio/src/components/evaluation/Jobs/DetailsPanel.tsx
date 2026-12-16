@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { DownloadEvaluationLogsButton } from '@nemo/common/src/components/buttons/DownloadEvaluationLogsButton';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
@@ -11,7 +13,6 @@ import { useLiveSeconds } from '@nemo/common/src/hooks/useLiveSeconds';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { formatDurationMs, formatTimeInSeconds, utcToLocalDate } from '@nemo/common/src/utils/date';
 import { pluralize } from '@nemo/common/src/utils/formatters';
-import { logger } from '@nemo/common/src/utils/logger';
 import { ChartBar, CloseCircle } from '@nemo/icons/icons';
 import {
   getEvalsGetEvaluateJobQueryKey,
@@ -19,9 +20,9 @@ import {
 } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import type { EvaluateJob } from '@nemo/sdk/generated/evals/schema';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
-import { Banner, Button, Flex, Modal, Panel, Stack, Text } from '@nvidia/foundations-react-core';
+import { Banner, Button, Flex, Panel, Stack, Text } from '@nvidia/foundations-react-core';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
 import { ButtonLaunchEvaluation } from '@studio/components/evaluation/ButtonLaunchEvaluation';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
@@ -29,7 +30,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface DetailsPanelProps {
   evaluationJob?: EvaluateJob;
@@ -42,28 +43,23 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const { mutateAsync: cancelJob, isPending: isCancelling } = useEvalsCancelEvaluateJob();
+  const { mutateAsync: cancelJob } = useEvalsCancelEvaluateJob();
 
   const handleRefreshClick = () => {
     navigate(0);
   };
 
   const handleCancelJob = async () => {
-    if (!evaluationJob?.name) return;
-
-    try {
-      await cancelJob({ workspace, name: evaluationJob.name });
-      toast.success('Job cancellation requested');
-
-      await queryClient.invalidateQueries({
-        queryKey: getEvalsGetEvaluateJobQueryKey(workspace, evaluationJob.name),
-      });
-
-      setCancelModalOpen(false);
-    } catch (error) {
-      logger.error('Failed to cancel job', error);
-      toast.error('Failed to cancel job. Please try again.');
+    if (!evaluationJob?.name) {
+      return;
     }
+
+    await cancelJob({ workspace, name: evaluationJob.name });
+    toast.success('Job cancellation requested');
+
+    await queryClient.invalidateQueries({
+      queryKey: getEvalsGetEvaluateJobQueryKey(workspace, evaluationJob.name),
+    });
   };
 
   const isTerminalStatus =
@@ -77,7 +73,7 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   // never on a status change — so the run's length comes from the evaluation it published under.
   // That same evaluation names the Experiment(s) the run belongs to, so it is fetched whatever the
   // status; only the duration waits for a terminal one.
-  const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(evaluationJob?.spec.publication?.intake);
   const { data: evaluation, refetch: refetchEvaluation } = useGetEvaluation(
     workspace,
     publishedEvaluation ?? '',
@@ -250,39 +246,16 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
         </Stack>
       </Panel>
 
-      {/* Cancel Job Confirmation Modal */}
-      <Modal
-        open={cancelModalOpen}
-        onOpenChange={(open) => !isCancelling && setCancelModalOpen(open)}
-        slotHeading={
-          <Flex align="center" gap="density-sm">
-            <CloseCircle />
-            Cancel Evaluation Job
-          </Flex>
-        }
-        slotFooter={
-          <Flex justify="end" gap="density-xs" align="center" className="w-full">
-            <Button
-              onClick={() => setCancelModalOpen(false)}
-              kind="tertiary"
-              color="neutral"
-              disabled={isCancelling}
-            >
-              Go Back
-            </Button>
-            <Button color="danger" onClick={handleCancelJob} disabled={isCancelling}>
-              {isCancelling ? 'Cancelling...' : 'Cancel Job'}
-            </Button>
-          </Flex>
-        }
-      >
-        <Stack gap="density-md">
-          <Text>
-            Are you sure you want to cancel job <strong>{jobName}</strong>?
-          </Text>
-          <Text>The job will stop processing and cannot be resumed.</Text>
-        </Stack>
-      </Modal>
+      {cancelModalOpen && (
+        <CancelConfirmationModal
+          open
+          entity="evaluation job"
+          id={jobName ?? ''}
+          description="The job will stop processing and cannot be resumed."
+          onCancel={handleCancelJob}
+          onClose={() => setCancelModalOpen(false)}
+        />
+      )}
     </>
   );
 };

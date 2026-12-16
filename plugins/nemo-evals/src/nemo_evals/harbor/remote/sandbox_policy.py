@@ -19,7 +19,7 @@ the defaults).
 from decimal import Decimal
 from typing import Literal
 
-from harbor.models.task.config import TaskConfig
+from harbor.models.task.config import NetworkMode, TaskConfig
 from nemo_evals.config import HarborSandboxProfileConfig, HarborTaskJobsConfig
 from nemo_evals.harbor.remote.profile import (
     OpenSandboxConnection,
@@ -41,11 +41,14 @@ def resolve_sandbox_policy(
     platform: NemoHelixConfig,
     selection: SandboxSelection | None = None,
 ) -> ResolvedHarborSandboxPolicy:
-    """Copy the selected profile, the request's resource overrides and the platform's OpenSandbox server into a frozen policy.
+    """Copy the selected profile, the request's resource overrides and where its sandboxes run into a frozen policy.
+
+    A profile that names a backend runs there. Any other runs on the platform's OpenSandbox server, whose
+    address is copied in.
 
     Raises:
-        SandboxPolicyError: The profile is unknown, an override exceeds the profile's ceilings, or the
-            platform has no OpenSandbox server.
+        SandboxPolicyError: The profile is unknown, an override exceeds the profile's ceilings, or an
+            OpenSandbox profile's platform has no OpenSandbox server.
     """
     selection = selection or SandboxSelection()
     profile_name = selection.profile or harbor.default_sandbox_profile
@@ -55,6 +58,16 @@ def resolve_sandbox_policy(
         raise SandboxPolicyError(f"unknown execution.sandbox.profile {profile_name!r}; this deployment offers: {names}")
     overrides = ResourceOverrides.model_validate(selection.model_dump(exclude={"profile"}))
     _check_overrides(overrides, profile, profile_name)
+
+    # A backend profile runs wherever its backend does, so the platform's OpenSandbox server plays no part.
+    if profile.backend is not None:
+        return ResolvedHarborSandboxPolicy(
+            **profile.model_dump(exclude={"connection", "egress_verification"}),
+            profile=profile_name,
+            resource_overrides=overrides,
+        )
+
+    # Any other profile runs on the platform's OpenSandbox server, whose address the plan keeps.
     if not platform.sandbox_cluster_capable or not platform.sandbox_server_domain:
         raise SandboxPolicyError("OpenSandbox isn't configured on this platform")
     protocol = platform.sandbox_server_protocol or "http"
@@ -79,16 +92,17 @@ def _check_overrides(overrides: ResourceOverrides, profile: HarborSandboxProfile
     A storage override is also capped by an enforced ``max_disk_mb``, so the sandbox never gets less
     disk than the run asked for.
     """
-    storage_ceilings = [("max_storage_mb", profile.max_storage_mb)]
-    if profile.enforce_disk_limit:
-        storage_ceilings.append(("max_disk_mb", profile.max_disk_mb))
-    checks = [
-        ("cpus", overrides.cpus, [("max_cpus", profile.max_cpus)]),
-        ("memory_mb", overrides.memory_mb, [("max_memory_mb", profile.max_memory_mb)]),
-        ("storage_mb", overrides.storage_mb, storage_ceilings),
+    checks: list[tuple[str, int | None, list[tuple[str, int]]]] = [
+        ("cpus", overrides.cpus, [("max_cpus", profile.max_cpus)] if profile.max_cpus is not None else []),
+        (
+            "memory_mb",
+            overrides.memory_mb,
+            [("max_memory_mb", profile.max_memory_mb)] if profile.max_memory_mb is not None else [],
+        ),
+        # The sandbox profiles listing reports the same ceiling, from the same rule.
+        ("storage_mb", overrides.storage_mb, profile.storage_request_ceilings()),
     ]
-    for field, value, ceilings in checks:
-        limits = [(name, limit) for name, limit in ceilings if limit is not None]
+    for field, value, limits in checks:
         if value is None or not limits:
             continue
         name, limit = min(limits, key=lambda item: item[1])
@@ -154,6 +168,38 @@ def task_gpus_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPo
             )
 
     return None
+
+
+def task_network_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPolicy) -> str | None:
+    """Why a profile on its platform's network rules can't run the task as ``task.toml`` asks, or None.
+
+    Under ``platform_egress`` the sandbox service, not the profile, decides every sandbox's network. A task runs as
+    it asks only when it's public everywhere: its environment, a separate verifier's environment, and each agent and
+    verifier phase. Refusing at submit, before any image is built, beats failing each of its trials.
+    """
+    if not policy.platform_egress:
+        return None
+
+    # Every place task.toml can set a network mode: the environments' baselines and each phase's override.
+    steps = task_config.steps or []
+    phases = [task_config.agent, task_config.verifier]
+    phases += [phase for step in steps for phase in (step.agent, step.verifier)]
+    verifiers = [task_config.verifier.environment, *(step.verifier.environment for step in steps)]
+    environments = [task_config.environment, *(environment for environment in verifiers if environment is not None)]
+    modes = {
+        *(environment.resolve_baseline().network_mode for environment in environments),
+        *(phase.network_mode for phase in phases),
+    }
+
+    # A phase that sets no mode is None and keeps its environment's.
+    narrower = sorted(mode.value for mode in modes if mode not in (None, NetworkMode.PUBLIC))
+    if not narrower:
+        return None
+
+    return (
+        f"sandbox profile {policy.profile!r} uses its platform's network rules (platform_egress), which can't "
+        f"enforce this task's {', '.join(narrower)} network mode"
+    )
 
 
 def compose_resources_violation(services: ComposeServices, policy: ResolvedHarborSandboxPolicy) -> str | None:

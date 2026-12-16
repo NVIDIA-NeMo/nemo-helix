@@ -58,6 +58,7 @@ HARBOR_CARRIED_VALUES = {
     "reward_key": "score",
     "agent_setup_timeout_multiplier": 12.0,
     "agent_timeout_multiplier": 5.0,
+    "verifier_timeout_multiplier": 3.0,
 }
 HARBOR_REJECTED_VALUES = {
     "job_name": "existing-job",
@@ -65,7 +66,6 @@ HARBOR_REJECTED_VALUES = {
     "quiet": False,
     "agent_dir": Path("local-agent"),
     "timeout_multiplier": 2.0,
-    "verifier_timeout_multiplier": 2.0,
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
     # Local directories: a submitted run names a skills FileSet on its source instead.
@@ -327,6 +327,7 @@ def _configured() -> GymRuntimeConfig:
         collection_timeout_s=3600.0,
         shutdown_grace_s=45.0,
         reward_key="score",
+        scoring="external",
     )
 
 
@@ -502,3 +503,12 @@ def test_a_hand_written_target_cannot_name_a_variable_both_ways_either() -> None
             env_vars={"GYM_MODEL_KEY": "plaintext"},
             env_secrets={"GYM_MODEL_KEY": SecretRef("evals/nvidia-api-key")},
         )
+
+
+def test_gym_startup_timeout_default_covers_server_dependency_installs() -> None:
+    # Local runs and submitted jobs must time out alike.
+    target = GymRunnerTarget(source=GymAgentSource(component="simple_agent", config="c"), resources_server="mcqa")
+    config = GymRuntimeConfig(agent="simple_agent", agent_config="c")
+
+    assert target.startup_timeout_s == 600.0
+    assert config.startup_timeout_s == target.startup_timeout_s

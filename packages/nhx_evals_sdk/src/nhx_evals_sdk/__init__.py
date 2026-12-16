@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         EvaluationPhase,
     )
     from nhx_evals_sdk.metrics.bleu import BLEUMetric
+    from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
     from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
     from nhx_evals_sdk.metrics.f1 import F1Metric
     from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -148,6 +149,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "EvaluationError": ".execution.values",
     "EvaluationPhase": ".execution.values",
     "BLEUMetric": ".metrics.bleu",
+    "DecisionJudgeMetric": ".metrics.decision_judge",
     "ExactMatchMetric": ".metrics.exact_match",
     "F1Metric": ".metrics.f1",
     "LLMJudgeMetric": ".metrics.llm_judge",
@@ -246,6 +248,7 @@ __all__ = [
     "MetricOutputSpec",
     "MetricResult",
     "LLMJudgeMetric",
+    "DecisionJudgeMetric",
     "BooleanValue",
     "CandidateOutput",
     "ContinuousScore",

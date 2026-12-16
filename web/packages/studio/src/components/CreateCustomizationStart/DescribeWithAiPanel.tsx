@@ -86,8 +86,12 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const environmentError = pickedEnvironment ? environment.error : null;
 
   const inputs = useMemo<DraftInputs | null>(() => {
-    if (!baseModel || !datasetRef || dataset.isPending || datasetError) return null;
-    if (isEnvironmentLoading || environmentError) return null;
+    if (!baseModel || !datasetRef || dataset.isPending || datasetError) {
+      return null;
+    }
+    if (isEnvironmentLoading || environmentError) {
+      return null;
+    }
     return {
       model: baseModel,
       dataset: {
@@ -148,7 +152,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const submitOnModEnter = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      if (!isDraftDisabled) event.currentTarget.closest('form')?.requestSubmit();
+      if (!isDraftDisabled) {
+        event.currentTarget.closest('form')?.requestSubmit();
+      }
     }
   };
 
@@ -199,7 +205,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
               }}
               onOpenChange={(isOpen) => {
                 setIsBaseModelOpen(isOpen);
-                if (!isOpen) baseModelField.onBlur();
+                if (!isOpen) {
+                  baseModelField.onBlur();
+                }
               }}
               disabled={isGenerating}
               placeholder="Choose the model to fine-tune"
@@ -284,7 +292,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
               value={modelField.value ? { model: modelField.value } : null}
               onValueChange={(selection) => modelField.onChange(selection.model)}
               onOpenChange={(isOpen) => {
-                if (!isOpen) modelField.onBlur();
+                if (!isOpen) {
+                  modelField.onBlur();
+                }
               }}
               disabled={isGenerating}
               placeholder="Choose a model"

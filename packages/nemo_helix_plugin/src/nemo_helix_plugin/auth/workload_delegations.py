@@ -103,10 +103,18 @@ class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTIT
     workload_id: str | None = None
     workload_claim_id: str | None = None
     workload_generation: str | None = None
-    job_id: str | None = None
-    job_uid: str | None = Field(default=None, description="Immutable platform Job entity ID, distinct from its name.")
-    attempt_id: str | None = None
-    step_id: str | None = None
+    job_id: str | None = Field(
+        default=None,
+        description="The Job's name: reusable once the Job is deleted, unlike its ID (job_uid). None for a non-Job workload.",
+    )
+    job_uid: str | None = Field(
+        default=None, description="Immutable platform Job entity ID, distinct from its name - job_id."
+    )
+    attempt_id: str | None = Field(
+        default=None,
+        description="The Job attempt the workload runs for; a rerun gets a new one, and its own delegation.",
+    )
+    step_id: str | None = Field(default=None, description="The Job step the workload runs, within its attempt.")
     auth_context: AuthContext
     bound_reference_name: str | None = None
     bound_reference_value: str | None = None

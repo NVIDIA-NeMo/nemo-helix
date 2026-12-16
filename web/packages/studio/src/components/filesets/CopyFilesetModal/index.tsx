@@ -14,7 +14,7 @@ import { copyFilesetToLocal } from '@studio/api/files/copyFilesetToLocal';
 import {
   filesetCreateFormSchema,
   type FilesetCreateFormData,
-} from '@studio/components/FilesetCreateModal/constants';
+} from '@studio/components/filesets/CopyFilesetModal/schema';
 import { FilesetNameField } from '@studio/components/filesets/FilesetNameField';
 import { filesetNameTakenMessage } from '@studio/components/filesets/filesetNames';
 import { invalidateFilesetNameCheck } from '@studio/components/filesets/hooks/useFilesetNameStatus';
@@ -40,7 +40,9 @@ export const CopyFilesetModal: FC<CopyFilesetModalProps> = ({ source, onClose, o
 
   // Closing the tab mid-copy skips the rollback and leaves a partial fileset behind.
   useEffect(() => {
-    if (!isPending) return;
+    if (!isPending) {
+      return;
+    }
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);

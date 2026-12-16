@@ -60,7 +60,9 @@ export const ColumnsSection: FC = () => {
   });
 
   const columns = useMemo(() => {
-    if (!fileContent) return [];
+    if (!fileContent) {
+      return [];
+    }
     const fileType = isParquet ? 'jsonl' : (getFileExtension(filePath) ?? undefined);
     return getContentColumns(fileContent, fileType);
   }, [fileContent, filePath, isParquet]);

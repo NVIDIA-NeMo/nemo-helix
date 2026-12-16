@@ -13,6 +13,8 @@ from anonymizer.engine.rewrite.rewrite_generation import restore_empty_skipped_s
 from nemo_anonymizer_plugin.sdk.display import DisplayRecordMixin, set_original_text_column
 from nemo_anonymizer_plugin.sdk.errors import AnonymizerClientError
 
+JSON_COLUMNS_METADATA_KEY = "json_encoded_columns"
+
 
 class AnonymizerJobResults(DisplayRecordMixin):
     """View into the artifacts saved by an Anonymizer run job.
@@ -32,13 +34,13 @@ class AnonymizerJobResults(DisplayRecordMixin):
         path = self._artifacts_dir / "dataset.parquet"
         if not path.exists():
             raise AnonymizerClientError(f"Dataset artifact not found: {path}")
-        return pd.read_parquet(path, dtype_backend="pyarrow")
+        return self._decode_json_columns(pd.read_parquet(path, dtype_backend="pyarrow"), "dataset")
 
     def load_trace(self) -> pd.DataFrame:
         path = self._artifacts_dir / "trace.parquet"
         if not path.exists():
             raise AnonymizerClientError(f"Trace artifact not found: {path}")
-        trace = pd.read_parquet(path, dtype_backend="pyarrow")
+        trace = self._decode_json_columns(pd.read_parquet(path, dtype_backend="pyarrow"), "trace")
         # The run task JSON-encodes the nested ``skipped_span_label_counts`` mapping so
         # an all-empty one stays writable as Parquet. Decode it with the upstream helper
         # so callers always see the dict that ``ReplacementApplication`` documents.
@@ -59,7 +61,22 @@ class AnonymizerJobResults(DisplayRecordMixin):
     def _display_trace_dataframe(self) -> pd.DataFrame:
         return self.load_trace()
 
+    def _decode_json_columns(self, frame: pd.DataFrame, artifact: str) -> pd.DataFrame:
+        encoded = self._read_metadata().get(JSON_COLUMNS_METADATA_KEY)
+        columns = encoded.get(artifact, []) if isinstance(encoded, dict) else []
+        for column in columns:
+            if column in frame.columns:
+                frame[column] = pd.Series(
+                    [None if pd.isna(value) else json.loads(value) for value in frame[column]],
+                    index=frame.index,
+                    dtype=object,
+                )
+        return frame
+
     def _load_metadata(self) -> dict[str, str]:
+        return {str(key): value for key, value in self._read_metadata().items() if isinstance(value, str)}
+
+    def _read_metadata(self) -> dict[str, object]:
         path = self._artifacts_dir / "metadata.json"
         if not path.exists():
             return {}
@@ -70,4 +87,4 @@ class AnonymizerJobResults(DisplayRecordMixin):
             raise AnonymizerClientError(f"Invalid metadata artifact: {path}") from exc
         if not isinstance(raw, dict):
             raise AnonymizerClientError(f"Invalid metadata artifact: {path}")
-        return {str(key): str(value) for key, value in raw.items() if isinstance(value, str)}
+        return raw

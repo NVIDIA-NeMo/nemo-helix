@@ -77,6 +77,26 @@ describe('parsePreviewFrame', () => {
     ).toBeUndefined();
   });
 
+  it('reads progress frames', () => {
+    expect(
+      parsePreviewFrame(
+        '{"kind":"progress","event":"waiting","stage":"Running entity detection","elapsed_seconds":42,"model_calls_completed":2,"message":"Waiting"}'
+      )
+    ).toEqual({
+      kind: 'progress',
+      event: 'waiting',
+      stage: 'Running entity detection',
+      model: undefined,
+      elapsed_seconds: 42,
+      model_calls_completed: 2,
+      message: 'Waiting',
+    });
+  });
+
+  it('drops a progress frame with an unknown event', () => {
+    expect(parsePreviewFrame('{"kind":"progress","event":"bogus","message":"x"}')).toBeUndefined();
+  });
+
   it('ignores blank lines, malformed JSON, and unknown frame kinds', () => {
     expect(parsePreviewFrame('  ')).toBeUndefined();
     expect(parsePreviewFrame('{not json')).toBeUndefined();

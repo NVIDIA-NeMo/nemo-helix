@@ -149,7 +149,9 @@ async function isModelNameTaken(workspace: string, name: string): Promise<boolea
     await modelsGetModel(workspace, name);
     return true;
   } catch (error) {
-    if (isNotFoundError(error)) return false;
+    if (isNotFoundError(error)) {
+      return false;
+    }
     throw error;
   }
 }
@@ -503,7 +505,9 @@ async function ensureDeploymentConfig(
   try {
     return { config: await create(), reused: false };
   } catch (error) {
-    if (!isVersionConflictError(error)) throw error;
+    if (!isVersionConflictError(error)) {
+      throw error;
+    }
 
     reportStage('Reusing the existing deployment configuration…');
     const existing = await modelsGetLatestDeploymentConfig(workspace, configName);

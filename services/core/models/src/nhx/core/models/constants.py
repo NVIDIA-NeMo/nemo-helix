@@ -11,6 +11,8 @@ import re
 
 from nhx.common.entities.client import parse_qualified_name
 
+MODEL_METADATA_TARGET_NOT_FOUND = "model_metadata_target_not_found"
+
 # Preserve legacy lookup names (including Unicode/uppercase) while accepting create's + and @.
 RESOURCE_LOOKUP_NAME_PATTERN = r"^[\w.+@-]+$"
 RESOURCE_LOOKUP_NAME_PATTERN_DESCRIPTION = (

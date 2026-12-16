@@ -43,13 +43,19 @@ const PREVIEW_CHOICES = ['true', PREVIEW, 'false'];
 const isFixedChoice = (typeName: string) => typeName === 'boolean' || typeName === 'preview';
 
 const formatValue = (value: unknown): string => {
-  if (value === undefined || value === null) return '—';
-  if (typeof value === 'string') return value === '' ? '(empty)' : value;
+  if (value === undefined || value === null) {
+    return '—';
+  }
+  if (typeof value === 'string') {
+    return value === '' ? '(empty)' : value;
+  }
   return String(value);
 };
 
 const isValidValue = (typeName: string, value: string): boolean => {
-  if (typeName === 'number') return value.trim() !== '' && Number.isFinite(Number(value));
+  if (typeName === 'number') {
+    return value.trim() !== '' && Number.isFinite(Number(value));
+  }
   return true;
 };
 
@@ -172,7 +178,9 @@ export const FeatureFlagPanel: FC = () => {
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    if (!needle) return rows;
+    if (!needle) {
+      return rows;
+    }
     return rows.filter(
       (row) => row.key.toLowerCase().includes(needle) || row.envVar.toLowerCase().includes(needle)
     );
@@ -182,8 +190,11 @@ export const FeatureFlagPanel: FC = () => {
     setSaveFailed(false);
     setDraft((previous) => {
       const next = { ...previous };
-      if (value === undefined) delete next[key];
-      else next[key] = value;
+      if (value === undefined) {
+        delete next[key];
+      } else {
+        next[key] = value;
+      }
       return next;
     });
   };
@@ -204,7 +215,9 @@ export const FeatureFlagPanel: FC = () => {
     setDraft((previous) => {
       const next = { ...previous };
       for (const row of visible) {
-        if (isFixedChoice(row.typeName)) next[row.key] = value;
+        if (isFixedChoice(row.typeName)) {
+          next[row.key] = value;
+        }
       }
       return next;
     });

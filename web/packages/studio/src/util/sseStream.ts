@@ -151,10 +151,14 @@ export const streamSse = async (connect: SseConnect, options: StreamSseOptions):
         }
       });
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        return;
+      }
       onError?.(error);
     }
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      return;
+    }
     try {
       await abortableDelay(retryMs, signal);
     } catch {

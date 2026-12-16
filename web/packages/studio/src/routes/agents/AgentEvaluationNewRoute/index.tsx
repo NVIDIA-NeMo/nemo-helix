@@ -30,7 +30,9 @@ export const AgentEvaluationNewRoute: FC = () => {
     ],
   });
 
-  if (isPending) return <Loading description="Loading agent..." />;
+  if (isPending) {
+    return <Loading description="Loading agent..." />;
+  }
   // Same gate as the agent page's Run Evaluation button: an agent without a config cannot run.
   if (!hasAgentConfig(agent?.config)) {
     return <Navigate to={getAgentDetailRoute(workspace, agentName)} replace />;

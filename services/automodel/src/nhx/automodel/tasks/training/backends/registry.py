@@ -4,8 +4,8 @@
 """Which Automodel implementation a checkpoint trains with.
 
 ``MODEL_ARCH_MAPPING`` matches the Automodel pin in
-``docker/automodel/Dockerfile.nhx-automodel-base`` (v0.7.0 @
-``48c88e16798246e8c7f1b9ea3974bfc488bd0849``),
+``docker/automodel/Dockerfile.nhx-automodel-base`` (main @
+``de943aadbfa5fed92218c975f4159efa9266dff3``),
 ``nemo_automodel/_transformers/registry.py``. Re-copy it when that pin moves.
 The API compiler image does not install ``nemo_automodel``, so only the causal-reranker helpers,
 which run in the training image, import it.
@@ -24,6 +24,11 @@ from typing import Any
 # parallelization.PARALLELIZER; it requires compatibility with the HF layout.
 MODEL_ARCH_MAPPING = OrderedDict(
     [
+        (
+            "Lfm2VlForConditionalGeneration",
+            ("nemo_automodel.components.models.d1.vl_model", "Lfm2VlForConditionalGeneration"),
+        ),
+        ("D1OmniModel", ("nemo_automodel.components.models.d1.model", "D1OmniModel")),
         (
             "BagelForUnifiedMultimodal",
             (
@@ -67,8 +72,24 @@ MODEL_ARCH_MAPPING = OrderedDict(
             ("nemo_automodel.components.models.diffusion_gemma.model", "DiffusionGemmaForBlockDiffusion"),
         ),
         (
+            "ErgoForCausalLM",
+            ("nemo_automodel.components.models.ergo.model", "ErgoForCausalLM"),
+        ),
+        (
             "Ernie4_5_MoeForCausalLM",
             ("nemo_automodel.components.models.ernie4_5.model", "Ernie4_5_MoeForCausalLM"),
+        ),
+        (
+            "Ernie5_5_MoeForCausalLM",
+            ("nemo_automodel.components.models.ernie5_5.model", "Ernie5_5_MoeForCausalLM"),
+        ),
+        (
+            "Ernie5_5MTPForCausalLM",
+            ("nemo_automodel.components.models.ernie5_5.mtp_training", "Ernie5_5MTPForCausalLM"),
+        ),
+        (
+            "FlintForCausalLM",
+            ("nemo_automodel.components.models.flint.model", "FlintForCausalLM"),
         ),
         (
             "Glm4MoeForCausalLM",
@@ -123,6 +144,10 @@ MODEL_ARCH_MAPPING = OrderedDict(
         (
             "KimiK3ForCausalLM",
             ("nemo_automodel.components.models.kimi_k3.model", "KimiK3ForCausalLM"),
+        ),
+        (
+            "KimiK31ForConditionalGeneration",
+            ("nemo_automodel.components.models.kimi_k3.multimodal", "KimiK31ForConditionalGeneration"),
         ),
         (
             "KimiVLForConditionalGeneration",
@@ -180,6 +205,14 @@ MODEL_ARCH_MAPPING = OrderedDict(
             ("nemo_automodel.components.models.laguna.model", "LagunaForCausalLM"),
         ),
         (
+            "Lfm3ForCausalLM",
+            ("nemo_automodel.components.models.lfm3.model", "Lfm3ForCausalLM"),
+        ),
+        (
+            "Lfm3VlForConditionalGeneration",
+            ("nemo_automodel.components.models.lfm3.vl_model", "Lfm3VlForConditionalGeneration"),
+        ),
+        (
             "Ministral3ForCausalLM",
             ("nemo_automodel.components.models.mistral3.model", "Ministral3ForCausalLM"),
         ),
@@ -190,6 +223,10 @@ MODEL_ARCH_MAPPING = OrderedDict(
                 "Ministral3BidirectionalModel",
                 {"retrieval"},
             ),
+        ),
+        (
+            "NemotronForDecision",
+            ("nemo_automodel.components.models.nemotron_decision.model", "NemotronForDecision"),
         ),
         (
             "Mistral3BidirectionalModel",
@@ -206,6 +243,14 @@ MODEL_ARCH_MAPPING = OrderedDict(
                 "Mistral3VLBidirectionalForSequenceClassification",
                 {"retrieval"},
             ),
+        ),
+        (
+            "MistralLarge4ForConditionalGeneration",
+            ("nemo_automodel.components.models.mistral_large4.multimodal", "MistralLarge4ForConditionalGeneration"),
+        ),
+        (
+            "MistralLarge4ForCausalLM",
+            ("nemo_automodel.components.models.mistral_large4.model", "MistralLarge4ForCausalLM"),
         ),
         (
             "Mistral4ForCausalLM",
@@ -253,6 +298,14 @@ MODEL_ARCH_MAPPING = OrderedDict(
             ("nemo_automodel.components.models.muse_glimmer.model", "MuseGlimmerForConditionalGeneration"),
         ),
         (
+            "MuseSparkForConditionalGeneration",
+            ("nemo_automodel.components.models.muse_spark.model", "MuseSpark1xOmniForCausalLM"),
+        ),
+        (
+            "MuseSpark1xOmniForCausalLM",
+            ("nemo_automodel.components.models.muse_spark.model", "MuseSpark1xOmniForCausalLM"),
+        ),
+        (
             "LLaVAOneVision1_5_ForConditionalGeneration",
             (
                 "nemo_automodel.components.models.llava_onevision.model",
@@ -262,6 +315,10 @@ MODEL_ARCH_MAPPING = OrderedDict(
         (
             "HYV3ForCausalLM",
             ("nemo_automodel.components.models.hy_v3.model", "HYV3ForCausalLM"),
+        ),
+        (
+            "HYV4FlashForConditionalGeneration",
+            ("nemo_automodel.components.models.hy_v4_flash.model", "HYV4FlashForConditionalGeneration"),
         ),
         (
             "HyMT2ForCausalLM",
@@ -303,6 +360,10 @@ MODEL_ARCH_MAPPING = OrderedDict(
         (
             "Qwen3MoeForCausalLM",
             ("nemo_automodel.components.models.qwen3_moe.model", "Qwen3MoeForCausalLM"),
+        ),
+        (
+            "BeamForCausalLM",
+            ("nemo_automodel.components.models.beam.model", "BeamForCausalLM"),
         ),
         (
             "Qwen3NextForCausalLM",
@@ -349,8 +410,19 @@ MODEL_ARCH_MAPPING = OrderedDict(
             ("nemo_automodel.components.models.qwen3_8_flash_next.model", "Qwen3_8_FlashNextForConditionalGeneration"),
         ),
         (
+            # Qwen4 MoE checkpoints (Qwen4-35B-A3B) share the Qwen3.8-Flash-Next architecture family and
+            # implementation; sizes and the Engram table layout come from the checkpoint configuration.
+            "Qwen4MoeForConditionalGeneration",
+            ("nemo_automodel.components.models.qwen3_8_flash_next.model", "Qwen3_8_FlashNextForConditionalGeneration"),
+        ),
+        (
             "Step3p6ForConditionalGeneration",
             ("nemo_automodel.components.models.step3p7.model", "Step3p7ForConditionalGeneration"),
+        ),
+        ("Step5ForCausalLM", ("nemo_automodel.components.models.step5.model", "Step5ForCausalLM")),
+        (
+            "Step5ForConditionalGeneration",
+            ("nemo_automodel.components.models.step5.model", "Step5ForConditionalGeneration"),
         ),
         (
             "Step3p5ForCausalLM",
@@ -361,9 +433,24 @@ MODEL_ARCH_MAPPING = OrderedDict(
             ("nemo_automodel.components.models.inkling.model", "InklingForConditionalGeneration"),
         ),
         (
+            "Inkling2ForConditionalGeneration",
+            ("nemo_automodel.components.models.inkling2.multimodal", "Inkling2ForConditionalGeneration"),
+        ),
+        # Architecture name declared by the released looped Inkling2 checkpoints.
+        (
+            "Inkling2LoopForConditionalGeneration",
+            ("nemo_automodel.components.models.inkling2.multimodal", "Inkling2ForConditionalGeneration"),
+        ),
+        (
+            "Inkling2ForCausalLM",
+            ("nemo_automodel.components.models.inkling2.model", "Inkling2ForCausalLM"),
+        ),
+        (
             "Step3p7ForConditionalGeneration",
             ("nemo_automodel.components.models.step3p7.model", "Step3p7ForConditionalGeneration"),
         ),
+        ("PraxisPolicy", ("nemo_automodel.components.models.praxis.model", "PraxisPolicy")),
+        ("DoryForCausalLM", ("nemo_automodel.components.models.dory.model", "DoryForCausalLM")),
     ]
 )
 

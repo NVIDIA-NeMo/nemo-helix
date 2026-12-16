@@ -68,6 +68,8 @@ def test_loads_complete_wheels_v1_fixture() -> None:
     assert package.wheel_files == (
         (WHEELS_V1_ENVIRONMENT / "wheels/example_dependency-1.0-py3-none-any.whl").resolve(),
     )
+    # The pool (a marker and a source archive) is searched, never installed, and may repeat a wheel's project.
+    assert package.server_wheelhouse_path == (WHEELS_V1_ENVIRONMENT / "server-wheels").resolve()
 
 
 def test_loads_adapter_wheels_v1_package(tmp_path: Path) -> None:
@@ -285,15 +287,16 @@ def test_rejects_wheelhouse_symlink_escape(tmp_path: Path) -> None:
         load_environment_package(tmp_path)
 
 
-def test_rejects_wheel_file_symlink(tmp_path: Path) -> None:
+@pytest.mark.parametrize("subdir", ["wheels", "server-wheels"])
+def test_rejects_wheel_file_symlink(tmp_path: Path, subdir: str) -> None:
     config_path = "resources_servers/test/configs/test.yaml"
     _write_config(tmp_path, config_path)
     _write_manifest(tmp_path, _complete_manifest("wheels-v1", config_path))
-    wheels = tmp_path / "wheels"
-    wheels.mkdir()
+    (tmp_path / "wheels").mkdir(exist_ok=True)
+    (tmp_path / subdir).mkdir(exist_ok=True)
     outside = tmp_path.parent / f"{tmp_path.name}-dependency-1.0-py3-none-any.whl"
     outside.write_bytes(b"fixture")
-    (wheels / "dependency-1.0-py3-none-any.whl").symlink_to(outside)
+    (tmp_path / subdir / "dependency-1.0-py3-none-any.whl").symlink_to(outside)
 
     with pytest.raises(EnvironmentPackageError, match="wheel symlinks are not allowed"):
         load_environment_package(tmp_path)
@@ -344,6 +347,8 @@ def test_listing_rejects_prompt_jsonl() -> None:
         ([], "non-empty wheels/ directory"),
         (["wheels/nested/dependency-1.0-py3-none-any.whl"], "must be flat"),
         (["wheels/requirements.txt"], "non-wheel files"),
+        (["server-wheels/nested/dependency-1.0-py3-none-any.whl"], "server-wheels/ must be flat"),
+        (["server-wheels/requirements.txt"], "server-wheels/ must be flat"),
     ],
 )
 def test_listing_rejects_invalid_wheelhouse_entries(wheel_entries: list[str], error: str) -> None:

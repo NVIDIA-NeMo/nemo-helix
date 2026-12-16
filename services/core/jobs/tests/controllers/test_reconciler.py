@@ -4,7 +4,6 @@
 import datetime
 import logging
 import threading
-import time
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -14,8 +13,8 @@ import pytest
 from kubernetes import client as kubernetes_client
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
-from nhx.common.controller import Loop, TimedLoopWaiter, TrackLastExecutionTime
-from nhx.common.entities import EntityConflictError
+from nhx.common.controller import Heartbeat, TrackLastExecutionTime
+from nhx.common.entities import EntityConflictError, EntityNotFoundError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.constants import STORAGE_SWEPT_AT
@@ -30,8 +29,8 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.backends.test import MockDockerCPUJobBackend
-from nhx.core.jobs.controllers.reconciler import JobReconciler
-from nhx.core.jobs.entities import HelixJobStorageReclaim, JobStorageTarget
+from nhx.core.jobs.controllers.reconciler import RETENTION_PAGE_SIZE, JobReconciler
+from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobStorageReclaim, JobStorageTarget
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -130,7 +129,12 @@ def test_job_reconciler_syncs_active_job(
     mock_jobs_client.list_steps.assert_any_call(
         workspace="-",
         name="-",
-        query_params={"filter[status]": "paused,error,cancelled", "sort": "updated_at"},
+        query_params={
+            "filter[status]": "paused,error,cancelled",
+            "sort": "created_at",
+            "page": 1,
+            "page_size": RETENTION_PAGE_SIZE,
+        },
     )
     assert mock_jobs_client.list_steps.call_count == 3
 
@@ -286,13 +290,13 @@ def _aged_step(
     return aged
 
 
-def _storage_spec(*, uses_storage: bool = True) -> HelixJobSpec:
+def _storage_spec(*, uses_storage: bool = True, profile: str = "default") -> HelixJobSpec:
     environment = [HelixJobEnvironmentVariable(name=PERSISTENT_JOB_STORAGE_PATH_ENVVAR, value="/storage")]
     return HelixJobSpec(
         steps=[
             HelixJobStepSpec(
                 name="train",
-                executor=SubprocessExecutionProvider(provider="subprocess", profile="default", command=["true"]),
+                executor=SubprocessExecutionProvider(provider="subprocess", profile=profile, command=["true"]),
                 environment=environment if uses_storage else None,
             )
         ]
@@ -317,6 +321,9 @@ def _job(
 def _reconciler(backend_registry, mock_nemo_client, storage_config: JobsStorageConfig | None = None):
     system_entities = MagicMock()
     system_entities.list.return_value = SimpleNamespace(data=[])
+    system_entities.find_one.return_value = HelixJobAttempt(
+        name="retained-attempt", job="job-id", workspace="default", platform_spec=_storage_spec()
+    )
     system_entities.update.side_effect = lambda entity: entity
     reconciler = JobReconciler(
         backend_registry,
@@ -376,7 +383,9 @@ def test_storage_retention_uses_live_job_ttl(
             paginated_response([]),
             paginated_response([step]),
         ]
+        job.attempt_id = step.attempt_id
         mock_jobs_client.get_job.return_value = data_response(job)
+        system_entities.get_by_id.return_value = SimpleNamespace(current_attempt_id=step.attempt_id, status=step.status)
         mock_jobs_client.update_job_attempt_status_details.reset_mock()
         mock_jobs_client.update_job_step_status.reset_mock()
         mock_jobs_client.cancel_job.reset_mock()
@@ -410,6 +419,46 @@ def test_storage_retention_uses_live_job_ttl(
             mock_jobs_client.cancel_job.assert_not_called()
 
 
+def test_retention_does_not_queue_storage_when_retry_publication_wins(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error
+):
+    reconciler, system_entities = _reconciler(backend_registry, mock_nemo_client)
+    expired = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=30))
+    system_entities.get_by_id.return_value = SimpleNamespace(
+        current_attempt_id=expired.attempt_id, status=expired.status
+    )
+    system_entities.update.side_effect = EntityConflictError("Retry published a new current Attempt")
+
+    _run_retention(reconciler, mock_jobs_client, expired, _job(attempt_id=expired.attempt_id))
+
+    mock_jobs_client.update_job_attempt_status_details.assert_called_once()
+    system_entities.update.assert_called_once()
+    system_entities.create.assert_not_called()
+
+
+def test_storage_retention_uses_the_attempts_original_profile(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error
+):
+    reconciler, system_entities = _reconciler(backend_registry, mock_nemo_client)
+    expired = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=30))
+    system_entities.get_by_id.return_value = SimpleNamespace(
+        current_attempt_id=expired.attempt_id, status=expired.status
+    )
+    job = _job(attempt_id=expired.attempt_id)
+    job.platform_spec = _storage_spec(profile="replacement")
+
+    _run_retention(reconciler, mock_jobs_client, expired, job)
+
+    system_entities.find_one.assert_called_once()
+    assert system_entities.find_one.call_args.args == (HelixJobAttempt,)
+    assert system_entities.find_one.call_args.kwargs["workspace"] == expired.workspace
+    assert system_entities.find_one.call_args.kwargs["filter_operation"].to_dict() == {
+        "$and": [{"id": {"$eq": expired.attempt_id}}, {"parent": {"$eq": job.id}}]
+    }
+    (record,) = system_entities.create.call_args.args
+    assert record.targets == [JobStorageTarget(provider="subprocess", profile="default")]
+
+
 def test_storage_retention_marks_steps_with_nothing_to_reclaim(
     backend_registry: BackendRegistry,
     mock_nemo_client,
@@ -421,8 +470,9 @@ def test_storage_retention_marks_steps_with_nothing_to_reclaim(
     backend = reconciler._backend_registry.get_backend(provider="subprocess", profile="default")
     expired = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
     cases = [
-        _job(uses_storage=False),
+        _job(attempt_id=expired.attempt_id, uses_storage=False),
     ]
+    system_entities.find_one.return_value.platform_spec = _storage_spec(uses_storage=False)
     for job in cases:
         reconciler._last_retention_at = None
         # Active steps, terminal steps pending task cleanup, then stopped steps for storage retention.
@@ -471,6 +521,145 @@ def test_storage_retention_runs_on_its_own_interval(
     assert statuses.count("pending,active,cancelling,pausing") == 2
 
 
+@pytest.mark.parametrize("already_queued", [False, True])
+def test_deletion_reclaims_storage_from_historical_attempt_profiles(backend_registry, mock_nemo_client, already_queued):
+    reconciler, store = _reconciler(backend_registry, mock_nemo_client)
+    job = HelixJob(
+        name="edited-job",
+        workspace="default",
+        source="test",
+        fileset="results",
+        status=HelixJobStatus.DELETION_PENDING,
+        platform_spec=_storage_spec(uses_storage=False),
+    )
+    job._id = "platform-job-edited"
+    historical = HelixJobAttempt(name="earlier", workspace=job.workspace, job=job.id, platform_spec=_storage_spec())
+    attempt_page = SimpleNamespace(data=[historical], pagination=SimpleNamespace(total_pages=1))
+    store.list.return_value = attempt_page
+    if already_queued:
+        store.get.return_value = HelixJobStorageReclaim(
+            name=HelixJobStorageReclaim.name_for_job(job.id),
+            workspace="system",
+            job_id=job.id,
+            job_workspace=job.workspace,
+            job_name=job.name,
+        )
+    else:
+        store.get.side_effect = EntityNotFoundError("no existing reclaim")
+
+    backend = reconciler._backend_registry.get_backend(provider="subprocess", profile="default")
+    with patch.object(backend, "reclaim_persistent_storage", side_effect=[False, True]) as reclaim:
+        if already_queued:
+            record = store.get.return_value
+            record.targets = [JobStorageTarget(provider="subprocess", profile="default")]
+            assert not reconciler._settle_pending_storage(job)
+            store.list.assert_not_called()
+            reclaim.assert_not_called()
+            record.targets = []
+        assert not reconciler._settle_pending_storage(job)
+        assert reconciler._settle_pending_storage(job)
+
+    assert store.list.call_count == 2
+    assert store.list.call_args.args == (HelixJobAttempt,)
+    assert store.list.call_args.kwargs["filter_operation"].value == job.id
+    assert reclaim.call_count == 2
+    reclaim.assert_called_with(job.workspace, job.name, job_id=job.id)
+    store.create.assert_not_called()
+    store.update.assert_called_once_with(job)
+
+
+def test_pending_job_storage_resumes_after_one_profile_completed(backend_registry, mock_nemo_client):
+    reconciler, store = _reconciler(backend_registry, mock_nemo_client)
+    job = HelixJob(
+        name="edited-job",
+        workspace="default",
+        source="test",
+        fileset="results",
+        status=HelixJobStatus.DELETION_PENDING,
+        platform_spec=_storage_spec(),
+    )
+    job._id = "platform-job-edited"
+    historical = HelixJobAttempt(
+        name="earlier", workspace=job.workspace, job=job.id, platform_spec=_storage_spec(profile="earlier")
+    )
+    store.list.return_value = SimpleNamespace(data=[historical], pagination=SimpleNamespace(total_pages=1))
+    store.get.side_effect = EntityNotFoundError("no existing reclaim")
+    store.update.side_effect = lambda entity: entity.model_copy(deep=True)
+    first, second = MagicMock(), MagicMock()
+    second.reclaim_persistent_storage.side_effect = [JobStorageError("cleanup failed"), True]
+    with patch.object(
+        backend_registry,
+        "get_backend",
+        side_effect=lambda *, provider, profile: {"default": first, "earlier": second}[profile],
+    ):
+        assert reconciler._settle_pending_storage(job) is None
+        saved = store.update.call_args.args[0].model_copy(deep=True)
+        assert reconciler._settle_pending_storage(saved) is not None
+
+    first.reclaim_persistent_storage.assert_called_once_with(job.workspace, job.name, job_id=job.id)
+    assert second.reclaim_persistent_storage.call_count == 2
+    assert store.update.call_count == 2
+
+
+def test_deletion_reuses_confirmed_retention_cleanup_after_restart(backend_registry, tmp_path):
+    from nemo_helix_plugin.entities.client import EntitiesClient
+    from nhx.common.entities import SyncEntityClient
+    from nhx.testing import ClientContext, create_test_client
+
+    with create_test_client(client_type=ClientContext, tmp_dir=tmp_path) as ctx:
+        store = SyncEntityClient(EntitiesClient.from_client(ctx.client)).as_service("jobs", internal=True)
+        job = store.create(
+            HelixJob(
+                name="retention-handoff",
+                workspace="default",
+                source="test",
+                fileset="results",
+                status=HelixJobStatus.DELETION_PENDING,
+                platform_spec=_storage_spec(),
+            )
+        )
+        for profile in ("unavailable", "historical"):
+            store.create(
+                HelixJobAttempt(
+                    name=profile, job=job.id, workspace=job.workspace, platform_spec=_storage_spec(profile=profile)
+                )
+            )
+        confirmed = JobStorageTarget(provider="subprocess", profile="default")
+        skipped = JobStorageTarget(provider="subprocess", profile="unavailable")
+        store.create(
+            HelixJobStorageReclaim(
+                name=HelixJobStorageReclaim.name_for_job(job.id),
+                workspace="system",
+                job_id=job.id,
+                job_workspace=job.workspace,
+                job_name=job.name,
+                targets=[confirmed, skipped],
+            )
+        )
+        backend = MagicMock()
+        backends = {"default": backend, "historical": MagicMock()}
+        with patch.object(backend_registry, "get_backend", side_effect=lambda *, provider, profile: backends[profile]):
+            reconciler = JobReconciler(backend_registry, ctx.client)
+            assert reconciler._settle_pending_storage(job) is None
+            backend.reclaim_persistent_storage.assert_not_called()
+            reconciler._reclaim_queued_storage()
+
+            saved = store.get_by_id(HelixJob, job.id)
+            assert saved.storage_deletion_completed(confirmed)
+            assert not saved.storage_deletion_completed(skipped)
+            reconciler._cleanup_pending_jobs()
+            saved = store.get_by_id(HelixJob, job.id)
+            assert saved.status == HelixJobStatus.DELETION_PENDING
+            backends["unavailable"] = MagicMock()
+            restarted = JobReconciler(backend_registry, ctx.client)
+            restarted._cleanup_pending_jobs()
+            with pytest.raises(EntityNotFoundError):
+                store.get_by_id(HelixJob, job.id)
+
+        for target in backends.values():
+            target.reclaim_persistent_storage.assert_called_once_with(job.workspace, job.name, job_id=job.id)
+
+
 def test_deleted_job_storage_is_reclaimed_on_every_backend_then_cleared(
     backend_registry: BackendRegistry,
     mock_nemo_client,
@@ -500,7 +689,7 @@ def test_deleted_job_storage_is_reclaimed_on_every_backend_then_cleared(
     with patch.object(backend, "reclaim_persistent_storage") as reclaim:
         reconciler.step()
 
-    reclaim.assert_called_once_with("team", "train-llama")
+    reclaim.assert_called_once_with("team", "train-llama", job_id=record.job_id)
     system_entities.delete_by_id.assert_called_once_with(
         HelixJobStorageReclaim, record.id, expected_db_version=record.db_version
     )
@@ -588,7 +777,14 @@ def test_reclaim_drains_kubernetes_cleanup_workloads_for_shared_and_distinct_cla
     reconciler, system_entities = _reconciler(backend_registry, mock_nemo_client)
     batch = MagicMock()
     workloads = {}
-    batch.list_namespaced_job.side_effect = lambda **kwargs: SimpleNamespace(items=list(workloads.values()))
+    batch.list_namespaced_job.return_value = SimpleNamespace(items=[])
+
+    def read(*, name, namespace):
+        if name not in workloads:
+            raise kubernetes_client.ApiException(status=404)
+        return workloads[name]
+
+    batch.read_namespaced_job.side_effect = read
 
     def create(*, namespace, body):
         workloads[body.metadata.name] = body
@@ -617,8 +813,8 @@ def test_reclaim_drains_kubernetes_cleanup_workloads_for_shared_and_distinct_cla
     # The backend contract takes workspace and job positionally, unlike the Kubernetes helper.
     for configured in backends.values():
         reclaim = configured.reclaim_persistent_storage
-        configured.reclaim_persistent_storage = lambda workspace, job, reclaim=reclaim: reclaim(
-            workspace=workspace, job_id=job
+        configured.reclaim_persistent_storage = lambda workspace, job, *, job_id, reclaim=reclaim: reclaim(
+            workspace=workspace, storage_key=job, job_id=job_id
         )
     record = HelixJobStorageReclaim(
         name=HelixJobStorageReclaim.name_for_job("deleted-job"),
@@ -691,7 +887,7 @@ def test_reclaim_stops_if_completed_target_cannot_be_persisted(backend_registry,
 
     reconciler._reclaim_queued_storage()
 
-    backend.reclaim_persistent_storage.assert_called_once_with("team", "train")
+    backend.reclaim_persistent_storage.assert_called_once_with("team", "train", job_id=record.job_id)
     assert len(record.targets) == 2
     system_entities.delete_by_id.assert_not_called()
 
@@ -743,7 +939,10 @@ def test_storage_retention_marks_the_job_before_queueing_its_storage(
     mock_jobs_client.cancel_job.side_effect = calls.cancel
     expired = _aged_step(test_step_paused, HelixJobStatus.PAUSED, datetime.timedelta(days=8))
 
-    _run_retention(reconciler, mock_jobs_client, expired, _job())
+    system_entities.get_by_id.return_value = SimpleNamespace(
+        current_attempt_id=expired.attempt_id, status=expired.status
+    )
+    _run_retention(reconciler, mock_jobs_client, expired, _job(attempt_id=expired.attempt_id))
 
     assert [call[0] for call in calls.mock_calls] == ["mark", "queue", "cancel"]
 
@@ -760,7 +959,7 @@ def test_storage_retention_keeps_the_storage_of_a_job_resumed_meanwhile(
     mock_jobs_client.update_job_attempt_status_details.side_effect = NemoHTTPError(httpx.Response(409, request=request))
     expired = _aged_step(test_step_paused, HelixJobStatus.PAUSED, datetime.timedelta(days=8))
 
-    _run_retention(reconciler, mock_jobs_client, expired, _job())
+    _run_retention(reconciler, mock_jobs_client, expired, _job(attempt_id=expired.attempt_id))
 
     mock_jobs_client.update_job_attempt_status_details.assert_called_once()
     system_entities.create.assert_not_called()
@@ -777,9 +976,12 @@ def test_storage_retention_queues_a_marked_job_again(
     """An earlier pass may have marked the job and stopped before queueing its storage."""
     reconciler, system_entities = _reconciler(backend_registry, mock_nemo_client)
     system_entities.create.side_effect = EntityConflictError("already queued")
-    marked = _job(status_details={"storage_reclaimed_at": "2026-10-01T00:00:00+00:00"})
     expired = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
+    marked = _job(attempt_id=expired.attempt_id, status_details={"storage_reclaimed_at": "2026-10-01T00:00:00+00:00"})
 
+    system_entities.get_by_id.return_value = SimpleNamespace(
+        current_attempt_id=expired.attempt_id, status=expired.status
+    )
     _run_retention(reconciler, mock_jobs_client, expired, marked)
 
     mock_jobs_client.update_job_attempt_status_details.assert_not_called()
@@ -835,55 +1037,79 @@ def test_step_listing_reports_progress_for_each_step_received(
     assert reconciler.emit_heartbeat.call_count == 3
 
 
-def test_reconciler_loop_stays_healthy_during_a_slow_retention_scan(
+class _CountingHeartbeat(Heartbeat):
+    """Counts reported progress, so a test can tell whether any was reported without reading the clock."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.beats = 0
+
+    def beat(self) -> None:
+        super().beat()
+        self.beats += 1
+
+
+def test_retention_scan_reports_loop_progress_between_pages(
     backend_registry: BackendRegistry,
     mock_nemo_client,
     mock_jobs_client,
     test_step_error: HelixJobStepWithContext,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """A retention scan far longer than the liveness window must not flag the loop unhealthy.
+    """A multi-page retention scan stays healthy and reports progress to the loop after every page.
 
-    The scan runs on the reconcile thread, so the heartbeat per received step is what keeps the
-    health check from reading the scan as a stall.
+    ``Loop.is_healthy`` reads the time of the last heartbeat, so a scan that held the loop for all its
+    pages without reporting would turn unhealthy once the scan outlasts three loop intervals.
+    Counting heartbeats per page proves this without measuring a busy runner's wall clock.
     """
     swept = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
     swept.status_details = {**(swept.status_details or {}), STORAGE_SWEPT_AT: "2026-01-01T00:00:00+00:00"}
-    scan_started, scan_finished = threading.Event(), threading.Event()
-    scan_seconds, step_seconds = 1.0, 0.05
-
-    class SlowListing:
-        def items(self):
-            scan_started.set()
-            for _ in range(int(scan_seconds / step_seconds)):
-                time.sleep(step_seconds)
-                yield swept
-            scan_finished.set()
+    total_pages = 20
+    pages_fetched: list[int] = []
+    beats_before_fetch: list[int] = []
+    unhealthy_at_fetch: list[int] = []
 
     def list_steps(**kwargs):
-        statuses = kwargs["query_params"].get("filter[status]", "")
-        return SlowListing() if HelixJobStatus.PAUSED.value in statuses else paginated_response([])
+        query = kwargs["query_params"]
+        if HelixJobStatus.PAUSED.value not in query.get("filter[status]", ""):
+            return paginated_response([])
+        # Fail fast: with an unbounded budget a scan that never finishes would otherwise spin.
+        assert len(pages_fetched) < total_pages, f"fetched past the last page: {pages_fetched + [query['page']]}"
+        pages_fetched.append(query["page"])
+        beats_before_fetch.append(heartbeat.beats)
+        if not tracker.is_healthy:
+            unhealthy_at_fetch.append(query["page"])
+        response = paginated_response([swept])
+        response.page.return_value.metadata["total_pages"] = total_pages
+        return response
 
     mock_jobs_client.list_steps.side_effect = list_steps
+    # Keep the whole scan in one step(), which is what would hold the loop, even on a stalled runner.
+    monkeypatch.setattr("nhx.core.jobs.controllers.reconciler.RETENTION_BUDGET_SECONDS", float("inf"))
     reconciler, _ = _reconciler(backend_registry, mock_nemo_client)
-    stop_signal = threading.Event()
-    interval = 0.1  # the loop is unhealthy after 3 intervals without progress
-    loop = Loop(
-        TimedLoopWaiter(interval, stop_signal=stop_signal), TrackLastExecutionTime(reconciler), stop_signal=stop_signal
-    )
-    unhealthy: list[str | None] = []
-    loop.start()
-    try:
-        assert scan_started.wait(timeout=5)
-        while not scan_finished.is_set():
-            if not loop.is_healthy:
-                unhealthy.append(loop.unhealthy_reason)
-            time.sleep(0.02)
-    finally:
-        stop_signal.set()
-        loop.join(timeout=5)
+    created: list[_CountingHeartbeat] = []
 
-    assert scan_seconds > 3 * interval
-    assert not unhealthy
+    def counting_heartbeat() -> _CountingHeartbeat:
+        created.append(_CountingHeartbeat())
+        return created[-1]
+
+    # The heartbeat the tracker creates is the one Loop.is_healthy reads.
+    with patch("nhx.common.controller.controller.Heartbeat", counting_heartbeat):
+        tracker = TrackLastExecutionTime(reconciler)
+    (heartbeat,) = created
+
+    tracker.step()
+
+    assert pages_fetched == list(range(1, total_pages + 1))
+    # Each page must be followed by a beat: before the next fetch, or before step() returns for the last.
+    beats_after_page = [*beats_before_fetch[1:], heartbeat.beats]
+    stalled = [
+        page
+        for page, before, after in zip(pages_fetched, beats_before_fetch, beats_after_page, strict=True)
+        if after <= before
+    ]
+    assert not stalled, f"no progress reported after retention pages {stalled}"
+    assert not unhealthy_at_fetch, f"reconciler reported itself unhealthy while fetching pages {unhealthy_at_fetch}"
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
@@ -984,7 +1210,7 @@ def test_late_setup_child_is_cascaded_after_cleanup_fences_owner(backend_registr
         settle = cleaner._settle_pending_storage
         late_ids: list[str] = []
 
-        def late_insert(owner: HelixJob) -> bool:
+        def late_insert(owner: HelixJob) -> HelixJob | None:
             assert owner.db_version > job.db_version
             late = store.create(
                 HelixJobAttempt(name="late", workspace="default", job=job.id, platform_spec=job.platform_spec)
@@ -1195,7 +1421,8 @@ def test_abandoned_rerun_recovery_survives_restart_and_fences_late_start(
                 platform_spec=job.platform_spec,
             )
         )
-        job.current_attempt_id = original.id
+        original_id = original.id
+        job.current_attempt_id = original_id
         job = store.update(job)
         prepared = store.create(
             HelixJobAttempt(
@@ -1236,6 +1463,8 @@ def test_abandoned_rerun_recovery_survives_restart_and_fences_late_start(
             else:
                 controller._recover_unstarted_reruns()
             assert store.get_by_id(HelixJobAttempt, prepared.id).status == HelixJobStatus.ERROR
+            if not published:
+                assert store.get_by_id(HelixJob, job.id).current_attempt_id == original_id
             with pytest.raises(EntityConflictError):
                 store.create(HelixJobStep(name="basic", attempt_id=prepared.id, workspace="default"))
             held_job.current_attempt_id = prepared.id

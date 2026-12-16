@@ -372,7 +372,7 @@ async def test_dead_worker_fails_request_rebuilds_pool_without_insert(
 
 
 @pytest.mark.asyncio
-async def test_rebuild_atif_ingest_executor_replaces_only_the_broken_pool() -> None:
+async def test_rebuild_atif_ingest_executor_replaces_only_the_broken_pool(atif_ingest_prewarm: None) -> None:
     """The service replaces a broken pool once; overlapping rebuilds are no-ops."""
     service = IntakeService()
     broken = ProcessPoolExecutor(max_workers=1, mp_context=get_context(ATIF_INGEST_POOL_START_METHOD))

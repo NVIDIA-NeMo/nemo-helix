@@ -14,6 +14,7 @@ import {
   useDataDesignerDeleteCreateJob,
 } from '@nemo/sdk/generated/data-designer/data-designer';
 import type { CreateJob as DataDesignerJob } from '@nemo/sdk/generated/data-designer/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { buildClonedJobRequest } from '@studio/components/NewDataDesignerJobForm/utils';
 import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -34,6 +35,8 @@ interface DataDesignerJobActionsMenuProps {
   onViewConfig?: () => void;
   /** Called after the job is successfully deleted, e.g. to navigate away from the details page. */
   onDeleted?: () => void;
+  /** Also offer View config, Clone and Cancel in the command palette. Set on the details page only. */
+  pageCommands?: boolean;
 }
 
 /**
@@ -48,6 +51,7 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
   includeViewDetails = false,
   onViewConfig,
   onDeleted,
+  pageCommands = false,
 }) => {
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
@@ -69,14 +73,18 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
 
   const handleClone = useCallback(() => {
     const cloneJobRequest = buildClonedJobRequest(job);
-    if (!cloneJobRequest) return;
+    if (!cloneJobRequest) {
+      return;
+    }
     navigate(getDataDesignerJobBuildRoute(workspace), {
       state: { cloneJobRequest },
     });
   }, [job, navigate, workspace]);
 
   const handleCancel = useCallback(async () => {
-    if (!job.workspace || !job.name) return;
+    if (!job.workspace || !job.name) {
+      return;
+    }
     await cancelJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJobMutation]);
 
@@ -105,6 +113,30 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
   const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
+
+  usePageCommands([
+    {
+      id: 'job.view-config',
+      title: 'View config',
+      keywords: ['configuration', 'settings', 'yaml'],
+      enabled: pageCommands && !!onViewConfig,
+      perform: () => onViewConfig?.(),
+    },
+    {
+      id: 'job.clone',
+      title: 'Clone job',
+      keywords: ['copy', 'duplicate'],
+      enabled: pageCommands,
+      perform: handleClone,
+    },
+    {
+      id: 'job.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort'],
+      enabled: pageCommands && isCancellable,
+      perform: () => setShowCancelModal(true),
+    },
+  ]);
 
   const actions: ActionMenuItem[] = [
     ...additionalActions,

@@ -60,14 +60,18 @@ export interface CreateDeploymentPrefill {
 
 function getResourceRefSearchParam(params: URLSearchParams, name: string): ResourceRef | undefined {
   const value = params.get(name);
-  if (!value) return undefined;
+  if (!value) {
+    return undefined;
+  }
   const parsed = resourceRefSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
 
 function valuesFromPrefill(prefill: CreateDeploymentPrefill | undefined): WizardFormValues {
   const base = defaultWizardValues();
-  if (!prefill) return base;
+  if (!prefill) {
+    return base;
+  }
   if (prefill.modelRef) {
     return {
       ...base,
@@ -110,7 +114,9 @@ export const NewDeploymentRoute: FC = () => {
   const initialValues = useMemo(() => {
     const params = new URLSearchParams(searchParamString);
     const modelRef = getResourceRefSearchParam(params, QUERY_PARAMETERS.model);
-    if (modelRef) return valuesFromPrefill({ modelRef });
+    if (modelRef) {
+      return valuesFromPrefill({ modelRef });
+    }
     const fileset = getResourceRefSearchParam(params, QUERY_PARAMETERS.fileset);
     return valuesFromPrefill(fileset ? { fileset } : undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -183,7 +189,9 @@ export const NewDeploymentRoute: FC = () => {
                         type="button"
                         disabled={isSubmitting}
                         onClick={() => {
-                          if (!isSubmitting) goToList();
+                          if (!isSubmitting) {
+                            goToList();
+                          }
                         }}
                       >
                         Cancel

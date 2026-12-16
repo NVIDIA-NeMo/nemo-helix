@@ -6,6 +6,7 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { ExpandableMessage } from '@nemo/common/src/components/ExpandableMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
@@ -26,6 +27,7 @@ import {
   Tag,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { LINK_DOCS_STUDIO_EVALUATION } from '@studio/constants/links';
@@ -39,7 +41,7 @@ import { ResolveInsightModal } from '@studio/routes/optimizer/OptimizerInsightRo
 import { getOptimizerRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { useParams } from 'react-router';
 
 export const OptimizerInsightRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -86,8 +88,11 @@ export const OptimizerInsightRoute: FC = () => {
   });
 
   const handleAction = (target: InsightStatus) => {
-    if (target === 'resolved') setResolving(insightKey);
-    else updateInsight({ workspace, insightId, data: { status: target } });
+    if (target === 'resolved') {
+      setResolving(insightKey);
+    } else {
+      updateInsight({ workspace, insightId, data: { status: target } });
+    }
   };
 
   // The Insights link depends on the insight's agent: wait for the load so it never points at a stale target.
@@ -95,13 +100,41 @@ export const OptimizerInsightRoute: FC = () => {
   const agentName = insight?.agent;
   const title = insight?.title ?? insightId;
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading) {
+      return;
+    }
     setBreadcrumbs([
       { href: getOptimizerRoute(workspace, { agentName }), slotLabel: 'Insights' },
       { slotLabel: title },
     ]);
     return () => setBreadcrumbs([]);
   }, [setBreadcrumbs, isLoading, workspace, agentName, title]);
+
+  // Mirrors the header buttons, which only render for a loaded insight; Delete is left out.
+  const shownStatus = insight && !isError ? (insight.status ?? 'open') : undefined;
+  usePageCommands([
+    {
+      id: 'insight.edit-resolution',
+      title: 'Edit resolution',
+      keywords: ['note', 'evaluation'],
+      enabled: shownStatus === 'resolved' && !isUpdating,
+      perform: () => setResolving(insightKey),
+    },
+    {
+      id: 'insight.resolve',
+      title: 'Resolve insight',
+      keywords: ['close', 'done', 'fixed'],
+      enabled: shownStatus === 'open' && !isUpdating,
+      perform: () => handleAction('resolved'),
+    },
+    {
+      id: 'insight.reopen',
+      title: 'Reopen insight',
+      keywords: ['open', 'restore'],
+      enabled: shownStatus !== undefined && shownStatus !== 'open' && !isUpdating,
+      perform: () => handleAction('open'),
+    },
+  ]);
 
   if (isLoading && !insight) {
     return <Loading description="Loading insight..." />;
@@ -136,7 +169,9 @@ export const OptimizerInsightRoute: FC = () => {
 
   const saveResolution = (name?: string, note?: string) => {
     const data: UpdateInsightRequest = {};
-    if (!editingResolution) data.status = 'resolved';
+    if (!editingResolution) {
+      data.status = 'resolved';
+    }
     // Omit the unchanged name so a note edit cannot rebind a recreated evaluation.
     if (name !== (insight.resolved_by_evaluation ?? undefined)) {
       data.resolved_by_evaluation = name ?? null;

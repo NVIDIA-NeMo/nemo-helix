@@ -40,8 +40,8 @@ from nemo_evals.jobs.gym_environment_package import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-#: Where the sandboxed Gym host mounts the staged environment; absolute paths written into the
-#: package must be host paths, not job-container paths.
+#: Where the sandboxed Gym host finds the staged environment unless the deployment moves it; absolute paths
+#: written into the package must be host paths, not job-container paths.
 ENVIRONMENT_MOUNT_PATH = "/job/environment"
 WHEELHOUSE_SUBDIR = "wheels"
 AGENT_FILES_SUBDIR = "agents"
@@ -71,6 +71,13 @@ class GymRegisteredAgentPackageSpec(BaseModel):
         default=None,
         description="CPU architecture of the Gym host image (`x86_64` or `aarch64`); the job container's own "
         "when omitted. The host is Linux either way.",
+    )
+    environment_mount_path: str | None = Field(
+        default=None,
+        pattern=r"^/",
+        description="Where the Gym host finds the staged environment, when the deployment's "
+        "`sandbox_job_mount_root` moves it from `/job/environment`. Left unset otherwise, so a stage worker "
+        "from before this field still accepts the spec.",
     )
 
 
@@ -241,7 +248,8 @@ def write_registered_agent_package(
     if agent_files is not None:
         files_dir = component_dir / AGENT_FILES_SUBDIR / instance
         shutil.copytree(agent_files, files_dir, dirs_exist_ok=True)
-        base_dir = f"{ENVIRONMENT_MOUNT_PATH}/{files_dir.relative_to(root).as_posix()}"
+        mount_path = spec.environment_mount_path or ENVIRONMENT_MOUNT_PATH
+        base_dir = f"{mount_path}/{files_dir.relative_to(root).as_posix()}"
 
     component: dict[str, Any] = {
         "entrypoint": "app.py",

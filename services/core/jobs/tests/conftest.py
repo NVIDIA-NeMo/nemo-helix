@@ -5,6 +5,7 @@ import datetime
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -302,7 +303,9 @@ def mock_jobs_client():
 @fixture
 def mock_secrets_client():
     """Create a mock AsyncSecretsClient for testing."""
-    return AsyncMock()
+    secrets = AsyncMock()
+    secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
+    return secrets
 
 
 @fixture
@@ -528,11 +531,11 @@ def backend_registry(mock_nemo_client, job_config_with_many_profiles) -> Backend
         # subprocess profile and the cpu→subprocess translation in the Jobs
         # API fires consistently with production deployments).
         backends={
-            BackendKey("cpu", "docker"): MockDockerCPUJobBackend,
-            BackendKey("gpu", "docker"): MockDockerGPUJobBackend,
-            BackendKey("cpu", "kubernetes_job"): MockKubernetesCPUJobBackend,
-            BackendKey("gpu", "kubernetes_job"): MockKubernetesGPUJobBackend,
-            BackendKey("subprocess", "subprocess"): SubprocessJobBackend,
+            BackendKey("cpu", "docker"): lambda: MockDockerCPUJobBackend,
+            BackendKey("gpu", "docker"): lambda: MockDockerGPUJobBackend,
+            BackendKey("cpu", "kubernetes_job"): lambda: MockKubernetesCPUJobBackend,
+            BackendKey("gpu", "kubernetes_job"): lambda: MockKubernetesGPUJobBackend,
+            BackendKey("subprocess", "subprocess"): lambda: SubprocessJobBackend,
         },
     )
 

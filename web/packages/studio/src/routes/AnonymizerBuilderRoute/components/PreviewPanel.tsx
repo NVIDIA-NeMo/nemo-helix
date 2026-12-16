@@ -18,6 +18,7 @@ import {
   REWRITTEN_SUFFIX,
 } from '@studio/components/AnonymizerRecordView/parse';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
+import { PreviewProgressStatus } from '@studio/routes/AnonymizerBuilderRoute/components/PreviewProgressStatus';
 import { RecordPager } from '@studio/routes/AnonymizerBuilderRoute/components/RecordPager';
 import type { UseAnonymizerPreview } from '@studio/routes/AnonymizerBuilderRoute/useAnonymizerPreview';
 import {
@@ -45,6 +46,9 @@ export const PreviewPanel: FC<PreviewPanelProps> = ({
     isDownloadingModel,
     downloadMessage,
     error,
+    startedAt,
+    stage,
+    progressMessage,
     hasRun,
     wasStopped,
   } = preview;
@@ -109,6 +113,13 @@ export const PreviewPanel: FC<PreviewPanelProps> = ({
           <Banner kind="inline" status="info">
             {downloadMessage ?? 'Downloading the PII detector model (first run only)…'}
           </Banner>
+        ) : null}
+        {isPreviewing ? (
+          <PreviewProgressStatus
+            progressMessage={progressMessage}
+            stage={stage}
+            startedAt={startedAt}
+          />
         ) : null}
         {error ? (
           <Banner kind="inline" status="error">

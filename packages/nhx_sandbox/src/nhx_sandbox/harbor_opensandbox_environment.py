@@ -13,7 +13,8 @@ shares, so the same class runs on Harbor 0.13.2 and 0.20.0. What it adds over a 
   (never unrestricted access), and ``allowlist`` tasks must ask for a subset of it or are rejected
   before any sandbox exists.
 * The applied policy is read back after create and the sandbox is killed if it does not match, or
-  if it cannot be read at all.
+  if it cannot be read at all. Only ``egress_verification="off"`` skips this, for a deployment whose
+  sandboxes run no egress sidecar: the policy is then requested and nothing confirms it is enforced.
 * Every create attempt is labelled, so a sandbox the server created but whose handle was lost to a
   failed or retried request can still be found and killed.
 * Each sandbox's writable storage is capped at the task's ``storage_mb`` through an
@@ -67,6 +68,7 @@ from nhx_sandbox.backends.opensandbox.termination import OpenSandboxTerminationD
 from nhx_sandbox.compose_env import expand_env
 from nhx_sandbox.core.termination import check_termination, write_termination
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
+from nhx_sandbox.harbor_network_policy import egress_targets, network_capabilities, uncovered_allowlist_hosts
 from nhx_sandbox.harbor_opensandbox_cleanup import applied_egress_filename
 from nhx_sandbox.harbor_opensandbox_driver import (
     CREATE_ATTEMPT_METADATA_KEY,
@@ -95,7 +97,6 @@ from nhx_sandbox.opensandbox_policy import (
     EgressVerificationError,
     EgressVerificationMode,
     canonical_egress_target,
-    egress_target_covers,
     to_opensandbox_policy,
     verify_applied_egress,
 )
@@ -219,8 +220,10 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         resolver_addresses: Nameservers to keep reachable. ``None`` uses the runner's own
             ``/etc/resolv.conf``, which in-cluster is the resolver sandboxes share.
         egress_verification: How strictly to compare the applied policy with the requested one;
-            see ``verify_applied_egress``. Readback itself is always required. ``strict`` by default;
-            ``default_action`` is for a deployment whose sidecar adds allow rules of its own.
+            see ``verify_applied_egress``. ``strict`` by default; ``default_action`` is for a deployment
+            whose sidecar adds allow rules of its own. Both require the readback. ``off`` reads nothing
+            back: for a deployment whose sandboxes run no egress sidecar, where the policy is requested
+            and nothing enforces it.
         enforce_disk_limit: Cap each sandbox's ephemeral storage at the task's ``storage_mb``. Turn
             this off only on a runtime that doesn't enforce the limit.
         max_disk_mb: Ceiling on the limit, so a task asking for far more than any node holds can't
@@ -352,16 +355,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         """
         wanted = {
             "gpus": True,
-            "disable_internet": True,
             "mounted": False,
             "docker_compose": self._services is not None,
-            "network_allowlist": True,
-            "network_allowlist_hostnames": True,
-            "network_allowlist_wildcard_hostnames": True,
-            "network_allowlist_ipv4_addresses": True,
-            "network_allowlist_ipv6_addresses": True,
-            "network_allowlist_ipv4_cidrs": True,
-            "network_allowlist_ipv6_cidrs": True,
+            **network_capabilities(),
         }
         fields = EnvironmentCapabilities.model_fields
         return EnvironmentCapabilities(**{name: value for name, value in wanted.items() if name in fields})
@@ -410,14 +406,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def validate_network_policy_support(self, network_policy: NetworkPolicy | None = None) -> None:
         """Run Harbor's checks, then reject ``allowlist`` tasks that ask for hosts outside the trusted allowlist."""
         super().validate_network_policy_support(network_policy)
-        network_policy = network_policy or self._network_policy
-        if network_policy.network_mode != NetworkMode.ALLOWLIST:
-            return
-        outside = sorted(
-            host
-            for host in network_policy.allowed_hosts
-            if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
-        )
+        outside = uncovered_allowlist_hosts(network_policy or self._network_policy, self._trusted_allowed_hosts)
         if outside:
             raise ValueError(
                 f"Task requests egress to {outside}, which the trusted allowlist for this run does not "
@@ -426,12 +415,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
 
     def egress_policy(self) -> EgressPolicy:
         """Return the egress policy for the current network mode."""
-        mode = self._network_policy.network_mode
-        if mode == NetworkMode.NO_NETWORK:
+        if self._network_policy.network_mode == NetworkMode.NO_NETWORK:
             return EgressPolicy()
-        targets = (
-            tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else self._trusted_allowed_hosts
-        )
+        targets = egress_targets(self._network_policy, self._trusted_allowed_hosts)
         return build_egress_policy(self._egress_allowlist(targets))
 
     async def _build_egress_policy(self) -> EgressPolicy:
@@ -560,6 +546,13 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
                 label=f"OpenSandbox sandbox {sandbox_id(sandbox)} (session {self.session_id})",
                 require_readback=True,
             )
+            if self._egress_verification == "off":
+                self.logger.warning(
+                    "OpenSandbox sandbox %s (session %s) runs with egress verification off: its egress policy was "
+                    "requested and never read back, so nothing confirms the sandbox enforces it",
+                    recorded_id,
+                    self.session_id,
+                )
             ip = await self._sandbox_ip(recorded_id) if recorded_id else None
             self._server_expires_at = await self._expiry(sandbox)
         except BaseException as exc:
@@ -629,7 +622,10 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def _record_applied_egress(
         self, recorded_id: str | None, policy: EgressPolicy, *, ip: str | None, started_at: datetime
     ) -> None:
-        """Write the verified policy, its hash, and the pod IP and start time into the trial directory.
+        """Write the policy, its hash, how it was verified, and the pod IP and start time into the trial directory.
+
+        ``verification`` is the mode the policy was read back under. Under ``off`` it is the policy that was
+        asked for, which nothing confirmed the sandbox applied.
 
         The agent and a separate verifier share the trial directory, so each sandbox writes its own file.
         ``stop`` fills in ``stopped_at``.
@@ -643,6 +639,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
             "network_mode": self._network_policy.network_mode.value,
             "policy_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
             "policy": payload,
+            "verification": self._egress_verification,
             "disk_requested_mb": self._effective_storage_mb,
             "disk_limit_mb": self._disk_limit_mb,
             "ip": ip,

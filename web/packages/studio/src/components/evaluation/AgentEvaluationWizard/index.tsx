@@ -415,7 +415,9 @@ const discardSeeded = async (
       leftovers.push(`fileset "${seeded.filesetName}"`)
     );
   }
-  if (leftovers.length === 0) return cause;
+  if (leftovers.length === 0) {
+    return cause;
+  }
   const causeDetail = cause instanceof Error ? cause.message : String(cause);
   return new Error(
     `${causeDetail} — ${leftovers.join(' and ')} could not be removed; delete manually before retrying under the same name.`,
@@ -438,8 +440,12 @@ const loadPersistedSpec = async (
   inputs: EvalInputs | null
 ): Promise<EvalSpec> => {
   if (formData.mode === MODE_DEFAULT) {
-    if (!inputs) throw new Error('Pick a dataset and an eval config before submitting');
-    if (!configFileset) throw new Error('Name the run before submitting');
+    if (!inputs) {
+      throw new Error('Pick a dataset and an eval config before submitting');
+    }
+    if (!configFileset) {
+      throw new Error('Name the run before submitting');
+    }
     const signal = new AbortController().signal;
     const name = configFileset;
     const judgeModel = formData.judgeModel || null;
@@ -476,14 +482,20 @@ const loadPersistedSpec = async (
     }
     return spec;
   }
-  if (!configFileset) throw new Error('The selected evaluation has no eval config fileset');
+  if (!configFileset) {
+    throw new Error('The selected evaluation has no eval config fileset');
+  }
   const signal = new AbortController().signal;
   // The stored config keeps whichever serialization its author uploaded, so resolve the file
   // by listing rather than assuming an extension. parseEvalConfig reads either.
   const configFile = await findEvalConfigFile(workspace, configFileset, signal);
-  if (!configFile) throw new Error("Failed to read the selected evaluation's eval config");
+  if (!configFile) {
+    throw new Error("Failed to read the selected evaluation's eval config");
+  }
   const blob = await filesDownloadFile(workspace, configFileset, configFile, signal);
-  if (!blob) throw new Error("Failed to read the selected evaluation's eval config");
+  if (!blob) {
+    throw new Error("Failed to read the selected evaluation's eval config");
+  }
   return parseEvalConfig(await blob.text());
 };
 
@@ -544,9 +556,13 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
   // Default the start mode once the list resolves; `selectedAgent` gates it because a disabled
   // query reports isLoading false, which would read as empty before anything was fetched.
   useEffect(() => {
-    if (!selectedAgent || sources.isLoading || modeDefaultApplied.current) return;
+    if (!selectedAgent || sources.isLoading || modeDefaultApplied.current) {
+      return;
+    }
     modeDefaultApplied.current = true;
-    if (sources.isEmpty) setValue('mode', MODE_DEFAULT);
+    if (sources.isEmpty) {
+      setValue('mode', MODE_DEFAULT);
+    }
   }, [selectedAgent, sources.isLoading, sources.isEmpty, setValue]);
 
   // Nothing is preselected here. A step whose whole job is "choose the run to re-run" should not
@@ -691,19 +707,31 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
   const suggestedRecordName = useRef('');
   const seededForSource = useRef<string | null>(null);
   useEffect(() => {
-    if (mode !== MODE_EXPERIMENT || !evaluationName) return;
-    if (seededForSource.current === evaluationName) return;
+    if (mode !== MODE_EXPERIMENT || !evaluationName) {
+      return;
+    }
+    if (seededForSource.current === evaluationName) {
+      return;
+    }
     seededForSource.current = evaluationName;
-    if (rawRecordName && rawRecordName !== suggestedRecordName.current) return;
+    if (rawRecordName && rawRecordName !== suggestedRecordName.current) {
+      return;
+    }
     suggestedRecordName.current = evaluationName;
     setValue('evaluationRecordName', evaluationName, { shouldValidate: false });
   }, [mode, evaluationName, rawRecordName, setValue]);
 
   const seededForAgent = useRef<string | null>(null);
   useEffect(() => {
-    if (mode !== MODE_DEFAULT || !selectedAgent) return;
-    if (seededForAgent.current === selectedAgent) return;
-    if (rawRecordName && rawRecordName !== suggestedRecordName.current) return;
+    if (mode !== MODE_DEFAULT || !selectedAgent) {
+      return;
+    }
+    if (seededForAgent.current === selectedAgent) {
+      return;
+    }
+    if (rawRecordName && rawRecordName !== suggestedRecordName.current) {
+      return;
+    }
     seededForAgent.current = selectedAgent;
     seededForSource.current = null;
     modeDefaultApplied.current = false;
@@ -712,7 +740,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
   }, [mode, selectedAgent, rawRecordName, setValue]);
 
   useEffect(() => {
-    if (mode !== MODE_DEFAULT) seededForAgent.current = null;
+    if (mode !== MODE_DEFAULT) {
+      seededForAgent.current = null;
+    }
   }, [mode]);
 
   const recordConflictQuery = useListEvaluations(
@@ -801,10 +831,14 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
   const handleConfigPicked = async (item?: { file: File }) => {
     setValue('judgeModel', '');
     clearConfigPick();
-    if (!item?.file) return;
+    if (!item?.file) {
+      return;
+    }
     const token = configToken.current;
     const pick = await readConfigPick(item.file);
-    if (token !== configToken.current) return;
+    if (token !== configToken.current) {
+      return;
+    }
     setConfigPick(pick);
   };
 
@@ -868,7 +902,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
           ];
           nameStem = bareName(formData.agent);
         } else {
-          if (!selectedEvaluation) throw new Error('No evaluation to re-run');
+          if (!selectedEvaluation) {
+            throw new Error('No evaluation to re-run');
+          }
           experimentIds = selectedEvaluation.experiment_ids;
           nameStem = selectedSource?.experimentName ?? selectedEvaluation.name;
           parentEvaluationId = selectedEvaluation.id;
@@ -911,7 +947,9 @@ export const AgentEvaluationWizard: FC<AgentEvaluationWizardProps> = ({
               workspace,
               buildAgentEvalRequestBody(spec, selections) as AgentEvaluateJobRequest
             );
-        if (!created?.name) throw new Error('Submission did not return a job name');
+        if (!created?.name) {
+          throw new Error('Submission did not return a job name');
+        }
         return { name: created.name };
       } catch (err) {
         throw await discardSeeded(workspace, seeded, err);

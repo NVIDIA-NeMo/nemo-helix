@@ -32,6 +32,7 @@ from nhx.intake.spans.ingest.atif_mapping import AtifTrajectoryDepthError
 from nhx.intake.spans.ingest.atif_offload import PreparedAtifBatch, prepare_atif_batch
 from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.ingest.evaluation_context_validation import validate_evaluation_context
+from nhx.intake.spans.ingest.metrics import record_ingest_records
 from nhx.intake.spans.storage import utc_now
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -177,12 +178,17 @@ async def ingest_atif(
     denormalizer: DenormalizerDep,
     intake: IntakeServiceDep,
 ) -> Response:
-    await validate_evaluation_context(
-        workspace=workspace,
-        context=body.evaluation_context,
-        entity_client=entity_client,
-    )
+    try:
+        await validate_evaluation_context(
+            workspace=workspace,
+            context=body.evaluation_context,
+            entity_client=entity_client,
+        )
+    except HTTPException:
+        record_ingest_records(format="atif", outcome="rejected", reason="evaluation_context")
+        raise
     if intake.atif_ingest_pending >= config.atif_ingest_max_pending:
+        record_ingest_records(format="atif", outcome="rejected", reason="capacity")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ATIF ingest is at capacity; retry the request",
@@ -191,14 +197,20 @@ async def ingest_atif(
     ingested_at = utc_now()
     trajectory = body.to_trajectory()
     # Read the pool only now: the validation await above can outlast a rebuild or shutdown.
-    executor = get_atif_ingest_executor(intake)
+    try:
+        executor = get_atif_ingest_executor(intake)
+    except HTTPException:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_unavailable")
+        raise
     intake.atif_ingest_pending += 1
     try:
         future = _submit_atif_batch(executor, workspace, trajectory, ingested_at, config.atif_max_subagent_depth)
         prepared = await asyncio.wrap_future(future)
     except AtifTrajectoryDepthError as error:
+        record_ingest_records(format="atif", outcome="rejected", reason="trajectory_validation")
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
     except BrokenProcessPool as error:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_failure")
         # Nothing is stored yet, so the producer's retry of this 503 lands on the rebuilt pool.
         logger.error("ATIF ingest worker died; rebuilding the pool", exc_info=error)
         intake.rebuild_atif_ingest_executor(broken=executor)
@@ -206,14 +218,25 @@ async def ingest_atif(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="ATIF ingest worker failed; retry the request",
         ) from error
+    except HTTPException:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_unavailable")
+        raise
+    except Exception:
+        record_ingest_records(format="atif", outcome="failed", reason="worker_failure")
+        raise
     finally:
         intake.atif_ingest_pending -= 1
     # The 201 and mark_dirty wait for both inserts. A failure between them leaves spans without
     # evaluator results; stable ids make the producer's retry converge.
-    await service.ingest_prepared_batch(
-        span_rows=prepared.span_rows,
-        evaluator_result_rows=prepared.evaluator_result_rows,
-    )
+    try:
+        await service.ingest_prepared_batch(
+            span_rows=prepared.span_rows,
+            evaluator_result_rows=prepared.evaluator_result_rows,
+        )
+    except Exception:
+        record_ingest_records(format="atif", outcome="failed", reason="storage_write")
+        raise
+    record_ingest_records(format="atif", outcome="accepted", reason="none")
     context = body.evaluation_context
     if denormalizer is not None and context is not None and context.evaluation_name:
         denormalizer.mark_dirty(workspace=workspace, evaluation_name=context.evaluation_name)

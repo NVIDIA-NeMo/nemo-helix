@@ -25,6 +25,7 @@ nemo user-sim training-data <run> --fileset bank-support-sft
 
 ## What you need
 
+- The plugin installed where Helix and its jobs run. UserSim is opt-in: the default plugin set and the shipped images don't include it. A source checkout installs it with `uv sync`.
 - Helix running the `user-sim`, `jobs`, `models`, `inference-gateway`, `files` and `intake` services, with the `jobs` controller. Add `agents` to test registered agents and `studio` for the UI.
 - One model provider whose models the gateway serves. The plugin calls them by entity name, as `nemo models list` shows them. Set the names in the `user_sim` block of the platform config file (`NHX_CONFIG_FILE_PATH`):
 

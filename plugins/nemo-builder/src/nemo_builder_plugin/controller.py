@@ -12,7 +12,7 @@ last pass. A pass that can't list or settle something leaves it for the next.
 
 Deprecated, for upgrades from 0.10: each pass settles the ``queued`` images 0.10's builder left as it does the
 ``pending`` ones, then deletes the :class:`~nemo_builder_plugin.entities.QueuedBuild`\\ s it left, each of which holds
-its submitter's principal. ``builder-queue``, 0.10's controller, is a deprecated name for this one.
+its submitter's principal.
 """
 
 from __future__ import annotations
@@ -117,20 +117,3 @@ class SettleController(NemoController):
             if not result.data or page >= result.pagination.total_pages:
                 return entities
             page += 1
-
-
-class BuildQueueController(SettleController):
-    """Deprecated since 0.11: ``builder-queue``, 0.10's name for ``builder-settle``, which it runs.
-
-    So a 0.10 selection naming it keeps working. Select ``builder-settle`` instead. Under a controller group, which
-    runs both, each pass settles twice; that's safe, since each write is conditional.
-    """
-
-    name: ClassVar[str] = "builder-queue"
-
-    async def on_startup(self) -> None:
-        logger.warning(
-            "the builder-queue controller is deprecated: it runs builder-settle, which a controller selection should "
-            "name instead; Jobs' build profile limits now do what its queue did"
-        )
-        await super().on_startup()

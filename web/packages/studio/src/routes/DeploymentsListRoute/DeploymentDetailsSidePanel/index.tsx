@@ -39,7 +39,9 @@ function isStatusMessageError(status: ModelDeploymentStatus | undefined): boolea
 
 /** Statuses where deployment work has finished (show fixed duration, not a live timer). */
 function isDeploymentTerminalStatus(status: ModelDeploymentStatus | undefined): boolean {
-  if (!status) return false;
+  if (!status) {
+    return false;
+  }
   return (
     status === ModelDeploymentStatus.READY ||
     status === ModelDeploymentStatus.ERROR ||
@@ -98,7 +100,9 @@ export const DeploymentDetailsSidePanel: FC<DeploymentDetailsSidePanelProps> = (
     });
 
   const displayDeployment = useMemo((): DeploymentDetailsSidePanelDeployment | null => {
-    if (!data) return null;
+    if (!data) {
+      return null;
+    }
     const description = deploymentConfig?.description;
     return {
       ...data,

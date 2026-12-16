@@ -3,6 +3,7 @@
 
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import { trimSlashes } from '@nemo/sdk/src/utils/url';
 
 export const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
@@ -38,10 +39,7 @@ const NON_CONTENT_ROUTES = new Set([
   'wiki',
 ]);
 
-const SURROUNDING_SLASHES = /^\/+|\/+$/g;
 const GIT_SUFFIX = /\.git$/;
-
-export const trimSlashes = (value: string): string => value.replace(SURROUNDING_SLASHES, '');
 
 export const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
 
@@ -104,7 +102,9 @@ const githubPathSegments = (locator: string): string[] | undefined => {
  */
 export const parseGitHubSource = (input: string): GitHubAgentSource => {
   const trimmed = input.trim();
-  if (!trimmed) throw new GitHubSourceError('Enter a GitHub repository URL.');
+  if (!trimmed) {
+    throw new GitHubSourceError('Enter a GitHub repository URL.');
+  }
 
   const hash = trimmed.indexOf('#');
   const fragmentPath = hash === -1 ? '' : trimSlashes(trimmed.slice(hash + 1));

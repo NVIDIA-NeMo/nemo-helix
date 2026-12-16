@@ -99,7 +99,9 @@ export function buildDatasetMetadata(
   const pathToCanonical = new Map<string, string>();
   for (const [path, value] of Object.entries(existing?.schemas_by_path ?? {})) {
     const canon = resolvePathValueCanonical(value, defs);
-    if (canon) pathToCanonical.set(path, canon);
+    if (canon) {
+      pathToCanonical.set(path, canon);
+    }
   }
   for (let i = 0; i < perFile.length; i++) {
     pathToCanonical.set(perFile[i].path, newFileCanonicals[i]);
@@ -154,7 +156,9 @@ function allIdentical(perFile: PerFileInferred[]): boolean {
 }
 
 function dominantCanonical(canonicals: string[]): string | undefined {
-  if (canonicals.length === 0) return undefined;
+  if (canonicals.length === 0) {
+    return undefined;
+  }
   const counts = new Map<string, number>();
   for (const c of canonicals) {
     counts.set(c, (counts.get(c) ?? 0) + 1);
@@ -175,7 +179,9 @@ function dominantCanonical(canonicals: string[]): string | undefined {
 function resolveExistingDefaultCanonical(
   existing: DatasetMetadataContent | undefined
 ): string | undefined {
-  if (!existing?.schema) return undefined;
+  if (!existing?.schema) {
+    return undefined;
+  }
   if (typeof existing.schema === 'string') {
     const def = existing.schema_defs?.[existing.schema];
     return def ? canonicalJson(def) : undefined;
@@ -200,10 +206,14 @@ function nextDefKey(defs: Record<string, unknown>): string {
   const used = new Set<number>();
   for (const key of Object.keys(defs)) {
     const match = key.match(DEF_KEY_PATTERN);
-    if (match) used.add(Number(match[1]));
+    if (match) {
+      used.add(Number(match[1]));
+    }
   }
   let n = 1;
-  while (used.has(n)) n++;
+  while (used.has(n)) {
+    n++;
+  }
   return `schema_${n}`;
 }
 

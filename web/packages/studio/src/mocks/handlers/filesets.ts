@@ -16,7 +16,9 @@ export const filesetsHandlers = [
       const { datasets } = await import('@studio/mocks/datasets');
       // Honor the exact-name filter the create forms use to check whether a name is taken.
       const name = new URL(request.url).searchParams.get('filter[name]');
-      if (name === null) return HttpResponse.json(datasets);
+      if (name === null) {
+        return HttpResponse.json(datasets);
+      }
       const data = datasets.data.filter((d) => d.workspace === workspace && d.name === name);
       return HttpResponse.json({
         ...datasets,

@@ -3,6 +3,7 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { isDynamicImportError } from '@nemo/common/src/utils/dynamicImportError';
 import { logger } from '@nemo/common/src/utils/logger';
 import { IconDocument } from '@nemo/icons/icons';
 import { Flex, PageHeader, Panel, Stack, Text } from '@nvidia/foundations-react-core';
@@ -11,6 +12,10 @@ import { useRouteError, isRouteErrorResponse } from 'react-router';
 
 const DEFAULT_ERROR_MESSAGE =
   'An unexpected error occurred.\nPlease contact your Administrator for support.';
+
+/** Shown instead of the browser's message when the page's own code failed to load. */
+export const PAGE_CODE_LOAD_ERROR_MESSAGE =
+  "This page couldn't load. Studio may have been updated since you opened this tab.\nRefresh the page to get the latest version.";
 
 export interface ErrorPanelProps {
   /** The title displayed in the header */
@@ -31,6 +36,9 @@ export interface ErrorPanelProps {
 const getRouterErrorMessage = (error: unknown): string | undefined => {
   if (isRouteErrorResponse(error)) {
     return error.statusText || `Error ${error.status}`;
+  } else if (isDynamicImportError(error)) {
+    // The browser's message names a hashed file, which tells the user nothing about what to do.
+    return PAGE_CODE_LOAD_ERROR_MESSAGE;
   } else if (error instanceof Error) {
     return getErrorMessage(error);
   }

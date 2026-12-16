@@ -42,8 +42,12 @@ function formatFilterValue(column: DataViewColumn): string {
     return formatNumberRange(range?.$gte, range?.$lte);
   }
 
-  if (typeof value === 'string') return labelFor(value);
-  if (Array.isArray(value)) return value.map(labelFor).join(', ');
+  if (typeof value === 'string') {
+    return labelFor(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(labelFor).join(', ');
+  }
   if (typeof value === 'object' && value != null) {
     return Object.keys(value).map(labelFor).join(', ');
   }
@@ -74,13 +78,17 @@ export function StudioAppliedFilters() {
   const { table } = useInnerDataViewContext();
   const filteredValues = table.getState().columnFilters;
 
-  if (filteredValues.length === 0) return null;
+  if (filteredValues.length === 0) {
+    return null;
+  }
 
   return (
     <Flex align="center" gap="density-xs" wrap="wrap">
       {filteredValues.map(({ id: columnId }) => {
         const column = table.getColumn(columnId);
-        if (!column || !column.columnDef.meta?.filter) return null;
+        if (!column || !column.columnDef.meta?.filter) {
+          return null;
+        }
 
         return <FilterTag key={columnId} column={column} />;
       })}

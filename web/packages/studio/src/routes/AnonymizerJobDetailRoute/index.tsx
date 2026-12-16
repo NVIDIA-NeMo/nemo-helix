@@ -80,6 +80,7 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                 job ? (
                   <AnonymizerJobActionsMenu
                     job={job}
+                    pageCommands
                     onDeleted={() => navigate(getWorkspaceAnonymizerRoute(workspace))}
                   />
                 ) : null

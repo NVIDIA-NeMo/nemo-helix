@@ -199,7 +199,7 @@ describe('buildAgentEvalRequestBody', () => {
       evaluationId: 'nightly-eval-a3f2',
     });
     expect(body.spec.publication).toEqual({
-      intake: { evaluation_id: 'nightly-eval-a3f2', agent_name: 'a' },
+      intake: { evaluation_name: 'nightly-eval-a3f2', agent_name: 'a' },
     });
   });
 
@@ -248,7 +248,7 @@ describe('buildDatasetEvalRequestBody', () => {
       null
     );
     expect(withPublication.spec.publication).toEqual({
-      intake: { evaluation_id: 'eval-1', agent_name: 'a' },
+      intake: { evaluation_name: 'eval-1', agent_name: 'a' },
     });
 
     const without = buildDatasetEvalRequestBody(

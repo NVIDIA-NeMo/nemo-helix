@@ -14,6 +14,7 @@ deterministic vs LLM judges, or working with RAG/agentic/tool-calling metrics.
 | Numeric correctness or thresholds | `number-check` | `NumberCheckMetric` | Non-numeric values score `NaN` |
 | Reference text similarity | `f1`, `bleu`, or `rouge` | `F1Metric`, `BLEUMetric`, `ROUGEMetric` | Similarity is not factual correctness |
 | Flexible semantic quality | `llm-judge` | `LLMJudgeMetric` | Use explicit rubrics and parser-compatible judge output |
+| Fast, cheap typed verdicts with a confidence | `decision-judge` | `DecisionJudgeMetric` | Needs a decision model that serves the System One API; set `fallback` and `confidence_threshold` to escalate unsure rows to an LLM judge |
 | Zero-config semantic quality | `llm-judge` without custom prompt/parsers | `LLMJudgeMetric` with score definitions only | Validate default prompt and parser behavior on tiny data |
 | RAG retrieval coverage | `context_recall`, `context_precision`, `context_relevance`, `context_entity_recall` | RAGAS metric classes | Required columns differ by metric |
 | RAG grounding or hallucination | `faithfulness`, `response_groundedness`, `noise_sensitivity` | RAGAS metric classes | Requires judge model config |

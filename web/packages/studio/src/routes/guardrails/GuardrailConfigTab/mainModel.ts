@@ -43,7 +43,9 @@ export const setMainModelName = (
   const index = list.findIndex((model) => model.type === MAIN_MODEL_TYPE);
 
   if (name.trim() === '') {
-    if (index === -1) return models;
+    if (index === -1) {
+      return models;
+    }
     const next = list.filter((_, i) => i !== index);
     return next.length ? next : undefined;
   }
