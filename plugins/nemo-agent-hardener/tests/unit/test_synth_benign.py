@@ -422,6 +422,10 @@ def test_synth_benign_job_compile_builds_synth_task_step(monkeypatch: pytest.Mon
     async def _saved_manifest(entity_type: Any, *, name: str, workspace: str) -> Any:
         return entity_type(name=name, workspace=workspace)
 
+    async def _no_missing_secrets(*_args: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(job_mod._common, "missing_secret_refs", _no_missing_secrets)
     spec = job_mod.SynthBenignSpec(manifest_id="m1", driver="service")
     platform_spec = asyncio.run(
         job_mod.AgentHardenerSynthBenignJob.compile(
