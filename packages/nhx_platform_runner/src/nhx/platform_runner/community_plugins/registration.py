@@ -67,12 +67,17 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
         return self
 
     @property
-    def allows_traffic(self) -> bool:
+    def legacy_sidecar(self) -> bool:
         return (
-            self.desired == "enabled"
-            and self.phase == "ready"
-            and (not self.authenticated_workload or self.invocation_callbacks)
+            self.authenticated_workload
+            and not self.invocation_callbacks
+            and isinstance(self.snapshot, DeploymentManifest)
+            and self.snapshot.plugin.components.api is not None
         )
+
+    @property
+    def allows_traffic(self) -> bool:
+        return self.desired == "enabled" and self.phase == "ready" and not self.legacy_sidecar
 
 
 async def set_desired_state(
@@ -80,7 +85,7 @@ async def set_desired_state(
 ) -> PluginInstallation:
     """Commit the routing decision before touching deployments. Removal is terminal."""
     record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
-    if desired == "enabled" and record.authenticated_workload and not record.invocation_callbacks:
+    if desired == "enabled" and record.legacy_sidecar:
         raise ValueError("Legacy sidecar deployment requires uninstall and reinstall")
     if record.desired == desired:
         return record
@@ -135,14 +140,8 @@ async def reconcile_registration(
             return record
         record.resolved_image = resolved
         return await entities_client.update(record)
-    plan = plan_image_api(
-        record.snapshot,
-        installation_id=record.resources.installation_id if record.authenticated_workload else None,
-        resolved_image=record.resolved_image,
-        placement=record.kubernetes,
-    )
     provisioned = record.callback_bindings_provisioned
-    if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":
+    if record.legacy_sidecar and record.desired == "enabled":
         raise ValueError("Legacy sidecar deployment requires uninstall and reinstall")
     # Legacy registrations can only tear down bindings; invocation mode never
     # creates a plugin IAM grant, including across restart and re-enable.
@@ -155,8 +154,20 @@ async def reconcile_registration(
             raise ValueError("Cannot reconcile callback permissions without IAM")
         await sync_bindings(record)
         record.callback_bindings_provisioned = False
-    observation = await reconcile_image_api(deployments_client, plan, record.desired, record.resources)
-    phase = observation.phase
+    # A task definition has no always-on workload to wait for. Only an explicit run creates one.
+    phase: Literal["ready", "disabled", "removed", "deploying", "failed", "stopping"] = (
+        "ready" if record.desired == "enabled" else "disabled" if record.desired == "disabled" else "removed"
+    )
+    api_resources = record.resources
+    if api:
+        plan = plan_image_api(
+            record.snapshot,
+            installation_id=record.resources.installation_id if record.authenticated_workload else None,
+            resolved_image=record.resolved_image,
+            placement=record.kubernetes,
+        )
+        observation = await reconcile_image_api(deployments_client, plan, record.desired, api_resources)
+        phase, api_resources = observation.phase, observation.resources
     controller_resources = record.controller_resources
     if record.snapshot.plugin.components.controller:
         controller = await reconcile_image_api(
@@ -169,7 +180,9 @@ async def reconcile_registration(
             controller_resources or ComponentResources(installation_id=record.resources.installation_id),
         )
         controller_resources = controller.resources
-        if controller.phase != phase:
+        if not api:
+            phase = controller.phase
+        elif controller.phase != phase:
             if record.desired != "enabled" or "stopping" in (controller.phase, phase):
                 phase = "stopping"
             elif "failed" in (controller.phase, phase):
@@ -204,13 +217,13 @@ async def reconcile_registration(
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
         return None
     unchanged = (
-        record.resources == observation.resources
+        record.resources == api_resources
         and record.task_runs == active_runs
         and record.controller_resources == controller_resources
         and record.phase == phase
         and record.callback_bindings_provisioned == provisioned
     )
-    record.resources = observation.resources
+    record.resources = api_resources
     record.controller_resources = controller_resources
     record.task_runs = active_runs
     if phase == "ready" and verify_ready is not None:
