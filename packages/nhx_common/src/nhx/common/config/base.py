@@ -38,7 +38,7 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -103,6 +103,10 @@ class OIDCPublicClientConfig(BaseSettings):
 
 class OIDCIdTokenClientConfig(BaseModel):
     """Another client of the identity provider whose ID tokens Helix accepts in id_token mode."""
+
+    # A plain model so bare CLIENT_ID or AUDIENCES environment variables cannot fill it in; refuse unknown keys like
+    # the BaseSettings profiles do, so a misspelt "audience" is an error rather than silently dropped.
+    model_config = ConfigDict(extra="forbid")
 
     client_id: str = Field(
         description="Client ID the provider puts in the ID token's azp, client_id or appid claim. The token's aud "

@@ -361,6 +361,10 @@ def test_oidc_id_token_clients_load_with_their_own_audiences() -> None:
         ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": ["  "]}]}, "non-empty"),
         ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": [None]}]}, "audiences"),
         (
+            {"id_token_clients": [{"client_id": "evalhub-cli", "audience": ["s:evalhub"]}]},
+            "Extra inputs are not permitted",
+        ),
+        (
             {"id_token_clients": [{"client_id": "evalhub-cli", "audiences": ["helix-cli"]}]},
             "must not name a client_id",
         ),
