@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-# Go 1.26.10 rejects the compromised eMudhra CA keys (CVE-2026-111943).
-FROM golang:1.26.10 AS build
+FROM golang:1.26.11 AS build
 COPY ./services/core/jobs/jobs-launcher /app/services/jobs-launcher
 WORKDIR /app/services/jobs-launcher
 RUN go mod download
