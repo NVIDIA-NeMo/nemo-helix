@@ -40,7 +40,9 @@ const deploymentFormSchema = deploymentTargetFormSchema.extend({
   name: z
     .string()
     .superRefine((value, ctx) => {
-      if (!value) return;
+      if (!value) {
+        return;
+      }
       if (sanitizeEntityName(value) === undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

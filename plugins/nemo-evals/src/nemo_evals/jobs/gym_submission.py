@@ -209,6 +209,7 @@ def gym_runtime_target(
             collection_timeout_s=target.collection_timeout_s,
             shutdown_grace_s=target.shutdown_grace_s,
             reward_key=target.reward_key,
+            scoring=target.scoring,
         ),
         secret_resolver=JobEnvSecretSource(workspace=ctx.workspace),
         progress=progress,

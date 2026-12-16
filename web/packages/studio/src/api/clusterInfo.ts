@@ -25,7 +25,9 @@ const PUBLISHED_RELEASE = /^v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?)$/;
 const DOCKER_PLATFORM = /^[a-z0-9]+\/[a-z0-9]+(?:\/[a-z0-9]+)?$/;
 
 const stringField = (data: unknown, key: string): string | undefined => {
-  if (typeof data !== 'object' || data === null || !(key in data)) return undefined;
+  if (typeof data !== 'object' || data === null || !(key in data)) {
+    return undefined;
+  }
   const value: unknown = Reflect.get(data, key);
   return typeof value === 'string' && value ? value : undefined;
 };

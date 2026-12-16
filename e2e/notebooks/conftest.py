@@ -330,17 +330,19 @@ def notebook_prerequisites(request: pytest.FixtureRequest) -> None:
 
 
 @pytest.fixture(autouse=True)
-def customizer_deployment_cleanup(
-    request: pytest.FixtureRequest, nhx_base_url: str, cluster_url: str | None
+def notebook_deployment_cleanup(
+    request: pytest.FixtureRequest, nhx_base_url: str, cluster_url: str | None, notebook_prerequisites: None
 ) -> Iterator[None]:
-    """Do not let one GPU tutorial's inference server starve subsequent training.
+    """Delete the deployments a notebook creates, so its inference server does not hold a GPU after it.
 
-    External clusters may have concurrent users; only clean the isolated backend
-    managed by this test run. Skips do not instantiate the fixture.
+    Any notebook can deploy a model, and a deployment left running outlives the test backend's
+    containers on the GPU runner. Deployments that exist before the notebook, such as the one
+    ``notebook_prerequisites`` creates, are kept. External clusters may have concurrent users;
+    only clean the isolated backend managed by this test run. Skips do not instantiate the fixture.
     """
     callspec = getattr(request.node, "callspec", None)
     path = callspec.params.get("notebook_path") if callspec else None
-    if cluster_url or path is None or "customizer" not in Path(path).parts:
+    if cluster_url or path is None:
         yield
         return
     client = request.getfixturevalue("client")

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatEvaluatorScore } from '@nemo/common/src/utils/formatters';
 import { Star } from '@nemo/icons/icons';
 import { useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
@@ -8,6 +9,7 @@ import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
 import { Anchor, Card, Text } from '@nvidia/foundations-react-core';
 import { MetricTrend } from '@studio/components/charts/MetricTrend';
 import { ExperimentDeleteButton } from '@studio/components/ExperimentDeleteButton';
+import { ExperimentTypeBadge } from '@studio/components/ExperimentTypeBadge';
 import {
   DELTA_COMPARISON_LABEL,
   formatTrendDelta,
@@ -18,7 +20,7 @@ import { Metric } from '@studio/routes/ExperimentRoute/Metric';
 import { UpdatedAt } from '@studio/routes/ExperimentRoute/UpdatedAt';
 import { getExperimentDetailRoute } from '@studio/routes/utils';
 import { type FC, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface ExperimentCardProps {
   group: ExperimentResponse;
@@ -75,6 +77,7 @@ export const ExperimentCard: FC<ExperimentCardProps> = ({ group, workspace }) =>
               <Text kind="title/sm">{group.name}</Text>
             </Link>
           </Anchor>
+          <ExperimentTypeBadge type={group.type} />
         </div>
         {group.description && (
           <Text kind="body/regular/sm" className="text-secondary">

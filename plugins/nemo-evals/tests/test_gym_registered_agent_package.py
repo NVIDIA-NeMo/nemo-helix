@@ -92,6 +92,23 @@ def test_the_package_is_a_valid_wheels_v1_environment_running_the_platform_compo
     assert calls == [(["nemo-fabric[deepagents,relay]==0.3.0", "mcp==1.29.0"], host_gym_constraints(), "3.13", None)]
 
 
+def test_the_agents_files_are_named_where_the_host_finds_a_moved_environment(tmp_path: Path) -> None:
+    root = tmp_path / "environment"
+    root.mkdir()
+    ethos = tmp_path / "ethos"
+    (ethos / "skills").mkdir(parents=True)
+    spec = _spec(environment_mount_path="/workspace/job/environment")
+
+    config_path = write_registered_agent_package(root, spec, agent_files=ethos, download=_fake_download([]))
+
+    instance = yaml.safe_load((root / config_path).read_text())["registered_calc_agent"]["responses_api_agents"][
+        "nemo_registered_agent"
+    ]
+    assert instance["fabric_config_base_dir"] == (
+        "/workspace/job/environment/responses_api_agents/nemo_registered_agent/agents/registered_calc_agent"
+    )
+
+
 def test_a_users_wheels_environment_is_extended_and_a_native_one_refused(tmp_path: Path) -> None:
     root = tmp_path / "environment"
     (root / "resources_servers" / "greet" / "configs").mkdir(parents=True)

@@ -18,7 +18,9 @@ export const BuilderDetailsPanel: FC<BuilderDetailsPanelProps> = memo(function B
   onToggle,
 }) {
   const hasDetails = validationErrors.length > 0 || !!submitError;
-  if (!hasDetails) return null;
+  if (!hasDetails) {
+    return null;
+  }
 
   const summary = [
     validationErrors.length > 0 && `${validationErrors.length} validation issue(s)`,

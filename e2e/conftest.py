@@ -68,6 +68,7 @@ The pool implementation itself lives in ``e2e.services_pool`` so this file can
 stay focused on pytest hooks and fixtures.
 """
 
+import logging
 import os
 import subprocess
 import uuid
@@ -223,10 +224,26 @@ def _pin_env(name: str, value: str, source: str) -> None:
     os.environ[name] = value
 
 
+def _log_file_per_xdist_worker(config: pytest.Config) -> None:
+    """Give each xdist worker its own ``--log-file``; otherwise every worker truncates and writes the same file.
+
+    Runs before pytest's logging plugin, which opens the file when it is registered at the end of configure.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    log_file = config.getoption("log_file", default=None)
+    if worker and log_file:
+        path = Path(log_file)
+        config.option.log_file = str(path.with_name(f"{path.stem}-{worker}{path.suffix}"))
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Enable mock inference provider and Platform-Deploy-compatible e2e mode."""
     global _active_platform, _selected_features
 
+    _log_file_per_xdist_worker(config)
+    # filelock logs every lock poll at DEBUG; with --log-file-level=DEBUG that floods the logs while
+    # xdist workers wait for the shared platform or the asset cache.
+    logging.getLogger("filelock").setLevel(logging.INFO)
     _selected_features = _features(config)
     use_docker = bool(config.getoption("--docker", default=False))
     use_kubernetes = bool(config.getoption("--kubernetes", default=False))

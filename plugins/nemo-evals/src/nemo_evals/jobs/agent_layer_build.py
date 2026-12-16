@@ -16,10 +16,10 @@ from pathlib import Path
 
 from nemo_evals.agent_layers.models import AGENT_LAYER_BUILD_JOB_SOURCE
 from nemo_evals.agent_layers.runner import AgentLayerBuildSpec, run_agent_layer_build
+from nemo_evals.agent_layers.runtime import RuntimeLayerRecords
 from nemo_evals.image_builds.builder import HttpImageBuilder
+from nemo_evals.job_grants import AgentLayerBuildGrant, encode
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.entities import EntityClient
-from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
@@ -68,8 +68,7 @@ class AgentLayerBuildJob(NemoJob):
         storage = Path(os.environ.get(PERSISTENT_JOB_STORAGE_PATH_ENVVAR, DEFAULT_JOB_STORAGE_PATH))
         layer = asyncio.run(
             run_agent_layer_build(
-                spec,
-                entities=EntityClient(AsyncEntitiesClient.from_client(async_client)),
+                RuntimeLayerRecords(async_client, spec),
                 files=AsyncFilesClient.from_client(async_client),
                 builder=HttpImageBuilder(async_client, workspace=spec.workspace),
                 installers=storage / INSTALLERS_DIR,
@@ -79,9 +78,9 @@ class AgentLayerBuildJob(NemoJob):
 
 
 def agent_layer_build_job_request(
-    spec: AgentLayerBuildSpec, *, name: str, profile: str = "default"
+    spec: AgentLayerBuildSpec, *, name: str, record_id: str, profile: str = "default"
 ) -> CreateHelixJobRequest:
-    """The Jobs request that starts the agent-layer Job ``name`` for ``spec``."""
+    """The Jobs request that starts the agent-layer Job ``name`` for ``spec``, granted the record ``record_id``."""
     fetch = HelixJobStep(
         name="fetch-installer",
         executor=CPUExecutionProviderSpec(
@@ -116,6 +115,7 @@ def agent_layer_build_job_request(
         spec=spec.model_dump(mode="json"),
         platform_spec=HelixJobSpec(steps=[fetch, build]),
         custom_fields={"agent_layer": _layer_key(spec)},
+        service_attributes=encode(AgentLayerBuildGrant.for_spec(spec, record_id)),
     )
 
 

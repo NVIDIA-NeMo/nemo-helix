@@ -25,7 +25,7 @@ from types import ModuleType
 from typing import Any, Generator
 
 from nhx.customization_common.service.constants import SANDBOX_DATASET_PATH
-from nhx.rl.tasks.environment.allowlist import DEFAULT_ADAPTER_AGENT
+from nhx.rl.tasks.environment.allowlist import DEFAULT_ADAPTER_AGENT, IMAGE_ADAPTER_ALLOWLIST
 from nhx.rl.tasks.environment.package import (
     ConvertedPackage,
     dataset_row_from_verifiers,
@@ -34,6 +34,7 @@ from nhx.rl.tasks.environment.package import (
     write_adapter_wheels_package,
     write_dataset_jsonl,
 )
+from nhx.rl.tasks.environment.server_locks import LEGACY_AGENT_SERVER, vendor_server_wheels
 from nhx.rl.tasks.environment.validate import SANDBOX_VENV_DISTRIBUTIONS, validate_dataset_rows
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
@@ -695,6 +696,22 @@ def download_hub_wheels(
     return wheels_dir
 
 
+def vendor_image_server_wheels(spec: ConvertEnvironmentSpec, wheels_dir: Path, *, work_dir: Path) -> Path | None:
+    """Vendor what the image servers' own ``uv.lock`` files pin that ``wheels_dir`` lacks.
+
+    The servers are the agent, the ``vllm_model`` policy model every adapter package defines, and the
+    ``legacy_agent`` relay Gym adds itself. Needs the Gym checkout.
+    """
+    gym_root, _, _ = _resolve_image_pins(spec)
+    if gym_root is None:
+        logger.warning("No --gym-root or --nemo-rl-root: not vendoring the image servers' locked wheels")
+        return None
+    servers = [Path(IMAGE_ADAPTER_ALLOWLIST[spec.adapter_agent]), Path("responses_api_models/vllm_model")]
+    return vendor_server_wheels(
+        work_dir / "server-wheels-out", wheels_dir, [gym_root / s for s in [*servers, LEGACY_AGENT_SERVER]], "x86_64"
+    )
+
+
 def _wheel_version(path: Path) -> Version:
     """Parse the version segment of a wheel filename (``name-version-...whl``)."""
     parts = path.name.split("-")
@@ -940,6 +957,7 @@ def convert_prime_environment(spec: ConvertEnvironmentSpec) -> ConvertedPackage:
 
     with tempfile.TemporaryDirectory(prefix="nhx-rl-convert-") as tmp:
         wheels_dir = download_hub_wheels(spec, work_dir=Path(tmp))
+        server_wheels_dir = vendor_image_server_wheels(spec, wheels_dir, work_dir=Path(tmp))
 
         if spec.dataset_size == 0:  # package layout only
             all_rows: list[dict[str, Any]] = []
@@ -978,6 +996,7 @@ def convert_prime_environment(spec: ConvertEnvironmentSpec) -> ConvertedPackage:
             vf_env_args=package_vf_env_args,
             adapter_agent=spec.adapter_agent,
             wheels_src=wheels_dir,
+            server_wheels_src=server_wheels_dir,
         )
 
     train_rows, val_rows = split_train_validation(all_rows, spec.validation_fraction)

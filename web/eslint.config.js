@@ -48,12 +48,20 @@ const baseRestrictedSyntax = [
     selector: "JSXAttribute[name.name='style']",
     message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
-  {
-    // Any use at all (member access, destructuring, aliasing, dynamic keys), not just VITE_* reads.
-    selector: "MemberExpression[object.type='MetaProperty'][property.name='env']",
+  // import.meta.env in any form, not just VITE_* reads. Named members such as import.meta.url and
+  // import.meta.glob stay allowed.
+  ...[
+    // import.meta.env
+    "MemberExpression[object.type='MetaProperty'][property.name='env']",
+    // import.meta['env'], import.meta[key]
+    "MemberExpression[object.type='MetaProperty'][computed=true]",
+    // import.meta on its own: const { env } = import.meta, const meta = import.meta
+    "MetaProperty[meta.name='import']:not(MemberExpression > MetaProperty)",
+  ].map((selector) => ({
+    selector,
     message:
       "Don't use import.meta.env; read settings through '@nemo/runtime-config' (readEnv, readBaseUrl), adding an explicit helper there for any other value. import.meta.env only sees the build env, not the deployment's settings.",
-  },
+  })),
 ];
 
 const dangerMenuItemMessage =
@@ -175,6 +183,13 @@ const vitestImportPath = {
   allowTypeImports: true,
 };
 
+const routerLinkImportPath = {
+  name: 'react-router',
+  importNames: ['Link', 'NavLink'],
+  message:
+    "Import Link and NavLink from '@nemo/common/src/components/PrefetchLink' instead. They load the page's code when the link is hovered or focused.",
+};
+
 const ignores = [
   `${pathPrefix}packages/studio/dist`,
   `${pathPrefix}packages/studio/public/vendor`,
@@ -200,6 +215,11 @@ export default [
     },
   },
   {
+    rules: {
+      curly: ['error', 'all'],
+    },
+  },
+  {
     ...reactRefresh.configs.vite,
     files: ['packages/studio/**/*.{jsx,tsx}'],
   },
@@ -217,7 +237,10 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -234,7 +257,10 @@ export default [
       ...baseRules,
       'import/no-default-export': 'error',
       'no-console': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -257,6 +283,18 @@ export default [
       'vitest/consistent-test-it': ['error', { fn: 'it' }],
       'testing-library/no-debugging-utils': 'error',
       'no-restricted-imports': ['error', { paths: [vitestImportPath] }],
+    },
+  },
+  // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
+  // `prefetch`, so they keep the plain NavLink. Shared test helpers mock `react-router` as a whole.
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
+      `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+      `${pathPrefix}packages/studio/src/tests/**/*.{ts,tsx}`,
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
     },
   },
   // Re-merge the alias rule into common/studio tests, since the block above replaces no-restricted-imports

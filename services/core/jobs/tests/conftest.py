@@ -5,6 +5,7 @@ import datetime
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -302,7 +303,9 @@ def mock_jobs_client():
 @fixture
 def mock_secrets_client():
     """Create a mock AsyncSecretsClient for testing."""
-    return AsyncMock()
+    secrets = AsyncMock()
+    secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
+    return secrets
 
 
 @fixture

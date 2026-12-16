@@ -38,7 +38,9 @@ const renderJob = (
   queryCache?: QueryCache
 ) => {
   const attemptIds = [...new Set(pages.flat().map((step) => step.attempt_id))];
-  if (!attemptIds.length) attemptIds.push('attempt-1');
+  if (!attemptIds.length) {
+    attemptIds.push('attempt-1');
+  }
   server.use(
     http.get(JOB_URL, () =>
       HttpResponse.json({
@@ -128,6 +130,9 @@ describe('JobDetailRoute backend links', () => {
         makeStep('step-2', 'evaluate', 'attempt-1', {
           links: [
             null,
+            { label: ' ', url: 'https://blank.example/' },
+            { url: 'https://unlabelled.example/' },
+            { label: 'Invalid URL type', url: ['https://coercible.example/'] },
             { label: 'Invalid scheme', url: 'javascript:alert(1)' },
             { label: 'Credentials', url: 'https://viewer@example.test/' },
             { label: 'Valid', url: 'https:compute.example/logs' },
@@ -139,7 +144,9 @@ describe('JobDetailRoute backend links', () => {
     expect(
       await screen.findByRole('link', { name: /Valid.*evaluate.*compute.example/ })
     ).toHaveAttribute('href', 'https://compute.example/logs');
-    expect(screen.queryByRole('link', { name: /Invalid scheme|Credentials/ })).toBeNull();
+    expect(
+      screen.queryByRole('link', { name: /blank\.example|unlabelled\.example|Invalid|Credentials/ })
+    ).toBeNull();
   });
 
   it('keeps links for separate attempts across all step pages', async () => {

@@ -19,7 +19,7 @@ env: {}
 # When set, the chart does not create or generate the default api-env Secret; use your own Secret (for example, from Vault or sealed-secrets).
 envFromSecret: ""
 
-# -- Secrets service configuration.
+# -- Platform secret material configuration.
 secrets:
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
@@ -65,6 +65,23 @@ secrets:
       affinity: {}
       # -- Tolerations for the key generation hook.
       tolerations: []
+  tokenSigning:
+    # -- Existing Kubernetes Secret containing an unencrypted PEM-encoded RSA private key for signing NeMo Helix JWTs
+    # (workload token exchange, Scoped Access Keys, and OIDC user token signing).
+    # When name is set, the chart mounts that Secret and sets auth.token_signing.private_key_file automatically instead of generating a Secret.
+    existingSecret:
+      # -- Name of an existing Kubernetes Secret containing the RSA signing key.
+      name: ""
+      # -- Key inside existingSecret containing the PEM-encoded RSA private key.
+      key: private-key.pem
+    # -- Automatic RSA signing key generation used when auth requires token signing (such as auth.oidc.workload),
+    # no existingSecret is set, and no private_key_file is explicitly configured in platformConfig.
+    # Reuses the existing Secret on upgrade via Helm lookup rather than rotating the key.
+    generated:
+      # -- Automatically generate a 4096-bit RSA private key Secret when token signing is needed.
+      enabled: true
+    # -- Directory where the chart mounts the token signing Secret on pods that sign platform tokens.
+    mountPath: /etc/nhx/token-signing
 
 # -- You can use an existing Kubernetes secret for communicating with the NGC API for downloading models. The chart uses the `ngcAPIKey` value to generate the secret if you set this to an empty string.
 existingSecret: ngc-api
@@ -83,6 +100,22 @@ evals:
   # submit Evals jobs is trusted to run code as the platform. Sets both the API setting
   # (`evals.allow_insecure_cloudpickle_metrics`) and the Kubernetes and Volcano job environment.
   allowInsecureCloudpickleMetrics: false
+  # -- A `cpu/gym` Jobs profile for colocated Gym evaluations, which install each Gym server's dependencies at
+  # startup and need more CPU and disk than other CPU jobs. It copies `platformConfig.jobs.executor_defaults.kubernetes_job`
+  # and replaces its resources. A `cpu/gym` entry in `platformConfig.jobs.executors` replaces it.
+  gymProfile:
+    # -- Render the profile and set `evals.gym_job_executor_profile` to it.
+    enabled: true
+    # -- The profile's container resources.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
 
 # -- Connection settings for an already-installed OpenSandbox server.
 # Used when sandboxClusterCapable is true. Copy the API-key Secret into the Helm
@@ -228,6 +261,13 @@ builder:
     username: builder
     # -- The password the registry takes. Required when enabled.
     password: null
+
+# -- IP family settings for Helix Services and listeners.
+networking:
+  # -- Service IP family policy: empty (cluster default), SingleStack, PreferDualStack, or RequireDualStack. Empty preserves existing Service allocations on upgrade.
+  ipFamilyPolicy: ""
+  # -- Ordered Service IP families (IPv4 and/or IPv6). Empty uses the cluster default. Set explicitly for IPv6-only clusters; the first family is the primary family and cannot be changed on an existing Service.
+  ipFamilies: []
 
 # -- Multi-node networking configuration for distributed GPU training.
 # These settings control Kyverno policies that inject cloud-specific networking and NCCL configurations.
@@ -377,6 +417,8 @@ networkPolicies:
             - 169.254.0.0/16
             - 172.16.0.0/12
             - 192.168.0.0/16
+      # -- Opt-in IPv6 destinations for managed jobs. Enabling an IPv6 Service family alone does not expand the external egress allowlist.
+      ipv6IPBlocks: []
       # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
       ports: []
     # -- Extra NetworkPolicy egress rules appended to the managed job policy, for cluster-specific dependencies or additional allowed CIDRs.
@@ -651,7 +693,7 @@ externalClickhouse:
 # Applied after the base platform config is evaluated for templates. Enables adding / overriding YAML-based elements in the evaluated platform config.
 # It is usually recommended to use this config section instead of `baseHelixConfig` unless you need to use templating features.
 # For example, you can set the NIM default StorageClass via models.controller.backends.deployments_plugin.default_storage_class.
-# For full configuration reference, see https://docs.nvidia.com/nemo-helix
+# For full configuration reference, see https://docs.nvidia.com/nemo-helix. See the generated workspace roles at the end of `values.yaml` for role overrides.
 platformConfig: {}
 
 # -- Base platform configuration settings
@@ -695,7 +737,7 @@ baseHelixConfig: |
 
   # -- service is the common configuration for service settings on the platform
   service:
-    host: "0.0.0.0"
+    host: ""
     port: {{ toString .Values.api.service.port }}
     log_format: json
 
@@ -828,6 +870,9 @@ baseHelixConfig: |
   # -- evals is the configuration specific to the Evals service
   evals:
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
+    {{- if (.Values.evals.gymProfile | default dict).enabled }}
+    gym_job_executor_profile: gym
+    {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
     runs:
@@ -1078,6 +1123,9 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API.
+    enabled: false
   # -- Labels for the API service pod.
   podLabels: {}
   # -- Run a root init container that chowns the local files volume to the API container's `runAsUser:runAsGroup` (the pod's where the container sets none). Enable once when upgrading from a chart version that ran the API as root (before the UID 1000 default), because `fsGroup` does not re-own existing files on local-path or hostPath volumes. Uses `core.storage.volumePermissionsImage`; no effect when files use object storage.
@@ -1502,7 +1550,7 @@ envoyProxy:
     type: ClusterIP
     # -- The port number to expose for the service.
     port: 8080
-    # -- Expose the Envoy admin port through the Kubernetes Service. Enable only for controlled in-cluster scraping or debugging.
+    # -- Bind the stock Envoy admin listener to the pod network and expose it through the Service. By default it listens only on loopback and the stock /ready probes run inside the container. Enable only for controlled in-cluster scraping or debugging.
     exposeAdminPort: false
     # -- Annotations for the Envoy service.
     annotations: {}
@@ -1598,7 +1646,7 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. When set, this replaces the chart's default passthrough Envoy config.
+  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.
@@ -1619,3 +1667,129 @@ envoyProxy:
     labels: {}
     # -- Additional annotations to add to the ServiceMonitor
     annotations: {}
+
+# Copy the core role definitions you intend to customize into your own values file.
+# Plugin grants are preserved by default. Set preserve_plugin_grants: false
+# on a role to use its configured direct permissions exactly.
+# Use your deployment's Auth bundle to inspect active grants and overrides.
+# BEGIN GENERATED WORKSPACE ROLES
+# platformConfig:
+#   auth:
+#     roles:
+#       Admin:
+#         permissions:
+#           - iam.create
+#           - iam.read
+#           - iam.delete
+#           - iam.list
+#           - intake.sessions.delete
+#           - workspaces.update
+#           - workspaces.delete
+#           - workspaces.members.list
+#           - workspaces.members.create
+#           - workspaces.members.update
+#           - workspaces.members.delete
+#           - models.trust-remote-code.set
+#           - models.tool-call-plugin.set
+#         includes:
+#           - Editor
+#         description: Full workspace management capabilities
+#       Editor:
+#         permissions:
+#           - filesets.create
+#           - filesets.delete
+#           - filesets.update
+#           - guardrails.checks.exec
+#           - guardrails.configs.create
+#           - guardrails.configs.delete
+#           - guardrails.configs.update
+#           - inference.deployment-configs.create
+#           - inference.deployment-configs.delete
+#           - inference.deployments.create
+#           - inference.deployments.delete
+#           - inference.deployments.update
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.create
+#           - inference.providers.delete
+#           - inference.providers.update
+#           - inference.virtual-models.create
+#           - inference.virtual-models.delete
+#           - inference.virtual-models.update
+#           - intake.annotations.create
+#           - intake.annotations.delete
+#           - intake.evaluations.create
+#           - intake.evaluations.delete
+#           - intake.evaluations.update
+#           - intake.evaluator-results.create
+#           - intake.experiments.create
+#           - intake.experiments.delete
+#           - intake.experiments.update
+#           - intake.ingest.create
+#           - jobs.cancel
+#           - jobs.create
+#           - jobs.delete
+#           - jobs.update
+#           - models.adapters.create
+#           - models.adapters.delete
+#           - models.adapters.update
+#           - models.create
+#           - models.delete
+#           - models.prompts.create
+#           - models.prompts.delete
+#           - models.prompts.update
+#           - models.update
+#           - projects.create
+#           - projects.delete
+#           - projects.update
+#           - secrets.create
+#           - secrets.delete
+#           - secrets.update
+#           - workspaces.update
+#         includes:
+#           - Viewer
+#         description: Read and write access to workspace resources
+#       Viewer:
+#         permissions:
+#           - filesets.list
+#           - filesets.read
+#           - guardrails.configs.list
+#           - guardrails.configs.read
+#           - inference.deployment-configs.list
+#           - inference.deployment-configs.read
+#           - inference.deployments.list
+#           - inference.deployments.read
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.list
+#           - inference.providers.read
+#           - inference.virtual-models.list
+#           - inference.virtual-models.read
+#           - intake.annotations.list
+#           - intake.annotations.read
+#           - intake.evaluations.read
+#           - intake.evaluator-results.list
+#           - intake.evaluator-results.read
+#           - intake.experiments.read
+#           - intake.sessions.read
+#           - intake.spans.list
+#           - intake.spans.read
+#           - intake.trace-metrics.read
+#           - intake.traces.read
+#           - jobs.list
+#           - jobs.read
+#           - models.adapters.list
+#           - models.adapters.read
+#           - models.list
+#           - models.prompts.read
+#           - models.read
+#           - projects.list
+#           - projects.read
+#           - secrets.list
+#           - secrets.read
+#           - workspaces.list
+#           - workspaces.read
+#         description: Read-only access to workspace resources
+# END GENERATED WORKSPACE ROLES

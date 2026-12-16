@@ -68,7 +68,9 @@ export const SearchBaseModels = ({ workspace, selectedModels, setSelectedModels 
         onInputValueChange={setFilter}
         onValueChange={(value) => {
           setFilter('');
-          if (typeof value === 'string') handleChange(value);
+          if (typeof value === 'string') {
+            handleChange(value);
+          }
         }}
       >
         <ComboboxTrigger

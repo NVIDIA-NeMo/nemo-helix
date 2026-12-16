@@ -1,8 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { describe, expect, it } from 'vitest';
-import { collectSchemaExtension, SCHEMA_EXTENSIONS } from './generate-schema-extensions';
+import {
+  COMPLETE_MARKER,
+  collectSchemaExtension,
+  SCHEMA_EXTENSIONS,
+  writeModules,
+} from './generate-schema-extensions';
 
 const KEY = 'x-learning-rate-defaults';
 const extension = SCHEMA_EXTENSIONS[KEY];
@@ -37,5 +46,43 @@ describe('x-learning-rate-defaults validator', () => {
 
   it('accepts well-formed rules', () => {
     expect(extension.validate(rules)).toBe(true);
+  });
+});
+
+describe('writeModules', () => {
+  const withDir = (run: (dir: string) => void) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-extensions-'));
+    try {
+      run(dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('writes every module and then marks the directory complete', () => {
+    withDir((dir) => {
+      writeModules(dir, { 'a.ts': 'a', 'b.ts': 'b' }, true);
+
+      expect(fs.readdirSync(dir).sort()).toEqual([COMPLETE_MARKER, 'a.ts', 'b.ts']);
+      expect(fs.readFileSync(path.join(dir, 'b.ts'), 'utf8')).toBe('b');
+    });
+  });
+
+  it('leaves the directory incomplete when a write fails partway', () => {
+    withDir((dir) => {
+      writeModules(dir, { 'a.ts': 'a' }, true);
+      fs.mkdirSync(path.join(dir, 'b.ts', 'blocker'), { recursive: true });
+
+      expect(() => writeModules(dir, { 'a.ts': 'a2', 'b.ts': 'b' }, true)).toThrow();
+      expect(fs.existsSync(path.join(dir, COMPLETE_MARKER))).toBe(false);
+    });
+  });
+
+  it('does not mark a subset of services complete', () => {
+    withDir((dir) => {
+      writeModules(dir, { 'a.ts': 'a' }, false);
+
+      expect(fs.readdirSync(dir)).toEqual(['a.ts']);
+    });
   });
 });

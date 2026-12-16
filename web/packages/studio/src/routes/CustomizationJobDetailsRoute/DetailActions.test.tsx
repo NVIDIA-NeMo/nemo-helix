@@ -1,21 +1,36 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { downloadPayload } from '@nemo/common/src/utils/download';
 import { getCustomizationListJobTemplatesQueryKey } from '@nemo/sdk/generated/customizer/customization-job-templates';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { customizationJob1 } from '@studio/mocks/customizer/customization-jobs';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { DetailActions } from '@studio/routes/CustomizationJobDetailsRoute/DetailActions';
+import { getNewCustomizationFormRoute } from '@studio/routes/utils';
 import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { CustomizationBackend } from '@studio/util/customizationBackend';
 import { QueryClient } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+vi.mock('@nemo/common/src/utils/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/common/src/utils/download')>()),
+  downloadPayload: vi.fn(() => true),
+}));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledIds = () =>
+  pageActions()
+    .filter((a) => a.enabled !== false)
+    .map((a) => a.id);
 
 describe('DetailActions', () => {
   beforeEach(() => {
@@ -220,6 +235,88 @@ describe('DetailActions', () => {
         )
       );
       invalidate.mockRestore();
+    });
+  });
+
+  describe('palette commands', () => {
+    it('offers Clone, Save as template and metric downloads for a finished job, without Cancel', async () => {
+      const navigate = vi.fn();
+      mockUseNavigate(navigate);
+      render(
+        <TestProviders>
+          <DetailActions
+            status={HelixJobStatus.completed}
+            backend={CustomizationBackend.automodel}
+            name={customizationJob1.name}
+            job={customizationJob1}
+          />
+        </TestProviders>
+      );
+
+      expect(enabledIds()).toEqual([
+        'customization.clone',
+        'customization.save-template',
+        'customization.download-json',
+        'customization.download-jsonl',
+        'customization.download-csv',
+      ]);
+
+      await act(async () => {
+        pageActions()
+          .find((a) => a.id === 'customization.download-csv')!
+          .perform();
+      });
+      expect(downloadPayload).toHaveBeenCalledWith(
+        expect.anything(),
+        `${customizationJob1.name}-metrics`,
+        'csv'
+      );
+
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'customization.clone')!
+          .perform()
+      );
+
+      expect(navigate).toHaveBeenCalledWith(getNewCustomizationFormRoute(workspace1.name), {
+        state: { cloneFromJob: customizationJob1 },
+      });
+    });
+
+    it('offers Cancel for a running job and opens the same confirmation', async () => {
+      render(
+        <TestProviders>
+          <DetailActions
+            status={HelixJobStatus.active}
+            backend={CustomizationBackend.unsloth}
+            name={customizationJob1.name}
+          />
+        </TestProviders>
+      );
+
+      expect(enabledIds()).toEqual(['customization.clone', 'customization.cancel']);
+
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'customization.cancel')!
+          .perform()
+      );
+
+      expect(
+        within(await screen.findByRole('dialog')).getByText(
+          `Cancel customization job '${customizationJob1.name}'?`
+        )
+      ).toBeInTheDocument();
+    });
+
+    it('withholds Cancel while the backend is unknown, like the disabled menu item', () => {
+      render(
+        <TestProviders>
+          <DetailActions status={HelixJobStatus.active} name={customizationJob1.name} />
+        </TestProviders>
+      );
+
+      expect(enabledIds()).toEqual(['customization.clone']);
     });
   });
 });

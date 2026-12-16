@@ -30,14 +30,18 @@ interface AssistantStreamEvent {
 
 const getContentParts = (event: AssistantStreamEvent): AssistantContentPart[] => {
   const content = event.message?.content;
-  if (!Array.isArray(content)) return [];
+  if (!Array.isArray(content)) {
+    return [];
+  }
   return content.filter(isPlainObject);
 };
 
 export const getAssistantPartsFromAssistantEvent = (
   event: unknown
 ): readonly ThreadAssistantMessagePart[] => {
-  if (!isPlainObject(event) || event.type !== 'assistant') return [];
+  if (!isPlainObject(event) || event.type !== 'assistant') {
+    return [];
+  }
 
   const parts = getContentParts(event);
   const message = event.message;
@@ -77,14 +81,18 @@ export const getAssistantTextFromAssistantEvent = (event: unknown): string => {
   const parts = getAssistantPartsFromAssistantEvent(event);
   return parts
     .map((part) => {
-      if (part.type === 'text') return part.text;
+      if (part.type === 'text') {
+        return part.text;
+      }
       return '';
     })
     .join('');
 };
 
 export const parseJsonObject = (value: string): unknown => {
-  if (!value) return undefined;
+  if (!value) {
+    return undefined;
+  }
   try {
     return JSON.parse(value) as unknown;
   } catch (error) {

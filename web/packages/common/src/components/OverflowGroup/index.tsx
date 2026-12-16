@@ -84,7 +84,9 @@ export function OverflowGroup({
   childrenArrayRef.current = childrenArray;
 
   const calculateVisibleItems = useCallback(() => {
-    if (!containerRef.current || !measureRef.current || isHiddenChildrenExpanded) return;
+    if (!containerRef.current || !measureRef.current || isHiddenChildrenExpanded) {
+      return;
+    }
 
     const containerWidth = containerRef.current.offsetWidth;
     const childElements = Array.from(measureRef.current.children) as HTMLElement[];

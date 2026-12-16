@@ -33,8 +33,12 @@ const countColor = (
   count: number,
   kind: 'scored' | 'failed' | 'missing'
 ): 'green' | 'red' | 'yellow' | 'gray' => {
-  if (count === 0) return 'gray';
-  if (kind === 'scored') return 'green';
+  if (count === 0) {
+    return 'gray';
+  }
+  if (kind === 'scored') {
+    return 'green';
+  }
   return kind === 'failed' ? 'red' : 'yellow';
 };
 
@@ -42,7 +46,9 @@ const countColor = (
  *  failed, and how many it never emitted. This is what separates a low mean from low coverage. */
 export const EvalMetricCoverageTable: FC<EvalMetricCoverageTableProps> = ({ summary }) => {
   const rows = coverageRows(summary);
-  if (rows.length === 0) return null;
+  if (rows.length === 0) {
+    return null;
+  }
   return (
     <Stack gap="density-sm" data-testid="eval-metric-coverage">
       <Text kind="body/semibold/md">Coverage</Text>

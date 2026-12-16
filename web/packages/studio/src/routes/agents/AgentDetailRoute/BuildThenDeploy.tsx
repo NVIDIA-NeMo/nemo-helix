@@ -78,10 +78,14 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
 
   // Keyed on the location so StrictMode's second effect run, and Back, do not start another build.
   useEffect(() => {
-    if (handledLocationKey.current === location.key) return;
+    if (handledLocationKey.current === location.key) {
+      return;
+    }
     handledLocationKey.current = location.key;
     const handedOver = getBuildThenDeployRequest(location.state);
-    if (!handedOver) return;
+    if (!handedOver) {
+      return;
+    }
     setRequest(handedOver);
     packageAgent(handedOver.registry ? { registry: handedOver.registry } : {});
     toast.info(
@@ -104,7 +108,9 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
   useEffect(() => () => onPendingChange?.(null), [onPendingChange]);
 
   useEffect(() => {
-    if (!request) return;
+    if (!request) {
+      return;
+    }
     if (submitError) {
       toast.error(
         `Could not start the image build: ${getErrorMessage(submitError) || 'unknown error'}`
@@ -112,7 +118,9 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
       setRequest(null);
       return;
     }
-    if (!ownJob) return;
+    if (!ownJob) {
+      return;
+    }
     if (isComplete && image) {
       deploy({
         workspace,

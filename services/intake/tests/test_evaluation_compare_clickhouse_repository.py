@@ -3,6 +3,7 @@
 
 """Evaluation comparison ClickHouse repository tests."""
 
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from nhx.intake.repository.clickhouse.evaluation_compare import (
 )
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
+from nhx.intake.repository.evaluation_rollup import MissingCreatedAfterError
 
 
 class _Executor(ClickHouseExecutor):
@@ -44,6 +46,7 @@ async def test_get_metric_sessions_reads_latency_without_a_limit() -> None:
     await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
         workspace="default",
         evaluation_names=["base", "cand"],
+        created_after_by_name={"base": None, "cand": None},
         metric=parse_compare_metric("latency_ms"),
     )
 
@@ -74,6 +77,7 @@ async def test_get_metric_sessions_reads_one_evaluator_across_both_evaluations()
     sessions = await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
         workspace="default",
         evaluation_names=["base", "cand"],
+        created_after_by_name={"base": None, "cand": None},
         metric=parse_compare_metric("evaluators.accuracy"),
     )
 
@@ -103,6 +107,7 @@ async def test_get_metric_sessions_reads_tokens_and_cost_from_span_usage() -> No
         sessions = await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
             workspace="default",
             evaluation_names=["base", "cand"],
+            created_after_by_name={"base": None, "cand": None},
             metric=parse_compare_metric(metric_id),
         )
 
@@ -127,8 +132,61 @@ async def test_get_metric_sessions_without_evaluations_skips_the_store() -> None
     sessions = await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
         workspace="default",
         evaluation_names=[],
+        created_after_by_name={},
         metric=parse_compare_metric("tokens"),
     )
 
     assert sessions == []
+    assert executor.queries == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metric_id", "joined_bound"),
+    [
+        ("latency_ms", None),
+        ("evaluators.accuracy", "ingested_at >= toDateTime64(fromUnixTimestamp64Micro(%(created_after_1)s), 3)"),
+        ("cost_usd", "event_ts >= fromUnixTimestamp64Micro(%(created_after_1)s)"),
+        ("tokens", "event_ts >= fromUnixTimestamp64Micro(%(created_after_1)s)"),
+    ],
+)
+async def test_get_metric_sessions_bounds_each_evaluation_to_its_lifetime(
+    metric_id: str, joined_bound: str | None
+) -> None:
+    executor = _Executor([[]])
+    created_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
+        workspace="default",
+        evaluation_names=["base", "cand"],
+        created_after_by_name={"base": None, "cand": created_at},
+        metric=parse_compare_metric(metric_id),
+    )
+
+    (query,) = executor.queries
+    # Only the bounded name gets a lower bound; the other keeps every session.
+    assert "created_after_0" not in query.parameters
+    assert query.parameters["created_after_1"] == int(created_at.timestamp() * 1_000_000)
+    assert (
+        "(evaluation_name != %(evaluation_name_1)s OR event_ts >= fromUnixTimestamp64Micro(%(created_after_1)s))"
+        in query.statement
+    )
+    if joined_bound is not None:
+        # Rows joined by session id are bounded too, so a reused session id cannot pull in
+        # results or spans the deleted namesake ingested.
+        assert joined_bound in query.statement
+
+
+@pytest.mark.asyncio
+async def test_get_metric_sessions_requires_a_bound_entry_per_evaluation() -> None:
+    executor = _Executor([])
+
+    with pytest.raises(MissingCreatedAfterError, match="cand"):
+        await ClickHouseEvaluationCompareRepository(executor).get_metric_sessions(
+            workspace="default",
+            evaluation_names=["base", "cand"],
+            created_after_by_name={"base": None},
+            metric=parse_compare_metric("latency_ms"),
+        )
+
     assert executor.queries == []

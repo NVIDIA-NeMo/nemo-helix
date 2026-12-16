@@ -182,6 +182,8 @@ static_resources:
                             prefix: "/apis/"
                           route:
                             cluster: nemo
+                            # Same as the chart's own route: Envoy's 15 s default would cut long and streamed requests.
+                            timeout: {{ .Values.envoyProxy.timeouts.route | quote }}
                           request_headers_to_add:
                             - header:
                                 key: x-forwarded-proto

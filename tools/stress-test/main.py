@@ -27,7 +27,17 @@ from config import (
     select_step,
     sweep_files,
 )
-from controller import TERMINAL, clean_jobs, clean_results, execute_steps, run_job_prefix, selected_steps, step_summary
+from controller import (
+    TERMINAL,
+    clean_jobs,
+    clean_results,
+    execute_steps,
+    run_job_prefix,
+    selected_steps,
+    step_summary,
+)
+from gym_runner import clean_gym_jobs
+from gym_workload import MockModeError, validate_gym_steps
 from helix import ContextError, HelixCluster, open_cluster
 from job_profile import ProfileError, ProfileFacts, runnable_steps, validate_profile
 from names import NameError, is_run_workspace, resource_name, union_workspace_names
@@ -159,16 +169,32 @@ def run(
         "--workspaces",
         help="Override every step's workspace count for this run. Omit this to use the sweep.",
     ),
+    internal_base_url: str | None = typer.Option(
+        None,
+        "--internal-base-url",
+        help="Platform base URL reachable from inside Gym jobs when --context uses a loopback address.",
+    ),
+    allow_paid_scale: bool = typer.Option(
+        False,
+        "--allow-paid-scale",
+        help="Confirm submitting more than 10 Gym jobs against non-mock gateway_model targets.",
+    ),
 ) -> None:
     """Run unfinished steps, or replace the step named by ``--step``."""
     configure_logging(debug)
     try:
         context_name = _required_context(context)
         sweep = _sweep(config, run_key, step)
-        image_name = _optional_image(image) or sweep.image
+        explicit_image = _optional_image(image)
+        image_name = explicit_image or sweep.image
         if workspaces is not None:
             sweep = _override_workspaces(sweep, _workspace_count(workspaces))
         candidates = (sweep.step(step),) if step is not None else sweep.steps
+        only_gym = all(item.kind == "gym" for item in candidates)
+        if only_gym and explicit_image is not None:
+            raise ProfileError(
+                "--image is not supported for Gym steps; agent-evaluate selects the Gym task image on the server"
+            )
         for candidate in candidates:
             check_job_names(sweep.run_key, candidate)
     except (ConfigError, NameError, ContextError, ProfileError) as exc:
@@ -176,10 +202,14 @@ def run(
     run_dir, _output = _dirs(sweep.run_key)
     try:
         primary_name = resource_name(sweep.run_key)
-        cluster, facts, base_url, auth_enabled = _open_workspace(context_name, job_profile, primary_name, sweep.run_key)
+        cluster, facts, base_url, auth_enabled = (
+            _open_workspace(context_name, job_profile, primary_name, sweep.run_key, False)
+            if only_gym
+            else _open_workspace(context_name, job_profile, primary_name, sweep.run_key)
+        )
         _verify_bundle_context(run_dir, base_url)
-        effective_image = image_name or facts.task_image
-        if effective_image is None:
+        effective_image = None if only_gym else (image_name or facts.task_image)
+        if not only_gym and effective_image is None:
             raise ProfileError(
                 "the sweep has no image and the profile has no default task image; set image in the sweep or pass --image"
             )
@@ -194,18 +224,31 @@ def run(
                 _finish_or_fail(sweep, run_dir, _output, ran=[], skipped=[], only=None, cluster=None)
             return
         kept, skipped = runnable_steps(chosen, auth_enabled=auth_enabled, only=step)
-        validate_profile(facts, [item for item, _force in kept])
+        kept_steps = [item for item, _force in kept]
+        validate_profile(facts, kept_steps, require_stock_image=not only_gym)
+        resolved_internal_url = validate_gym_steps(
+            sweep,
+            kept_steps,
+            allow_paid_scale=allow_paid_scale,
+            base_url=base_url,
+            backend=facts.backend,
+            internal_base_url=internal_base_url,
+        )
         spaces = union_workspace_names(sweep.run_key, [item.workspaces for item, _force in kept])
         previous = [space for item, _ in kept for space in attempt_workspaces(run_dir, sweep.run_key, item)]
         opened: dict[str, HelixCluster] = {primary_name: cluster}
         for space in dict.fromkeys([*spaces, *previous]):
             if space not in opened:
-                shard, _facts, _url, _auth = _open_workspace(context_name, job_profile, space, sweep.run_key)
+                shard, _facts, _url, _auth = (
+                    _open_workspace(context_name, job_profile, space, sweep.run_key, False)
+                    if only_gym
+                    else _open_workspace(context_name, job_profile, space, sweep.run_key)
+                )
                 opened[space] = shard
         for space, target in opened.items():
             if not target.verify_run_fileset(claim=space == primary_name or space in spaces):
                 raise ContextError(f"fileset {space}/{space} has no verified owner for recovery")
-        _announce(facts, auth_enabled, image_name, spaces or None)
+        _announce(facts, auth_enabled, effective_image, spaces or None)
         if skipped:
             print(f"auth is disabled; skipping {', '.join(skipped)}", file=sys.stderr)
         needs_worker = any(item.kind in {"hammer", "barrier"} for item, _force in kept)
@@ -244,8 +287,9 @@ def run(
                 worker_digest=worker_digest,
                 profile=facts,
                 workspace_clusters=opened,
+                internal_base_url=resolved_internal_url,
             )
-    except (ContextError, ClusterWriteError, NemoClientError, OSError) as exc:
+    except (ConfigError, ContextError, ClusterWriteError, MockModeError, NemoClientError, OSError) as exc:
         print(redact(str(exc)), file=sys.stderr)
         code = 1
     _finish_or_fail(
@@ -304,13 +348,20 @@ def clean_results_command(
     try:
         sweep = _sweep(config, run_key, None)
         run_dir, output_dir = _dirs(sweep.run_key)
+        saved_kinds = _recorded_job_kinds(run_dir)
+        has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
         spaces = _cleanup_workspaces(sweep, run_dir)
         clusters: list[HelixCluster] = []
         for space in spaces:
-            cluster, _facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key)
+            # Cleanup submits no workload, so the task image and its stock-image check do not apply.
+            cluster, _facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key, False)
             _verify_bundle_context(run_dir, base_url)
             if cluster.verify_run_fileset():
-                if any(job.status not in TERMINAL for job in cluster.jobs(run_job_prefix(sweep.run_key))):
+                prefix = run_job_prefix(sweep.run_key)
+                active = any(job.status not in TERMINAL for job in cluster.jobs(prefix))
+                if has_gym and not active:
+                    active = any(job.status not in TERMINAL for job in cluster.gym_jobs(prefix))
+                if active:
                     raise ContextError(f"run {sweep.run_key} still has active jobs in {space}. Use clean-jobs first")
                 clusters.append(cluster)
         clean_results(clusters, run_dir, output_dir)
@@ -341,6 +392,18 @@ def _verify_bundle_context(run_dir: Path, base_url: str) -> None:
         raise ContextError(f"local bundle {run_dir} belongs to {previous}. Use that cluster or a different run key")
 
 
+def _recorded_job_kinds(run_dir: Path) -> set[str]:
+    steps_dir = run_dir / "steps"
+    if not steps_dir.is_dir():
+        return set()
+    kinds: set[str] = set()
+    for path in steps_dir.glob("*/measurement.json"):
+        kind = read_json(path).get("kind")
+        if isinstance(kind, str) and kind:
+            kinds.add(kind)
+    return kinds
+
+
 def _recorded_workspaces(run_dir: Path, run_key: str) -> list[str]:
     path = run_dir / "meta.json"
     stored = read_json(path).get("workspaces") if path.is_file() else None
@@ -367,28 +430,48 @@ def clean_jobs_command(
     configure_logging(debug)
     try:
         sweep = _sweep(config, run_key, None)
+        run_dir, _ = _dirs(sweep.run_key)
+        saved_kinds = _recorded_job_kinds(run_dir)
+        has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
+        has_standard = any(item.kind != "gym" for item in sweep.steps) or bool(saved_kinds - {"gym"})
         counts = [item.workspaces for item in sweep.steps]
         if workspaces is not None:
             counts.append(_workspace_count(workspaces))
         finished = True
-        run_dir, _ = _dirs(sweep.run_key)
         spaces = list(
             dict.fromkeys([*_cleanup_workspaces(sweep, run_dir), *union_workspace_names(sweep.run_key, counts)])
         )
+        cleanup_concurrency = max((s.cleanup_concurrency or 16 for s in sweep.steps if s.kind == "gym"), default=16)
         for space in spaces:
-            cluster, facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key)
+            # Cleanup submits no workload, so the task image and its stock-image check do not apply.
+            cluster, facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key, False)
             _verify_bundle_context(run_dir, base_url)
             _announce(facts, _auth, spaces=[space])
-            finished = (
-                clean_jobs(
-                    cluster,
-                    run_job_prefix(sweep.run_key),
-                    clock=time.monotonic,
-                    sleep=time.sleep,
-                    budget=float(facts.ttl_seconds_before_active + facts.ttl_seconds_active),
+            budget = float(facts.ttl_seconds_before_active + facts.ttl_seconds_active)
+            prefix = run_job_prefix(sweep.run_key)
+            if has_standard:
+                finished = (
+                    clean_jobs(
+                        cluster,
+                        prefix,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                        budget=budget,
+                    )
+                    and finished
                 )
-                and finished
-            )
+            if has_gym:
+                finished = (
+                    clean_gym_jobs(
+                        cluster,
+                        prefix,
+                        concurrency=cleanup_concurrency,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                        budget=budget,
+                    )
+                    and finished
+                )
     except (ConfigError, NameError, ProfileError, ContextError, OSError) as exc:
         _fail(exc)
     if not finished:
@@ -396,13 +479,26 @@ def clean_jobs_command(
 
 
 def _open(sweep: Sweep, context: str | None, job_profile: str) -> tuple[HelixCluster, ProfileFacts, str, bool]:
+    only_gym = all(item.kind == "gym" for item in sweep.steps)
+    if only_gym:
+        return _open_workspace(context, job_profile, resource_name(sweep.run_key), sweep.run_key, False)
     return _open_workspace(context, job_profile, resource_name(sweep.run_key), sweep.run_key)
 
 
 def _open_workspace(
-    context: str | None, job_profile: str, workspace: str, run_key: str
+    context: str | None,
+    job_profile: str,
+    workspace: str,
+    run_key: str,
+    require_stock_image: bool = True,
 ) -> tuple[HelixCluster, ProfileFacts, str, bool]:
-    return open_cluster(context=context, workspace=workspace, profile_name=job_profile, run_key=run_key)
+    return open_cluster(
+        context=context,
+        workspace=workspace,
+        profile_name=job_profile,
+        run_key=run_key,
+        require_stock_image=require_stock_image,
+    )
 
 
 def _override_workspaces(sweep: Sweep, count: int) -> Sweep:

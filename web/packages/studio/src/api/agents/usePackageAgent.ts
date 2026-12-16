@@ -57,7 +57,9 @@ export const usePackageAgent = ({
         filter: jsonFilter<PackageAgentJobsListFilter>({ 'spec.agent': { $eq: agentName } }),
       });
       const job = page.data[0];
-      if (!job?.name) return null;
+      if (!job?.name) {
+        return null;
+      }
       return { name: job.name, createdAt: parseJobTimestamp(job.created_at) };
     },
     enabled: enabled && !jobName,

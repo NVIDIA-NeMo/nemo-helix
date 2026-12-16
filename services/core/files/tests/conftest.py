@@ -6,11 +6,19 @@
 from typing import AsyncIterator
 
 import pytest
+from nhx.common.auth import AuthClient
+from nhx.common.auth.models import Principal
+from nhx.common.config import AuthConfig
 from nhx.core.files.app.backends.base import ByteRange, FileInfo, StorageImpl
 from nhx.testing.blockbuster import blockbuster_fixture
 
 # Enable BlockBuster to detect blocking calls in async code
 blockbuster = blockbuster_fixture(autouse=True)
+
+
+@pytest.fixture
+def unrestricted_auth_client() -> AuthClient:
+    return AuthClient(principal=Principal(id="test@example.com"), config=AuthConfig(enabled=False))
 
 
 # ============================================================================

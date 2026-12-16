@@ -13,6 +13,7 @@ from nhx_evals_sdk.agent_eval.metrics import (
     ToolCallCountMetric,
 )
 from nhx_evals_sdk.metrics.bleu import BLEUMetric
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.f1 import F1Metric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -51,6 +52,7 @@ MetricVariants: TypeAlias = (
     | ExactMatchMetric
     | F1Metric
     | LLMJudgeMetric
+    | DecisionJudgeMetric
     | NumberCheckMetric
     | RemoteMetric
     | NemoAgentToolkitRemoteMetric

@@ -128,6 +128,22 @@ def test_delegated_route_cannot_use_actor_grants(
     assert result[0]["result"]["allowed"] is False
 
 
+@pytest.mark.parametrize("suffix", ["", "/files", "/-/agent.yaml"])
+def test_agent_source_reads_follow_current_requester_grant(policy_data: dict[str, Any], suffix: str) -> None:
+    policy = OPAPolicy(str(ensure_embedded_policy_wasm()))
+    policy.set_data(policy_data)
+    request = {
+        "principal_id": "service:agents",
+        "on_behalf_of_principal_id": "viewer",
+        "method": "GET",
+        "path": f"/apis/files/v2/workspaces/private/filesets/source{suffix}",
+    }
+    assert policy.evaluate(request, entrypoint=0)[0]["result"]["allowed"] is True
+    del policy_data["authz"]["principals"]["viewer"]["workspaces"]["private"]
+    policy.set_data(policy_data)
+    assert policy.evaluate(request, entrypoint=0)[0]["result"]["allowed"] is False
+
+
 @pytest.mark.parametrize("actor", ["service:intake", "service:platform-admin"])
 def test_delegated_private_workspace_read_needs_subject_membership(policy: OPAPolicy, actor: str) -> None:
     for subject, expected in [("viewer", True), ("non-member", False)]:
@@ -679,6 +695,109 @@ def test_delegated_wildcard_reads_preserve_existing_admission(
     assert result[0]["result"]["allowed"] is True
 
 
+# principal -> workspace -> roles
+PrincipalBindings = dict[str, dict[str, dict[str, list[str]]]]
+
+SEEDED_VIEWER: PrincipalBindings = {"*": {"workspaces": {"system": ["Viewer"]}}}
+MODELS_LIST = "/apis/models/v2/workspaces/-/models"
+FILES_HEAD = "/apis/files/v2/workspaces/-/filesets/example/-/file.txt"
+# Only ServiceEntityStore holds the permission this route requires; Viewer does not.
+ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
+
+
+@pytest.mark.parametrize(
+    ("principal", "bindings", "groups", "method", "path", "allowed"),
+    [
+        ("user", SEEDED_VIEWER, [], "GET", MODELS_LIST, True),
+        ("user", SEEDED_VIEWER, [], "HEAD", FILES_HEAD, True),
+        ("user", {}, [], "GET", MODELS_LIST, False),
+        ("user", {}, [], "HEAD", FILES_HEAD, False),
+        ("user", {**SEEDED_VIEWER, "user": {"workspaces": {"private": ["Admin"]}}}, [], "GET", MODELS_LIST, True),
+        ("service:default", {}, [], "GET", MODELS_LIST, True),
+        ("service:default", {}, [], "HEAD", FILES_HEAD, True),
+        (
+            "service:limited",
+            {"service:limited": {"workspaces": {"system": ["Viewer"]}}},
+            [],
+            "GET",
+            ENTITIES_GET,
+            False,
+        ),
+        (
+            "service:limited",
+            {"service:limited": {"workspaces": {"system": ["WorkspaceCreator"]}}},
+            [],
+            "HEAD",
+            FILES_HEAD,
+            False,
+        ),
+        ("platform-admin", {}, [], "GET", MODELS_LIST, True),
+        # A verified group is not an internal service, so a service-shaped group name gets no implicit role.
+        ("user", {}, ["service:fake"], "GET", MODELS_LIST, False),
+        ("user", {}, ["service:fake"], "HEAD", FILES_HEAD, False),
+        ("user", {"team-a": {"workspaces": {"system": ["Viewer"]}}}, ["team-a"], "GET", MODELS_LIST, True),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "HEAD",
+            FILES_HEAD,
+            True,
+        ),
+        (
+            "user",
+            {"service:admins": {"workspaces": {"system": ["HelixAdmin"]}}},
+            ["service:admins"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
+    ],
+    ids=[
+        "seeded-viewer-get",
+        "seeded-viewer-head",
+        "no-seed-get",
+        "no-seed-head",
+        "workspace-admin-with-seed",
+        "service-default-get",
+        "service-default-head",
+        "service-explicit-role-get",
+        "service-explicit-role-head",
+        "admin",
+        "service-shaped-group-get",
+        "service-shaped-group-head",
+        "group-with-system-viewer",
+        "service-shaped-group-with-binding-get",
+        "service-shaped-group-with-binding-head",
+        "service-shaped-group-helix-admin",
+    ],
+)
+def test_direct_wildcard_reads_require_route_permission_in_system(
+    policy: OPAPolicy,
+    policy_data: dict[str, Any],
+    principal: str,
+    bindings: PrincipalBindings,
+    groups: list[str],
+    method: str,
+    path: str,
+    allowed: bool,
+) -> None:
+    # The seeded wildcard Viewer binding on "system" is what lets users list across workspaces.
+    policy_data["authz"]["principals"].update(bindings)
+    policy.set_data(policy_data)
+    request = {"principal_id": principal, "principal_groups": groups, "method": method, "path": path}
+    result = policy.evaluate(request, entrypoint=0)
+    assert result[0]["result"]["allowed"] is allowed
+
+
 @pytest.mark.parametrize("actor_allowed", [True, False])
 @pytest.mark.parametrize("subject", ["non-member", "platform-admin"])
 def test_delegated_cross_workspace_reads_keep_actor_requirements(
@@ -892,6 +1011,7 @@ def test_by_id_entity_mutations_require_actor_storage_grants(
             "on_behalf_of_principal_id": subject or "",
             "method": method,
             "path": "/apis/entities/v2/workspaces/private/entities/default/by-id/default-id",
+            "target": {"service": "entities", "entity_type": "default"},
         },
         entrypoint=0,
     )

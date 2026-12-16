@@ -24,6 +24,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
@@ -50,11 +51,14 @@ class RunOutcome(BaseModel):
     total: int = Field(ge=0, description="Units the run produced.")
     errored: int = Field(ge=0, description="Units that reported an error while being produced or scored.")
     scored: int = Field(ge=0, description="Units with at least one usable (non-failed, non-NaN) metric value.")
+    captured: int = Field(
+        default=0, ge=0, description="Units recorded without error for grading outside Helix, so never scored."
+    )
 
     @property
     def failed(self) -> bool:
-        """True when the run produced units but none of them scored."""
-        return self.total > 0 and self.scored == 0
+        """True when the run produced units but none of them scored or was captured."""
+        return self.total > 0 and self.scored == 0 and self.captured == 0
 
     @property
     def message(self) -> str:
@@ -62,6 +66,11 @@ class RunOutcome(BaseModel):
             return (
                 f"No usable scores across {self.total} {self.unit} ({self.errored} reported errors). "
                 "See the job logs for the underlying request or metric failures."
+            )
+        if self.captured:
+            return (
+                f"{self.captured} of {self.total} {self.unit} captured; scored outside Helix; "
+                f"{self.errored} reported errors."
             )
         return f"{self.scored} of {self.total} {self.unit} scored; {self.errored} reported errors."
 
@@ -72,10 +81,26 @@ class RunOutcome(BaseModel):
         return {STATUS_DETAILS_KEY: self.details()}
 
 
-def agent_eval_outcome(result: AgentEvalResult) -> RunOutcome:
-    """Trials count as errored when they failed to produce or carry a producer error."""
+def agent_eval_outcome(result: AgentEvalResult, *, external_scoring: bool = False) -> RunOutcome:
+    """Count producer errors and trials where a judge exhausted its budget.
+
+    Captures count only when ``external_scoring`` says this job ran an externally graded Gym target:
+    reused trials keep their capture marker, and a job that scores them must still produce scores.
+    """
+    # Several judges can run out of tokens on the same trial. Count it once.
+    # Read the serialized exception name without loading the OpenAI client at plugin startup.
+    budget_failures = {
+        (score.task_id, score.trial_id)
+        for score in result.scores
+        if score.status is AgentEvalScoreStatus.FAILED
+        and any(d.details.get("exception_type") == "TokenBudgetExhaustedError" for d in score.diagnostics)
+    }
     errored = sum(
-        1 for trial in result.trials if trial.status is AgentEvalTrialStatus.FAILED or trial.error is not None
+        1
+        for trial in result.trials
+        if trial.status is AgentEvalTrialStatus.FAILED
+        or trial.error is not None
+        or (trial.task_id, trial.id) in budget_failures
     )
     # Trial ids may repeat (Gym derives them from a rollout index), and a score names only the id,
     # so a usable score cannot be pinned to one duplicate. Cap scored trials per id at the number of
@@ -87,14 +112,29 @@ def agent_eval_outcome(result: AgentEvalResult) -> RunOutcome:
     )
     trials_by_id = Counter(trial.id for trial in result.trials)
     scored = sum(min(count, usable_scores_by_id[trial_id]) for trial_id, count in trials_by_id.items())
-    return RunOutcome(unit="trials", total=len(result.trials), errored=errored, scored=scored)
+    captured = sum(
+        1
+        for trial in result.trials
+        if external_scoring
+        and trial.metadata.get(SCORED_OUTSIDE_HELIX)
+        and trial.status is not AgentEvalTrialStatus.FAILED
+        and trial.error is None
+    )
+    return RunOutcome(unit="trials", total=len(result.trials), errored=errored, scored=scored, captured=captured)
 
 
 def row_eval_outcome(result: EvaluationResult | BenchmarkEvaluationResult) -> RunOutcome:
     """Rows count as errored when inference or any metric recorded an error for them."""
     rows = result.row_scores
     errored = sum(1 for row in rows if row_status(row) == "error" or "inference_error" in row.sample)
-    scored = sum(1 for row in rows if any(_has_usable_value(outputs) for outputs in row.metrics.values()))
+    # A failed cascade may still carry decision confidence or an escalation flag.
+    scored = sum(
+        1
+        for row in rows
+        if any(
+            key not in (row.metric_errors or {}) and _has_usable_value(outputs) for key, outputs in row.metrics.items()
+        )
+    )
     return RunOutcome(unit="rows", total=len(rows), errored=errored, scored=scored)
 
 

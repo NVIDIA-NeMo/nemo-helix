@@ -115,7 +115,7 @@ def test_wall_clock_wraps_load_and_train_but_not_save(tmp_path: Path, monkeypatc
         lambda *args, **kwargs: object(),
     )
     monkeypatch.setattr(unsloth_sft, "PausePoller", _IdlePoller)
-    monkeypatch.setattr(unsloth_sft, "create_pause_callback", lambda requested: SimpleNamespace(stopped=False))
+    monkeypatch.setattr(unsloth_sft, "create_pause_callback", lambda *args: SimpleNamespace(stopped=False))
 
     spec = UnslothJobOutput(
         model=ModelLoadSpec(name="meta/llama", load_in_4bit=False),

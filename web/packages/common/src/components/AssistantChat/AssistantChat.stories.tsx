@@ -122,7 +122,9 @@ const makeIndexedExampleResponseHandler = ({
         enqueueNext();
       },
       cancel() {
-        if (timeoutId) clearTimeout(timeoutId);
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+        }
       },
     });
 

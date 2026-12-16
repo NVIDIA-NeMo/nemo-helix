@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from statistics import fmean, mean
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
 
 TRIALS_STATUS_KEY = "trials"
 """Status-details key under which a task Job reports its trials, as a list of :class:`TrialProgress`."""
@@ -33,7 +33,7 @@ class TrialPhase(StrEnum):
     VERIFYING = "verifying"  # The agent finished; the verifier is scoring its work.
     RETRYING = "retrying"  # The attempt raised and Harbor will run the trial again.
     SUCCEEDED = "succeeded"  # The trial ended without an error; see reward.
-    ERRORED = "errored"  # The last attempt raised; reward is set only if the verifier still scored it.
+    ERRORED = "errored"  # The last attempt raised; the trial can still contribute a reward.
     CANCELLED = "cancelled"  # Harbor cancelled the trial, or the task Job stopped or raised before it ended.
 
 
@@ -77,6 +77,11 @@ class TrialCounts(BaseModel):
     errors: dict[str, int] = Field(
         default_factory=dict, description="Errored trials by exception type, for example {'AgentTimeoutError': 1}."
     )
+
+    @computed_field(description="Finished trials, including trials that ended with an error.")
+    @property
+    def completed(self) -> int:
+        return self.phases.get(TrialPhase.SUCCEEDED, 0) + self.phases.get(TrialPhase.ERRORED, 0)
 
 
 def count_trials(trials: Sequence[TrialProgress]) -> TrialCounts:

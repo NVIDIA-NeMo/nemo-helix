@@ -16,7 +16,9 @@ export function buildPromptRowsFromParsedRows(
   sampleMethod: FileSampleMethod
 ): PromptRow[] {
   const promptKey = fileResult.keyMapping.promptKey;
-  if (!promptKey || !fileResult.parsedRows?.length) return [];
+  if (!promptKey || !fileResult.parsedRows?.length) {
+    return [];
+  }
 
   const parsedRows = fileResult.parsedRows;
   const indices = sampleIndices(parsedRows.length, sampleMethod, Math.max(1, sampleSize));
@@ -24,9 +26,13 @@ export function buildPromptRowsFromParsedRows(
   const rows: PromptRow[] = [];
   for (const idx of indices) {
     const row = parsedRows[idx];
-    if (!row) continue;
+    if (!row) {
+      continue;
+    }
     const promptValue = resolveKeyPath(row, promptKey);
-    if (promptValue === null || promptValue === undefined) continue;
+    if (promptValue === null || promptValue === undefined) {
+      continue;
+    }
     const prompt = typeof promptValue === 'string' ? promptValue : JSON.stringify(promptValue);
     rows.push({
       sourceIndex: idx,

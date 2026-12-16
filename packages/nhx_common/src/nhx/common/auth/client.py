@@ -19,6 +19,7 @@ from .authz_format import validate_permission_strings
 from .exceptions import InvalidPermissionFormatError
 from .models import Principal
 from .principal_identifier import parse_principal_identifier
+from .target import AuthorizationTarget
 from .token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
@@ -89,11 +90,12 @@ class AuthClient(BaseModel):
             "scope claims, e.g. to prevent a scope-restricted access key from minting a broader one."
         ),
     )
+    access_key_workspace_id: str | None = Field(default=None, description="Immutable ID of the authorized workspace.")
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
-            "Raw bearer token that authenticated this request. Used only for forwarding auth to downstream "
-            "services in workload token-exchange mode, where trusted identity headers are rejected."
+            "Raw bearer token that authenticated this request. Forwarded when downstream services need "
+            "to validate the credential or enforce its scopes."
         ),
     )
     identity_resolution: Optional[dict[str, Any]] = Field(
@@ -107,6 +109,14 @@ class AuthClient(BaseModel):
     def auth_enabled(self) -> bool:
         """Whether authentication is enabled."""
         return self.config.enabled
+
+    @property
+    def trusted_header_identity(self) -> bool:
+        """Whether auth is on, workload token exchange is off, and trusted headers, not a bearer token, set the caller.
+
+        Middleware already refuses trusted headers under exchange; the exchange check keeps this false there anyway.
+        """
+        return self.config.enabled and self.config.oidc.workload is None and self.resolved_bearer_token is None
 
     @property
     def caller_service_name(self) -> Optional[str]:
@@ -133,6 +143,24 @@ class AuthClient(BaseModel):
         ):
             return resolved
         return None
+
+    @property
+    def workload_job_id(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_job_id``: the ``nhx_workload_job_id`` claim of a verified
+        delegated workload access token, else ``None``."""
+        resolved = self._verified_workload_delegation_token()
+        job_id = resolved.claims.raw_claims.get("nhx_workload_job_id") if resolved is not None else None
+        return job_id if isinstance(job_id, str) and job_id else None
+
+    @property
+    def workload_attempt_id(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_attempt_id``: the ``nhx_workload_attempt_id`` claim of a
+        verified delegated workload access token that also names its Job, else ``None``."""
+        if self.workload_job_id is None:
+            return None
+        resolved = self._verified_workload_delegation_token()
+        attempt_id = resolved.claims.raw_claims.get("nhx_workload_attempt_id") if resolved is not None else None
+        return attempt_id if isinstance(attempt_id, str) and attempt_id else None
 
     def workload_service_attributes(self, service: str) -> Optional[dict[str, JsonValue]]:
         """The attributes ``service`` set on the Job this request's workload access token was issued to.
@@ -215,6 +243,8 @@ class AuthClient(BaseModel):
         path: str,
         scopes: Optional[List[str]] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        *,
+        target: AuthorizationTarget | None = None,
     ) -> AuthorizationResult:
         """Check if the current principal is authorized to make a request.
 
@@ -223,9 +253,10 @@ class AuthClient(BaseModel):
 
         Args:
             method: HTTP method (GET, POST, PUT, DELETE, etc.)
-            path: Request path (e.g., "/v2/workspaces/my-ws/models")
+            path: Decoded route path (e.g., "/v2/workspaces/my-ws/models")
             scopes: Optional OAuth2 scopes from the token
             http_client: Optional pre-configured HTTP client (for connection reuse)
+            target: Authorization metadata supplied by the matched route
 
         Returns:
             AuthorizationResult with allowed=True/False and optional reason
@@ -255,6 +286,8 @@ class AuthClient(BaseModel):
             "method": method,
             "path": path,
         }
+        if target is not None:
+            auth_input["target"] = target
         if self.principal.effective_email:
             auth_input["principal_email"] = self.principal.effective_email
         if self.principal.effective_groups:
@@ -270,10 +303,10 @@ class AuthClient(BaseModel):
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 
         # This fact belongs to the verified credential, never a caller-supplied snapshot.
-        if (resolved := self._verified_workload_delegation_token()) is not None:
+        if (delegation := self._verified_workload_delegation_token()) is not None:
             auth_input["verified_workload_delegation"] = True
             for claim in ("nhx_workload_job", "nhx_workload_workspace"):
-                value = resolved.claims.raw_claims.get(claim)
+                value = delegation.claims.raw_claims.get(claim)
                 if isinstance(value, str):
                     auth_input[claim] = value
 
@@ -356,6 +389,17 @@ class AuthClient(BaseModel):
         """Require a literal true decision from a single-shot PDP query."""
         result = await self._pdp_query(pdp_endpoint, auth_input, check_name)
         return result.get(result_key) is True
+
+    def scoped_workspace_id(self) -> str | None:
+        """Return the authorized workspace ID for a restricted key."""
+        from fastapi import HTTPException
+
+        token = self.resolved_bearer_token
+        if token is None or token.access_key_resources is None:
+            return None
+        if self.access_key_workspace_id is None:
+            raise HTTPException(403, detail="Access key workspace restriction")
+        return self.access_key_workspace_id
 
     async def has_permissions(self, workspace_id: str, permissions: List[str]) -> bool:
         """Check the OBO subject's permissions, or the actor's for direct calls.

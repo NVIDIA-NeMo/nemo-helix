@@ -37,7 +37,9 @@ const resolvePath = (row: Row, path: string): unknown => {
 
 /** A resolved value as template text. Objects and arrays become their JSON. */
 const asText = (value: unknown): string => {
-  if (value === undefined || value === null) return '';
+  if (value === undefined || value === null) {
+    return '';
+  }
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 };
 

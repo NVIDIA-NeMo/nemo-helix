@@ -3,7 +3,7 @@
 
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { triggerDownload } from '@nemo/common/src/utils/file';
-import { Download, MoreVert } from '@nemo/icons/icons';
+import { MoreVert } from '@nemo/icons/icons';
 import {
   Button,
   DropdownContent,
@@ -39,7 +39,9 @@ export const FilePreview: FC<CSVPreviewProps> = ({
   const toast = useToast();
 
   const handleDownload = async () => {
-    if (!onDownload) return;
+    if (!onDownload) {
+      return;
+    }
 
     try {
       const blob = await onDownload();
@@ -88,12 +90,7 @@ export const FilePreview: FC<CSVPreviewProps> = ({
             </Button>
           </DropdownTrigger>
           <DropdownContent align="end">
-            <DropdownItem onClick={handleDownload}>
-              <Flex align="center" gap="density-sm">
-                <Download size="20" fill="solid" />
-                Download
-              </Flex>
-            </DropdownItem>
+            <DropdownItem onClick={handleDownload}>Download</DropdownItem>
           </DropdownContent>
         </DropdownRoot>
       )}

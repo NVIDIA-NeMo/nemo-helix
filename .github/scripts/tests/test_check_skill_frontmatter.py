@@ -33,7 +33,7 @@ name: example-skill
 description: An example skill.
 metadata:
   author: someone@example.com
-allowed-tools: Read, Bash
+allowed-tools: Read Bash
 ---
 
 # Example Skill
@@ -64,7 +64,7 @@ name: example-skill
 description: An example skill.
 metadata:
   author: someone@example.com
-allowed-tools: Bash Read
+allowed-tools: Bash, Read
 ---
 
 # Example Skill

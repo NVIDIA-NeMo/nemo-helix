@@ -13,6 +13,7 @@ import {
   type TrendVisibilityChoice,
   trendVisibilityStorageKey,
 } from '@studio/components/charts/ExperimentTrendChart/visibility';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ExperimentDataView } from '@studio/components/dataViews/ExperimentDataView';
 import { ExperimentDeleteButton } from '@studio/components/ExperimentDeleteButton';
 import { ExperimentEditModal } from '@studio/components/ExperimentEditModal';
@@ -66,9 +67,50 @@ export const ExperimentDetailRoute: FC = () => {
   // twice overruled. Gated on `group` because the flag reads false until it loads, which would
   // otherwise look like a mismatch and delete a live choice on every mount.
   useEffect(() => {
-    if (!group || storedTrendChoice === undefined) return;
-    if (!isTrendChoiceCurrent(storedTrendChoice, trendFlag)) clearTrendChoice();
+    if (!group || storedTrendChoice === undefined) {
+      return;
+    }
+    if (!isTrendChoiceCurrent(storedTrendChoice, trendFlag)) {
+      clearTrendChoice();
+    }
   }, [group, storedTrendChoice, trendFlag, clearTrendChoice]);
+
+  const toggleTrend = () => setTrendChoice({ visible: !trendVisible, flag: trendFlag });
+  const togglePareto = () => setParetoVisible(!paretoVisible);
+  const toggleCompare = () => setCompareVisible(!compareVisible);
+
+  // Same gates as the buttons: Edit needs the experiment, the view toggles render with its evaluations.
+  const showsEvaluations = !!group && !error;
+  usePageCommands([
+    {
+      id: 'experiment.edit',
+      title: 'Edit experiment',
+      keywords: ['update', 'rename', 'description'],
+      enabled: !!group,
+      perform: () => setEditOpen(true),
+    },
+    {
+      id: 'experiment.toggle-trend',
+      title: trendVisible ? 'Hide evaluations over time' : 'Show evaluations over time',
+      keywords: ['trend', 'chart'],
+      enabled: showsEvaluations,
+      perform: toggleTrend,
+    },
+    {
+      id: 'experiment.toggle-pareto',
+      title: paretoVisible ? 'Hide Pareto view' : 'Show Pareto view',
+      keywords: ['cost', 'accuracy', 'chart', 'scatter'],
+      enabled: showsEvaluations,
+      perform: togglePareto,
+    },
+    {
+      id: 'experiment.toggle-scorecard',
+      title: compareVisible ? 'Hide scorecard' : 'Show scorecard',
+      keywords: ['compare', 'scores'],
+      enabled: showsEvaluations,
+      perform: toggleCompare,
+    },
+  ]);
 
   useBreadcrumbs({
     items: [
@@ -155,27 +197,15 @@ export const ExperimentDetailRoute: FC = () => {
                 <Text kind="title/sm">Evaluations</Text>
                 {group && (
                   <>
-                    <Button
-                      kind="tertiary"
-                      aria-pressed={trendVisible}
-                      onClick={() => setTrendChoice({ visible: !trendVisible, flag: trendFlag })}
-                    >
+                    <Button kind="tertiary" aria-pressed={trendVisible} onClick={toggleTrend}>
                       <Chart width={12} height={12} className="text-brand" />
                       {trendVisible ? 'Hide over time' : 'Over time'}
                     </Button>
-                    <Button
-                      kind="tertiary"
-                      aria-pressed={paretoVisible}
-                      onClick={() => setParetoVisible(!paretoVisible)}
-                    >
+                    <Button kind="tertiary" aria-pressed={paretoVisible} onClick={togglePareto}>
                       <ChartScatterplot width={12} height={12} className="text-brand" />
                       {paretoVisible ? 'Hide Pareto' : 'Pareto view'}
                     </Button>
-                    <Button
-                      kind="tertiary"
-                      aria-pressed={compareVisible}
-                      onClick={() => setCompareVisible(!compareVisible)}
-                    >
+                    <Button kind="tertiary" aria-pressed={compareVisible} onClick={toggleCompare}>
                       <LayoutDetail width={12} height={12} className="text-brand" />
                       {compareVisible ? 'Hide scorecard' : 'Scorecard'}
                     </Button>

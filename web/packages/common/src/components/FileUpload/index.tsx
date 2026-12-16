@@ -135,8 +135,12 @@ export const FileUpload: FC<FileUploadProps> = ({
   };
 
   const getBorderColor = () => {
-    if (status === 'error') return 'border-feedback-danger';
-    if (status === 'success') return 'border-feedback-success';
+    if (status === 'error') {
+      return 'border-feedback-danger';
+    }
+    if (status === 'success') {
+      return 'border-feedback-success';
+    }
     // 'pending' and 'idle' both use default border
     return 'border-input-border-default';
   };

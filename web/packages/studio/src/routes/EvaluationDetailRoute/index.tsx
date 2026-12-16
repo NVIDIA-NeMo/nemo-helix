@@ -3,6 +3,10 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { pluralize } from '@nemo/common/src/utils/formatters';
 import { useCompassGetInsight } from '@nemo/sdk/generated/compass/compass-insights';
@@ -10,6 +14,7 @@ import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { useGetExperiment } from '@nemo/sdk/generated/platform/experiments';
 import type { EvaluationSessionResponse } from '@nemo/sdk/generated/platform/schema';
 import { Badge, Card, Flex, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { EvaluationSessionsDataView } from '@studio/components/dataViews/EvaluationSessionsDataView';
 import { listEvaluationSessionsWithModeFallback } from '@studio/components/dataViews/EvaluationSessionsDataView/listEvaluationSessionsWithModeFallback';
 import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
@@ -78,15 +83,13 @@ export const EvaluationDetailRoute: FC = () => {
     ],
   });
 
-  if (evidenceId) {
-    if (
-      (!evaluationQuery.isFetchedAfterMount && evaluationQuery.isFetching) ||
-      (!experimentQuery.isFetchedAfterMount && experimentQuery.isFetching)
-    ) {
-      return <Loading description="Checking recorded evaluation..." />;
-    }
-    if (
-      !evaluationQuery.isFetchedAfterMount ||
+  const isCheckingEvidence =
+    !!evidenceId &&
+    ((!evaluationQuery.isFetchedAfterMount && evaluationQuery.isFetching) ||
+      (!experimentQuery.isFetchedAfterMount && experimentQuery.isFetching));
+  const isEvidenceUnavailable =
+    !!evidenceId &&
+    (!evaluationQuery.isFetchedAfterMount ||
       !experimentQuery.isFetchedAfterMount ||
       evaluationQuery.isError ||
       experimentQuery.isError ||
@@ -95,17 +98,36 @@ export const EvaluationDetailRoute: FC = () => {
       evaluation.name !== evaluationName ||
       experiment?.workspace !== workspace ||
       experiment.name !== experimentName ||
-      !evaluation.experiment_ids?.includes(experiment.id)
-    ) {
-      return (
-        <AccessibleTitle title={evaluationName}>
-          <ErrorMessage
-            header="Recorded evaluation unavailable"
-            message="The original evaluation or its experiment is no longer available."
-          />
-        </AccessibleTitle>
-      );
-    }
+      !evaluation.experiment_ids?.includes(experiment.id));
+
+  const downloadFileName = `${evaluationName}-results`;
+  const downloadDisabled = !evaluation?.run_count && !evaluation?.test_case_count;
+  const getDownloadData = async () =>
+    evaluationSessionsExport(evaluation, await fetchAllSessions(workspace, evaluationName));
+  const { download, isDownloading } = useDownloadPayload();
+
+  usePageCommands(
+    DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `evaluation.download-${format}`,
+      title: `Download results as ${label}`,
+      keywords: ['export', 'results', format],
+      enabled: !isCheckingEvidence && !isEvidenceUnavailable && !downloadDisabled && !isDownloading,
+      perform: () => void download(getDownloadData, downloadFileName, format),
+    }))
+  );
+
+  if (isCheckingEvidence) {
+    return <Loading description="Checking recorded evaluation..." />;
+  }
+  if (isEvidenceUnavailable) {
+    return (
+      <AccessibleTitle title={evaluationName}>
+        <ErrorMessage
+          header="Recorded evaluation unavailable"
+          message="The original evaluation or its experiment is no longer available."
+        />
+      </AccessibleTitle>
+    );
   }
 
   return (
@@ -117,14 +139,9 @@ export const EvaluationDetailRoute: FC = () => {
           slotDescription={showInsightCard ? undefined : evaluation?.description || undefined}
           slotActions={
             <DownloadMenu
-              fileName={`${evaluationName}-results`}
-              disabled={!evaluation?.run_count && !evaluation?.test_case_count}
-              getData={async () =>
-                evaluationSessionsExport(
-                  evaluation,
-                  await fetchAllSessions(workspace, evaluationName)
-                )
-              }
+              fileName={downloadFileName}
+              disabled={downloadDisabled}
+              getData={getDownloadData}
             />
           }
         />

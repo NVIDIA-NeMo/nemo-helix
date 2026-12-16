@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Self
 
 import jwt
 from nemo_helix_plugin.openshell.types import GatewayWorkload
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 MAX_TICKET_LIFETIME = 300
 MAX_BINDING_LIFETIME = 3600
@@ -29,6 +30,10 @@ class BindingScope(BaseModel):
 
     The driver uses these fields to match the registering provider and, on later
     resolution, identify the secret and check creator access and workload state.
+
+    A binding names exactly one credential source: a Helix secret, or a workload
+    delegation proof. The driver exchanges a proof for the creator's delegated
+    Helix access token on each resolution and never returns the proof itself.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, validate_by_name=True, str_min_length=1, str_max_length=256)
@@ -37,13 +42,26 @@ class BindingScope(BaseModel):
     gateway_workspace: str
     provider: str
     credential_key: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
-    secret_workspace: str = Field(pattern=r"^[^/\s]+$")
-    secret_name: str = Field(pattern=r"^[^/\s]+$")
+    secret_workspace: str | None = Field(default=None, pattern=r"^[^/\s]+$")
+    secret_name: str | None = Field(default=None, pattern=r"^[^/\s]+$")
+    # An exchangeable secret. It travels only inside the signed ticket and is
+    # kept only by the driver; never log it or place it in a sandbox.
+    workload_proof: str | None = Field(default=None, repr=False)
     job_id: str
     # None is an explicit auth-disabled binding, accepted only by a driver
     # configured for that mode. It is covered by the ticket signature.
     principal_id: str | None = None
     workload: GatewayWorkload | None = None
+
+    @model_validator(mode="after")
+    def one_credential_source(self) -> Self:
+        if (self.secret_workspace is None) != (self.secret_name is None):
+            raise ValueError("A secret binding names both the secret workspace and the secret name.")
+        if (self.secret_name is None) == (self.workload_proof is None):
+            raise ValueError("A binding names either one Helix secret or one workload delegation proof.")
+        if self.workload_proof is not None and (self.workload is None or self.principal_id is None):
+            raise ValueError("A workload proof binding requires its workload and creator.")
+        return self
 
 
 class RegistrationClaims(BindingScope):

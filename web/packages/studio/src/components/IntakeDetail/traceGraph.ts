@@ -35,18 +35,30 @@ interface BuildTraceGraphOptions {
 }
 
 const graphStatus = (spans: SpanTableRow[]): DagNodeStatus => {
-  if (spans.some((span) => span.status === SpanStatus.error)) return 'error';
-  if (spans.some((span) => span.status === SpanStatus.cancelled)) return 'cancelled';
-  if (spans.every((span) => span.status === SpanStatus.success)) return 'success';
+  if (spans.some((span) => span.status === SpanStatus.error)) {
+    return 'error';
+  }
+  if (spans.some((span) => span.status === SpanStatus.cancelled)) {
+    return 'cancelled';
+  }
+  if (spans.every((span) => span.status === SpanStatus.success)) {
+    return 'success';
+  }
   return 'unknown';
 };
 
 export const getTraceGraphDisplayName = (span: SpanTableRow): string => {
   const name = getSpanDisplayName(span);
-  if (span.kind === 'AGENT' && /^user-\d+$/.test(name)) return 'User message';
-  if (span.kind === 'AGENT' && /^system-\d+$/.test(name)) return 'System message';
+  if (span.kind === 'AGENT' && /^user-\d+$/.test(name)) {
+    return 'User message';
+  }
+  if (span.kind === 'AGENT' && /^system-\d+$/.test(name)) {
+    return 'System message';
+  }
   const operation = name.startsWith('mcp__') ? (name.split('__').at(-1) ?? name) : name;
-  if (!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(operation)) return operation;
+  if (!/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(operation)) {
+    return operation;
+  }
   return operation
     .split(/[-_]/)
     .filter(Boolean)
@@ -89,7 +101,9 @@ const longestPath = (spans: SpanTableRow[]): string[] => {
   const spanById = new Map(spans.map((span) => [span.span_id, span]));
   const childrenByParent = new Map<string, SpanTableRow[]>();
   for (const span of spans) {
-    if (!span.parent_span_id || !spanById.has(span.parent_span_id)) continue;
+    if (!span.parent_span_id || !spanById.has(span.parent_span_id)) {
+      continue;
+    }
     const children = childrenByParent.get(span.parent_span_id) ?? [];
     children.push(span);
     childrenByParent.set(span.parent_span_id, children);
@@ -109,13 +123,17 @@ const longestPath = (spans: SpanTableRow[]): string[] => {
 
   while (stack.length > 0) {
     const path = stack.pop()!;
-    if (visited.has(path.span.span_id)) continue;
+    if (visited.has(path.span.span_id)) {
+      continue;
+    }
     visited.add(path.span.span_id);
     const children = (childrenByParent.get(path.span.span_id) ?? []).filter(
       ({ span_id }) => !visited.has(span_id)
     );
     if (children.length === 0) {
-      if (!longest || path.length > longest.length) longest = path;
+      if (!longest || path.length > longest.length) {
+        longest = path;
+      }
       continue;
     }
     for (const child of [...children].reverse()) {
@@ -124,15 +142,21 @@ const longestPath = (spans: SpanTableRow[]): string[] => {
   }
 
   const spanIds: string[] = [];
-  for (let path = longest; path; path = path.previous) spanIds.push(path.span.span_id);
+  for (let path = longest; path; path = path.previous) {
+    spanIds.push(path.span.span_id);
+  }
   return spanIds.reverse();
 };
 
 export const getMostTokensSpan = (spans: SpanTableRow[]): SpanTableRow | undefined => {
   let highest: SpanTableRow | undefined;
   for (const span of spans) {
-    if (span.kind !== 'LLM' || !span.total_tokens || span.total_tokens <= 0) continue;
-    if (!highest || span.total_tokens > (highest.total_tokens ?? 0)) highest = span;
+    if (span.kind !== 'LLM' || !span.total_tokens || span.total_tokens <= 0) {
+      continue;
+    }
+    if (!highest || span.total_tokens > (highest.total_tokens ?? 0)) {
+      highest = span;
+    }
   }
   return highest;
 };
@@ -185,11 +209,15 @@ const buildAllSpansGraph = (
 };
 
 const operationIdentity = (span: SpanTableRow): string => {
-  if (span.kind === 'AGENT' && /^user-\d+$/.test(span.name ?? '')) return 'AGENT:user-message';
+  if (span.kind === 'AGENT' && /^user-\d+$/.test(span.name ?? '')) {
+    return 'AGENT:user-message';
+  }
   if (span.kind === 'AGENT' && /^system-\d+$/.test(span.name ?? '')) {
     return 'AGENT:system-message';
   }
-  if (span.kind === 'TOOL') return JSON.stringify([span.kind, span.name, span.tool_name]);
+  if (span.kind === 'TOOL') {
+    return JSON.stringify([span.kind, span.name, span.tool_name]);
+  }
   if (span.kind === 'LLM') {
     return JSON.stringify([span.kind, span.name, span.provider, span.model]);
   }
@@ -229,10 +257,14 @@ const buildGroupedGraph = (spans: SpanTableRow[]): TraceGraphModel => {
   const edgeCounts = new Map<string, { source: string; target: string; count: number }>();
   for (const span of spans) {
     const parent = span.parent_span_id ? spanById.get(span.parent_span_id) : undefined;
-    if (!parent) continue;
+    if (!parent) {
+      continue;
+    }
     const source = nodeIdByGroup.get(groupKey(parent, spanById));
     const target = nodeIdByGroup.get(groupKey(span, spanById));
-    if (!source || !target || source === target) continue;
+    if (!source || !target || source === target) {
+      continue;
+    }
     const id = edgeId(source, target);
     const edge = edgeCounts.get(id);
     edgeCounts.set(id, { source, target, count: (edge?.count ?? 0) + 1 });

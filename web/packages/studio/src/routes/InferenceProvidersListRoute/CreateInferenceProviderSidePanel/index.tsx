@@ -72,7 +72,9 @@ export interface CreateInferenceProviderSidePanelProps {
 
 function normalizeHostUrl(url: string): string {
   const trimmed = url.trim().toLowerCase();
-  if (!trimmed) return trimmed;
+  if (!trimmed) {
+    return trimmed;
+  }
   try {
     const u = new URL(trimmed);
     const path = trimTrailingSlashes(u.pathname);
@@ -199,7 +201,9 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      return;
+    }
     if (preset !== 'custom' && isPresetDisabled(preset)) {
       handlePresetChange('custom');
     }
@@ -249,7 +253,9 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
             type="button"
             disabled={isPending}
             onClick={() => {
-              if (!isPending) resetAndClose();
+              if (!isPending) {
+                resetAndClose();
+              }
             }}
           >
             Cancel

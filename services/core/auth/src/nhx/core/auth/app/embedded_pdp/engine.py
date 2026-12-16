@@ -3,10 +3,11 @@
 
 """OPA WASM Policy Engine using wasmtime."""
 
+import hashlib
 import json
 import logging
 import threading
-from functools import cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
@@ -26,7 +27,10 @@ class PolicyEngineError(Exception):
     """Error during policy evaluation."""
 
 
-@cache
+_engine_lock = threading.Lock()
+_engine: Optional[Engine] = None
+
+
 def _get_engine() -> Engine:
     """Return the process-wide wasmtime Engine.
 
@@ -35,10 +39,46 @@ def _get_engine() -> Engine:
     many cheap Stores created from it. Creating a fresh Engine per thread-local OPAPolicy would
     churn through many Engines over an xdist worker's lifetime; that churn, not any single test, is
     what was crashing workers with no traceback ("node down: Not properly terminated").
+
+    A lock makes it a true singleton: ``Engine()`` releases the GIL, so without one, threads that
+    start at the same time can each build an Engine, and a module compiled with one Engine cannot
+    be instantiated in a Store of another.
     """
-    config = Config()
-    config.consume_fuel = True
-    return Engine(config)
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            config = Config()
+            config.consume_fuel = True
+            _engine = Engine(config)
+        return _engine
+
+
+_module_cache_lock = threading.Lock()
+_module_cache: Dict[Path, tuple[Engine, bytes, Module]] = {}
+
+
+def _load_module(engine: Engine, wasm_path: str) -> Module:
+    """Return the policy module at ``wasm_path`` compiled for ``engine``, compiling it once per process.
+
+    Compiling the OPA policy module costs about 0.3 CPU-s, and wasmtime spreads each compile across
+    every core, so compiling per OPAPolicy (one per thread, and again after every reload) made
+    concurrent callers contend for the CPU. A compiled Module is immutable and can be instantiated
+    in any Store of the Engine that compiled it, so every OPAPolicy shares one.
+
+    Entries are keyed by the file's content digest, not its mtime: OPA builds stamp policy.wasm
+    with mtime 0, so rebuilding it through ``ensure_embedded_policy_wasm`` can keep both its mtime
+    and its size. They also record the Engine, so a module is only reused with the Engine that
+    compiled it.
+    """
+    path = Path(wasm_path).resolve()
+    wasm = path.read_bytes()
+    digest = hashlib.sha256(wasm).digest()
+    with _module_cache_lock:
+        cached = _module_cache.get(path)
+        if cached is None or cached[0] is not engine or cached[1] != digest:
+            cached = (engine, digest, Module(engine, wasm))
+            _module_cache[path] = cached
+        return cached[2]
 
 
 class OPAPolicy:
@@ -52,7 +92,7 @@ class OPAPolicy:
         self.store = Store(engine)
         self.store.set_fuel(DATA_LOADING_FUEL)
         self.store.set_limits(memory_size=memory_limit_mb * 1024 * 1024)
-        module = Module.from_file(engine, wasm_path)
+        module = _load_module(engine, wasm_path)
 
         # OPA requires these imports (in order they appear in the module)
         # env::opa_builtin0..4, env::opa_abort, env::memory
@@ -223,6 +263,11 @@ class _PolicyRuntimeManager:
         """Return whether any policy data has been loaded."""
         return self._data_snapshot()[2]
 
+    def published_data(self) -> tuple[Dict[str, Any], int] | None:
+        """Return the published document and its version, or None before the first publication."""
+        data, data_version, data_loaded = self._data_snapshot()
+        return (data, data_version) if data_loaded else None
+
     def set_data(self, data: Dict[str, Any]) -> None:
         """Set policy data (principals, roles, etc.)."""
         validate_static_authz_data(data)
@@ -230,7 +275,20 @@ class _PolicyRuntimeManager:
             self._data = data
             self._data_loaded = True
             self._data_version += 1
+        self._sync_current_thread()
 
+    def set_data_if_version(self, data: Dict[str, Any], expected_version: int) -> bool:
+        """Publish ``data`` only if nothing has been published since ``expected_version``."""
+        validate_static_authz_data(data)
+        with self._lock:
+            if not self._data_loaded or self._data_version != expected_version:
+                return False
+            self._data = data
+            self._data_version += 1
+        self._sync_current_thread()
+        return True
+
+    def _sync_current_thread(self) -> None:
         policy = self._get_thread_policy()
         if policy is not None and getattr(self._local, "policy_generation", -1) == self._generation_snapshot():
             self._sync_data_if_needed(policy)
@@ -263,6 +321,22 @@ def get_policy() -> OPAPolicy:
 def set_policy_data(data: Dict[str, Any]) -> None:
     """Set policy data (principals, roles, etc.), deriving ``authz.scope_families`` for scopes.rego."""
     _policy_runtime.set_data(with_scope_families(data))
+
+
+def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
+    """Return the process-wide published policy document and its version, or None if none is loaded."""
+    return _policy_runtime.published_data()
+
+
+def get_published_policy_version() -> int:
+    """Return the current published policy version, or 0 before the first publication."""
+    published = _policy_runtime.published_data()
+    return published[1] if published is not None else 0
+
+
+def set_policy_data_if_version(data: Dict[str, Any], expected_version: int) -> bool:
+    """Like ``set_policy_data``, but only if the published version is still ``expected_version``."""
+    return _policy_runtime.set_data_if_version(with_scope_families(data), expected_version)
 
 
 def has_policy_data() -> bool:

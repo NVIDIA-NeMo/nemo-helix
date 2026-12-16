@@ -105,13 +105,19 @@ const resolveSourceFile = (source: string): string | null => {
   const queryStart = source.search(/[?#]/);
   const base = queryStart === -1 ? source : source.slice(0, queryStart);
   const suffix = queryStart === -1 ? '' : source.slice(queryStart);
-  if (fs.existsSync(base) && fs.statSync(base).isFile()) return base + suffix;
+  if (fs.existsSync(base) && fs.statSync(base).isFile()) {
+    return base + suffix;
+  }
   for (const ext of SOURCE_EXTENSIONS) {
-    if (fs.existsSync(base + ext)) return base + ext + suffix;
+    if (fs.existsSync(base + ext)) {
+      return base + ext + suffix;
+    }
   }
   for (const ext of SOURCE_EXTENSIONS) {
     const indexFile = path.join(base, `index${ext}`);
-    if (fs.existsSync(indexFile)) return indexFile + suffix;
+    if (fs.existsSync(indexFile)) {
+      return indexFile + suffix;
+    }
   }
   return null;
 };
@@ -120,7 +126,9 @@ const workspaceSourcePlugin = (): RolldownPlugin => ({
   name: 'workspace-source',
   resolveId(id, importer) {
     // Studio already bundles these same stylesheets through its own graph.
-    if (id.endsWith('.css')) return { id: 'virtual:empty-css', external: false };
+    if (id.endsWith('.css')) {
+      return { id: 'virtual:empty-css', external: false };
+    }
     const alias = Object.keys(WORKSPACE_ALIASES).find(
       (name) => id === name || id.startsWith(`${name}/`)
     );
@@ -351,7 +359,9 @@ function vendorPlugin(): Plugin {
   // inside the app, so relative './vendor/…' paths would break. Absolute
   // paths prefixed with Vite's `base` resolve identically from any route.
   const vendorUrl = (bundle: string) => {
-    if (isServe) return `${base}${DEV_VENDOR_DIR}/${bundle}`;
+    if (isServe) {
+      return `${base}${DEV_VENDOR_DIR}/${bundle}`;
+    }
     const fileName = builtFiles[bundle];
     if (!fileName) {
       throw new Error(`No vendor bundle was built for ${bundle}; the import map would 404`);
@@ -400,7 +410,9 @@ function vendorPlugin(): Plugin {
     // while plugins use the vendor copy. Resolving to the same file the
     // dev import map points at keeps one shared instance at runtime.
     resolveId(id) {
-      if (!isServe) return null;
+      if (!isServe) {
+        return null;
+      }
       const mapped = VENDOR_IMPORT_MAP[id];
       if (mapped) {
         return path.resolve(outdir, mapped);
@@ -441,13 +453,19 @@ const readPackageJson = (packageJsonPath: string): PackageJson =>
   JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')) as PackageJson;
 
 const getPackageLicense = (packageJson: PackageJson): string | null => {
-  if (typeof packageJson.license === 'string') return packageJson.license;
-  if (packageJson.license?.type) return packageJson.license.type;
+  if (typeof packageJson.license === 'string') {
+    return packageJson.license;
+  }
+  if (packageJson.license?.type) {
+    return packageJson.license.type;
+  }
   return null;
 };
 
 const getPackageAuthor = (packageJson: PackageJson): string | null => {
-  if (typeof packageJson.author === 'string') return packageJson.author;
+  if (typeof packageJson.author === 'string') {
+    return packageJson.author;
+  }
   return packageJson.author?.name ?? null;
 };
 
@@ -504,7 +522,9 @@ const mergeLicenseDependencies = (dependencies: Dependency[]): LicenseReportDepe
   const seen = new Set(dependencies.map(getLicenseDependencyKey));
   const commonRuntimeDependencies = getCommonRuntimeLicenseDependencies().filter((dependency) => {
     const key = getLicenseDependencyKey(dependency);
-    if (seen.has(key)) return false;
+    if (seen.has(key)) {
+      return false;
+    }
     seen.add(key);
     return true;
   });
@@ -513,7 +533,9 @@ const mergeLicenseDependencies = (dependencies: Dependency[]): LicenseReportDepe
 };
 
 const getAuthorName = (author: LicenseReportDependency['author']): string => {
-  if (typeof author === 'string') return author;
+  if (typeof author === 'string') {
+    return author;
+  }
   return author?.name ?? 'Unknown';
 };
 

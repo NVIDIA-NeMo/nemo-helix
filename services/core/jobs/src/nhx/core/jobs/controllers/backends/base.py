@@ -21,6 +21,7 @@ from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepResponse, HelixJobStepWithContext
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -105,6 +106,37 @@ RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset
     }
 )
 
+NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"
+NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH"
+NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT"
+
+JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
+
+
+def job_runtime_service_url_envvar(service_name: str) -> str:
+    """Return the env var name a job runtime reads for a platform service's URL."""
+    return f"NHX_{service_name.upper()}_URL"
+
+
+# Platform endpoints the backends inject (``get_job_runtime_shared_envvars``, ``to_shared_envvars`` and the
+# launcher OTLP logs settings). The launcher sends the step's credentials to these, so a step must not override them.
+RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset(
+    {
+        "NHX_BASE_URL",
+        "NHX_ADVERTISED_BASE_URL",
+        *(job_runtime_service_url_envvar(service_name) for service_name in JOB_RUNTIME_SERVICE_NAMES),
+        NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
+    }
+)
+
+RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = (
+    RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES
+    | {NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR}
+)
+
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
     "NEMO_WORKLOAD_",
     "NHX_WORKLOAD_",
@@ -137,15 +169,9 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             JOB_LOGS_ENDPOINT_ENVVAR,
             # Platform shared envvars (to_shared_envvars with NHX_ prefix)
             NHX_CONFIG_WARNINGS_DISABLED_ENV_VAR,
-            "NHX_AUTH_URL",
-            "NHX_BASE_URL",
-            "NHX_JOBS_URL",
-            "NHX_FILES_URL",
-            "NHX_MODELS_URL",
-            "NHX_SECRETS_URL",
         }
     )
-    | RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
 )
 
 
@@ -155,7 +181,7 @@ def find_reserved_managed_job_environment_variable_names(env_names: Iterable[str
         {
             name
             for name in env_names
-            if name in RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+            if name in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
             or name.startswith(RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES)
         }
     )
@@ -195,11 +221,6 @@ def validate_step_environment(environment: Iterable[HelixJobEnvironmentVariable]
     )
     if unsafe:
         raise ValueError(f"{source} must not contain '=' or NUL: {unsafe}")
-
-
-NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"
-NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH"
-NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT"
 
 
 @dataclass(frozen=True)
@@ -256,7 +277,8 @@ class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
 
 
 _DEFAULT_TASK_IMAGE_NAME = "nhx-tasks"
-JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
+# The platform API image ships the jobs-launcher at the default launcher_tool_path.
+_DEFAULT_LAUNCHER_IMAGE_NAME = "nhx-api"
 
 
 def resolve_task_image(container_image: str | None, default_task_image: str | None) -> str:
@@ -270,6 +292,14 @@ def resolve_task_image(container_image: str | None, default_task_image: str | No
     from nemo_helix_plugin.jobs.image import get_qualified_image
 
     return container_image or default_task_image or get_qualified_image(_DEFAULT_TASK_IMAGE_NAME)
+
+
+def resolve_launcher_image(launcher_image: str | None) -> str:
+    """The image to take the jobs-launcher from: the execution profile's ``launcher_image``, else the platform API
+    image derived from platform.image_registry / image_tag."""
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    return launcher_image or get_qualified_image(_DEFAULT_LAUNCHER_IMAGE_NAME)
 
 
 def resolve_gpu_job_shm_size(
@@ -366,7 +396,7 @@ def get_job_runtime_shared_envvars(
     envvars = {"NHX_BASE_URL": base_url}
     for service_name in JOB_RUNTIME_SERVICE_NAMES:
         service_url = platform_config.service_discovery.get(service_name) or base_url
-        envvars[f"NHX_{service_name.upper()}_URL"] = _replace_loopback_address(
+        envvars[job_runtime_service_url_envvar(service_name)] = _replace_loopback_address(
             service_url,
             effective_loopback_address,
         )
@@ -431,7 +461,7 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
     @abstractmethod
     def shutdown(self): ...
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         """Delete a job's persistent storage. Backends with durable storage override this.
 
         Return True once the storage is gone, and False while its removal is still running, so the

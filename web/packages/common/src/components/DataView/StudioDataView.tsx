@@ -30,8 +30,21 @@ import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState 
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
 
+/**
+ * Upper bound on skeleton rows while loading. Each KUI `Skeleton` forces a style recalc on mount and
+ * again on its `animationstart`, so a full page of skeletons in a wide table blocks the main thread
+ * for seconds. A short skeleton reads the same as a full one.
+ */
+const MAX_LOADING_ROWS = 10;
+
 export const ROW_SELECTION_COLUMN_SIZE = 50;
 export const ROW_ACTIONS_COLUMN_SIZE = 50;
+
+export interface StudioDataViewTab {
+  value: string;
+  label: ReactNode;
+  total?: number;
+}
 
 /**
  * Implements a common DataView component for Studio.
@@ -79,6 +92,7 @@ interface Props<DataType> {
    * Useful for controls like a sort dropdown that belong visually in the toolbar.
    */
   toolbarSlotEnd?: ReactNode;
+  tabs?: StudioDataViewTab[];
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -110,8 +124,13 @@ export const StudioDataView = <DataType,>({
   searchField,
   toolbarSlotStart,
   toolbarSlotEnd,
+  tabs,
 }: Props<DataType>) => {
   const [showFilters, setShowFilters] = useState(false);
+  const dataViewTabs = useMemo<DataView.DataViewTab[] | undefined>(
+    () => tabs?.map(({ value, label, total }) => ({ value, children: label, count: total })),
+    [tabs]
+  );
   const toggleFilters = useMemo(() => () => setShowFilters((prev) => !prev), []);
   const data = attributes?.DataViewRoot?.data ?? [];
   const totalCount = attributes?.DataViewRoot?.totalCount ?? data.length;
@@ -133,13 +152,17 @@ export const StudioDataView = <DataType,>({
             col.id === 'row-actions' ? { ...col, cell: () => null } : col
           )
       : withRowClick;
-    if (!maxTwoLines) return withRowActionsGuard;
+    if (!maxTwoLines) {
+      return withRowActionsGuard;
+    }
 
     return (helper, prebuilt) => {
       const columns = withRowActionsGuard(helper, prebuilt);
 
       return columns.map((col) => {
-        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) return col;
+        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) {
+          return col;
+        }
 
         const originalCell = col.cell;
         return {
@@ -169,11 +192,19 @@ export const StudioDataView = <DataType,>({
       state={dataViewState}
       data={data}
       makeColumns={effectiveMakeColumns}
-      loadingRows={dataViewState.pagination.state.pageSize}
+      loadingRows={Math.min(dataViewState.pagination.state.pageSize, MAX_LOADING_ROWS)}
       {...attributes?.DataViewRoot}
       className={`studio-data-view-root ${attributes?.DataViewRoot?.className ?? ''}`}
     >
       <Stack className="relative flex-1 min-h-0 min-w-0 overflow-y-hidden" gap="density-xl">
+        {dataViewTabs && (
+          <DataView.Tabs
+            tabs={dataViewTabs}
+            value={dataViewState.tab.state}
+            kind="secondary"
+            className="shrink-0"
+          />
+        )}
         <StudioDataViewToolbar<DataType>
           searchField={searchField}
           showFilters={showFilters}

@@ -3,7 +3,10 @@
 
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import {
+  StudioDataView,
+  type StudioDataViewTab,
+} from '@nemo/common/src/components/DataView/StudioDataView';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { Eye, Trash } from '@nemo/icons/icons';
@@ -265,6 +268,51 @@ export const Default: StoryObj = {
             totalCount: JOBS.length,
           },
         }}
+      />
+    );
+  },
+};
+
+const JOB_TAB_STATUSES: Job['status'][] = ['completed', 'running', 'failed'];
+
+export const WithTabs: StoryObj = {
+  decorators: [fixedHeightDecorator],
+  name: 'Tabs (Jobs)',
+  render: function WithTabsStory() {
+    const dataViewState = useStudioDataViewState({ defaultTab: 'all', defaultPageSize: 10 });
+    const selectedTab = dataViewState.tab.state;
+    const jobs = selectedTab === 'all' ? JOBS : JOBS.filter((job) => job.status === selectedTab);
+
+    const tabs: StudioDataViewTab[] = [
+      { value: 'all', label: 'All', total: JOBS.length },
+      ...JOB_TAB_STATUSES.map((status) => ({
+        value: status,
+        label: status.charAt(0).toUpperCase() + status.slice(1),
+        total: JOBS.filter((job) => job.status === status).length,
+      })),
+    ];
+
+    const makeColumns: ComponentProps<typeof StudioDataView<Job>>['makeColumns'] = useCallback(
+      ({ accessor }) => [
+        accessor('name', { header: 'Job Name', enableSorting: false }),
+        accessor('model', { header: 'Model', enableSorting: false }),
+        accessor('status', {
+          header: 'Status',
+          enableSorting: false,
+          size: 130,
+          cell: ({ row }) => <StatusBadge status={row.original.status} />,
+        }),
+      ],
+      []
+    );
+
+    return (
+      <StudioDataView<Job>
+        dataViewState={dataViewState}
+        makeColumns={makeColumns}
+        searchField="name"
+        tabs={tabs}
+        attributes={{ DataViewRoot: { data: jobs, totalCount: jobs.length } }}
       />
     );
   },

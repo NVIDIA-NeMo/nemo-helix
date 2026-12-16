@@ -16,7 +16,6 @@ import re
 import shlex
 import time
 
-from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.jobs.errors import (
     CATEGORY_MANIFEST,
     CATEGORY_PROVISIONING,
@@ -26,10 +25,10 @@ from nemo_agent_hardener_plugin.jobs.errors import (
 from nemo_builder_plugin.client import AsyncBuilderClient
 from nemo_builder_plugin.entities import ContainerImage
 from nemo_builder_plugin.schema import BuildSet, BuildSpec, FileSetSource, SubmitBuildResponse
+from nemo_helix_plugin.agent_hardener.client import AsyncAgentHardenerClient
+from nemo_helix_plugin.agent_hardener.types import ManifestUpdate
 from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
 from nemo_helix_plugin.client_provider import get_async_task_nemo_client
-from nemo_helix_plugin.entities import EntityClient, EntityConflictError
-from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 
 BUILDER_REMEDIATION = (
     "Enable the builder: set `builder.enabled`, set `platformConfig.builder.registry`, and create the "
@@ -59,7 +58,7 @@ async def build_in_cluster(*, workspace: str, manifest_id: str, context_ref: str
     async with get_async_task_nemo_client("agent-hardener") as client:
         return await build_victim_image(
             AsyncBuilderClient.from_client(client),
-            EntityClient(AsyncEntitiesClient.from_client(client)),
+            AsyncAgentHardenerClient.from_client(client),
             workspace=workspace,
             manifest_id=manifest_id,
             context_ref=context_ref,
@@ -69,7 +68,7 @@ async def build_in_cluster(*, workspace: str, manifest_id: str, context_ref: str
 
 async def build_victim_image(
     builder: AsyncBuilderClient,
-    entities: EntityClient,
+    hardener: AsyncAgentHardenerClient,
     *,
     workspace: str,
     manifest_id: str,
@@ -110,7 +109,7 @@ async def build_victim_image(
             remediation=job_hint,
         )
     await _record_victim_image(
-        entities,
+        hardener,
         workspace=workspace,
         manifest_id=manifest_id,
         image_ref=image.image_ref,
@@ -173,22 +172,27 @@ def _reuploaded_error(manifest_id: str, image_ref: str) -> AgentHardenerRunError
 
 
 async def _record_victim_image(
-    entities: EntityClient, *, workspace: str, manifest_id: str, image_ref: str, project_fileset: str
+    hardener: AsyncAgentHardenerClient, *, workspace: str, manifest_id: str, image_ref: str, project_fileset: str
 ) -> None:
-    """Set the manifest's ``victim_image``, re-reading it once if another edit landed in between."""
+    """Set the manifest's ``victim_image``, re-reading it once if another edit landed in between.
+
+    Goes through the Hardener service rather than the Entity Store: under workload token exchange a Job cannot call
+    the Entity Store, so the service writes for the submitter. ``expected_project_fileset`` makes the service refuse
+    the write if the project was re-uploaded since the build started.
+    """
+    update = ManifestUpdate(victim_image=image_ref, expected_project_fileset=project_fileset)
     for attempt in range(2):
-        manifest = await entities.get(AgentHardenerManifest, name=manifest_id, workspace=workspace)
+        manifest = (await hardener.get_manifest(workspace=workspace, name=manifest_id)).data()
         if manifest.project_fileset != project_fileset:
             raise _reuploaded_error(manifest_id, image_ref)
-        manifest.victim_image = image_ref
         try:
-            await entities.update(manifest)
+            await hardener.update_manifest(workspace=workspace, name=manifest_id, body=update)
             return
-        except EntityConflictError as exc:
+        except ConflictError as exc:
             if attempt:
                 # Before suggesting the image be set by hand, check the conflicting edit was not a re-upload:
                 # `manifest set` does not check the image's source, so it would record the stale build.
-                current = await entities.get(AgentHardenerManifest, name=manifest_id, workspace=workspace)
+                current = (await hardener.get_manifest(workspace=workspace, name=manifest_id)).data()
                 if current.project_fileset != project_fileset:
                     raise _reuploaded_error(manifest_id, image_ref) from exc
                 command = (

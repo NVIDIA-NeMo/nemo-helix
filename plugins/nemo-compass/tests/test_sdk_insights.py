@@ -139,3 +139,31 @@ async def test_sdk_resolution_fields_on_the_wire(asynchronous):
             cleared = resource.update(workspace="test", insight_id="id", resolved_by_evaluation=None)
     assert created.resolved_by_evaluation_id == "original" and created.resolution_note == "Passed val"
     assert cleared.resolved_by_evaluation_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_sdk_list_sends_the_experiment_count_opt_out_only_when_asked(asynchronous):
+    response = MagicMock()
+    response.http_response.json.return_value = {
+        "data": [],
+        "pagination": {"page": 1, "page_size": 20, "current_page_size": 0, "total_pages": 0, "total_results": 0},
+    }
+    parent = MagicMock()
+    parent._client.list_insights = (
+        AsyncMock(return_value=response) if asynchronous else MagicMock(return_value=response)
+    )
+
+    async def list_insights(**kwargs):
+        if asynchronous:
+            return await _AsyncInsightResource(parent).list_insights(workspace="test", **kwargs)
+        return _InsightResource(parent).list_insights(workspace="test", **kwargs)
+
+    await list_insights()
+    await list_insights(include_experiment_count=False)
+
+    default_params, opted_out_params = (
+        call.kwargs["query_params"] for call in parent._client.list_insights.call_args_list
+    )
+    assert "include_experiment_count" not in default_params
+    assert opted_out_params["include_experiment_count"] is False

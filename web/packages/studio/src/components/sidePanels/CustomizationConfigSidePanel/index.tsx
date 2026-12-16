@@ -16,6 +16,7 @@ import {
   getBaseModel,
   getFormattedTrainingType,
   getTrainingOptionBadges,
+  getTrainingType,
 } from '@studio/util/customizations';
 import type { ComponentProps, FC, ReactNode } from 'react';
 
@@ -96,10 +97,7 @@ export const CustomizationConfigSidePanel: FC<Props> = ({
     content = <Loading />;
   } else if (job) {
     const { training } = job.spec;
-    // RL discriminates on `type` rather than `training_type`, so these read as blank
-    // for DPO and GRPO until the job details work lands.
-    const trainingType =
-      training && 'training_type' in training ? training.training_type : undefined;
+    const trainingType = getTrainingType(job);
     const finetuningType =
       training && 'finetuning_type' in training ? training.finetuning_type : undefined;
     content = (
@@ -109,7 +107,9 @@ export const CustomizationConfigSidePanel: FC<Props> = ({
           <Text kind="body/semibold/md">Configuration Snapshot</Text>
           <KVPair label="Base Model" value={getBaseModel(job)} />
           <KVPair label="Training Type" value={getFormattedTrainingType(trainingType)} />
-          <KVPair label="Finetuning Type" value={getFormattedTrainingType(finetuningType)} />
+          {trainingType !== 'dpo' && (
+            <KVPair label="Finetuning Type" value={getFormattedTrainingType(finetuningType)} />
+          )}
           <KVPair
             label="Training Options"
             value={

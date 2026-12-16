@@ -14,6 +14,7 @@ import io
 import json
 import logging
 from email.message import Message
+from types import SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError
 
@@ -46,6 +47,27 @@ def _raising(error: Exception):
 @pytest.fixture
 def provider() -> OpenSandboxGymHostProvider:
     return OpenSandboxGymHostProvider(connection={"domain": "x", "api_key": "k"})
+
+
+@pytest.mark.parametrize(
+    "endpoint, expected",
+    [
+        ("[2001:db8::1]:8080/proxy/1", "http://[2001:db8::1]:8080/proxy/1"),
+        ("http://[2001:db8::1]:8080/proxy/1", "http://[2001:db8::1]:8080/proxy/1"),
+    ],
+)
+def test_opensandbox_routes_preserve_ipv6_authority(endpoint: str, expected: str) -> None:
+    provider = OpenSandboxGymHostProvider(connection={"domain": "[2001:db8::1]:8080", "protocol": "http"})
+
+    class Sandbox:
+        async def get_endpoint(self, port: int):
+            assert port == 8000
+            return SimpleNamespace(endpoint=endpoint, headers={"X-Route": "gym"})
+
+    routes = asyncio.run(provider._resolve_routes(Sandbox(), 8000))
+    assert routes.health_url == f"{expected}/health"
+    assert routes.rollout_url == f"{expected}/rollouts/run"
+    assert routes.headers == {"X-Route": "gym"}
 
 
 def test_readiness_timeout_names_the_url_it_polled(

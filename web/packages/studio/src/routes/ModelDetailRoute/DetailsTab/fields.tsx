@@ -54,10 +54,18 @@ export const getModelTiles = (model: ModelEntity): DetailTile[] => {
 };
 
 const getModelType = (spec: ModelSpec | undefined) => {
-  if (spec?.is_embedding_model || spec?.head_type === 'embedding') return 'Embedding';
-  if (spec?.head_type === 'cross_encoder') return 'Reranker';
-  if (spec?.is_chat) return 'Chat';
-  if (spec?.head_type === 'causal_lm') return 'Text Generation';
+  if (spec?.is_embedding_model || spec?.head_type === 'embedding') {
+    return 'Embedding';
+  }
+  if (spec?.head_type === 'cross_encoder') {
+    return 'Reranker';
+  }
+  if (spec?.is_chat) {
+    return 'Chat';
+  }
+  if (spec?.head_type === 'causal_lm') {
+    return 'Text Generation';
+  }
   return undefined;
 };
 

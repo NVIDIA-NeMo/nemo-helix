@@ -40,7 +40,9 @@ export const createAgentFromUpload = async ({
   const filesetName = agentSpecFilesetName(name);
 
   const configEntry = entries.find((entry) => entry.path === configPath);
-  if (!configEntry) throw new Error(`No ${configPath} in the selected files.`);
+  if (!configEntry) {
+    throw new Error(`No ${configPath} in the selected files.`);
+  }
   const config = bindDefaultModel(
     parseAgentConfig(await configEntry.file.text(), configPath),
     defaultModel

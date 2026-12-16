@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { Card, Flex, Skeleton, Stack, Text } from '@nvidia/foundations-react-core';
 import type { FC, ReactNode } from 'react';
-import { Link } from 'react-router';
 
 export interface LineageCardProps {
   label: string;

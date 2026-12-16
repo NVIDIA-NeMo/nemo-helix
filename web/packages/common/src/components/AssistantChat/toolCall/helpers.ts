@@ -60,7 +60,9 @@ export const resolveToolName = (toolName: string): string =>
 const getStringArg = (args: AssistantToolArgs, keys: string[]): string | undefined => {
   for (const key of keys) {
     const value = args[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
   }
   return undefined;
 };
@@ -71,7 +73,9 @@ const getRawStringArg = (
 ): string | undefined => {
   for (const key of keys) {
     const value = args[key];
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string') {
+      return value;
+    }
   }
   return undefined;
 };
@@ -109,8 +113,12 @@ const getToolSummary = (toolName: string, args: AssistantToolArgs): string | und
 
 const compactSubtleDetail = (detail: string | undefined): string | undefined => {
   const compacted = detail?.replace(/\s+/g, ' ').trim();
-  if (!compacted) return undefined;
-  if (compacted.length <= SUBTLE_MESSAGE_MAX_LENGTH) return compacted;
+  if (!compacted) {
+    return undefined;
+  }
+  if (compacted.length <= SUBTLE_MESSAGE_MAX_LENGTH) {
+    return compacted;
+  }
   return `${compacted.slice(0, SUBTLE_MESSAGE_MAX_LENGTH - 3).trimEnd()}...`;
 };
 
@@ -167,7 +175,9 @@ export const getFileName = (path: string): string => {
 };
 
 const getLineCount = (content: string): number => {
-  if (!content) return 0;
+  if (!content) {
+    return 0;
+  }
 
   const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const withoutTrailingNewline = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
@@ -193,7 +203,9 @@ const getAskUserQuestionSummary = (args: AssistantToolArgs): string | undefined 
 
 const formatArgs = (args: AssistantToolArgs, argsText: string): string => {
   const trimmedArgsText = argsText.trim();
-  if (trimmedArgsText && trimmedArgsText !== '{}') return trimmedArgsText;
+  if (trimmedArgsText && trimmedArgsText !== '{}') {
+    return trimmedArgsText;
+  }
   return JSON.stringify(args, null, 2);
 };
 
@@ -228,11 +240,15 @@ export const getFileChangeSummary = (
   }
 
   const path = getStringArg(args, ['file_path', 'path']);
-  if (!path) return undefined;
+  if (!path) {
+    return undefined;
+  }
 
   if (toolName === 'Write') {
     const content = getRawStringArg(args, ['content']);
-    if (content === undefined) return undefined;
+    if (content === undefined) {
+      return undefined;
+    }
 
     return {
       action: 'Wrote',
@@ -254,7 +270,9 @@ export const getFileChangeSummary = (
 
   if (toolName === 'MultiEdit') {
     const edits = args.edits;
-    if (!Array.isArray(edits)) return undefined;
+    if (!Array.isArray(edits)) {
+      return undefined;
+    }
 
     const stats = edits.filter(isPlainObject).reduce<{ additions: number; deletions: number }>(
       (total, edit) => {
@@ -282,7 +300,9 @@ export const getSubtleToolMessage = (
   toolName: string,
   args: AssistantToolArgs
 ): string | undefined => {
-  if (!isAssistantSubtleToolCallName(toolName)) return undefined;
+  if (!isAssistantSubtleToolCallName(toolName)) {
+    return undefined;
+  }
 
   if (toolName === 'AskUserQuestion') {
     return formatSubtleToolMessage('Asked', getAskUserQuestionSummary(args), 'Asked user question');

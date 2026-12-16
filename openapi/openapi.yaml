@@ -198,10 +198,12 @@ paths:
         \n- `auth_enabled`: Whether authentication is enabled on this cluster\n- `oidc`:\
         \ OIDC configuration (only present when OIDC is enabled)\n  - `issuer`: The\
         \ OIDC issuer URL\n  - `userinfo_endpoint`: UserInfo endpoint\n  - `clients`:\
-        \ Complete public and confidential user-login client contracts. Exactly one\
-        \ is the default.\n  - `workload_token_exchange_enabled`: Whether SDK workload\
-        \ identity token exchange is enabled\n  - `workload_client_id`: OAuth client\
-        \ ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
+        \ Configured public and confidential login clients. If present, exactly one\
+        \ is the default.\n  - `token_exchange_client_id`: Public client ID for external\
+        \ OIDC token exchange\n  - `token_exchange_endpoint`: Endpoint for external\
+        \ OIDC token exchange\n  - `workload_token_exchange_enabled`: Whether SDK\
+        \ workload identity token exchange is enabled\n  - `workload_client_id`: OAuth\
+        \ client ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
         \ Token endpoint to use only for workload identity token exchange\n  - `workload_audience`:\
         \ RFC 8693 audience for exchanged workload tokens\n  - `workload_scope`: OAuth\
         \ scopes for exchanged workload tokens"
@@ -232,9 +234,9 @@ paths:
     post:
       tags:
       - Workload Identity
-      summary: Exchange a workload identity subject token
-      description: Exchange a configured workload identity subject token for a NeMo
-        Helix access token.
+      summary: Exchange a workload or OIDC subject token
+      description: Exchange a configured workload proof or OIDC token for a NeMo Helix
+        access token.
       operationId: token_exchange_apis_auth_token_post
       requestBody:
         content:
@@ -248,15 +250,19 @@ paths:
                   description: OAuth 2.0 token exchange grant type.
                 client_id:
                   type: string
-                  description: Workload token exchange OAuth client ID.
+                  description: OAuth client ID selecting the workload or external
+                    OIDC exchange profile.
                 subject_token:
                   type: string
-                  description: JWT subject token to exchange.
+                  description: Workload proof, OIDC access token, or OIDC ID token
+                    to exchange.
                 subject_token_type:
                   type: string
                   enum:
                   - urn:ietf:params:oauth:token-type:jwt
                   - urn:nvidia:nemo:params:oauth:token-type:docker-opaque-workload-proof
+                  - urn:ietf:params:oauth:token-type:access_token
+                  - urn:ietf:params:oauth:token-type:id_token
                   description: Token type identifier for the subject token.
                 requested_token_type:
                   type: string
@@ -305,6 +311,12 @@ paths:
                 $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
         '401':
           description: OAuth 2.0 invalid_client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
+        '503':
+          description: OIDC exchange is temporarily unavailable
           content:
             application/json:
               schema:
@@ -1067,7 +1079,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/WebSessionErrorResponse'
   /apis/auth/v2/token:
     post:
       tags:
@@ -5612,7 +5624,7 @@ paths:
       - Evaluations
       summary: Patch Evaluation
       description: "Partially update an evaluation: only fields present in the request\
-        \ are changed.\n\nThe common case is curating an evaluation into another ExperimentGroup\
+        \ are changed.\n\nThe common case is curating an evaluation into another Experiment\
         \ \u2014 PATCH with the merged\n``experiment_ids``. Membership is replaced\
         \ (not appended), so send the full desired set; any new\ngroup must exist\
         \ and the set must be non-empty (an evaluation always belongs to >=1 group).\
@@ -5646,8 +5658,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvaluationResponse'
         '400':
-          description: A referenced ExperimentGroup does not exist, or experiment_ids
-            is empty
+          description: A referenced Experiment does not exist, or experiment_ids is
+            empty
         '404':
           description: Evaluation not found
         '409':
@@ -6167,6 +6179,21 @@ paths:
           default: -created_at
           title: Sort
         description: Sort field; prefix with '-' for descending.
+      - name: include_evaluation_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to compute each experiment's `evaluation_count`. Counting
+            reads every live evaluation in the returned experiments, so pass false
+            when only the experiments (or the pagination totals) are needed. When
+            false, `evaluation_count` is reported as 0.
+          default: true
+          title: Include Evaluation Count
+        description: Whether to compute each experiment's `evaluation_count`. Counting
+          reads every live evaluation in the returned experiments, so pass false when
+          only the experiments (or the pagination totals) are needed. When false,
+          `evaluation_count` is reported as 0.
       - name: page
         in: query
         required: false
@@ -6195,7 +6222,7 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/ExperimentFilter'
-        description: Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
+        description: Filter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time,
           baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>).
           Pass is_deleted=true to return only soft-deleted experiments; omit to see
           only live ones.
@@ -6728,6 +6755,96 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Sessions
+      summary: Delete Session
+      description: 'Soft-delete a session''s current spans and traces, preserving
+        evaluator results and annotations.
+
+
+        An evaluation association found before the deletion writes blocks the request.
+
+        Ingestion can continue during deletion. Concurrent telemetry may be deleted,
+
+        and later uploads can recreate the session. Evaluation records are preserved.
+
+        Conflicting ownership of a root span''s trace-index key prevents deletion
+        of the entire session.'
+      operationId: delete_session_apis_intake_v2_workspaces__workspace__sessions__id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '403':
+          description: Insufficient permission or write scope
+        '404':
+          description: Session not found
+        '409':
+          description: Session is associated with an evaluation or root ownership
+            conflicts
+        '503':
+          description: Telemetry storage is unavailable or session deletion was incomplete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
   /apis/intake/v2/workspaces/{workspace}/spans:
     get:
       tags:
@@ -7443,6 +7560,474 @@ paths:
             , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
             \ ${response.status}`);\nconsole.log(response.status); // no response\
             \ body\n"
+  /apis/jobs/v2/workspaces/{workspace}/job-groups:
+    post:
+      tags:
+      - JobGroups
+      summary: Create Job Group
+      description: Save a JobGroup submission for the controller.
+      operationId: create_job_group_apis_jobs_v2_workspaces__workspace__job_groups_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobGroupRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - JobGroups
+      summary: List Job Groups
+      description: List JobGroups and their current progress.
+      operationId: list_job_groups_apis_jobs_v2_workspaces__workspace__job_groups_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+          title: Page
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 10
+          title: Page Size
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobListSortField'
+          default: -created_at
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponsesPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}:
+    get:
+      tags:
+      - JobGroups
+      summary: Get Job Group
+      description: Get a JobGroup by name or ID.
+      operationId: get_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - JobGroups
+      summary: Update Job Group
+      description: Update JobGroup metadata.
+      operationId: update_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateJobGroupRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - JobGroups
+      summary: Delete Job Group
+      description: Request deletion, or finalize a deletion-pending group after member
+        cleanup.
+      operationId: delete_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      - name: finalize
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Service-only final cleanup, using the canonical group ID
+          default: false
+          title: Finalize
+        description: Service-only final cleanup, using the canonical group ID
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '204':
+          description: Controller finalized deletion; no member Jobs remain
+        '403':
+          description: Finalization requires a service principal
+        '409':
+          description: Group changed or is not ready for deletion
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+    put:
+      tags:
+      - JobGroups
+      summary: Admit Job Group Attempt
+      description: Hold a group slot, or return 409 so the scheduler waits.
+      operationId: admit_job_group_attempt_apis_jobs_v2_workspaces__workspace__job_groups__identifier__admissions__attempt__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/cancel:
+    post:
+      tags:
+      - JobGroups
+      summary: Cancel Job Group
+      description: Request cancellation of outstanding JobGroup work.
+      operationId: cancel_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+    patch:
+      tags:
+      - JobGroups
+      summary: Update Job Group Members
+      description: Apply a controller's ordered reports to the latest group, with
+        per-report refusals.
+      operationId: update_job_group_members_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members_patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/JobGroupMemberChange'
+              title: Changes
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupMembersUpdateResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - JobGroups
+      summary: List Job Group Members
+      description: 'List submitted members and their recorded group outcomes.
+
+
+        Status stays pending until the group records an outcome. Fetch the member''s
+
+        Attempt for live execution status when an Attempt ID is available.'
+      operationId: list_job_group_members_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+          title: Page
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 10
+          title: Page Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupMemberResponsesPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members/{index}/job:
+    put:
+      tags:
+      - JobGroups
+      summary: Create Job Group Member
+      description: 'Ensure the member''s unpublished Job exists, acting for the saved
+        submitter.
+
+
+        The trusted controller supplies the canonical group ID, workspace and merged
+
+        submission. Only the Job is read here; this route does not resolve or validate
+
+        the group''s type or workspace. Its ID and member index determine the Job
+        name,
+
+        never the request body. Saved submitter IDs preserve quota accounting; runtime
+
+        account, email, aliases and groups come only from the authenticated request.
+
+        Saved metadata is discarded, including metadata for the original service actor.'
+      operationId: create_job_group_member_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members__index__job_put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Identifier
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+          exclusiveMaximum: 5000
+          title: Index
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobGroupMemberRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/retry:
+    post:
+      tags:
+      - JobGroups
+      summary: Retry Job Group
+      description: Request new work for unsuccessful members of a settled JobGroup.
+      operationId: retry_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__retry_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/jobs/v2/workspaces/{workspace}/jobs:
     post:
       tags:
@@ -7669,6 +8254,140 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixJobAttemptResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Jobs
+      summary: Prepare Job Attempt
+      description: Ensure an unstarted, named Attempt exists on a group-owned Job.
+      operationId: prepare_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobAttemptResponse'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel:
+    post:
+      tags:
+      - Jobs
+      summary: Cancel Job Attempt
+      description: Cancel exactly this Attempt, including one that was never published.
+      operationId: cancel_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish:
+    post:
+      tags:
+      - Jobs
+      summary: Publish Job Attempt
+      description: Publish the recorded Attempt and start its first Step, safely on
+        repetition.
+      operationId: publish_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__publish_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
         '422':
           description: Validation Error
           content:
@@ -11702,6 +12421,15 @@ components:
           nullable: true
           type: string
           pattern: ^ak_[0-9a-f]{32}$
+        allowed_workspaces:
+          title: Allowed Workspaces
+          description: Workspace names that limit where this key can be used. This
+            option grants no memberships.
+          nullable: true
+          items:
+            type: string
+          type: array
+          minItems: 1
         workspaces:
           title: Workspaces
           description: Optional workspace memberships to grant to the newly created
@@ -12940,7 +13668,31 @@ components:
       required:
       - agent
       title: AtifTrajectory
-    AuthContext:
+    AttemptOperationConflictDetail:
+      properties:
+        code:
+          type: string
+          enum:
+          - operation_conflict
+          - concurrent_update
+          title: Code
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - code
+      - message
+      title: AttemptOperationConflictDetail
+    AttemptOperationConflictResponse:
+      properties:
+        detail:
+          $ref: '#/components/schemas/AttemptOperationConflictDetail'
+      type: object
+      required:
+      - detail
+      title: AttemptOperationConflictResponse
+    AuthContextInput:
       properties:
         principal_id:
           type: string
@@ -13003,7 +13755,84 @@ components:
       type: object
       required:
       - principal_id
-      title: AuthContext
+      title: AuthContextInput
+      description: 'Auth context captured at resource creation for delegated access.
+
+
+        Stores a snapshot of the creating principal''s identity so that controllers
+
+        can later act on their behalf (e.g., accessing secrets).
+
+
+        This is the wire/data shape.  The server''s ``nhx.common.auth.AuthContext``
+
+        adds ``from_principal`` / ``to_principal`` behaviour on top of the same
+
+        fields.'
+    AuthContextOutput:
+      properties:
+        principal_id:
+          type: string
+          title: Principal Id
+          description: The principal's unique identifier
+        principal_account_id:
+          title: Principal Account Id
+          description: Stable NeMo account identifier for the principal
+          type: string
+        principal_email:
+          title: Principal Email
+          description: The principal's email address
+          type: string
+        principal_groups:
+          items:
+            type: string
+          type: array
+          title: Principal Groups
+          description: Groups the principal belongs to
+        principal_authz_aliases:
+          items:
+            type: string
+          type: array
+          title: Principal Authz Aliases
+          description: Alternate trusted identifiers for the principal
+        principal_on_behalf_of:
+          title: Principal On Behalf Of
+          description: If acting on behalf of another principal, their principal ID
+          type: string
+        principal_on_behalf_of_groups:
+          title: Principal On Behalf Of Groups
+          description: Groups the on-behalf-of principal belongs to
+          items:
+            type: string
+          type: array
+        principal_on_behalf_of_email:
+          title: Principal On Behalf Of Email
+          description: The on-behalf-of principal's email address
+          type: string
+        principal_on_behalf_of_account_id:
+          title: Principal On Behalf Of Account Id
+          description: Stable NeMo account identifier for the on-behalf-of principal
+          type: string
+        principal_on_behalf_of_authz_aliases:
+          items:
+            type: string
+          type: array
+          title: Principal On Behalf Of Authz Aliases
+          description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
+      type: object
+      required:
+      - principal_id
+      title: AuthContextOutput
       description: 'Auth context captured at resource creation for delegated access.
 
 
@@ -13614,6 +14443,10 @@ components:
           title: Memory
           description: Memory specification (e.g., '128Mi', '1Gi', '512M').
           type: string
+        ephemeral-storage:
+          title: Ephemeral-Storage
+          description: Ephemeral storage specification (e.g., '10Gi').
+          type: string
       type: object
       title: ComputeResourceSpec
       description: Resource specification.
@@ -14084,6 +14917,103 @@ components:
             name: run
         source: api-reference
         spec: {}
+    CreateJobGroupMemberRequest:
+      properties:
+        job:
+          $ref: '#/components/schemas/CreateHelixJobRequest'
+        submitter:
+          $ref: '#/components/schemas/AuthContextInput'
+      additionalProperties: false
+      type: object
+      required:
+      - job
+      - submitter
+      title: CreateJobGroupMemberRequest
+      description: 'Member definition and original identity supplied by the trusted
+        controller.
+
+
+        Submitter IDs preserve accounting provenance. The API replaces all other
+
+        identity metadata with the authenticated effective principal''s metadata;
+
+        saved actor metadata is discarded. Saved groups and service grants are refused.'
+    CreateJobGroupRequest:
+      properties:
+        source:
+          type: string
+          title: Source
+        template:
+          $ref: '#/components/schemas/HelixJobSpec'
+        spec:
+          additionalProperties: true
+          type: object
+          title: Spec
+          description: Plugin payload copied into every member Job.
+        members:
+          items:
+            $ref: '#/components/schemas/JobGroupMember'
+          type: array
+          maxItems: 5000
+          minItems: 1
+          title: Members
+        max_concurrent_jobs:
+          type:
+          - integer
+          - 'null'
+          minimum: 1.0
+          title: Max Concurrent Jobs
+        fail_fast:
+          type: boolean
+          title: Fail Fast
+          default: false
+        default_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          minimum: 0.0
+          title: Default Timeout Seconds
+          description: Default per-step inactivity timeout in seconds. If omitted,
+            uses the template's staleness timeout. Zero disables staleness detection.
+        name:
+          type:
+          - string
+          - 'null'
+          maxLength: 63
+          pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          title: Name
+          description: Job name. Name must start with a lowercase letter, be 2-63
+            characters, and use lowercase letters, digits, hyphens, and dots (no consecutive
+            hyphens, cannot end with a hyphen). Auto-generated when omitted.
+        description:
+          type:
+          - string
+          - 'null'
+          title: Description
+        project:
+          type:
+          - string
+          - 'null'
+          title: Project
+        custom_fields:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+          title: Custom Fields
+        ownership:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+          title: Ownership
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      - template
+      - members
+      title: CreateJobGroupRequest
     CreateModelAdapterRequest:
       properties:
         name:
@@ -14843,8 +15773,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -16195,6 +17132,13 @@ components:
           description: Filter experiments by the id of the insight that seeded them.
           title: Insight Id
           type: string
+        type:
+          description: 'Filter experiments by what they group: ''model'' or ''agent''.'
+          title: Type
+          enum:
+          - model
+          - agent
+          type: string
         is_favorite:
           description: Filter experiments by favorite status.
           title: Is Favorite
@@ -16257,6 +17201,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -16326,6 +17282,17 @@ components:
         summary:
           title: Summary
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents; null when not set.
         metadata:
           title: Metadata
           additionalProperties:
@@ -16371,6 +17338,8 @@ components:
           type: integer
           title: Evaluation Count
           description: Number of live (non-soft-deleted) evaluations in this experiment.
+            Reported as 0 when the list request passes `include_evaluation_count=false`,
+            which skips the count.
           default: 0
       type: object
       required:
@@ -16428,6 +17397,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -17128,8 +18109,9 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/GatewayInjectionProfile'
           type: object
-          minProperties: 1
           title: Profiles
+          description: Approved injection profiles for secret bindings. May be empty
+            when platform_profile is set.
         renewal_mode:
           type: string
           enum:
@@ -17147,6 +18129,19 @@ components:
           description: Minimum time between Helix provider updates; allow controller
             polling and propagation within the configured driver cache lifetime.
           default: 10
+        platform_profile:
+          title: Platform Profile
+          description: Endpointless gateway profile with one bearer credential, NHX_PLATFORM_ACCESS_TOKEN,
+            that carries the workload creator's delegated Helix access token. Required
+            for workloads when auth.oidc.workload is set.
+          type: string
+          minLength: 1
+        platform_profile_workspace:
+          type: string
+          title: Platform Profile Workspace
+          description: Gateway workspace that owns platform_profile; empty for a global
+            profile.
+          default: ''
         credential_refresh_verified:
           type: boolean
           title: Credential Refresh Verified
@@ -17159,7 +18154,6 @@ components:
       required:
       - gateway_id
       - registration_key_file
-      - profiles
       title: GatewayCredentialConfig
       description: 'Configure backend provider registration: gateway identity, signing
         key and profiles.'
@@ -18331,6 +19325,10 @@ components:
       title: HelixJobLogPage
     HelixJobResponse:
       properties:
+        created_by:
+          title: Created By
+          description: Authenticated principal that created the job
+          type: string
         id:
           type: string
           title: Id
@@ -18806,6 +19804,26 @@ components:
           title: Gateway Read Filesets
           description: Input filesets readable by a provider-bearing sandbox; authorized
             at job creation.
+        secret_refs:
+          items:
+            type: string
+          type: array
+          title: Secret Refs
+          description: Secrets, as `name` or `workspace/name`, whose values the step
+            reads through the Secrets API while it runs. Authorized at job creation.
+            A step's workload can read the value of only these Secrets and its `from_secret`
+            ones.
+        secret_ids:
+          additionalProperties:
+            oneOf:
+            - type: string
+            - type: 'null'
+          type: object
+          title: Secret Ids
+          description: 'Set by the Jobs service when it authorizes the job: the ID
+            of each Secret the step declares, keyed by `workspace/name`. The step''s
+            workload can read a Secret''s value only while the name still refers to
+            that Secret. A submitted value is replaced.'
         lifecycle:
           allOf:
           - $ref: '#/components/schemas/StepLifecycle'
@@ -18910,7 +19928,7 @@ components:
           type: object
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: Auth context for task execution
         created_at:
           type: string
@@ -19142,6 +20160,12 @@ components:
       additionalProperties: false
       description: Filter options for listing platform jobs.
       properties:
+        created_by:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Authenticated principal that created the job.
+          title: Created By
         workspace:
           description: Workspace of the job.
           title: Workspace
@@ -19252,6 +20276,14 @@ components:
       description: Request body for creating a new platform secret.
     HelixSecretResponse:
       properties:
+        id:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Id
+          description: The secret's ID. A secret deleted and created again under the
+            same name gets a new ID. Null for the platform's default NGC API key,
+            which is read from the environment.
         name:
           type: string
           title: Name
@@ -19624,8 +20656,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19643,6 +20682,306 @@ components:
             these variables.
       type: object
       title: JobExecutionProfileConfig
+    JobGroupMember:
+      properties:
+        config_patch:
+          additionalProperties: true
+          type: object
+          title: Config Patch
+          description: Overrides merged recursively into each template step's config.
+        timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          minimum: 0.0
+          title: Timeout Seconds
+          description: Per-step inactivity timeout in seconds. Overrides the group
+            default. Zero disables staleness detection.
+      additionalProperties: false
+      type: object
+      title: JobGroupMember
+    JobGroupMemberChange:
+      properties:
+        retry_revision:
+          type: integer
+          minimum: 0.0
+          title: Retry Revision
+          description: Group retry revision observed by the controller.
+        index:
+          title: Index
+          type: integer
+          minimum: 0.0
+        job_id:
+          title: Job Id
+          type: string
+        job_name:
+          title: Job Name
+          type: string
+        phase:
+          title: Phase
+          type: string
+          const: preparing
+        attempt_name:
+          title: Attempt Name
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        outcome:
+          title: Outcome
+          type: string
+          enum:
+          - completed
+          - error
+          - cancelled
+        reason:
+          title: Reason
+          type: string
+        missing_job:
+          type: boolean
+          title: Missing Job
+          description: Finish a missing pre-Attempt Job and clear its identity.
+          default: false
+        abandoned_creation:
+          type: boolean
+          title: Abandoned Creation
+          description: Record failed setup without finishing the member.
+          default: false
+        cancel_on_failure:
+          type: boolean
+          title: Cancel On Failure
+          description: Controller requests fail-fast after this error report.
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - retry_revision
+      title: JobGroupMemberChange
+    JobGroupMemberChangeResult:
+      properties:
+        index:
+          title: Index
+          type: integer
+        job_id:
+          title: Job Id
+          type: string
+        accepted:
+          type: boolean
+          title: Accepted
+        reason:
+          title: Reason
+          type: string
+      type: object
+      required:
+      - accepted
+      title: JobGroupMemberChangeResult
+    JobGroupMemberResponse:
+      properties:
+        index:
+          type: integer
+          minimum: 0.0
+          title: Index
+          description: Zero-based position in the submitted members array.
+        job_id:
+          type:
+          - string
+          - 'null'
+          title: Job Id
+        attempt_id:
+          type:
+          - string
+          - 'null'
+          title: Attempt Id
+        status:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobStatus'
+          default: pending
+        reason:
+          type:
+          - string
+          - 'null'
+          title: Reason
+      type: object
+      required:
+      - index
+      title: JobGroupMemberResponse
+    JobGroupMemberResponsesPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/JobGroupMemberResponse'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: JobGroupMemberResponsesPage
+    JobGroupMembersUpdateResponse:
+      properties:
+        status:
+          type: string
+          title: Status
+        retry_revision:
+          type: integer
+          title: Retry Revision
+        results:
+          items:
+            $ref: '#/components/schemas/JobGroupMemberChangeResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - status
+      - retry_revision
+      - results
+      title: JobGroupMembersUpdateResponse
+    JobGroupResponse:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        workspace:
+          type: string
+          title: Workspace
+        project:
+          type:
+          - string
+          - 'null'
+          title: Project
+        description:
+          type:
+          - string
+          - 'null'
+          title: Description
+        source:
+          type: string
+          title: Source
+        custom_fields:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+          title: Custom Fields
+        ownership:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+          title: Ownership
+        max_concurrent_jobs:
+          type:
+          - integer
+          - 'null'
+          title: Max Concurrent Jobs
+        fail_fast:
+          type: boolean
+          title: Fail Fast
+        default_timeout_seconds:
+          type:
+          - integer
+          - 'null'
+          title: Default Timeout Seconds
+        status:
+          $ref: '#/components/schemas/JobGroupStatus'
+        status_details:
+          additionalProperties:
+            type: string
+          type: object
+          title: Status Details
+        member_count:
+          type: integer
+          title: Member Count
+        created_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          title: Created At
+        updated_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - name
+      - workspace
+      - project
+      - description
+      - source
+      - custom_fields
+      - ownership
+      - max_concurrent_jobs
+      - fail_fast
+      - default_timeout_seconds
+      - status
+      - member_count
+      - created_at
+      - updated_at
+      title: JobGroupResponse
+    JobGroupResponsesPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/JobGroupResponse'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: JobGroupResponsesPage
+    JobGroupStatus:
+      type: string
+      enum:
+      - pending
+      - active
+      - cancelling
+      - completed
+      - error
+      - cancelled
+      - deletion_pending
+      title: JobGroupStatus
     JsonValue:
       title: JsonValue
     JsonWebKey:
@@ -19794,8 +21133,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19902,11 +21248,6 @@ components:
             schedulers such as KAI Scheduler. Empty string omits schedulerName so
             the cluster default scheduler is used.
           default: ''
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -20867,7 +22208,7 @@ components:
           maxLength: 255
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: 'Auth context captured at deployment creation. '
       type: object
       required:
@@ -21557,13 +22898,17 @@ components:
           description: Maximum tokens in a single response.
           type: integer
           minimum: 0.0
+        reasoning:
+          allOf:
+          - $ref: '#/components/schemas/ModelReasoning'
+          description: How the model's reasoning is controlled, when the source describes
+            it.
         sources:
           items:
             type: string
           type: array
           title: Sources
-          description: Metadata sources that contributed these values. Empty means
-            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+          description: Metadata sources that contributed these values.
         refreshed_at:
           title: Refreshed At
           description: When the metadata was last fetched.
@@ -21730,7 +23075,7 @@ components:
           maxLength: 255
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: Auth context captured at provider creation.
         auth_header_format:
           title: Auth Header Format
@@ -21878,6 +23223,52 @@ components:
       required:
       - data
       title: ModelProvidersPage
+    ModelReasoning:
+      properties:
+        effort_levels:
+          items:
+            type: string
+          type: array
+          title: Effort Levels
+          description: Values the model accepts in the top-level `reasoning_effort`
+            field.
+        thinking_toggle:
+          title: Thinking Toggle
+          description: Key under `chat_template_kwargs` that turns reasoning on or
+            off.
+          type: string
+        effort_flags:
+          additionalProperties:
+            type: string
+            nullable: true
+          type: object
+          title: Effort Flags
+          description: 'Reasoning efforts selected through `chat_template_kwargs`
+            flags, keyed by effort. A null flag means the effort is the model''s default
+            when reasoning is on, such as `{"low": "low_effort", "high": null}`.'
+        system_prompt_switch:
+          allOf:
+          - $ref: '#/components/schemas/SystemPromptSwitch'
+          description: System-prompt text that turns reasoning on or off, for models
+            without a toggle.
+        budget:
+          allOf:
+          - $ref: '#/components/schemas/ReasoningBudget'
+          description: Request field that caps reasoning tokens.
+        always_on:
+          title: Always On
+          description: Whether the model reasons on every request.
+          type: boolean
+        upstream_validates:
+          title: Upstream Validates
+          description: Whether the provider rejects reasoning values it does not support.
+            When true, values outside `effort_levels` are passed through instead of
+            dropped.
+          type: boolean
+      type: object
+      title: ModelReasoning
+      description: How a model's reasoning is controlled through its OpenAI-compatible
+        chat completions API.
     ModelSpec:
       properties:
         context_size:
@@ -22284,6 +23675,12 @@ components:
                 public: '#/components/schemas/PublicOidcAdvertisedClient'
           type: array
           title: Clients
+        token_exchange_client_id:
+          title: Token Exchange Client Id
+          type: string
+        token_exchange_endpoint:
+          title: Token Exchange Endpoint
+          type: string
         workload_token_exchange_enabled:
           type: boolean
           title: Workload Token Exchange Enabled
@@ -22454,8 +23851,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -23505,6 +24909,30 @@ components:
       type: object
       title: RailsConfigData
       description: Configuration data for specific rails that are supported out-of-the-box.
+    ReasoningBudget:
+      properties:
+        field:
+          type: string
+          title: Field
+          description: Request field that carries the budget, such as `reasoning_budget`.
+        minimum:
+          title: Minimum
+          description: Smallest accepted budget.
+          type: integer
+        maximum:
+          title: Maximum
+          description: Largest accepted budget.
+          type: integer
+        in_chat_template:
+          title: In Chat Template
+          description: Whether the field goes under `chat_template_kwargs` instead
+            of the request body.
+          type: boolean
+      type: object
+      required:
+      - field
+      title: ReasoningBudget
+      description: A request field that caps how many tokens a model spends reasoning.
     ReasoningConfig:
       properties:
         enabled:
@@ -24576,8 +26004,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -24614,6 +26049,22 @@ components:
           default: 10
       type: object
       title: SubprocessJobExecutionProfileConfig
+    SystemPromptSwitch:
+      properties:
+        'on':
+          type: string
+          title: 'On'
+          description: Text that turns reasoning on, such as `/think`.
+        'off':
+          type: string
+          title: 'Off'
+          description: Text that turns reasoning off, such as `/no_think`.
+      type: object
+      required:
+      - 'on'
+      - 'off'
+      title: SystemPromptSwitch
+      description: System-prompt text that turns a model's reasoning on or off.
     TaskPrompt:
       properties:
         task:
@@ -25201,6 +26652,22 @@ components:
       type: object
       title: UpdateHelixJobRequest
       description: Validated partial update for a job description or definition.
+    UpdateJobGroupRequest:
+      properties:
+        description:
+          type:
+          - string
+          - 'null'
+          title: Description
+        custom_fields:
+          additionalProperties: true
+          type:
+          - object
+          - 'null'
+          title: Custom Fields
+      additionalProperties: false
+      type: object
+      title: UpdateJobGroupRequest
     UpdateModelDeploymentConfigRequest:
       properties:
         description:
@@ -26007,8 +27474,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26112,11 +27586,6 @@ components:
           title: Scheduler Name
           description: The scheduler name to use for the Volcano job.
           default: volcano
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -26147,6 +27616,23 @@ components:
       type: object
       title: VolcanoJobExecutionProfileConfig
       description: Configuration for Volcano Job Execution Profile
+    WebSessionErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+          description: A human-readable error message describing what went wrong.
+          example: Error message
+        code:
+          title: Code
+          description: The session error code when Helix requires an explicit sign-in
+            after refresh.
+          type: string
+          const: session_refresh_outcome_unknown
+      type: object
+      required:
+      - detail
+      title: WebSessionErrorResponse
     WebSessionResponse:
       properties:
         id:

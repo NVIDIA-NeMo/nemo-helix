@@ -2,13 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { mockTracesPage } from '@studio/mocks/intake/telemetry';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { EvaluationSessionDetailRoute } from '@studio/routes/EvaluationSessionDetailRoute';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
+import { act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+/** The latest actions this route registered, skipping any registered by nested views. */
+const routeActions = () =>
+  vi
+    .mocked(usePageCommands)
+    .mock.calls.map(([actions]) => actions)
+    .reverse()
+    .find((actions) => actions.some((action) => action.id === 'session.clear-compare')) ?? [];
 
 const renderSessionDetail = (search = '') =>
   renderRoute(undefined, {
@@ -69,5 +81,26 @@ describe('EvaluationSessionDetailRoute', () => {
       name: 'Compare against evaluation run',
     });
     await waitFor(() => expect(trigger).not.toHaveAttribute('data-disabled'));
+  });
+
+  it('offers clearing the comparison in the command palette only while comparing', async () => {
+    renderSessionDetail('?compareWith=session-agent-run-002');
+    await screen.findByRole('button', { name: 'Clear' });
+    expect(
+      routeActions()
+        .filter((action) => action.enabled !== false)
+        .map((action) => action.id)
+    ).toEqual(['session.clear-compare']);
+
+    act(() =>
+      routeActions()
+        .find((action) => action.id === 'session.clear-compare')!
+        .perform()
+    );
+    expect(
+      await screen.findByRole('combobox', { name: 'Compare against evaluation run' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
+    expect(routeActions().filter((action) => action.enabled !== false)).toEqual([]);
   });
 });

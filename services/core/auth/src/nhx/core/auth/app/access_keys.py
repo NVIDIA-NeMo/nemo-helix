@@ -30,6 +30,7 @@ from nhx.common.auth.access_keys import (
     SERVICE_ACCOUNT_PRINCIPAL_PREFIX,
     AccessKeyIssuerService,
     AccessKeyValidationError,
+    is_resource_restricted_jti,
 )
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import TokenClaims
@@ -120,7 +121,10 @@ class AccessKeyRegistry:
         *,
         owner_principal: str | None = None,
         owner_account_id: str | None = None,
+        resources: dict[str, list[str]] | None = None,
     ) -> None:
+        if resources is not None and self._credential_adapter is None:
+            raise AccessKeyValidationError("Restricted keys require protected credential storage")
         owner = owner_principal or key.principal
         record = AccessKeyEntity(
             name=key.jti,
@@ -134,6 +138,7 @@ class AccessKeyRegistry:
             audiences=key.audiences,
             scope=key.scope,
             service_attributes=key.service_attributes,
+            resources=resources,
             issued_at=key.created_at,
             expires_at=key.expires_at,
         )
@@ -294,6 +299,7 @@ class AccessKeyRegistry:
         """
         try:
             record = await self._get_owned(jti, principal, admin_override=admin_override)
+            self._require_replacement_limits(record)
         except AccessKeyNotFoundError as exc:
             raise AccessKeyValidationError(
                 f"rotates references a Scoped Access Key that does not exist or is not owned by the caller: {jti}"
@@ -363,7 +369,13 @@ class AccessKeyRegistry:
         """
         record = await self._get_owned(jti, principal, admin_override=admin_override)
         self._ensure_rotatable(jti, record)
+        self._require_replacement_limits(record)
         return record
+
+    @staticmethod
+    def _require_replacement_limits(record: AccessKeyEntity) -> None:
+        if is_resource_restricted_jti(record.name) and record.resources is None:
+            raise AccessKeyNotFoundError(f"Scoped Access Key {record.name} has no protected resource limits")
 
     async def get_status(
         self, jti: str, principal: str, *, admin_override: AdminOverride | None = None
@@ -457,6 +469,11 @@ class AccessKeyRegistry:
             record = await self._backfill_legacy_record(jti, principal, claims)
             if record is None:
                 return False
+        if claims is not None:
+            signed_metadata = claims.raw_claims.get("nhx_access_key")
+            signed_resources = signed_metadata.get("resources") if isinstance(signed_metadata, dict) else None
+            if signed_resources != record.resources:
+                return False
         effective_status = self._status(record, leeway_seconds=30)
         # ROTATING keys skip the coalescing resolution and get a write on every
         # authenticated request: last_used_at is the caller's signal for confirming
@@ -522,7 +539,11 @@ class AccessKeyRegistry:
         return record
 
     async def _get_owned(
-        self, jti: str, principal: str, *, admin_override: AdminOverride | None = None
+        self,
+        jti: str,
+        principal: str,
+        *,
+        admin_override: AdminOverride | None = None,
     ) -> AccessKeyEntity:
         record = await self._get(jti)
         if record.is_service_account():
@@ -540,6 +561,8 @@ class AccessKeyRegistry:
 
         The generic Entities API can write entity records, so only the credential store vouches for attributes.
         """
+        if record.resources is not None:
+            raise AccessKeyNotFoundError(f"Scoped Access Key {record.name} has untrusted resources")
         if self._credential_adapter is None or not record.service_attributes:
             return record
         return record.model_copy(update={"service_attributes": {}})
@@ -549,6 +572,8 @@ class AccessKeyRegistry:
             record = await self._credential_adapter.get(jti)
             if record is not None:
                 return record
+        if is_resource_restricted_jti(jti):
+            raise AccessKeyNotFoundError(f"Scoped Access Key {jti} has no protected credential record")
         try:
             record = await self._entity_client.get(
                 AccessKeyEntity,
@@ -792,6 +817,18 @@ class PersistentAccessKeyIssuer:
             # verified HelixAdmin status before setting this flag (see AdminOverride).
             if not await self.is_platform_admin():
                 raise AccessKeyValidationError("Service-bound Scoped Access Keys require HelixAdmin")
+        resources = None
+        if request.allowed_workspaces is not None:
+            if request.workspaces or request.rotates is not None:
+                raise AccessKeyValidationError("Workspace limits cannot be combined with role grants or replacement")
+            names = request.allowed_workspaces
+            if len(set(names)) != len(names) or any(not name.strip() or name in {"-", "*"} for name in names):
+                raise AccessKeyValidationError("Specify distinct, concrete workspace names")
+            ids = []
+            for name in names:
+                workspace = (await self._workspaces_client.get_workspace(name=name)).data()
+                ids.append(workspace.id)
+            resources = {"workspace": ids}
         inherited_service_attributes = None
         if request.rotates is not None:
             # Fail fast on an invalid rotation target instead of minting an orphan key.
@@ -799,6 +836,9 @@ class PersistentAccessKeyIssuer:
                 request.rotates, self.principal, admin_override=self._admin_override
             )
             inherited_service_attributes = old_record.service_attributes
+            resources = old_record.resources
+            if resources is not None and request.workspaces:
+                raise AccessKeyValidationError("A restricted replacement cannot grant memberships")
             if request.scope is None:
                 # No --scope given: inherit the predecessor's scope instead of widening to unscoped.
                 request = request.model_copy(update={"scope": old_record.scope or None})
@@ -815,12 +855,14 @@ class PersistentAccessKeyIssuer:
             request,
             allow_service_account=allow_service_account,
             inherited_service_attributes=inherited_service_attributes,
+            resources=resources,
         )
         try:
             await self._registry.add(
                 key,
                 owner_principal=self.principal,
                 owner_account_id=self.account_id,
+                resources=resources,
             )
         except Exception:
             logger.warning(
@@ -1086,12 +1128,14 @@ class PersistentAccessKeyIssuer:
             request,
             allow_service_account=allow_service_account,
             inherited_service_attributes=old_record.service_attributes,
+            resources=old_record.resources,
         )
         try:
             await self._registry.add(
                 new_key,
                 owner_principal=self.principal,
                 owner_account_id=self.account_id,
+                resources=old_record.resources,
             )
         except Exception:
             try:

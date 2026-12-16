@@ -34,7 +34,7 @@ from nemo_evals.jobs.environment_stage import EnvironmentStageSpec
 from nemo_evals.jobs.fabric_harness_packages import fabric_harness_requirements
 from nemo_evals.jobs.gateway_models import add_gateway_key_placeholder
 from nemo_evals.jobs.gym_registered_agent_package import GymRegisteredAgentPackageSpec
-from nemo_evals.jobs.gym_sandbox import SandboxPlan, resolve_sandbox_plan
+from nemo_evals.jobs.gym_sandbox import SandboxPlan, resolve_sandbox_plan, staged_environment_mount_path
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, build_task_environment
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
@@ -91,7 +91,7 @@ def compile_agent_eval_job(
 
     sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
-    staged = _staged_fileset(spec)
+    staged = _staged_fileset(spec, sandbox_plan=sandbox_plan)
     if staged is not None:
         steps.append(_environment_stage_step(staged, profile, use_subprocess=use_subprocess))
 
@@ -116,7 +116,7 @@ def _compile_agent_eval_cpu_job(
     """Compile agent evaluation with a CPU executor and return the final step's executor."""
     sandbox_plan = _sandbox_plan(spec, profile=profile)
     steps = []
-    staged = _staged_fileset(spec)
+    staged = _staged_fileset(spec, sandbox_plan=sandbox_plan)
     if staged is not None:
         steps.append(_environment_stage_step(staged, profile, use_subprocess=False))
 
@@ -261,13 +261,16 @@ def _environment(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None) -> li
     return environment
 
 
-def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
+def _staged_fileset(spec: AgentEvalSpec, *, sandbox_plan: SandboxPlan | None = None) -> EnvironmentStageSpec | None:
     """What the evaluation step needs on job storage before it starts, if anything.
 
     A Gym target stages its environment package, plus, for a registered agent, that agent's Ethos files
     and the generated package that runs it; a Fabric or Harbor target running a registered agent stages
     the agent's Ethos files (skills and prompts its config refers to by relative path), and a Harbor target
     stages the skills its run gives a built-in agent.
+
+    ``sandbox_plan`` says where the Gym host will find the staged environment, which a registered agent's
+    package names in its own config.
     """
     target = spec.target
     if isinstance(target, GymRunnerTarget):
@@ -280,6 +283,7 @@ def _staged_fileset(spec: AgentEvalSpec) -> EnvironmentStageSpec | None:
                     agent=target.source.agent,
                     resolved_config=agent_config,
                     requirements=fabric_harness_requirements(agent_config["harness"]["adapter_id"], companions=False),
+                    environment_mount_path=staged_environment_mount_path(sandbox_plan),
                 ),
             )
         return EnvironmentStageSpec(environment=target.environment) if target.environment is not None else None

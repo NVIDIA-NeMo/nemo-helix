@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, processor_config_keys
+from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, processor_config_keys, read_config_json
 
 
 def test_vision_tower_is_seen_on_the_root_and_on_a_nested_config() -> None:
@@ -34,6 +36,27 @@ def test_omni_experts_and_mtp_live_on_the_language_config() -> None:
     assert traits.has_vision_tower
     assert traits.expert_count == 128
     assert traits.num_nextn_predict_layers == 1
+
+
+def test_mtp_and_experts_come_from_config_json_not_class_defaults(tmp_path: Path) -> None:
+    """transformers' NemotronHConfig defaults MTP to 0 and experts to 8; Nano 4B's config.json sets neither."""
+    loaded = SimpleNamespace(num_nextn_predict_layers=0, n_routed_experts=8, hidden_size=8)
+
+    assert inspect_checkpoint(loaded).num_nextn_predict_layers == 0
+    assert inspect_checkpoint(loaded).expert_count == 8
+    dense = inspect_checkpoint(loaded, {"hidden_size": 8})
+    assert dense.num_nextn_predict_layers is None
+    assert dense.expert_count is None
+    declared = inspect_checkpoint(loaded, {"text_config": {"num_nextn_predict_layers": 1, "n_routed_experts": 128}})
+    assert declared.num_nextn_predict_layers == 1
+    assert declared.expert_count == 128
+
+    pytest.importorskip("transformers")
+    # As with AutoConfig, a versioned file named by configuration_files replaces the root one.
+    (tmp_path / "config.json").write_text(json.dumps({"hidden_size": 8, "configuration_files": ["config.4.0.0.json"]}))
+    (tmp_path / "config.4.0.0.json").write_text(json.dumps({"hidden_size": 8, "num_nextn_predict_layers": 1}))
+    assert (read_config_json(str(tmp_path)) or {}).get("num_nextn_predict_layers") == 1
+    assert read_config_json(str(tmp_path / "missing")) is None
 
 
 def test_vision_patch_size_is_the_patch_times_the_spatial_merge() -> None:

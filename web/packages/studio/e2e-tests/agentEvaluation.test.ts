@@ -58,7 +58,9 @@ const datasetAsJsonl = async (): Promise<{ buffer: Buffer; rowCount: number }> =
 /** The job name carried by a submit response, or undefined when the payload is not the shape
  *  this flow depends on: an object with a non-empty string `name`. */
 const jobNameOf = (payload: unknown): string | undefined => {
-  if (typeof payload !== 'object' || payload === null) return undefined;
+  if (typeof payload !== 'object' || payload === null) {
+    return undefined;
+  }
   const name = (payload as { name?: unknown }).name;
   return typeof name === 'string' && name.length > 0 ? name : undefined;
 };

@@ -89,7 +89,9 @@ export const useFieldMapping = ({
 
   useEffect(() => {
     const { file: readFile, readSampleRows: read } = latest.current;
-    if (key === null || !readFile) return;
+    if (key === null || !readFile) {
+      return;
+    }
     const controller = new AbortController();
     // A failed read counts as an empty file, which the form reports as missing columns.
     read(readFile.path, controller.signal).then(

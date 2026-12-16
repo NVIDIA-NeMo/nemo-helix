@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ActionsMenu } from '@nemo/common/src/components/ActionsMenu';
-import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import {
-  type DownloadFormat,
-  type DownloadPayload,
-  downloadPayload,
-} from '@nemo/common/src/utils/download';
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
+import type { DownloadFormat, DownloadPayload } from '@nemo/common/src/utils/download';
 import { Download } from '@nemo/icons/icons';
-import { type FC, useState } from 'react';
+import type { FC } from 'react';
 
 interface DownloadMenuProps {
   /** File name without an extension. */
@@ -22,12 +21,6 @@ interface DownloadMenuProps {
   descriptions?: Partial<Record<DownloadFormat, string>>;
 }
 
-const FORMATS: { format: DownloadFormat; label: string; description: string }[] = [
-  { format: 'json', label: 'JSON', description: 'Full record with details and overall scores' },
-  { format: 'jsonl', label: 'JSONL', description: 'One result per line, for scripts and datasets' },
-  { format: 'csv', label: 'CSV', description: 'Results as a table, for spreadsheets' },
-];
-
 /** A "Download" menu offering the given data as JSON, JSONL, or CSV. */
 export const DownloadMenu: FC<DownloadMenuProps> = ({
   fileName,
@@ -36,23 +29,7 @@ export const DownloadMenu: FC<DownloadMenuProps> = ({
   label = 'Download',
   descriptions,
 }) => {
-  const toast = useToast();
-  const [isDownloading, setIsDownloading] = useState(false);
-
-  const download = async (format: DownloadFormat) => {
-    setIsDownloading(true);
-    try {
-      if (!downloadPayload(await getData(), fileName, format)) {
-        toast.warning('There are no results to download.');
-      }
-    } catch (error) {
-      toast.error(
-        `Failed to download: ${error instanceof Error ? error.message : 'Unknown error'}`
-      );
-    } finally {
-      setIsDownloading(false);
-    }
-  };
+  const { download, isDownloading } = useDownloadPayload();
 
   return (
     <ActionsMenu
@@ -62,10 +39,10 @@ export const DownloadMenu: FC<DownloadMenuProps> = ({
       disabled={disabled || isDownloading}
       ariaLabel="Download results"
       data-testid="download-menu"
-      actions={FORMATS.map(({ format, label, description }) => ({
+      actions={DOWNLOAD_FORMATS.map(({ format, label, description }) => ({
         label,
         description: descriptions?.[format] ?? description,
-        onSelect: () => void download(format),
+        onSelect: () => void download(getData, fileName, format),
       }))}
     />
   );

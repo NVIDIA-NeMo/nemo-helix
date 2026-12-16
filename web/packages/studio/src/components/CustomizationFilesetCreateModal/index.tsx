@@ -32,7 +32,9 @@ import { Controller, type SubmitHandler, useController, useForm } from 'react-ho
 import { z } from 'zod';
 
 const isValidFileExtension = (file?: File) => {
-  if (!file) return false;
+  if (!file) {
+    return false;
+  }
   return CUSTOMIZATION_FILES_ALLOWED_FILE_EXTENSIONS.some((ext) =>
     file.name.toLowerCase().endsWith(ext.toLowerCase())
   );

@@ -20,8 +20,7 @@ from typer.testing import CliRunner
 def _patch_cli(cli_main: Any, monkeypatch: pytest.MonkeyPatch, manifests: Any) -> Any:
     fake_sdk = SimpleNamespace(agent_hardener=SimpleNamespace(manifests=manifests))
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: fake_sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
         "get",
@@ -425,7 +424,7 @@ def test_manifest_set_records_or_clears_the_victim_image(monkeypatch: pytest.Mon
 def _patch_stage(cli_main: Any, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> Any:
     app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
     fake = SimpleNamespace(stage_victim_context=lambda **_kw: result)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=fake))
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
     return app
 
 
@@ -474,7 +473,7 @@ def test_stage_build_submits_the_job_with_build_and_reports_the_recorded_image(
         manifests=SimpleNamespace(get=lambda name, *, workspace: {"name": name, "victim_image": image}),
     )
     app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=fake))
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
     waited: list[str] = []
     monkeypatch.setattr(lifecycle, "wait_for_job", lambda _url, _ws, name: waited.append(name) or True)
 
@@ -493,7 +492,7 @@ def test_stage_build_exits_non_zero_when_the_job_fails(monkeypatch: pytest.Monke
 
     fake = SimpleNamespace(submit_victim_context=lambda **_kw: {"name": "victim-context-abc"})
     app = _patch_cli(cli_main, monkeypatch, SimpleNamespace())
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=fake))
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake))
     monkeypatch.setattr(lifecycle, "wait_for_job", lambda *_a: False)
 
     result = CliRunner().invoke(app, ["stage", "--manifest-id", "finance", "--build"])

@@ -17,6 +17,7 @@ class MetricType(str, Enum):
     STRING_CHECK = "string-check"
     NUMBER_CHECK = "number-check"
     LLM_JUDGE = "llm-judge"
+    DECISION_JUDGE = "decision-judge"
     TOOL_CALLING = "tool-calling"
     REMOTE = "remote"
     NEMO_AGENT_TOOLKIT_REMOTE = "nemo-agent-toolkit-remote"

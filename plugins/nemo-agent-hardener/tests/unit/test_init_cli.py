@@ -58,8 +58,7 @@ def _patch_cli(
         )
     )
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: fake_sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
         "get",
@@ -230,7 +229,7 @@ def test_init_shows_the_backend_rejection(tmp_path: Path, monkeypatch: pytest.Mo
     def reject(**_kwargs: Any) -> Any:
         raise ConflictError(response)
 
-    _shared.make_sdk("http://h").agent_hardener.manifests.create = reject
+    _shared.platform_client().agent_hardener.manifests.create = reject
 
     result = CliRunner().invoke(app, ["init", "--agent", "clockbot", "--output", str(tmp_path / "out.yaml")])
 

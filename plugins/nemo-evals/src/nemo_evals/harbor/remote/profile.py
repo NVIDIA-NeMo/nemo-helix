@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Frozen OpenSandbox policy a taskset run carries in its plan.
+"""Frozen sandbox policy a taskset run carries in its plan.
 
 Contract module (M1 story 5). The operator config that produces the policy lives in
 ``nemo_evals.config``; ``resolve_sandbox_policy`` is M2 story 0's slice of M2 story 3's
@@ -9,9 +9,9 @@ resolver: it picks a profile by name (the operator's default when the request na
 applies the request's resource overrides within the profile's ceilings.
 """
 
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ResourceClass = Literal["cpu", "gpu"]
 
@@ -82,7 +82,34 @@ class ResolvedHarborSandboxPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     profile: str = Field(min_length=1, description="Profile name, for display and provenance.")
-    connection: OpenSandboxConnection
+    restricted: bool = Field(
+        default=False,
+        description=(
+            "The operator marked the profile restricted when the run was submitted, so submit checked the "
+            "caller's permission to use it. Recorded for audit; nothing reads it after submit."
+        ),
+    )
+    # The backend settings stay out of a plan while they hold their defaults, so an OpenSandbox run's plan reads
+    # exactly as before backends existed, and a task Job on an older dispatcher image still loads it.
+    backend: str | None = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description="The registered sandbox backend the run's sandboxes use; None means the OpenSandbox server.",
+    )
+    backend_options: dict[str, Any] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+        description="The backend's settings, from the profile. Never a credential's value.",
+    )
+    platform_egress: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="The backend's sandboxes use their platform's network rules, from the profile.",
+    )
+    connection: OpenSandboxConnection | None = Field(
+        default=None, description="Where dispatchers reach the OpenSandbox server; None on a backend."
+    )
     egress_allow: tuple[str, ...] = Field(description="Operator (Helm) hosts: always applied.")
     request_egress_allow: tuple[str, ...] = Field(
         default=(), description="execution.sandbox.egress_allow, kept apart for provenance."
@@ -103,12 +130,41 @@ class ResolvedHarborSandboxPolicy(BaseModel):
     max_disk_mb: int | None = Field(description="Clamp on that disk limit; None applies storage_mb as given.")
     max_gpus: int = Field(default=0, ge=0, description="Most GPUs a sandbox may request; 0 refuses GPU tasks.")
     gpu_types: tuple[str, ...] = Field(default=(), description="GPU types the profile's sandboxes get.")
-    egress_verification: Literal["off", "default_action", "strict"]
+    egress_verification: Literal["off", "default_action", "strict"] | None = Field(
+        default=None,
+        description=(
+            "How each OpenSandbox sandbox's egress is read back after it's created. None on a backend, which applies "
+            "the rules itself, so a backend run's plan never claims a check that doesn't happen."
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(ge=1)
     scoring_reserve_s: int = Field(ge=0)
     unschedulable_after_s: int = Field(ge=1)
     stale_attempt_cleanup_timeout_s: int = Field(ge=1)
     image_reference_mode: Literal["digest", "tag"] = "digest"
+
+    @model_validator(mode="after")
+    def _one_place_to_run(self) -> Self:
+        """Check the policy says exactly one place the run's sandboxes go, with only that place's settings.
+
+        Plans frozen before backends existed name only an OpenSandbox connection, so they still load.
+
+        Raises:
+            ValueError: The policy names both an OpenSandbox connection and a backend, or neither, or carries
+                settings for the other one.
+        """
+        if (self.backend is None) == (self.connection is None):
+            raise ValueError(
+                "a sandbox policy names either an OpenSandbox connection or a backend, not both or neither"
+            )
+
+        if self.backend is None and (self.backend_options or self.platform_egress):
+            raise ValueError("backend_options and platform_egress need a backend")
+
+        # Only OpenSandbox reads a sandbox's egress back, so only an OpenSandbox plan says how it does.
+        if (self.backend is None) != (self.egress_verification is not None):
+            raise ValueError("egress_verification is set for an OpenSandbox connection, and only for one")
+        return self
 
 
 DEFAULT_SANDBOX_CPUS = 1

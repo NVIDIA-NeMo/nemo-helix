@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from nemo_builder_plugin.controller import BuildQueueController, SettleController
+from nemo_builder_plugin.controller import SettleController
 from nemo_builder_plugin.entities import ContainerImage, Provenance, QueuedBuild
 from nemo_builder_plugin.settle import QUEUE_GONE, job_status_from
 from nemo_helix_plugin.client.errors import NotFoundError
@@ -168,7 +168,7 @@ class TestWhat010Left:
 
     @pytest.mark.asyncio
     async def test_one_already_deleted_is_not_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
-        """Another pass, under the deprecated name, deleted it first."""
+        """Another pass deleted it first."""
         entities = FakeEntities([])
         controller = _controller(entities, AsyncMock())
         # Listed before the other pass deleted it.
@@ -176,28 +176,6 @@ class TestWhat010Left:
         await controller._forget_queued_builds()
         assert entities.events == ["delete:a"]
         assert "could not delete" not in caplog.text
-
-
-class TestTheDeprecatedName:
-    def test_builder_queue_runs_builder_settle(self) -> None:
-        """So a 0.10 selection that names builder-queue keeps settling."""
-        assert BuildQueueController.name == "builder-queue"
-        assert issubclass(BuildQueueController, SettleController)
-
-    @pytest.mark.asyncio
-    async def test_it_warns_as_it_starts(self, caplog: pytest.LogCaptureFixture) -> None:
-        client = MagicMock()
-        context = MagicMock()
-        context.__aenter__ = AsyncMock(return_value=client)
-        controller = BuildQueueController(client_factory=lambda: context)
-        await controller.on_startup()
-        assert "builder-queue controller is deprecated" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_it_settles_as_builder_settle_does(self) -> None:
-        entities = FakeEntities([_row("a", "ended")])
-        await _controller(entities, AsyncMock(return_value=HelixJobStatus.ERROR), BuildQueueController).reconcile()
-        assert [row.status for row in entities.rows] == ["failed"]
 
 
 class TestReadingAJobAsTheBuilder:

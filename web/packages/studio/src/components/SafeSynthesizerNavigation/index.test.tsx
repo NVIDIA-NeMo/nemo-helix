@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ThemeProvider } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { SafeSynthesizerNavigation } from '@studio/components/SafeSynthesizerNavigation';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useNavigate } from 'react-router';
 
 // Mock the hooks
 vi.mock('@studio/hooks/useWorkspaceFromPath');
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 // Partial mock: route helpers call generatePath internally, so only useNavigate is stubbed.
 vi.mock('react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router')>()),
@@ -142,6 +144,22 @@ describe('SafeSynthesizerNavigation', () => {
 
       expect(mockNavigate).toHaveBeenCalledWith(
         `/workspaces/${testWorkspace}/safe-synthesizer/job/${customJobId}/report`
+      );
+    });
+  });
+
+  describe('Command palette', () => {
+    it('offers the tab that is not selected and navigates like the tab', () => {
+      render(<SafeSynthesizerNavigation selected="summary" jobName={testJobId} />, {
+        wrapper: Wrapper,
+      });
+
+      const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+      expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['tab.report']);
+
+      act(() => actions.find((a) => a.id === 'tab.report')!.perform());
+      expect(mockNavigate).toHaveBeenCalledWith(
+        `/workspaces/${testWorkspace}/safe-synthesizer/job/${testJobId}/report`
       );
     });
   });

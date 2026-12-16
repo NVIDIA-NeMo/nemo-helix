@@ -234,7 +234,7 @@ def test_a_users_profiles_keep_the_builders() -> None:
     config = _platform_config(_helm_template(values=values))
 
     profiles = _profiles(config)
-    assert list(profiles) == ["extra", "build-push", "build-fetch", "build-control"]
+    assert list(profiles) == ["extra", "build-push", "build-fetch", "build-control", "gym"]
     # The user's own build-push replaces the chart's.
     assert profiles["build-push"].config.namespace == "elsewhere"
 
@@ -443,8 +443,6 @@ def test_a_selection_in_extra_args_without_settle_is_refused_too(extra_args: lis
         pytest.param({"extraArgs": ["--controllers=jobs,builder-settle"]}, id="extra-args"),
         pytest.param({"extraArgs": ["--controllers", "jobs, builder-settle"]}, id="extra-args-as-two-args"),
         pytest.param({"extraArgs": ["--controller-group=all"]}, id="extra-args-group"),
-        # Deprecated: 0.10's name for builder-settle, which it runs.
-        pytest.param({"controllers": ["jobs", "builder-queue"]}, id="deprecated-name"),
     ],
 )
 def test_a_selection_with_settle_renders(controller: dict) -> None:

@@ -66,7 +66,9 @@ const Harness: FC = () => {
 
 const capturedOptions = (): UseModelSearchOptions => {
   const call = mockUseModelSearch.mock.calls.at(-1);
-  if (!call) throw new Error('useModelSearch was never called');
+  if (!call) {
+    throw new Error('useModelSearch was never called');
+  }
   return call[0];
 };
 

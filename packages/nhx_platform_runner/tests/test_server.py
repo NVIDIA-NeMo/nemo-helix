@@ -5,6 +5,7 @@ import asyncio
 import inspect
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from typing import Annotated
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -529,6 +531,61 @@ def test_run_server_can_bind_tcp_and_unix_domain_socket():
         "socket_path": "/tmp/nemo-helix.sock",
         "docker_host": None,
     }
+
+
+def test_run_server_ipv6_uses_explicit_sockets():
+    with (
+        patch.object(server, "preflight_embedded_auth_policy_wasm"),
+        patch.object(server, "create_app", return_value=FastAPI()),
+        patch.object(server, "setup_fastapi_instrumentations"),
+        patch.object(server, "docker_listener_host", return_value=None),
+        patch.object(server, "_run_server_on_bound_sockets") as bound,
+        patch.object(server, "uvicorn_run") as implicit,
+    ):
+        server.run_server(services=[], host="::", port=9999)
+    assert bound.call_args.kwargs["host"] == "::"
+    implicit.assert_not_called()
+
+
+def test_reload_ipv6_uses_explicit_sockets():
+    with (
+        patch.object(server, "preflight_embedded_auth_policy_wasm"),
+        patch.object(server, "docker_listener_host", return_value=None),
+        # Stop at the bind: the behavior under test is selecting explicit IPv6
+        # sockets, not starting the file watcher or spawning a child process.
+        patch.object(server, "tcp_listener_sockets", side_effect=OSError("address in use")) as bound,
+        patch.object(server, "uvicorn_run"),
+        pytest.raises(OSError, match="address in use"),
+    ):
+        server.run_server_with_reload("nhx.platform_runner.server:create_default_app", host="::", port=9999)
+    bound.assert_called_once_with("::", 9999, docker_host=None)
+
+
+@pytest.mark.asyncio
+async def test_bound_uvicorn_serves_platform_health_over_ipv4_and_ipv6():
+    if not socket.has_dualstack_ipv6():
+        pytest.skip("Dual-stack IPv6 sockets are unavailable on this host")
+    app = FastAPI()
+    app.include_router(create_platform_health_router([]))
+    with server.tcp_listener_sockets("::", 0) as sockets:
+        port = sockets[0].getsockname()[1]
+        http_server = server.UvicornServer(server.UvicornConfig(app, log_config=None, lifespan="off"))
+        serving = asyncio.create_task(http_server.serve(sockets=sockets))
+        try:
+            async with asyncio.timeout(5):
+                while not http_server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("HTTP server stopped before becoming ready")
+                    await asyncio.sleep(0.01)
+            async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+                for authority in ("127.0.0.1", "[::1]"):
+                    response = await client.get(f"http://{authority}:{port}/health/live")
+                    assert response.status_code == 200
+                    assert response.json() == {"status": "live"}
+        finally:
+            http_server.should_exit = True
+            await asyncio.wait_for(serving, timeout=5)
 
 
 def test_run_server_on_bound_sockets_sets_keep_alive_timeout():

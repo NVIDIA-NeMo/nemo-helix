@@ -83,16 +83,21 @@ class _WaitLogCollector:
     def accept_logs(self, current_logs: list[dict[str, str]]) -> None:
         for log in current_logs[len(self.seen_logs) :]:
             self.seen_logs.append(log)
-            if not log["name"].startswith("nemo_garak"):
+            name = log.get("name", log.get("logger"))
+            if not isinstance(name, str) or not name.startswith("nemo_garak"):
                 continue
-            level = log["levelname"].lower()
+            level = log.get("levelname", log.get("level"))
+            message = log.get("message")
+            if not isinstance(level, str) or not isinstance(message, str):
+                continue
+            level = level.lower()
             if level == "info":
-                logger.info(log["message"])
+                logger.info(message)
             elif level in {"warning", "warn"}:
-                logger.warning(log["message"])
+                logger.warning(message)
                 self.warning_occurred = True
             elif level == "error":
-                logger.error(log["message"])
+                logger.error(message)
                 self.error_occurred = True
 
     def log_final_status(self) -> None:
@@ -132,8 +137,13 @@ def _status_is_complete(status: HelixJobStatus | None, raise_if_not_complete: bo
     return False
 
 
-def _try_parse_log_message(raw_message: str) -> dict[str, str] | None:
+def _try_parse_log_message(entry: object) -> dict[str, str] | None:
     """Best-effort extraction of the JSON payload from a platform log entry."""
+    if not isinstance(entry, dict):
+        return None
+    raw_message = entry.get("message")
+    if not isinstance(raw_message, str):
+        return None
     json_start = raw_message.find("{")
     if json_start < 0:
         return None
@@ -229,7 +239,7 @@ class GarakJobResource:
             resp.raise_for_status()
             response = resp.json()
             for log in response.get("data", []):
-                deserialized = _try_parse_log_message(log.get("message", ""))
+                deserialized = _try_parse_log_message(log)
                 if deserialized is not None:
                     logs.append(deserialized)
             page_cursor = response.get("next_page")
@@ -360,7 +370,7 @@ class AsyncGarakJobResource:
             resp.raise_for_status()
             response = resp.json()
             for log in response.get("data", []):
-                deserialized = _try_parse_log_message(log.get("message", ""))
+                deserialized = _try_parse_log_message(log)
                 if deserialized is not None:
                     logs.append(deserialized)
             page_cursor = response.get("next_page")

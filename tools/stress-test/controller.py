@@ -10,12 +10,13 @@ import logging
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
 from uuid import UUID, uuid4
 
 from bundle import WORKER_PATH, barrier_exit_path, barrier_ready_path, barrier_release_path, job_environment
-from cluster import Cluster, ClusterWriteError, JobView
+from cluster import Cluster, ClusterWriteError, GymCluster, JobView
 from config import Step, Sweep, _step_line
+from gym_runner import execute_gym_step
 from job_profile import ProfileFacts
 from names import job_name, matches_step, run_prefix, step_prefix, workspace_names
 from records import (
@@ -82,6 +83,7 @@ def execute_steps(
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
+    internal_base_url: str | None = None,
 ) -> int:
     """Run steps in order. A step that does not finalize stops the sweep."""
     total = len(steps)
@@ -109,6 +111,7 @@ def execute_steps(
             clusters=clusters,
             workspaces=workspaces,
             workspace_clusters=workspace_clusters,
+            internal_base_url=internal_base_url,
         )
         log.info("step %s: %s", step.id, step_summary(run_dir, step.id))
         if not finished:
@@ -121,22 +124,37 @@ def step_summary(run_dir: Path, step_id: str) -> str:
     """One line of counts from the local records for a step."""
     counts: dict[str, int] = {}
     results = 0
+    passed = 0
+    finalized = 0
+    is_gym = False
     directory = step_dir(run_dir, step_id)
     records = sorted(directory.glob("*.record.json")) if directory.is_dir() else []
     if not records:
         return "not run"
     for path in records:
         payload = read_json(path)
-        if payload.get("submit") != "accepted":
-            counts["refused"] = counts.get("refused", 0) + 1
+        if "finalized" in payload or "passed" in payload:
+            is_gym = True
+        submit = payload.get("submit")
+        if submit != "accepted":
+            key = str(submit) if submit in {"ambiguous", "submitting"} else "refused"
+            counts[key] = counts.get(key, 0) + 1
             continue
         history = _history(payload)
         last = history[-1] if history else "unseen"
         counts[last] = counts.get(last, 0) + 1
         if payload.get("result_registered") is True:
             results += 1
+        if payload.get("passed") is True:
+            passed += 1
+        if payload.get("finalized") is True:
+            finalized += 1
     parts = [f"{len(records)} submitted"] + [f"{count} {status}" for status, count in sorted(counts.items())]
-    parts.append(f"{results} with results")
+    if is_gym:
+        parts.append(f"{passed} passed")
+        parts.append(f"{finalized} finalized")
+    else:
+        parts.append(f"{results} with results")
     complete = "marker written" if marker_path(run_dir, step_id).is_file() else "no marker"
     return ", ".join(parts) + f"; {complete}"
 
@@ -162,6 +180,7 @@ def execute_step(
     clusters: list[Cluster] | None = None,
     workspaces: list[str] | None = None,
     workspace_clusters: Mapping[str, Cluster] | None = None,
+    internal_base_url: str | None = None,
 ) -> bool:
     """Finalize leftovers, submit the configured count once, then require an empty list."""
     owners = _owners(sweep, step, cluster, fileset, clusters, workspaces, workspace_clusters)
@@ -175,6 +194,27 @@ def execute_step(
         if workspace_clusters is None or name not in workspace_clusters:
             raise ClusterWriteError(f"cannot recover step {step.id}: previous workspace {name} is unavailable")
         reconcile[name] = workspace_clusters[name]
+    if step.kind == "gym":
+        return execute_gym_step(
+            sweep,
+            run_dir,
+            step,
+            cast(Mapping[str, GymCluster], owners),
+            force=force,
+            profile_name=profile_name,
+            ttl_before=ttl_before,
+            ttl_active=ttl_active,
+            clock=clock,
+            sleep=sleep,
+            poll_seconds=poll_seconds,
+            clock_id=_CLOCK_ID,
+            image=image,
+            profile=profile,
+            internal_base_url=internal_base_url or sweep.internal_base_url or "",
+            reconcile_owners=cast(Mapping[str, GymCluster], reconcile),
+            commit_marker_fn=_commit_marker,
+            wipe_fn=_wipe_all,
+        )
     prefix = step_prefix(sweep.run_key, step.id)
     existing = _step_jobs(reconcile, prefix, clock)
     budget = float(ttl_before + ttl_active)
@@ -379,7 +419,7 @@ def _assignments(sweep: Sweep, step: Step, spaces: list[str]) -> list[tuple[str,
     ]
 
 
-def _wipe_all(run_dir: Path, step_id: str, clusters: list[Cluster]) -> None:
+def _wipe_all(run_dir: Path, step_id: str, clusters: Sequence[Cluster]) -> None:
     for cluster in clusters:
         cluster.remove_prefix(f"steps/{step_id}/")
         cluster.remove_prefix(f"barrier/{step_id}/")
@@ -694,7 +734,7 @@ def _submit(
     return True
 
 
-def _commit_marker(run_dir: Path, step: Step, clusters: list[Cluster], workspaces: int) -> bool:
+def _commit_marker(run_dir: Path, step: Step, clusters: Sequence[Cluster], workspaces: int) -> bool:
     body = dict(step.measurement())
     body["workspaces"] = workspaces
     measured = recorded_measurement(run_dir, step.id)

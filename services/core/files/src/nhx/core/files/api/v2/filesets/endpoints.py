@@ -27,6 +27,7 @@ from nhx.common.api.common import ErrorResponse, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.entities.client import (
     EntityBase,
     EntityClient,
@@ -133,6 +134,18 @@ console.log(Object.fromEntries(response.headers));""",
 router = APIRouter()
 
 _REFERENCE_COUNT_PAGE_SIZE = 1
+
+
+def _require_scoped_fileset_storage(fileset: Fileset, default_storage: StorageConfig) -> None:
+    """Require an ID-bound platform path for mutable storage."""
+    if not isinstance(fileset.storage, (LocalStorageConfig, S3StorageConfig)):
+        return
+    if fileset.id and fileset.storage == default_storage.copy_config(f"filesets/{fileset.id}"):
+        return
+    raise HTTPException(
+        status_code=HTTP_403_FORBIDDEN,
+        detail="Workspace-restricted keys require ID-bound storage for access to platform files",
+    )
 
 
 def _sanitize_for_log(value: object) -> str:
@@ -366,6 +379,7 @@ async def create_fileset(
     status_code=HTTP_200_OK,
     response_model=FilesetPage,
     response_model_exclude_none=True,
+    dependencies=[workspace_scoped_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=FilesetFilter,
         filter_description="Filter filesets by name, description, purpose, storage_type, created_at, and updated_at.",
@@ -407,6 +421,7 @@ async def list_filesets(
 
 @router.get(
     "/v2/workspaces/{workspace}/filesets/{name}",
+    dependencies=[workspace_scoped_access()],
     summary="Get Fileset by Workspace and Name",
     responses={404: {"model": ErrorResponse, "description": "Fileset not found"}},
     status_code=HTTP_200_OK,
@@ -628,6 +643,7 @@ async def _delete_fileset_locked(
 
 @router.patch(
     "/v2/workspaces/{workspace}/filesets/{name}",
+    dependencies=[workspace_scoped_access()],
     responses={404: {"model": ErrorResponse, "description": "Fileset not found"}},
     summary="Update Fileset Metadata",
     response_model=FilesetOutput,
@@ -807,6 +823,7 @@ async def list_fileset_files(
     status_code=HTTP_200_OK,
     response_class=Response,
     responses={HTTP_200_OK: {"description": "Successful Response"}},
+    dependencies=[workspace_scoped_access()],
     openapi_extra={"x-codeSamples": _HEAD_FILE_CODE_SAMPLES},
 )
 async def head_file(
@@ -827,11 +844,14 @@ async def head_file(
     """
     logger.info(f"HEAD /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    scoped = auth_client.scoped_workspace_id() is not None
+    if scoped:
+        _require_scoped_fileset_storage(fileset, config.default_storage_config)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = await resolve_download_storage(storage_impl_factory(fileset.storage, secrets), path)
 
     cache_ctx: CacheContext | None = None
-    if fileset.storage.type != config.default_storage_config.type:
+    if not scoped and fileset.storage.type != config.default_storage_config.type:
         cache_ctx = CacheContext(
             storage=storage_impl_factory(config.default_storage_config, {}),
             lock_manager=_get_cache_lock_manager(entity_store, config),
@@ -855,6 +875,7 @@ async def head_file(
 
 @router.get(
     "/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
+    dependencies=[workspace_scoped_access()],
     summary="Download File Content",
     responses={
         HTTP_200_OK: {
@@ -887,12 +908,15 @@ async def download_file(
     """
     logger.info(f"GET /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    scoped = auth_client.scoped_workspace_id() is not None
+    if scoped:
+        _require_scoped_fileset_storage(fileset, config.default_storage_config)
     with scoped_app_ctx(FilesContext(fileset_name=fileset.name, path=path)):
         secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
         storage = await resolve_download_storage(storage_impl_factory(fileset.storage, secrets), path)
 
         cache_ctx: CacheContext | None = None
-        if fileset.storage.type != config.default_storage_config.type:
+        if not scoped and fileset.storage.type != config.default_storage_config.type:
             # If the file being downloaded isn't from the default
             # storage backend, attempt to cache it into the default storage backend.
             # TODO: In the future we can allow filesets to specify whether they want to be cached,
@@ -928,6 +952,7 @@ async def download_file(
             **HTTP_EXCEPTION_DETAIL,
         }
     },
+    dependencies=[workspace_scoped_access()],
     openapi_extra={
         "requestBody": {
             "content": {
@@ -956,6 +981,10 @@ async def upload_file(
     """Upload file content to a fileset. Read-only storage returns HTTP 409."""
     logger.info(f"PUT /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    if auth_client.scoped_workspace_id() is not None:
+        _require_scoped_fileset_storage(
+            fileset, get_service_config_factory(FilesConfig)(request).default_storage_config
+        )
     # Check upload permissions before checking whether storage is writable.
     service_source = fileset.custom_fields.get("service_source")
     if service_source and not auth_client.principal.id.startswith("service:"):
@@ -1038,6 +1067,7 @@ async def upload_file(
 
 @router.delete(
     "/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
+    dependencies=[workspace_scoped_access()],
     summary="Delete a specific file from a fileset",
     status_code=HTTP_200_OK,
     responses={
@@ -1051,6 +1081,7 @@ async def delete_file(
     workspace: str,
     name: str,
     path: str,
+    request: Request,
     entity_store: EntityClient = Depends(get_entity_client),
     client: AsyncNemoClient = Depends(get_nemo_client),
     auth_client: AuthClient = Depends(get_auth_client),
@@ -1063,6 +1094,10 @@ async def delete_file(
     """
     logger.info(f"DELETE /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
+    if auth_client.scoped_workspace_id() is not None:
+        _require_scoped_fileset_storage(
+            fileset, get_service_config_factory(FilesConfig)(request).default_storage_config
+        )
     require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = storage_impl_factory(fileset.storage, secrets)

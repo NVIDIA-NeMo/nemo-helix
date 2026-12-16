@@ -24,7 +24,8 @@
     {
       "type": "implicit",
       "prompt": "Help me build an agent on NeMo Helix.",
-      "expected_skill": "nemo-skill-selection"
+      "expected_skill": "nemo-skill-selection",
+      "also_accept": ["nemo-build-agent"]
     },
     {
       "type": "implicit",
