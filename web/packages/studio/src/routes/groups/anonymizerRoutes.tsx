@@ -34,7 +34,7 @@ const AnonymizerJobDetailRoute =
   );
 const AnonymizerEvaluateJobDetailRoute =
   ANONYMIZER_ENABLED &&
-  lazy(() =>
+  lazyRoute(() =>
     import('@studio/routes/AnonymizerEvaluateJobDetailRoute').then((m) => ({
       default: m.AnonymizerEvaluateJobDetailRoute as FC,
     }))

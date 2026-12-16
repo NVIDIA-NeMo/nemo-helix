@@ -11,6 +11,7 @@ import {
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import {
   buildRoleModelConfig,
+  requireRoleModel,
   roleModelSchema,
 } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { z } from 'zod';
@@ -32,17 +33,12 @@ export const runEvaluationFormSchema = z
     if (data.judgeSource !== JUDGE_SOURCE_CUSTOM) {
       return;
     }
-    const judge = data.roleModels[JUDGE_ROLE];
-    if (!judge?.model || !judge?.provider) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['roleModels', JUDGE_ROLE, 'modelId'],
-        message: 'Select a model',
-      });
-    }
+    requireRoleModel(data.roleModels, JUDGE_ROLE, ctx);
   });
 
 export type RunEvaluationFormData = z.infer<typeof runEvaluationFormSchema>;
+
+export const DEFAULT_RUN_EVALUATION_FORM: RunEvaluationFormData = runEvaluationFormSchema.parse({});
 
 const firstAlias = (selection: string | string[] | undefined): string | undefined => {
   if (Array.isArray(selection)) {
@@ -51,16 +47,23 @@ const firstAlias = (selection: string | string[] | undefined): string | undefine
   return selection;
 };
 
-export const runJudgeModel = (runJob: RunJob): string | undefined => {
+export const runJudgeModels = (runJob: RunJob): string[] => {
   const request = runJob.spec?.request;
   const selected = request?.selected_models;
-  const alias =
-    selected?.rewrite?.[REWRITE_EVALUATOR_ROLE] ??
+  const fallbackAlias =
+    selected?.rewrite?.[REWRITE_EVALUATOR_ROLE] ||
     firstAlias(selected?.detection?.[ENTITY_VALIDATOR_ROLE]);
-  if (!alias) {
-    return undefined;
+  const judgeAliases = new Set<string>();
+  for (const role of EVALUATE_ROLES) {
+    const alias = selected?.evaluate?.[role] || fallbackAlias;
+    if (alias) {
+      judgeAliases.add(alias);
+    }
   }
-  return request?.model_configs?.find((config) => config.alias === alias)?.model;
+  const models = (request?.model_configs ?? [])
+    .filter((config) => judgeAliases.has(config.alias))
+    .map((config) => config.model);
+  return [...new Set(models)];
 };
 
 const unusedJudgeAlias = (modelConfigs: readonly ModelConfig[]): string => {

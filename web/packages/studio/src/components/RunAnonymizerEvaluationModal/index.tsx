@@ -15,10 +15,11 @@ import type { RunJob } from '@nemo/sdk/generated/anonymizer/schema';
 import { Stack, Text } from '@nvidia/foundations-react-core';
 import {
   buildEvaluateRequest,
+  DEFAULT_RUN_EVALUATION_FORM,
   JUDGE_SOURCE_CUSTOM,
   JUDGE_SOURCE_RUN,
   runEvaluationFormSchema,
-  runJudgeModel,
+  runJudgeModels,
   type RunEvaluationFormData,
 } from '@studio/components/RunAnonymizerEvaluationModal/schema';
 import { RoleModelSelect } from '@studio/routes/AnonymizerBuilderRoute/components/RoleModelSelect';
@@ -26,7 +27,7 @@ import { JUDGE_ROLE } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import { useAnonymizerModels } from '@studio/routes/AnonymizerBuilderRoute/useAnonymizerModels';
 import { getAnonymizerEvaluateJobRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { useMemo, type FC } from 'react';
+import { useMemo, useRef, type FC } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 
@@ -60,11 +61,17 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
   const toast = useToast();
   const methods = useForm<RunEvaluationFormData>({
     resolver: zodResolver(runEvaluationFormSchema),
-    defaultValues: runEvaluationFormSchema.parse({}),
+    defaultValues: DEFAULT_RUN_EVALUATION_FORM,
   });
   const { control, handleSubmit } = methods;
   const judgeSource = useWatch({ control, name: 'judgeSource' });
-  const runModel = runJudgeModel(runJob);
+  const runModels = runJudgeModels(runJob);
+  const closedRef = useRef(false);
+
+  const handleClose = () => {
+    closedRef.current = true;
+    onClose();
+  };
 
   const { mutateAsync: createEvaluateJob, isPending } = useAnonymizerCreateEvaluateJob({
     mutation: {
@@ -82,6 +89,9 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
         data: { spec: buildEvaluateRequest(runJob, form) },
       });
       toast.success('Evaluation started.');
+      if (closedRef.current) {
+        return;
+      }
       navigate(getAnonymizerEvaluateJobRoute(workspace, evaluateJob.name));
       onClose();
     } catch (error) {
@@ -93,7 +103,7 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
   return (
     <FormModal
       open
-      onClose={onClose}
+      onClose={handleClose}
       title={`Run evaluation on '${runJob.name}'?`}
       submitButtonText="Run Evaluation"
       loading={isPending}
@@ -108,7 +118,9 @@ export const RunAnonymizerEvaluationModal: FC<RunAnonymizerEvaluationModalProps>
             items={[
               {
                 value: JUDGE_SOURCE_RUN,
-                children: runModel ? `Same as the run (${runModel})` : 'Same as the run',
+                children: runModels.length
+                  ? `Same as the run (${runModels.join(', ')})`
+                  : 'Same as the run',
               },
               { value: JUDGE_SOURCE_CUSTOM, children: 'Choose a model' },
             ]}

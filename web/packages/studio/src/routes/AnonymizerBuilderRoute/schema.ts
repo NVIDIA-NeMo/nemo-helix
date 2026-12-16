@@ -69,6 +69,21 @@ export interface RoleModelsFormData {
   roleModels: Record<string, RoleModel>;
 }
 
+export const requireRoleModel = (
+  roleModels: Record<string, RoleModel>,
+  role: string,
+  ctx: z.RefinementCtx
+) => {
+  const roleModel = roleModels[role];
+  if (!roleModel?.model || !roleModel?.provider) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['roleModels', role, 'modelId'],
+      message: 'Select a model',
+    });
+  }
+};
+
 export const anonymizerFormSchema = z
   .object({
     name: z.string().optional(),
@@ -103,14 +118,7 @@ export const anonymizerFormSchema = z
       if (role === DETECTOR_ROLE && usesBuiltinDetector(data)) {
         continue;
       }
-      const roleModel = data.roleModels[role];
-      if (!roleModel?.model || !roleModel?.provider) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['roleModels', role, 'modelId'],
-          message: 'Select a model',
-        });
-      }
+      requireRoleModel(data.roleModels, role, ctx);
     }
 
     // Without this the request would carry no detect config and the server would fall back to

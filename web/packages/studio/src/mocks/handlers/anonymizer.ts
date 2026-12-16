@@ -110,9 +110,10 @@ export const anonymizerEvaluateJobHandlers = (
     }),
     http.get(ANONYMIZER_EVALUATE_JOB_URL, ({ params }) => {
       const job = allJobs().find(({ name }) => name === params.name);
-      return job
-        ? HttpResponse.json(job)
-        : HttpResponse.json({ detail: 'Not found' }, { status: 404 });
+      if (!job) {
+        return HttpResponse.json({ detail: 'Not found' }, { status: 404 });
+      }
+      return HttpResponse.json(job);
     }),
     http.get(ANONYMIZER_EVALUATE_JOB_LOGS_URL, () => HttpResponse.json(emptyLogs)),
     http.get(ANONYMIZER_EVALUATE_JOB_RESULTS_URL, ({ params }) =>

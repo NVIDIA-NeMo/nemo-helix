@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { KVPair } from '@nemo/common/src/components/KVPair';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { logStatusForJob } from '@nemo/common/src/utils/logs';
 import {
   anonymizerDownloadEvaluateJobResult,
@@ -10,14 +12,14 @@ import {
   useAnonymizerGetEvaluateJobLogs,
   useAnonymizerListEvaluateJobResults,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
-import { Banner, Grid, PageHeader, Panel, Stack } from '@nvidia/foundations-react-core';
+import { Anchor, Banner, Grid, PageHeader, Panel, Stack } from '@nvidia/foundations-react-core';
 import { AnonymizerEvaluateJobActionsMenu } from '@studio/components/AnonymizerEvaluateJobActionsMenu';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { EvaluateJobSummaryPanel } from '@studio/routes/AnonymizerEvaluateJobDetailRoute/EvaluateJobSummaryPanel';
 import { FailedRecordsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/FailedRecordsPanel';
+import { JobSummaryPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/JobSummaryPanel';
 import { ResultsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPanel';
 import { ResultsPreviewPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPreviewPanel';
 import { ANONYMIZER_POLLING_INTERVAL_MS } from '@studio/routes/AnonymizerJobDetailRoute/util';
@@ -88,7 +90,6 @@ export const AnonymizerEvaluateJobDetailRoute: FC | null = ANONYMIZER_ENABLED
               slotActions={
                 job ? (
                   <AnonymizerEvaluateJobActionsMenu
-                    workspace={workspace}
                     job={job}
                     onDeleted={() =>
                       navigate(
@@ -110,7 +111,22 @@ export const AnonymizerEvaluateJobDetailRoute: FC | null = ANONYMIZER_ENABLED
               <Stack gap="density-2xl" className="w-full min-w-0">
                 <Grid cols={{ base: 1, xl: 2 }} gap="density-2xl">
                   {job && !isLoadingJob ? (
-                    <EvaluateJobSummaryPanel workspace={workspace} job={job} />
+                    <JobSummaryPanel
+                      heading="Evaluation Details"
+                      job={job}
+                      slotFields={
+                        <KVPair
+                          label="Anonymizer job"
+                          value={
+                            <Anchor asChild>
+                              <Link to={getAnonymizerJobRoute(workspace, job.spec.request.job)}>
+                                {job.spec.request.job}
+                              </Link>
+                            </Anchor>
+                          }
+                        />
+                      }
+                    />
                   ) : null}
                   <ResultsPanel
                     workspace={workspace}
