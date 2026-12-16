@@ -38,8 +38,7 @@ export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, descrip
           slotDescription={selectedTab?.description ?? description}
         />
         <Tabs
-          // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
-          className="overflow-visible"
+          className="shrink-0"
           value={selectedTab?.value}
           items={tabs.map((tab) => ({ value: tab.value, children: tab.label, href: tab.href }))}
           renderLink={(item) => <Link to={item.href!}>{item.children}</Link>}

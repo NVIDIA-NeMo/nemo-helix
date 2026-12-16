@@ -107,9 +107,7 @@ export const ROUTES = {
     experimentDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}`,
     evaluationDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}/:${P.evaluationName}`,
     evaluationSessionDetail: `/workspaces/:${P.workspace}/experiment/:${P.experimentName}/:${P.evaluationName}/sessions/:${P.sessionId}`,
-    /** Tabbed section root; redirects to its Create tab, `newCustomizationJob`. */
     customization: `/workspaces/:${P.workspace}/fine-tune`,
-    /** The Models tab: in-progress runs and the custom model catalog. */
     customizationJobList: `/workspaces/:${P.workspace}/fine-tune/models`,
     /** Under `jobs` so no job name can be shadowed by a tab (`new`, `models`). */
     customizationJobDetails: `/workspaces/:${P.workspace}/fine-tune/jobs/:${P.customizationJobName}`,
@@ -157,9 +155,7 @@ export const ROUTES = {
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
     safeSynthesizerJob: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}`,
     safeSynthesizerJobReport: `/workspaces/:${P.workspace}/safe-synthesizer/job/:${P.safeSynthesizerJobName}/report`,
-    /** Tabbed section root; redirects to its Create tab, `dataDesignerJobNew`. */
     dataDesigner: `/workspaces/:${P.workspace}/data-designer`,
-    /** The Jobs tab. */
     dataDesignerJobList: `/workspaces/:${P.workspace}/data-designer/jobs`,
     dataDesignerJobDetails: `/workspaces/:${P.workspace}/data-designer/jobs/:${P.dataDesignerJobName}`,
     dataDesignerJobNew: `/workspaces/:${P.workspace}/data-designer/new`,

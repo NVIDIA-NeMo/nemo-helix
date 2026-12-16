@@ -11,7 +11,6 @@ import { getNewDataDesignerJobRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 import { useNavigate } from 'react-router';
 
-/** The Jobs tab of the Data Designer section. */
 export const DataDesignerJobListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
