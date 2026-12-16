@@ -59,9 +59,13 @@ def get_nccl_ib_env() -> dict[str, str]:
         logger.info("Setting NCCL_IB_HCA=%s (excluded phantom HCAs: %s)", hca_filter, ",".join(phantom))
         env["NCCL_IB_HCA"] = hca_filter
 
-    if usable and not os.environ.get("HYBRID_EP_NIC_MAPPING"):
+    # The mapping is keyed by CUDA ordinal and built in PCI order, so it pins CUDA to PCI order.
+    # A different order the caller chose would map GPUs to another GPU's NICs.
+    device_order = os.environ.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    if usable and not os.environ.get("HYBRID_EP_NIC_MAPPING") and device_order == "PCI_BUS_ID":
         if mapping := _hybrid_ep_nic_mapping(usable):
             logger.info("Setting HYBRID_EP_NIC_MAPPING=%s", mapping)
+            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
             env["HYBRID_EP_ENABLE_MANUAL_NIC_MAPPING"] = "1"
             env["HYBRID_EP_NIC_MAPPING"] = mapping
     return env
@@ -70,41 +74,46 @@ def get_nccl_ib_env() -> dict[str, str]:
 def _hybrid_ep_nic_mapping(usable: list[str]) -> str | None:
     """``<cuda_index>:<hca>`` for each visible GPU, using the closest usable HCA on the PCIe tree.
 
-    HybridEP looks the HCA name up exactly, so the entries carry no port. Equally close HCAs
-    are spread across GPUs. Returns None when the visible GPUs cannot be determined.
+    HybridEP looks the HCA name up exactly, so the entries carry no port. GPUs with an HCA nearby
+    choose first, so a GPU with none cannot take a nearby GPU's HCA; equally close HCAs are spread
+    across GPUs. Returns None when the visible GPUs cannot be determined.
     """
     gpus = _visible_gpu_bus_ids()
     if not gpus:
         return None
     hca_paths = {hca: Path(os.path.realpath(_IB_SYSFS / hca / "device")).parts for hca in usable}
+    gpu_paths = [Path(os.path.realpath(_PCI_SYSFS / bus_id)).parts for bus_id in gpus]
+    closest = [max(_shared_depth(path, hca_paths[hca]) for hca in usable) for path in gpu_paths]
     uses = dict.fromkeys(usable, 0)
-    entries = []
-    for index, bus_id in enumerate(gpus):
-        gpu_path = Path(os.path.realpath(_PCI_SYSFS / bus_id)).parts
-        hca = max(usable, key=lambda name: (_shared_depth(gpu_path, hca_paths[name]), -uses[name]))
+    chosen: dict[int, str] = {}
+    for index in sorted(range(len(gpus)), key=lambda i: -closest[i]):
+        hca = max(usable, key=lambda name: (_shared_depth(gpu_paths[index], hca_paths[name]), -uses[name]))
         uses[hca] += 1
-        entries.append(f"{index}:{hca}")
-    return ",".join(entries)
+        chosen[index] = hca
+    return ",".join(f"{index}:{chosen[index]}" for index in range(len(gpus)))
 
 
 def _visible_gpu_bus_ids() -> list[str] | None:
-    """PCI addresses of this container's GPUs in CUDA order, or None.
+    """PCI addresses of this container's GPUs in ``CUDA_DEVICE_ORDER=PCI_BUS_ID`` order, or None.
 
     ``/proc/driver/nvidia/gpus`` lists every GPU on the host; the container's own are the ones
-    whose ``/dev/nvidia<minor>`` node exists. CUDA orders identical GPUs by PCI address.
+    whose ``/dev/nvidia<minor>`` node exists. Returns None unless every such node has a record,
+    so a partial inventory never shifts the ordinals.
     """
     try:
         minors = {int(node.name.removeprefix("nvidia")) for node in _DEV.glob("nvidia[0-9]*")}
-        bus_ids = sorted(
-            gpu.name.lower()
-            for gpu in _NVIDIA_GPUS_PROCFS.iterdir()
-            if (match := _DEVICE_MINOR.search((gpu / "information").read_text())) and int(match.group(1)) in minors
-        )
+        records: dict[int, str] = {}
+        for gpu in _NVIDIA_GPUS_PROCFS.iterdir():
+            if match := _DEVICE_MINOR.search((gpu / "information").read_text()):
+                records[int(match.group(1))] = gpu.name.lower()
     except (OSError, ValueError):
         return None
+    if not minors or not minors <= records.keys():
+        return None
+    bus_ids = sorted(records[minor] for minor in minors)
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is None:
-        return bus_ids or None
+        return bus_ids
     indices = [part.strip() for part in visible.split(",") if part.strip()]
     if not all(part.isdigit() and int(part) < len(bus_ids) for part in indices):
         return None

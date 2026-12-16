@@ -657,19 +657,24 @@ def test_a_removed_field_is_rejected(dataset: dict[str, Any], training: dict[str
 
 
 @pytest.mark.parametrize(
-    ("dataset", "export"),
+    ("dataset", "export", "backend"),
     [
-        ({"training": "default/train", "validation": None}, None),
-        ({"training": "default/train", "validation": "default/val"}, None),
-        ({"training": "default/train"}, {"primary": "hf", "pooling": "avg", "normalize": True}),
+        ({"training": "default/train", "validation": None}, None, None),
+        ({"training": "default/train", "validation": "default/val"}, None, None),
+        ({"training": "default/train"}, {"primary": "hf", "pooling": "avg", "normalize": True}, None),
+        ({"training": "default/train"}, None, {"dispatcher": "uccl_ep", "attn": "te"}),
     ],
-    ids=["validation-null", "validation-reference", "export-pooling"],
+    ids=["validation-null", "validation-reference", "export-pooling", "dispatcher-uccl-ep"],
 )
-def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any], export: dict | None) -> None:
-    """Jobs stored before ``dataset.validation`` or ``export.pooling``/``normalize`` were removed carry them."""
+def test_a_stored_job_with_a_removed_field_still_renders(
+    dataset: dict[str, Any], export: dict | None, backend: dict | None
+) -> None:
+    """Jobs stored before ``dataset.validation``, ``export.pooling``/``normalize`` or ``uccl_ep`` were removed."""
     training: dict[str, Any] = {"training_type": "sft"}
     if export is not None:
         training["retrieval"] = {"export": export}
+    if backend is not None:
+        training["backend"] = backend
     stored = {
         "model": "default/base",
         "dataset": dataset,
@@ -687,6 +692,9 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+    if backend is not None:
+        assert job.training.backend is not None
+        assert job.training.backend.dispatcher is None and job.training.backend.attn == "te"
 
 
 def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:

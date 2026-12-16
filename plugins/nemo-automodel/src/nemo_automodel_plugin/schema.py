@@ -169,6 +169,9 @@ class ExportSpec(AutomodelSchema):
 # Removed so the ONNX graph can't pool differently from how the model trained; retrieval.pooling sets both.
 _REMOVED_EXPORT_FIELDS = ("pooling", "normalize")
 
+# Accepted once, but never built into the training image.
+_REMOVED_DISPATCHERS = ("uccl_ep",)
+
 
 def _removed_export_fields(data: object) -> list[str]:
     """The removed ``training.retrieval.export`` fields present in a raw job spec."""
@@ -712,8 +715,9 @@ class AutomodelJobOutput(AutomodelSchema):
         """Drop fields from jobs stored before they were removed, so those jobs still render.
 
         :class:`AutomodelJobInput` still rejects them: ``dataset.validation`` (the dataset fileset holds
-        the validation files) and ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
-        way the model trained).
+        the validation files), ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
+        way the model trained), and ``training.backend.dispatcher: uccl_ep`` (the training image does
+        not build UCCL-EP, so such a job could not train; a rerun uses the default dispatcher).
         """
         if isinstance(data, dict) and isinstance(data.get("dataset"), dict) and "validation" in data["dataset"]:
             dataset = {key: value for key, value in data["dataset"].items() if key != "validation"}
@@ -723,6 +727,16 @@ class AutomodelJobOutput(AutomodelSchema):
             retrieval = training["retrieval"]
             export = {key: value for key, value in retrieval["export"].items() if key not in _REMOVED_EXPORT_FIELDS}
             data = {**data, "training": {**training, "retrieval": {**retrieval, "export": export}}}
+        training = data.get("training") if isinstance(data, dict) else None
+        backend = training.get("backend") if isinstance(training, dict) else None
+        if (
+            isinstance(data, dict)
+            and isinstance(training, dict)
+            and isinstance(backend, dict)
+            and backend.get("dispatcher") in _REMOVED_DISPATCHERS
+        ):
+            backend = {key: value for key, value in backend.items() if key != "dispatcher"}
+            data = {**data, "training": {**training, "backend": backend}}
         return data
 
     def validate_for_training(self) -> None:
