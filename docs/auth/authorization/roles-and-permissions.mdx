@@ -143,9 +143,9 @@ Workspace creation is controlled by the `WorkspaceCreator` role in the `system` 
 JobRunner can upload logs from workload containers but does not grant job creation, job management, or workspace read access by itself.
 
 - **Direct callers** (a workload identity that does not act for a user) need JobRunner in the job's workspace to upload logs.
-- **Delegated callers** (jobs using workload token exchange, on Kubernetes or Docker) upload logs with the submitting user's access: the user needs `filesets.update` on the job's fileset (Editor or above), as for a file upload. The actor needs no JobRunner binding.
+- **Delegated callers** (jobs using workload token exchange on Kubernetes, Docker, or OpenShell) upload logs with the submitting user's permissions. The user needs `filesets.update` on the job's fileset (Editor or above). The actor needs no JobRunner binding.
 
-Docker jobs using workload token exchange have a unique actor identity and the verified actor group `nhx:docker:jobs:<workspace>`. This group is asserted only after validating a live Docker job delegation; it receives no automatic role grants. Deployment delegations do not receive this job group.
+Docker and OpenShell jobs using workload token exchange have a unique actor identity and the verified actor group `nhx:docker:jobs:<workspace>`. Helix assigns this group only after validating a live job delegation. The group receives no automatic role grants. Deployment delegations do not receive this job group.
 
 </Note>
 

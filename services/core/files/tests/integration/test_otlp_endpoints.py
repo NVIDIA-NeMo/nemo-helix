@@ -19,7 +19,7 @@ from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest, FilesetOutput, OtlpLogQueryRequest
-from nhx.core.files.testing.utils import test_fileset_name
+from nhx.core.files.testing.utils import test_fileset_name as make_fileset_name
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 
 
@@ -704,7 +704,7 @@ def test_upload_logs_to_service_source_fileset_needs_a_service_principal(
     """As a file PUT: a fileset a service owns takes log uploads from services only."""
     client_user, client_service = client_user_and_service
     workspace = client_service.workspace or "default"
-    name = test_fileset_name()
+    name = make_fileset_name()
     service_files = FilesClient.from_client(client_service)
     service_files.create_fileset(
         workspace=workspace,
