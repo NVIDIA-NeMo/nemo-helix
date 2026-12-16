@@ -163,6 +163,7 @@ class DockerDeploymentConfig(BaseModel):
 
 
 class K8sDeploymentConfig(_AliasModel):
+    replicas: int = Field(default=1, ge=1, le=32, strict=True)
     namespace: str | None = None
     service_account: str | None = Field(default=None, alias="serviceAccount")
     node_selector: dict[str, str] = Field(default_factory=dict, alias="nodeSelector")

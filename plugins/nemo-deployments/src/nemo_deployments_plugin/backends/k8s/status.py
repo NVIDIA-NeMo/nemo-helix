@@ -161,6 +161,7 @@ def status_from_deployment(
     expected_labels: dict[str, str],
     endpoints: list[Endpoint],
     pod: Any | None = None,
+    expected_replicas: int = 1,
 ) -> BackendStatusUpdate:
     """Map a Deployment object to plugin status, with optional pod drill-down."""
     if not resource_labels_match(deployment, expected_labels):
@@ -176,7 +177,7 @@ def status_from_deployment(
 
     dep_status = deployment.status
     ready_replicas = int(dep_status.ready_replicas or 0) if dep_status is not None else 0
-    if ready_replicas >= 1:
+    if ready_replicas >= expected_replicas:
         return BackendStatusUpdate(
             status="READY",
             status_message=f"Deployment {deployment_name} is ready",

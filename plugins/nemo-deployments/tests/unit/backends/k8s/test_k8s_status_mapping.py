@@ -50,6 +50,18 @@ def test_missing_job_status() -> None:
     assert "not found" in update.status_message
 
 
+@pytest.mark.parametrize(("ready", "status"), [(1, "STARTING"), (2, "READY")])
+def test_all_requested_replicas_must_be_ready(ready: int, status: str) -> None:
+    update = status_from_deployment(
+        deployment=mock_deployment(ready_replicas=ready),
+        deployment_name=k8s_deployment_resource_name("default", "task"),
+        expected_labels=always_identity_labels(),
+        endpoints=[],
+        expected_replicas=2,
+    )
+    assert update.status == status
+
+
 def test_missing_deployment_status_is_lost() -> None:
     update = missing_deployment_status(deployment_name="dep-default-task-abc12345")
     assert update.status == "LOST"

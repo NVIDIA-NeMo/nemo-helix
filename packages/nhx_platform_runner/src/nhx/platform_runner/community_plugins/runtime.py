@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+import os
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -43,7 +44,7 @@ from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.platform_runner.community_plugins.build_source import resolve_build
 from nhx.platform_runner.community_plugins.callback_bindings import sync_callback_bindings
-from nhx.platform_runner.community_plugins.image_deployment import validate_api
+from nhx.platform_runner.community_plugins.image_deployment import KubernetesPlacement, validate_api
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, ResourceCollision
 from nhx.platform_runner.community_plugins.registration import (
     PluginInstallation,
@@ -68,7 +69,7 @@ async def registry_clients() -> AsyncGenerator[tuple[NemoEntitiesClient, AsyncDe
             raise HTTPException(503, "Plugin registry or deployments service is unavailable") from exc
 
 
-def check_executor(executor: str | None = None) -> None:
+def check_executor(executor: str | None = None) -> KubernetesPlacement | None:
     auth = get_auth_config()
     if auth.enabled:
         if (
@@ -83,7 +84,7 @@ def check_executor(executor: str | None = None) -> None:
         origin = urlsplit(get_platform_config().effective_advertised_base_url)
         if origin.scheme != "https" or origin.hostname in {"localhost", "127.0.0.1", "::1"}:
             raise HTTPException(
-                501, "Authenticated plugin deployments require a Docker-reachable HTTPS platform.advertised_base_url"
+                501, "Authenticated plugin deployments require a workload-reachable HTTPS platform.advertised_base_url"
             )
     try:
         from nemo_deployments_plugin.config import DeploymentsConfig
@@ -92,8 +93,19 @@ def check_executor(executor: str | None = None) -> None:
 
     config = DeploymentsConfig.get()
     name = executor or config.default_executor
-    if not any(e.name == name and e.backend == "docker" for e in config.executors):
-        raise HTTPException(501, "Image plugin installation currently requires a Docker executor")
+    entry = next((e for e in config.executors if e.name == name), None)
+    if entry and entry.backend == "docker":
+        return None
+    if entry and entry.backend == "k8s" and auth.enabled:
+        namespace = entry.config.get("default_namespace")
+        if (
+            not isinstance(namespace, str)
+            or namespace in {"default", os.getenv("POD_NAMESPACE")}
+            or namespace.startswith("kube-")
+        ):
+            raise HTTPException(501, "Configure a dedicated Kubernetes workload namespace on the plugin executor")
+        return KubernetesPlacement(executor=entry.name, namespace=namespace)
+    raise HTTPException(501, "Image plugin installation requires Docker or an authenticated Kubernetes executor")
 
 
 async def live_base(record: PluginInstallation, deployments_client: AsyncDeploymentsClient) -> str:
@@ -115,8 +127,22 @@ async def live_base(record: PluginInstallation, deployments_client: AsyncDeploym
         raise HTTPException(503, "Plugin API deployment is not ready")
     if record.authenticated_workload != get_auth_config().enabled:
         raise HTTPException(503, "Plugin authentication mode changed; reinstall under the intended mode")
-    check_executor(dep.executor)
+    if record.kubernetes and dep.executor != record.kubernetes.executor:
+        raise HTTPException(503, "Plugin deployment moved executors")
+    if check_executor(dep.executor) != record.kubernetes:
+        raise HTTPException(503, "Plugin executor placement changed; reinstall the plugin")
     endpoint = dep.endpoints[0]
+    if record.kubernetes:
+        from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name
+
+        api = record.snapshot.plugin.components.api if isinstance(record.snapshot, DeploymentManifest) else None
+        if not api:
+            raise HTTPException(503, "Missing plugin API")
+        service = k8s_deployment_resource_name(SYSTEM_WORKSPACE, name)
+        expected = f"http://{service}.{record.kubernetes.namespace}.svc.cluster.local:{api.port}"
+        if endpoint.protocol != "http" or endpoint.url != expected:
+            raise HTTPException(503, "Unexpected Kubernetes plugin Service endpoint")
+        return expected
     parsed = urlsplit(endpoint.url)
     # The local Docker executor publishes one loopback host port. A manifest
     # cannot supply this origin. Other transports require their own validation.
@@ -241,9 +267,9 @@ class CommunityRuntime:
                 raise HTTPException(
                     422, "The invocation broker currently supports only Intake spans and workspace reads"
                 )
-            check_executor()
+            record.kubernetes = check_executor()
             try:
-                validate_api(snapshot, record.resources.installation_id if authenticated else None)
+                validate_api(snapshot, record.resources.installation_id if authenticated else None, record.kubernetes)
                 api = snapshot.plugin.components.api
                 if api and isinstance(api.source, BootSource):
                     runtime_image = get_platform_config().plugin_wheel_runtime_image
@@ -364,7 +390,9 @@ class CommunityRuntime:
             elif isinstance(record.snapshot, DeploymentManifest) and record.desired == "enabled":
                 if record.authenticated_workload != get_auth_config().enabled:
                     raise ValueError("Plugin authentication mode changed; reinstall under the intended mode")
-                check_executor()
+                placement = check_executor(record.kubernetes.executor) if record.kubernetes else check_executor()
+                if placement != record.kubernetes:
+                    raise ValueError("Plugin executor placement changed; reinstall the plugin")
             await reconcile_registration(
                 client,
                 deployments_client,

@@ -12,14 +12,17 @@ from nemo_deployments_plugin.entities import DeploymentConfig, WorkloadIdentityS
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.auth.workload_identity import is_workload_identity_token_exchange_enabled
 from nemo_helix_plugin.community_plugins.callback_identity import CREDENTIALLESS_COMPONENTS
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 
 
-def resolve_deployment_auth_config(config: DeploymentConfig, *, allow_invocation_api: bool = False) -> DeploymentConfig:
+def resolve_deployment_auth_config(
+    config: DeploymentConfig, *, allow_invocation_api: bool = False, kubernetes_api: bool = False
+) -> DeploymentConfig:
     """Apply server-owned auth requirements, including to persisted configs."""
     enabled = platform_auth_enabled()
     identity = config.workload_identity
     if identity and identity.workload_kind in CREDENTIALLESS_COMPONENTS:
-        if not allow_invocation_api:
+        if not allow_invocation_api and not (kubernetes_api and identity.workload_kind == INVOCATION_KIND):
             raise ValueError("Credentialless plugin deployments require the Docker executor")
         # This marker requests *no* credentials. The Docker compiler separately
         # checks workload provenance before admitting the single component container.

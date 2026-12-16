@@ -20,7 +20,11 @@ from nemo_helix_plugin.community_plugins.types import PluginManifest
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
-from nhx.platform_runner.community_plugins.image_deployment import plan_image_api, plan_image_controller
+from nhx.platform_runner.community_plugins.image_deployment import (
+    KubernetesPlacement,
+    plan_image_api,
+    plan_image_controller,
+)
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, reconcile_image_api
 from nhx.platform_runner.community_plugins.task_runs import MAX_RETAINED_RUNS, TaskRun, task_plan
 from pydantic import Field, model_validator
@@ -32,6 +36,7 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     snapshot: PluginManifest | DeploymentManifest[EnvSetting]
     consent_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     resolved_image: ImageSource | None = None
+    kubernetes: KubernetesPlacement | None = None
     approved_by: str = Field(min_length=1)
     authenticated_workload: bool = Field(default=False, strict=True)
     invocation_callbacks: bool = Field(default=False, strict=True)
@@ -134,6 +139,7 @@ async def reconcile_registration(
         record.snapshot,
         installation_id=record.resources.installation_id if record.authenticated_workload else None,
         resolved_image=record.resolved_image,
+        placement=record.kubernetes,
     )
     provisioned = record.callback_bindings_provisioned
     if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":
