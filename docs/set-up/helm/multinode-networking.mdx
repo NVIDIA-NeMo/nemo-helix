@@ -12,7 +12,7 @@ Multi-node GPU training requires high-bandwidth, low-latency east-west networkin
 ## Prerequisites
 
 - [Kyverno](https://kyverno.io/docs/installation/) installed in the cluster
-- [Volcano](https://volcano.sh/en/docs/) scheduler installed (multi-node jobs use Volcano)
+- [Volcano](https://volcano.sh/en/docs/) or [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) installed, as set by `scheduling.scheduler` (multi-node jobs use it)
 - Nodes with high-performance networking hardware (EFA, InfiniBand, etc.)
 - The cloud provider's device plugin or network operator deployed so that networking resources are visible to Kubernetes
 

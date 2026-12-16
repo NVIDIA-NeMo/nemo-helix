@@ -39,8 +39,8 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, TypeAdapter, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic_settings import NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 # Kept here for backward compat (used by services and tests)
@@ -74,7 +74,18 @@ Configuration.register_platform_config_class(HelixConfig)
 OIDCTokenSource = Literal["access_token", "id_token"]
 
 
-class OIDCPublicClientConfig(BaseSettings):
+class _NestedAuthConfig(BaseModel):
+    """Base for settings nested under AuthConfig.
+
+    Plain models, not BaseSettings: AuthConfig reads their values from YAML or NHX_AUTH_<SECTION>__<FIELD>, and a
+    nested BaseSettings would also read bare variables such as ENABLED or CLIENT_ID from the environment.
+    The config keeps BaseSettings' strictness: unknown keys are refused and defaults are validated.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+
+
+class OIDCPublicClientConfig(_NestedAuthConfig):
     """Public OIDC client used by browser and device-based applications."""
 
     client_id: str
@@ -102,7 +113,7 @@ class OIDCPublicClientConfig(BaseSettings):
         return self
 
 
-class OIDCConfidentialClientConfig(BaseSettings):
+class OIDCConfidentialClientConfig(_NestedAuthConfig):
     """Confidential OIDC client whose secret is held by the auth service."""
 
     client_id: str
@@ -134,7 +145,7 @@ class OIDCConfidentialClientConfig(BaseSettings):
         return values
 
 
-class OIDCServerSessionsConfig(BaseSettings):
+class OIDCServerSessionsConfig(_NestedAuthConfig):
     """Configuration for server-managed OIDC sessions."""
 
     encryption_key_env_var: str
@@ -172,7 +183,7 @@ class OIDCServerSessionsConfig(BaseSettings):
         return origins
 
 
-class OIDCWorkloadConfig(BaseSettings):
+class OIDCWorkloadConfig(_NestedAuthConfig):
     """OIDC workload identity token-exchange client."""
 
     client_id: str
@@ -204,7 +215,7 @@ class OIDCWorkloadConfig(BaseSettings):
         return values
 
 
-class OIDCConfig(BaseSettings):
+class OIDCConfig(_NestedAuthConfig):
     """OIDC identity-provider and client-profile configuration."""
 
     _REMOVED_CLIENT_FIELDS: ClassVar[dict[str, str]] = {
@@ -481,7 +492,7 @@ class OIDCConfig(BaseSettings):
     )
 
 
-class TokenSigningConfig(BaseSettings):
+class TokenSigningConfig(_NestedAuthConfig):
     """Shared NeMo auth-service token signing configuration."""
 
     issuer: str | None = Field(
@@ -508,7 +519,7 @@ def _default_access_key_accepted_formats() -> list[Literal["jwt"]]:
 AccessKeyAcceptedFormat = Literal["jwt"]
 
 
-class AccessKeyConfig(BaseSettings):
+class AccessKeyConfig(_NestedAuthConfig):
     """NeMo Helix Scoped Access Key configuration."""
 
     enabled: bool = Field(

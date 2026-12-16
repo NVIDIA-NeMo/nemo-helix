@@ -31,6 +31,12 @@ permit(principal, action == Action::"permission", resource) when {
     context.wellFormed && !context.qualified && context.public.ordinary.containsAny(["*", context.permission])
 };
 
+// A service-shaped group on a direct wildcard GET/HEAD is not the caller.
+// Only this group's explicit system binding can contribute ordinary permissions.
+permit(principal, action == Action::"groupPermission", resource) when {
+    !resource.roles.isEmpty() && resource.ordinary.containsAny(["*", context.permission])
+};
+
 // The adapter supplies only the permission results for THIS candidate identity.
 permit(principal, action == Action::"covers", resource) when {
     context.granted.containsAll(context.required) || Role::"HelixAdmin".systemMembers.contains(principal)

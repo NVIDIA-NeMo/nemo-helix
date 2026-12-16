@@ -16,6 +16,7 @@ action "permission" appliesTo { principal: Identity, resource: Binding, context:
     serviceId: Bool, actor: Identity, callerKind: String, actorSide: Bool, delegated: Bool,
     wellFormed: Bool, qualified: Bool, permission: String, public: Binding
 } };
+action "groupPermission" appliesTo { principal: Identity, resource: Binding, context: { permission: String } };
 action "covers" appliesTo { principal: Identity, resource: Binding, context: { granted: Set<String>, required: Set<String> } };
 action "membership" appliesTo { principal: Identity, resource: Binding, context: { witnesses: Set<String> } };
 action "query" appliesTo { principal: Identity, resource: Binding, context: {

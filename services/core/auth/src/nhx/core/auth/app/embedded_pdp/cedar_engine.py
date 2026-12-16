@@ -83,6 +83,7 @@ class Candidate(NamedTuple):
     identity: str
     actor_side: bool
     required: tuple[str, ...]
+    explicit_group: bool = False
 
 
 def distinct_inputs[T: Hashable](inputs: Iterable[T]) -> tuple[list[T], list[int]]:
@@ -140,6 +141,8 @@ class Evaluation:
         return (binding("*", workspace), *(binding(c.identity, workspace) for c in candidates))
 
     def _permission_request(self, candidate: Candidate, permission: str, bound: str, public: str) -> dict[str, Any]:
+        if candidate.explicit_group:
+            return request("groupPermission", candidate.identity, {"permission": permission}, bound)
         ws, slash, name = permission.partition("/")
         if slash:
             # A qualified requirement uses its *own*, fixed workspace regardless of the row.
@@ -180,8 +183,17 @@ class Evaluation:
             lambda key: request("covers", key[0].identity, {"required": key[0].required, "granted": key[1]}),
         )
 
-    def witnesses(self, workspace: str, required: list[str], actor_side: bool) -> list[str]:
+    def witnesses(
+        self, workspace: str, required: list[str], actor_side: bool, *, direct_wildcard_read: bool = False
+    ) -> list[str]:
         candidates = self._candidates(required, actor_side)
+        if direct_wildcard_read:
+            workspace = "system"
+            # The actor's own service ID retains its normal service semantics, even
+            # when it also appears in groups. Other service-shaped groups use only
+            # their explicit bindings for this route check (not service defaults).
+            groups = {g for g in self.claims.actor_groups if g != self.claims.id and SERVICE_ID.fullmatch(g)}
+            candidates = [c._replace(explicit_group=c.identity in groups) for c in candidates]
         votes = self._coverage([self._bindings(workspace, candidates)], candidates)
         return [c.identity for c, allowed in zip(candidates, votes, strict=True) if allowed]
 
@@ -270,7 +282,12 @@ class Evaluation:
                 "actorBinding": ref("Binding", s.binding(c.id, workspace)),
                 "method": c.method,
                 "entityPath": ep,
-                "actorWitnesses": self.witnesses(workspace, actor_perms, True),
+                "actorWitnesses": self.witnesses(
+                    workspace,
+                    actor_perms,
+                    True,
+                    direct_wildcard_read=ws == "-" and c.method in {"GET", "HEAD"} and not c.obo,
+                ),
                 "checkSubject": "subject_perms" in contract,
                 "subjectWitnesses": self.witnesses(workspace, subject_perms, False)
                 if "subject_perms" in contract

@@ -507,6 +507,8 @@ navigation:
                     path: ../../set-up/helm/multinode-networking.mdx
                   - page: Volcano
                     path: ../../set-up/helm/volcano.mdx
+                  - page: KAI Scheduler
+                    path: ../../set-up/helm/kai-scheduler.mdx
                   - page: OpenSandbox
                     slug: open-sandbox
                     path: ../../set-up/helm/opensandbox.mdx

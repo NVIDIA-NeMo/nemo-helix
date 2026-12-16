@@ -63,6 +63,7 @@ class Claims:
         subject_aliases = array("subject_aliases", "subject-aliases")
         actor_email = string(data.get("actor_email", headers.get("x-nhx-principal-email", "") if self.obo else email))
         actor_groups = array("actor_groups", "principal-groups") if self.obo or "actor_groups" in data else groups
+        self.actor_groups = actor_groups
         self.actors = (
             sorted({self.id, actor_account, actor_email, *actor_aliases, *actor_groups} - {"", "*"}) if self.id else []
         )

@@ -169,6 +169,7 @@ async def test_get_default_ngc_api_key_returns_metadata(
     assert secret["name"] == "ngc-api-key"
     assert secret["workspace"] == "system"
     assert secret["description"] == "Default NGC API key secret for the platform"
+    assert secret["id"] is None  # backed by the environment, so there is no stored entity to identify
     assert "data" not in secret
     assert "value" not in secret
     assert "_data" not in secret

@@ -649,6 +649,141 @@ def test_delegated_wildcard_reads_preserve_existing_admission(
     assert result[0]["result"]["allowed"] is True
 
 
+# principal -> workspace -> roles
+PrincipalBindings = dict[str, dict[str, dict[str, list[str]]]]
+
+SEEDED_VIEWER: PrincipalBindings = {"*": {"workspaces": {"system": ["Viewer"]}}}
+MODELS_LIST = "/apis/models/v2/workspaces/-/models"
+FILES_HEAD = "/apis/files/v2/workspaces/-/filesets/example/-/file.txt"
+# Only ServiceEntityStore holds the permission this route requires; Viewer does not.
+ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
+
+
+@pytest.mark.parametrize(
+    ("principal", "bindings", "groups", "method", "path", "allowed"),
+    [
+        ("user", SEEDED_VIEWER, [], "GET", MODELS_LIST, True),
+        ("user", SEEDED_VIEWER, [], "HEAD", FILES_HEAD, True),
+        ("user", {}, [], "GET", MODELS_LIST, False),
+        ("user", {}, [], "HEAD", FILES_HEAD, False),
+        ("user", {**SEEDED_VIEWER, "user": {"workspaces": {"private": ["Admin"]}}}, [], "GET", MODELS_LIST, True),
+        ("service:default", {}, [], "GET", MODELS_LIST, True),
+        ("service:default", {}, [], "HEAD", FILES_HEAD, True),
+        (
+            "service:limited",
+            {"service:limited": {"workspaces": {"system": ["Viewer"]}}},
+            [],
+            "GET",
+            ENTITIES_GET,
+            False,
+        ),
+        (
+            "service:limited",
+            {"service:limited": {"workspaces": {"system": ["WorkspaceCreator"]}}},
+            [],
+            "HEAD",
+            FILES_HEAD,
+            False,
+        ),
+        ("platform-admin", {}, [], "GET", MODELS_LIST, True),
+        # A verified group is not an internal service, so a service-shaped group name gets no implicit role.
+        ("user", {}, ["service:fake"], "GET", MODELS_LIST, False),
+        ("user", {}, ["service:fake"], "HEAD", FILES_HEAD, False),
+        ("user", {"team-a": {"workspaces": {"system": ["Viewer"]}}}, ["team-a"], "GET", MODELS_LIST, True),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "HEAD",
+            FILES_HEAD,
+            True,
+        ),
+        (
+            "user",
+            {"service:admins": {"workspaces": {"system": ["HelixAdmin"]}}},
+            ["service:admins"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
+    ],
+    ids=[
+        "seeded-viewer-get",
+        "seeded-viewer-head",
+        "no-seed-get",
+        "no-seed-head",
+        "workspace-admin-with-seed",
+        "service-default-get",
+        "service-default-head",
+        "service-explicit-role-get",
+        "service-explicit-role-head",
+        "admin",
+        "service-shaped-group-get",
+        "service-shaped-group-head",
+        "group-with-system-viewer",
+        "service-shaped-group-with-binding-get",
+        "service-shaped-group-with-binding-head",
+        "service-shaped-group-helix-admin",
+    ],
+)
+def test_direct_wildcard_reads_require_route_permission_in_system(
+    policy: CedarPolicy,
+    policy_data: dict[str, Any],
+    principal: str,
+    bindings: PrincipalBindings,
+    groups: list[str],
+    method: str,
+    path: str,
+    allowed: bool,
+) -> None:
+    # The seeded wildcard Viewer binding on "system" is what lets users list across workspaces.
+    policy_data["authz"]["principals"].update(bindings)
+    policy.set_data(policy_data)
+    request = {"principal_id": principal, "principal_groups": groups, "method": method, "path": path}
+    result = policy.evaluate(request, entrypoint=0)
+    assert result[0]["result"]["allowed"] is allowed
+
+
+@pytest.mark.parametrize(
+    ("principal", "group", "group_roles", "expected"),
+    [
+        ("user", "team", ["Write"], True),  # Ordinary group can combine its own binding with a public grant.
+        ("user", "service:team", ["Write"], False),  # Service-shaped group needs all permissions explicitly.
+        ("user", "service:team", ["Read", "Write"], True),
+        ("user", "service:team", ["Read", "ServiceWrite"], False),
+        ("service:worker", "service:worker", [], True),  # The actual caller is not demoted to a group.
+    ],
+)
+def test_direct_wildcard_group_permission_sources(policy, policy_data, principal, group, group_roles, expected):
+    policy_data["authz"]["roles"].update(
+        {
+            "Read": {"permissions": ["models.read"]},
+            "Write": {"permissions": ["models.write"]},
+            "ServiceWrite": {"permissions": ["models.write"], "service_only": True},
+        }
+    )
+    policy_data["authz"]["principals"] = {
+        "*": {"workspaces": {"system": ["Read"]}},
+        group: {"workspaces": {"system": group_roles}},
+    }
+    policy_data["authz"]["endpoints"] = {
+        "/items/{workspace}": {"get": {"direct": {"actor_perms": ["models.read", "models.write"]}}}
+    }
+    policy.set_data(policy_data)
+    result = policy.evaluate(
+        {"method": "GET", "path": "/items/-", "principal_id": principal, "principal_groups": [group]}, entrypoint=0
+    )
+    assert result == [{"result": {"allowed": expected, "headers": {"X-NHX-Authorized": str(expected).lower()}}}]
+
+
 @pytest.mark.parametrize("actor_allowed", [True, False])
 @pytest.mark.parametrize("subject", ["non-member", "platform-admin"])
 def test_delegated_cross_workspace_reads_keep_actor_requirements(

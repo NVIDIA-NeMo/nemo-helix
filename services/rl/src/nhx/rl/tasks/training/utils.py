@@ -60,10 +60,10 @@ def get_gpu_info() -> GPUInfo | None:
 
 def generate_torchrun_flags_from_env() -> list[str]:
     """Generate torchrun flags for distributed training."""
-    # These values are typically injected by the Volcano/PyTorch operator
-    # or the Core Jobs Service when using DistributedGPUExecutionProvider.
+    # These values are set on every pod by the Core Jobs Service when using DistributedGPUExecutionProvider
+    # (by Volcano's pytorch plugin, or by the indexed Kubernetes Job used with KAI Scheduler).
     master_addr = os.environ.get("MASTER_ADDR", "localhost")
-    master_port = os.environ.get("MASTER_PORT", "23456")  # Default to port from volcano_job.py
+    master_port = os.environ.get("MASTER_PORT", "23456")  # Same port the jobs service uses for the leader
     node_rank = os.environ.get("NODE_RANK", os.environ.get("RANK", "0"))
     num_nodes = os.environ.get("WORLD_SIZE", "1")
     gpus_per_node = os.environ.get("GPUS_PER_NODE")

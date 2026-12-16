@@ -34,7 +34,8 @@ permit(principal, action == Action::"route", resource) when {
 permit(principal, action == Action::"route", resource) when {
     !(if !context.delegated || !context.actorPerms.isEmpty() then context.actors else context.subjects).isEmpty() && context.hasBranch && (
         (context.actorPerms.isEmpty() && context.subjectPerms.isEmpty()) ||
-        (context.workspace == "-" && ["GET", "HEAD"].contains(context.method)) ||
+        (context.workspace == "-" && ["GET", "HEAD"].contains(context.method) &&
+            (context.delegated || !context.actorWitnesses.isEmpty())) ||
         (context.contractGrant && (context.workspace != "-" ||
             (!(if !context.delegated || !context.actorPerms.isEmpty() then context.actorServices else context.subjectServices).isEmpty() && ["POST", "PUT", "PATCH", "DELETE"].contains(context.method))))
     )

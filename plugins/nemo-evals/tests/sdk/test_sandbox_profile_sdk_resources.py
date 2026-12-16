@@ -30,6 +30,8 @@ PROFILES = [
         "is_default": True,
         "restricted": False,
         "can_use": True,
+        "backend": None,
+        "platform_egress": False,
         "egress_allow": ["api.svc"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": ["pypi.org"],
@@ -46,6 +48,8 @@ PROFILES = [
         "is_default": False,
         "restricted": True,
         "can_use": False,
+        "backend": None,
+        "platform_egress": False,
         "egress_allow": ["api.svc", "*.wikipedia.org"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": [],
@@ -121,6 +125,16 @@ def test_list_returns_the_servers_profiles(list_profiles: Callable[[Handler], Li
     # The same data the API returned, unset ceilings still None.
     assert [profile.model_dump(mode="json") for profile in profiles] == PROFILES
     assert [profile.name for profile in profiles if profile.is_default] == ["harbor-standard"]
+
+
+def test_an_older_servers_profiles_read_as_opensandbox_ones(list_profiles: Callable[[Handler], ListProfiles]) -> None:
+    """A server from before sandbox backends sends no backend: every one of its profiles ran on OpenSandbox."""
+    new_keys = {"backend", "platform_egress"}
+    older = [{key: value for key, value in profile.items() if key not in new_keys} for profile in PROFILES]
+
+    profiles = list_profiles(lambda request: httpx.Response(200, json={"data": older}))(workspace="team-a")
+
+    assert [(profile.backend, profile.platform_egress) for profile in profiles] == [(None, False), (None, False)]
 
 
 def test_list_uses_the_clients_workspace_when_none_is_given(list_profiles: Callable[[Handler], ListProfiles]) -> None:

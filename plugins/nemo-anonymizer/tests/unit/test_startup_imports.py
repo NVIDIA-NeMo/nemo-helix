@@ -5,7 +5,11 @@ import pytest
 from nhx.testing.import_probe import ProbeOutcome, probe_imports
 
 HEAVY_MODULES = ["anonymizer.interface.anonymizer", "anonymizer.notebooks", "nltk", "pandas", "litellm"]
-STARTUP_MODULES = ["nemo_anonymizer_plugin.jobs.run", "nemo_anonymizer_plugin.functions.preview"]
+STARTUP_MODULES = [
+    "nemo_anonymizer_plugin.jobs.run",
+    "nemo_anonymizer_plugin.jobs.evaluate",
+    "nemo_anonymizer_plugin.functions.preview",
+]
 
 
 @pytest.fixture(scope="module")
