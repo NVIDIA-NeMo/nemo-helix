@@ -403,6 +403,14 @@ class TestRefusals:
         assert client.events == []
 
     @pytest.mark.asyncio
+    async def test_a_workspace_qualified_secret_is_checked_in_its_own_workspace(self) -> None:
+        client = FakeEntityClient()
+        config = _config(signing_key_secret="system/builder-signing-key")
+        with pytest.raises(MissingSecrets, match="system/builder-signing-key$"):
+            await _submit(client, config=config, unreadable=frozenset({"system/builder-signing-key"}))
+        assert client.events == []
+
+    @pytest.mark.asyncio
     async def test_a_secret_the_deployment_turned_off_is_not_required(self) -> None:
         client = FakeEntityClient()
         unreadable = frozenset({"default/builder-signing-key"})

@@ -9,14 +9,16 @@ Signatures are in cosign's format, stored where cosign looks, so `cosign verify 
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from nemo_builder_plugin.entities import ContainerImage
-from nemo_builder_plugin.registry import OCI_MANIFEST, ManifestNotFound, Registry
+from nemo_builder_plugin.registry import OCI_MANIFEST, ManifestNotFound, Registry, digest_of
 
 ANNOTATION_PREFIX = "nhx.nvidia.com/"
 SIMPLE_SIGNING_MEDIA_TYPE = "application/vnd.dev.cosign.simplesigning.v1+json"
@@ -56,14 +58,30 @@ def signature_tag(digest: str) -> str:
     return f"{algorithm}-{hex_digest}.sig"
 
 
-def attach_signature(registry: Registry, repository: str, digest: str, payload: bytes, signature: bytes) -> None:
-    """Add a signature to the image cosign keeps ``digest``'s signatures in, beside any already there."""
+def attach_signature(
+    registry: Registry,
+    repository: str,
+    digest: str,
+    payload: bytes,
+    signature: bytes,
+    *,
+    verifies: Callable[[bytes], bool] | None = None,
+) -> None:
+    """Add a signature to the image cosign keeps ``digest``'s signatures in, beside any already there.
+
+    ``verifies`` says whether a signature already stored over the same ``payload`` was made by the signing key.
+    If one was, nothing is written: ECDSA signs differently each time, so comparing signatures can't tell.
+    """
     tag = signature_tag(digest)
     try:
         existing = registry.manifest(repository, tag)[1].get("layers", [])
     except ManifestNotFound:
         existing = []
     layers = [layer for layer in existing if isinstance(layer, dict) and isinstance(layer.get("digest"), str)]
+    if verifies is not None and any(
+        layer["digest"] == digest_of(payload) and verifies(_stored_signature(layer)) for layer in layers
+    ):
+        return
     layers.append(
         {
             "mediaType": SIMPLE_SIGNING_MEDIA_TYPE,
@@ -82,6 +100,18 @@ def attach_signature(registry: Registry, repository: str, digest: str, payload: 
         "layers": layers,
     }
     registry.put_manifest(repository, tag, _json(manifest), OCI_MANIFEST)
+
+
+def _stored_signature(layer: Mapping[str, object]) -> bytes:
+    """A signature layer's signature, or no bytes when it carries none this module could have written."""
+    annotations = layer.get("annotations")
+    encoded = annotations.get(SIGNATURE_ANNOTATION) if isinstance(annotations, dict) else None
+    if not isinstance(encoded, str):
+        return b""
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except binascii.Error:
+        return b""
 
 
 def key_fingerprint(public_key: ec.EllipticCurvePublicKey | rsa.RSAPublicKey) -> str:
@@ -104,6 +134,18 @@ class SigningKey:
     def fingerprint(self) -> str:
         return self._fingerprint
 
+    def verifies(self, payload: bytes, signature: bytes) -> bool:
+        """Whether ``signature`` over ``payload`` was made by this key."""
+        public = self._key.public_key()
+        try:
+            if isinstance(public, ec.EllipticCurvePublicKey):
+                public.verify(signature, payload, ec.ECDSA(hashes.SHA256()))
+            else:
+                public.verify(signature, payload, padding.PKCS1v15(), hashes.SHA256())
+        except InvalidSignature:
+            return False
+        return True
+
     def sign(self, payload: bytes) -> bytes:
         # ECDSA, or RSA PKCS #1 v1.5, over SHA-256: what `cosign verify --key` checks.
         if isinstance(self._key, ec.EllipticCurvePrivateKey):
@@ -114,7 +156,14 @@ class SigningKey:
 def sign_image(registry: Registry, row: ContainerImage, digest: str, key: SigningKey) -> None:
     """Sign ``digest`` as ``row``'s image, with every annotation from the row, and store it where cosign looks."""
     payload = simple_signing_payload(f"{row.registry}/{row.repository}", digest, signature_annotations(row))
-    attach_signature(registry, row.repository, digest, payload, key.sign(payload))
+    attach_signature(
+        registry,
+        row.repository,
+        digest,
+        payload,
+        key.sign(payload),
+        verifies=lambda signature: key.verifies(payload, signature),
+    )
 
 
 def _json(value: object) -> bytes:

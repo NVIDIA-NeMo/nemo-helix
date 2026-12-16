@@ -31,7 +31,13 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from nemo_builder_plugin.client import BuilderClient
 from nemo_builder_plugin.completion import CompleteRequest
 from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig
-from nemo_builder_plugin.registry import REGISTRY_TIMEOUT_SECONDS, Registry, registry_client
+from nemo_builder_plugin.registry import (
+    DOCKER_MANIFEST,
+    OCI_MANIFEST,
+    REGISTRY_TIMEOUT_SECONDS,
+    Registry,
+    registry_client,
+)
 from nemo_builder_plugin.registry_auth import login
 from nemo_builder_plugin.run.tools import run_tool
 from nemo_builder_plugin.run.utils import job_identity, read_step_config, work_mount
@@ -53,6 +59,8 @@ from pydantic import ValidationError
 logger = logging.getLogger(__name__)
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# kaniko writes an OCI manifest; `crane pull --format=oci` keeps a copied image's Docker v2 manifest as it is.
+_IMAGE_MANIFEST_MEDIA_TYPES = frozenset({OCI_MANIFEST, DOCKER_MANIFEST})
 
 #: Larger than any index, manifest or image config kaniko writes; read whole, so capped.
 _MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -192,6 +200,9 @@ def validate_layout(layout: Path) -> str:
     if not isinstance(manifests, list) or len(manifests) != 1 or not isinstance(manifests[0], dict):
         raise LayoutRejected("expected exactly one manifest in index.json")
     digest = _digest(manifests[0].get("digest"), named_by="index.json")
+    # An index entry must say what it points at; only an image manifest is pushed as one image.
+    if manifests[0].get("mediaType") not in _IMAGE_MANIFEST_MEDIA_TYPES:
+        raise LayoutRejected(f"{digest}, which index.json names, is not an image manifest")
 
     blobs = layout / "blobs" / "sha256"
     _require(layout, blobs.parent, directory=True)
@@ -318,6 +329,12 @@ def signer(config: PushStepConfig, credentials: Credentials, http: httpx.Client)
 def _push_one(
     row: ContainerImage, image: PushImage, layout: Path, *, builder: _Builder, sign: Sign | None, plain_http: bool
 ) -> None:
+    # The refs were compiled at submit, but the signature goes where the row says. A resubmit that adopted the
+    # row after the deployment's registry or repository prefix changed would otherwise sign elsewhere.
+    where = f"{row.registry}/{row.repository}"
+    for ref in image.refs:
+        if ref.rsplit(":", 1)[0] != where:
+            raise Refused(f"{image.image} would push to {ref}, but its row is at {where}")
     digest = validate_layout(layout)
     if image.expected_digest is not None and digest != image.expected_digest:
         raise Refused(f"{image.image} copies {image.expected_digest}, but its layout holds {digest}")
@@ -367,7 +384,9 @@ def _publish_all(config: PushStepConfig, *, builder: _Builder, sign: Sign | None
                 failures += 1
             continue
         layout = Path(work.output(image.image))
-        if not layout.exists():
+        # Nothing there, or only the directory the kubelet made for the sandbox's output: the build failed. A pull
+        # that failed for a copy removes its slot. Anything else is the sandbox's output, which validate_layout checks.
+        if not layout.is_symlink() and (not layout.exists() or (layout.is_dir() and not any(layout.iterdir()))):
             logger.warning("no layout for %s; skipping (its build failed)", sanitize_for_log(image.image))
             failures += 1
             continue

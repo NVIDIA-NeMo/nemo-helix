@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from nemo_builder_plugin.client import BuilderClient
 from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig
-from nemo_builder_plugin.registry import RegistryError
+from nemo_builder_plugin.registry import OCI_MANIFEST, RegistryError
 from nemo_builder_plugin.run import push as push_module
 from nemo_builder_plugin.run import tools
 from nemo_builder_plugin.run.push import (
@@ -59,7 +59,8 @@ def _layout(root: Path, config: bytes = b"{}") -> str:
     digest = hashlib.sha256(manifest).hexdigest()
     (blobs / digest).write_bytes(manifest)
     (root / "oci-layout").write_text(json.dumps({"imageLayoutVersion": "1.0.0"}))
-    (root / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [{"digest": f"sha256:{digest}"}]}))
+    entry = {"mediaType": OCI_MANIFEST, "digest": f"sha256:{digest}"}
+    (root / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [entry]}))
     return f"sha256:{digest}"
 
 
@@ -278,6 +279,26 @@ class TestPushOne:
             f"complete demo-1-0 {digest}",
         ]
 
+    @pytest.mark.parametrize(
+        "moved", [{"repository": "ws/other/app"}, {"registry": "other.example.com"}], ids=["repository", "registry"]
+    )
+    def test_a_row_that_no_longer_names_where_the_step_pushes_is_neither_pushed_nor_signed(
+        self, tmp_path: Path, events: list[str], moved: dict[str, str]
+    ) -> None:
+        """The refs were compiled at submit; a resubmit that adopted the row may since have moved the registry."""
+        digest = _layout(tmp_path / "out")
+        row = _row().model_copy(update=moved)
+        with pytest.raises(Refused, match="would push to"):
+            _push_one(
+                row,
+                _image(),
+                tmp_path / "out",
+                builder=FakeBuilder(digest, events),
+                sign=_sign(events),
+                plain_http=False,
+            )
+        assert events == []
+
     def test_the_image_is_completed_with_how_it_starts(self, tmp_path: Path, events: list[str]) -> None:
         settings = {
             "Entrypoint": ["/bin/bash", "-l", "-c"],
@@ -396,6 +417,20 @@ class TestPublishAll:
             self._config("demo-1-0", "demo-1-1"), builder=FakeBuilder(digest, events), sign=_sign(events)
         )
         assert code == 1 and self._completed(events) == ["demo-1-1"]
+
+    def test_an_empty_output_counts_as_a_failed_build_not_a_refused_layout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[str], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed kaniko build leaves the directory the kubelet made for its output, and nothing in it."""
+        digest = self._work(tmp_path, monkeypatch, "demo-1-1")
+        (tmp_path / "out" / "demo-1-0").mkdir()
+        with caplog.at_level(logging.WARNING, logger=push_module.__name__):
+            code = _publish_all(
+                self._config("demo-1-0", "demo-1-1"), builder=FakeBuilder(digest, events), sign=_sign(events)
+            )
+        assert code == 1 and self._completed(events) == ["demo-1-1"]
+        [record] = [r for r in caplog.records if "demo-1-0" in r.getMessage()]
+        assert "its build failed" in record.getMessage() and record.exc_info is None
 
     def test_a_rerun_skips_what_already_settled(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[str]

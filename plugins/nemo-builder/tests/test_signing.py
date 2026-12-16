@@ -142,3 +142,24 @@ class TestSigningAnImage:
         payload = oci_registry.blobs[(row.repository, layer["digest"])]
         assert payload == simple_signing_payload(f"{row.registry}/{row.repository}", DIGEST, signature_annotations(row))
         _verify(EC_KEY, payload, base64.b64decode(layer["annotations"][SIGNATURE_ANNOTATION]))
+
+    def test_signing_the_same_digest_again_with_the_same_key_adds_nothing(self, oci_registry) -> None:
+        """A retried push step, or a rebuild to the same digest, would otherwise grow the .sig manifest each time."""
+        row, key = _row(), SigningKey(_private_pem(EC_KEY))
+        registry = Registry(row.registry, AUTHORIZATION, http=oci_registry.client())
+        sign_image(registry, row, DIGEST, key)
+        first = oci_registry.manifest(row.repository, signature_tag(DIGEST))
+        sign_image(registry, row, DIGEST, key)
+        assert oci_registry.manifest(row.repository, signature_tag(DIGEST)) == first
+
+    def test_another_key_adds_its_own_signature(self, oci_registry) -> None:
+        """After a key rotation, the digest verifies under the new key as well as the old."""
+        row = _row()
+        registry = Registry(row.registry, AUTHORIZATION, http=oci_registry.client())
+        for key in (EC_KEY, RSA_KEY):
+            sign_image(registry, row, DIGEST, SigningKey(_private_pem(key)))
+        layers = oci_registry.manifest(row.repository, signature_tag(DIGEST))["layers"]
+        assert len(layers) == 2
+        for key, layer in zip((EC_KEY, RSA_KEY), layers, strict=True):
+            payload = oci_registry.blobs[(row.repository, layer["digest"])]
+            _verify(key, payload, base64.b64decode(layer["annotations"][SIGNATURE_ANNOTATION]))

@@ -23,6 +23,7 @@ from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +75,9 @@ def referenced_secrets(spec: HelixJobSpec, workspace: str) -> list[tuple[str, st
         for variable in step.environment or []:
             if variable.from_secret is None:
                 continue
-            secret_workspace, _, name = variable.from_secret.name.rpartition("/")
-            if (ref := (secret_workspace or workspace, name)) not in found:
+            # Parsed as Jobs parses it, so this check and the job read the same secret.
+            parsed = parse_entity_ref(variable.from_secret.name, default_workspace=workspace)
+            if (ref := (parsed.workspace, parsed.name)) not in found:
                 found.append(ref)
     return found
 

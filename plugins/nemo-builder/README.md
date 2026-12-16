@@ -948,8 +948,6 @@ generic (the cause is in the step's log), and `Succeeded.attributes` is logged b
   default, and a cancelled build's until Jobs' next retention pass, every 5 minutes by default.
   Size the work volume for a burst of failures as well as for the burst itself (see
   [Jobs execution profiles](#jobs-execution-profiles)).
-- **`fetch` reads each file of a fileset whole into memory.** A build context with very large files
-  can exhaust the step's memory. An archive is streamed to the work volume instead.
 - **An archive unpacks to at most 4 GiB and 100,000 entries.** A larger one fails the whole set,
   as an unreadable fileset does.
 

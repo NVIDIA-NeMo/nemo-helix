@@ -508,6 +508,11 @@ class TestResultParsing:
         log = f"{RESULT_MARKER} demo-1-0 notanumber\n{RESULT_MARKER} oops\n"
         assert _results_from_log(log) == {}
 
+    @pytest.mark.parametrize("code", ["²", "①", "٣"])
+    def test_a_digit_int_cannot_read_is_ignored_rather_than_raised(self, code: str) -> None:
+        log = f"{RESULT_MARKER} demo-1-0 {code}\n{RESULT_MARKER} demo-1-1 0\n"
+        assert _results_from_log(log) == {"demo-1-1": 0}
+
 
 class TestExitCode:
     def test_a_partial_failure_still_lets_push_run(self) -> None:
