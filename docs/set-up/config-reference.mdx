@@ -19,6 +19,8 @@ platform:
   runtime: docker
   # Connection endpoint for the NeMo Helix API. Used as the default endpoint for all services; supported transports include HTTP, HTTPS, and Unix domain sockets. | default: 'http://localhost:8080'
   base_url: http://localhost:8080
+  # Optional owner routing for multi-worker plugin callbacks. Omit for a single gateway process.
+  plugin_callback_routing:
   # Digest-pinned Helix plugin-wheel runtime image for isolated community API boot.
   plugin_wheel_runtime_image:
   # Absolute HTTP or HTTPS base URL advertised to clients. Defaults to base_url when it is HTTP or HTTPS. Use this when services connect through an internal URL but clients reach a different gateway origin.

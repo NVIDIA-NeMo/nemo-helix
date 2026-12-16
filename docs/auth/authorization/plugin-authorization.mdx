@@ -24,7 +24,9 @@ plugin:
 
 The manifest limits what Phoenix may ask the gateway to do; it does not grant those permissions to anyone. On a callback, Intake authorizes the **original user's credential**. A user allowed to invoke Phoenix but not read spans gets a denial, even if the manifest permits reads. Conversely, an admin cannot use a read-only plugin invocation to ingest spans. The user bearer stays at the gateway.
 
-`callback_workspaces` is an additional consent ceiling, not the tenant boundary. Even if the manifest lists both `default` and `research`, a capability issued for a `default` invocation cannot be used in `research`. An omitted or empty list grants no callbacks. Interactive APIs have no sidecar, standing service credential or callback IAM bindings; capabilities expire when the invocation returns or after 60 seconds. Background work without a caller requires a separate design.
+`callback_workspaces` is an additional consent ceiling, not the tenant boundary. Even if the manifest lists both `default` and `research`, a capability issued for a `default` invocation cannot be used in `research`. An omitted or empty list grants no callbacks. Interactive APIs have no sidecar, standing service credential or callback IAM bindings; capabilities expire when the invocation returns or after 60 seconds. Background tasks cannot reuse an invocation capability.
+
+When callbacks may land on a different gateway worker, configure `platform.plugin_callback_routing` with a unique worker ID, a shared routing-key file, and a map of direct HTTPS peer origins. The receiving worker can forward the capability once; only the issuing worker has the user's bearer and can authorize the callback. An unavailable or restarted issuer cannot be replaced by another worker for an in-flight invocation. Single-worker gateways do not require this configuration.
 
 ## How Plugin Authz Is Derived
 

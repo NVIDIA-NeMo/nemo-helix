@@ -541,6 +541,37 @@ def read_image_defaults(path: Path) -> dict[str, str]:
 _IMAGE_DEFAULTS = read_image_defaults(IMAGE_DEFAULTS_FILE)
 
 
+class PluginCallbackRouting(BaseModel, extra="forbid"):
+    worker_id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,31}$", description="Unique ID for this gateway process.")
+    peers: dict[str, str] = Field(
+        min_length=2,
+        max_length=64,
+        description="Worker IDs mapped to direct HTTPS origins, including this worker. One process per origin.",
+    )
+    key_file: Path = Field(
+        description="File containing exactly 32 random bytes shared only by gateway workers; never mount it in a plugin."
+    )
+
+    @model_validator(mode="after")
+    def validate_origins(self) -> Self:
+        if self.worker_id not in self.peers:
+            raise ValueError("Callback routing must include this worker")
+        seen = set()
+        for name, origin in self.peers.items():
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) or not re.fullmatch(
+                r"https://[a-z0-9][a-z0-9.-]*(?::[0-9]+)?", origin
+            ):
+                raise ValueError("Each callback peer must have a valid worker ID and a bare HTTPS origin")
+            parsed = urlsplit(origin)
+            if parsed.port == 0:
+                raise ValueError("Invalid callback peer port")
+            authority = (parsed.hostname.rstrip(".") if parsed.hostname else "", parsed.port or 443)
+            if authority in seen:
+                raise ValueError("Callback routing requires a distinct origin per worker")
+            seen.add(authority)
+        return self
+
+
 class NemoHelixConfig(ServiceConfig):
     """Platform-wide configuration settings. It inherits from ServiceConfig and provides Platform-centric settings, which may
     be used by other microservices to interact with other Platform services.
@@ -597,6 +628,10 @@ class NemoHelixConfig(ServiceConfig):
             "Connection endpoint for the NeMo Helix API. Used as the default endpoint for all services; "
             "supported transports include HTTP, HTTPS, and Unix domain sockets."
         ),
+    )
+    plugin_callback_routing: PluginCallbackRouting | None = Field(
+        default=None,
+        description="Optional owner routing for multi-worker plugin callbacks. Omit for a single gateway process.",
     )
     plugin_wheel_runtime_image: str | None = Field(
         default=None, description="Digest-pinned Helix plugin-wheel runtime image for isolated community API boot."

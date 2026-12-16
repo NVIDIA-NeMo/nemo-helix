@@ -93,7 +93,27 @@ Use the capability as `Authorization: Bearer …` **only** at the injected HTTPS
 - The plugin name, installation UUID, consent digest and concrete workspace still match, the deployment is ready/enabled, and that workspace is in the approved `callback_workspaces`.
 - The manifest declares the Intake operation's permission and `workspaces.read`. Intake receives the original user bearer **from the gateway**, not from the plugin, and authorizes the request normally, including token scopes and workspace access. The plugin cannot pick another caller or send platform identity headers.
 
-A capability is local to the issuing gateway worker. For now use a single local gateway; restart or redemption at another worker fails closed. Async work after the API response, background controller/task credentials, and multi-replica callback routing are not supported by this protocol. Other deployments keep their existing workload authentication.
+The issuing worker holds the live invocation, user bearer and 32-call counter in memory. With a single worker no routing configuration is necessary. With multiple workers, use the peer routing configuration below. Neither mode extends the 60-second lifetime, permits callbacks after response headers, or provides credentials for a background controller/task.
+
+### Multiple gateway workers
+
+Give each worker a stable ID and an HTTPS origin that reaches **only that process** (for example, a Kubernetes Service selecting one pod with one gateway process). Use the same peer map, routing key, signing issuer/key and workload issuer on all workers. Configure those issuers explicitly if the workers use different internal `base_url` values. Use the same shared Entities, Auth, Deployments and Intake services. The public `platform.advertised_base_url` may still balance traffic across workers.
+
+```yaml
+platform:
+  plugin_callback_routing:
+    worker_id: gateway-a  # gateway-b on the other worker
+    peers:
+      gateway-a: https://gw-a.helix.svc.cluster.local
+      gateway-b: https://gw-b.helix.svc.cluster.local
+    key_file: /var/run/helix/relay/key
+```
+
+Generate the key with `openssl rand 32 > key`, store it as a Secret, and mount it only in the gateway containers. It is raw binary, not hex or base64 text. Configure `NHX_CLIENT_SSL_CERT_FILE` for a private peer CA. Do not use a shared load-balanced URL for a peer or assign the same ID to multiple processes. This is static membership, not automatic replica discovery.
+
+When a callback lands on another worker, that worker checks an HMAC-bound owner, plugin, workspace, access mode and expiry before sending the capability one hop to the configured peer. Only the owner can redeem it against the live ticket and current installation. The relay sends neither the caller's platform token nor ambient headers/cookies, and won't retry a write or follow redirects. A stopped owner or misrouted peer fails closed; restarting the owner invalidates its in-flight tickets. Drain in-flight calls before changing membership or rotating the shared key.
+
+To verify routing rather than just pod readiness, direct a user span read to A while the public callback Service selects only B. Verify in access logs that Phoenix called B, then B called A on the same callback path and query (never log authorization headers). Reverse A/B and repeat. With a separately consented write manifest, POST one uniquely named span and read it back; with a caller missing Intake scope, the callback must still return 403.
 
 Use the authenticated Docker platform profile with signed workload exchange (so untrusted workloads cannot assert trusted headers), the embedded PDP and a Docker-reachable HTTPS `platform.advertised_base_url`. Rebuild and reinstall old sidecar-based plugin images. The registry disables old installations, cleans up their bindings on teardown and never provisions new ones.
 
