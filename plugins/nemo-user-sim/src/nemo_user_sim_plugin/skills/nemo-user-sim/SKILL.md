@@ -7,19 +7,6 @@ description: >
   Use when someone wants to test an agent or model on NeMo Helix with simulated users, see which
   kinds of users it fails, or generate multi-turn conversations to fine-tune on. Covers every
   `nemo user-sim` command.
-triggers:
-  - nemo-user-sim
-  - user-sim
-  - test my agent with simulated users
-  - simulate customers talking to my agent
-  - which kinds of users does my agent fail
-  - generate training conversations from simulated users
-  - synthetic conversations for fine-tuning
-  - export user-sim conversations as training data
-not-for:
-  - nemo-agent-hardener (use to red-team and harden an agent against attacks)
-  - nemo-evals-plugin (use to score a model on a benchmark or a fixed dataset)
-  - nemo-data-designer-plugin (use to design a synthetic dataset from a schema, without an agent in the loop)
 preconditions:
   - nemo_cli_available
 compatibility: >
@@ -29,7 +16,7 @@ compatibility: >
 maturity: experimental
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
