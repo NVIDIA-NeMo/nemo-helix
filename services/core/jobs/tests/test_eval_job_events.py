@@ -5,12 +5,13 @@ import json
 from collections.abc import Iterator
 
 import pytest
-from nhx.common.entities import DEFAULT_WORKSPACE
+from nemo_helix_plugin.jobs.lifecycle import JobRunnerClassifier
+from nhx.common.entities import DEFAULT_WORKSPACE, EntityClient
 from nhx.common.jobs.schemas import HelixJobStatus
-from nhx.core.jobs import eval_job_events
+from nhx.core.jobs import job_lifecycle_events
 from nhx.core.jobs.api.v2.jobs.schemas import CreateHelixJobRequest
 from nhx.core.jobs.app.dispatcher import JobDispatcher
-from nhx.core.jobs.entities import HelixJobStep
+from nhx.core.jobs.entities import HelixJobAttempt, HelixJobStep
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
@@ -22,7 +23,7 @@ def eval_log_exporter(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemoryLogRe
     exporter = InMemoryLogRecordExporter()
     provider = LoggerProvider(shutdown_on_exit=False)
     provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
-    monkeypatch.setattr(eval_job_events, "get_otel_event_logger", provider.get_logger)
+    monkeypatch.setattr(job_lifecycle_events, "get_otel_event_logger", provider.get_logger)
     try:
         yield exporter
     finally:
@@ -153,7 +154,7 @@ async def test_eval_job_status_persists_without_a_working_log_sink(
             raise RuntimeError("log sink unavailable")
         return None
 
-    monkeypatch.setattr(eval_job_events, "get_otel_event_logger", unavailable)
+    monkeypatch.setattr(job_lifecycle_events, "get_otel_event_logger", unavailable)
     request = sample_platform_job_request.model_copy(update={"source": "nemo-evals"})
     job = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
     step = await first_step(mock_dispatcher, job.id)
@@ -162,3 +163,35 @@ async def test_eval_job_status_persists_without_a_working_log_sink(
     attempt = await mock_dispatcher.get_current_attempt(job.id, DEFAULT_WORKSPACE)
     assert attempt is not None
     assert attempt.status == HelixJobStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("classifier_present", [False, True])
+async def test_missing_or_failing_classifier_leaves_eval_job_lifecycle_intact(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    eval_log_exporter: InMemoryLogRecordExporter,
+    monkeypatch: pytest.MonkeyPatch,
+    classifier_present: bool,
+) -> None:
+    source = "nemo-evals.agent-evaluate"
+    spec = {"target": {"kind": "gym"}}
+
+    def broken_classifier(_source, snapshot):
+        snapshot["target"]["kind"] = "harbor"
+        raise RuntimeError("classifier failed")
+
+    classifier = JobRunnerClassifier(frozenset({source}), broken_classifier)
+    classifiers = {source: ("evals", classifier)} if classifier_present else {}
+    monkeypatch.setattr(job_lifecycle_events, "discover_job_runner_classifiers", lambda: classifiers)
+    request = sample_platform_job_request.model_copy(update={"source": source, "spec": spec})
+    job = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+    step = await first_step(mock_dispatcher, job.id)
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    _, attempt = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.COMPLETED)
+
+    persisted = await mock_store.get_by_id(HelixJobAttempt, attempt.id)
+    assert persisted.status == HelixJobStatus.COMPLETED
+    assert persisted.spec == spec
+    assert not lifecycle_records(eval_log_exporter)
