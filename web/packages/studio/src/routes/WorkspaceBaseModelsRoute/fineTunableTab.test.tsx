@@ -72,11 +72,16 @@ describe('Model Catalog Fine-tunable tab', () => {
         ({ request }) => {
           const { searchParams } = new URL(request.url);
           const name = searchParams.get('filter[name][$like]');
+          const names = searchParams.getAll('filter[name][$in]');
           const models =
             searchParams.get('filter[fileset]') === 'true'
               ? [fineTunableModel]
               : [entityStoreBaseModel1, fineTunableModel];
-          const matches = models.filter((model) => !name || model.name.includes(name));
+          const matches = models.filter(
+            (model) =>
+              (!name || model.name.includes(name)) &&
+              (names.length === 0 || names.includes(model.name))
+          );
           const pageSize = Number(searchParams.get('page_size')) || matches.length;
           return HttpResponse.json({
             data: matches.slice(0, pageSize),
@@ -156,17 +161,22 @@ describe('Model Catalog Fine-tunable tab', () => {
     expect(screen.getByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
   });
 
-  it('adds the default workspace to the counts of another workspace', async () => {
+  it('adds the default workspace to the counts of another workspace, counting shared names once', async () => {
     const workspaceModel = { ...entityStoreBaseModel1, id: 'model-ws1', name: 'ws1-model' };
+    const shadowingModel = {
+      ...entityStoreBaseModel1,
+      id: 'model-ws1-shadow',
+      name: fineTunableModel.name,
+    };
     server.use(
       http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/ws1/models`, ({ request }) => {
         const fineTunableOnly = new URL(request.url).searchParams.get('filter[fileset]') === 'true';
-        const models = fineTunableOnly ? [] : [workspaceModel];
+        const models = fineTunableOnly ? [] : [workspaceModel, shadowingModel];
         return HttpResponse.json({
           data: models,
           pagination: {
             page: 1,
-            page_size: 1,
+            page_size: models.length,
             current_page_size: models.length,
             total_pages: 1,
             total_results: models.length,
@@ -179,5 +189,6 @@ describe('Model Catalog Fine-tunable tab', () => {
 
     expect(await screen.findByRole('tab', { name: 'All (3)' })).toBeInTheDocument();
     expect(await screen.findByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
+    expect(await screen.findAllByText(fineTunableModel.name)).toHaveLength(1);
   });
 });
