@@ -6,6 +6,8 @@
 #
 # Snapshot/commit uses containerd by default upstream; this cluster is cri-o,
 # so clear the socket path (pause/resume not wired unless you add a CRI-O path).
+#
+# Image is 1.1.1 on the 0.2.0 chart.
 
 controller:
   replicaCount: 1
@@ -13,7 +15,7 @@ controller:
 
   image:
     repository: docker.io/opensandbox/controller
-    tag: "v0.2.0"
+    tag: "release-1.1.1"
 
   resources:
     requests:

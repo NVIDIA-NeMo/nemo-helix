@@ -15,15 +15,21 @@ import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from nhx_evals_sdk.values.common import SecretRef
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
 
 DEFAULT_REWARD_KEY = "reward"
+GymScoring = Literal["gym", "external"]
+SCORING_DESCRIPTION = (
+    "Who grades the run. `gym` scores the verifier's reward. `external` captures rollouts for grading outside "
+    "Helix: no reward is reported, a rollout that answered without failing counts as captured, and the run "
+    "fails only if none did."
+)
 #: Gym's CLI, expected on PATH. Not configurable: these runner configs become serialized job specs,
 #: and a path into somebody's venv is meaningless on the other side of that boundary. Note this name
 #: is only ever *resolved*, never executed: :func:`gym_executable` turns it into an absolute path
@@ -140,10 +146,10 @@ def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
         config.agent_config,
         "--model-type",
         config.model_type,
-        "--resources-server",
-        config.resources_server,
     ]
-    if config.bind_resources_server:
+    if config.resources_server is not None:
+        selection.extend(["--resources-server", config.resources_server])
+    if config.resources_server is not None and config.bind_resources_server:
         # Composable (Pattern-A) agents leave resources_server.name unbound ('???'); bind it to the
         # env we're running. Assumes the agent config's top-level key equals the agent name (the
         # simple_agent convention) *and* that the resources-server is registered under the
@@ -195,7 +201,11 @@ class GymRuntimeConfig(BaseModel):
 
     agent: str = Field(description="Agent name to collect rollouts with, e.g. 'simple_agent'.")
     agent_config: str = Field(description="Repo-relative agent config passed to `gym env start` (--config).")
-    resources_server: str = Field(description="Resources-server (environment) name, e.g. 'mcqa' (--resources-server).")
+    resources_server: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Resources server to select, e.g. 'mcqa'. Omit for a self-scoring agent.",
+    )
     model_type: str = Field(
         default="inference_provider",
         description="Model-type config (--model-type). `inference_provider` speaks OpenAI-compatible chat; "
@@ -240,7 +250,7 @@ class GymRuntimeConfig(BaseModel):
         description="Concurrent rollouts for `gym eval run` (the collection-phase knob, tuned to the model "
         "endpoint's limits). Distinct from AgentEvalRunConfig.parallelism, which bounds concurrent scoring.",
     )
-    startup_timeout_s: float = Field(default=240.0, gt=0, description="Max wait for `gym env start` readiness.")
+    startup_timeout_s: float = Field(default=600.0, gt=0, description="Max wait for `gym env start` readiness.")
     collection_timeout_s: float | None = Field(
         default=None,
         gt=0,
@@ -254,6 +264,17 @@ class GymRuntimeConfig(BaseModel):
         "before escalating to SIGKILL.",
     )
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
+
+    @field_validator("resources_server", mode="before")
+    @classmethod
+    def _normalize_empty_resources_server(cls, value: object) -> object:
+        # Older local configs passed --resources-server "", which Gym treated as no selection.
+        return None if value == "" else value
+
+    @property
+    def selection_label(self) -> str:
+        return f"resources-server {self.resources_server!r}" if self.resources_server else f"agent {self.agent!r}"
 
     @model_validator(mode="after")
     def _no_variable_is_both_plaintext_and_a_secret(self) -> Self:

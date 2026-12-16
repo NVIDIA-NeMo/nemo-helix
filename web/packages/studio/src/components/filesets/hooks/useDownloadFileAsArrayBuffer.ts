@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getRuntimeConfig } from '@nemo/runtime-config';
 import { useOidcBearerToken } from '@studio/providers/auth/useOidcBearerToken';
 import { useWorkers } from '@studio/providers/workers/useWorkers';
 import LargeFileWorker from '@studio/workers/LargeFileWorker?worker';
@@ -41,7 +42,9 @@ export function useFetchFileAsArrayBuffer() {
         const worker = new LargeFileWorker();
         const onAbort = () => {
           terminateWorker(worker);
-          if (signal) reject(abortError(signal));
+          if (signal) {
+            reject(abortError(signal));
+          }
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         const settle = () => signal?.removeEventListener('abort', onAbort);
@@ -49,10 +52,15 @@ export function useFetchFileAsArrayBuffer() {
         createWorker(worker, {
           onMessage: (e) => {
             const { done, arrayBuffer, error } = e.data;
-            if (!done) return;
+            if (!done) {
+              return;
+            }
             settle();
-            if (arrayBuffer && !error) resolve(arrayBuffer);
-            else reject(new Error(error || 'Could not download the file.'));
+            if (arrayBuffer && !error) {
+              resolve(arrayBuffer);
+            } else {
+              reject(new Error(error || 'Could not download the file.'));
+            }
           },
           onError: (e) => {
             settle();
@@ -65,6 +73,7 @@ export function useFetchFileAsArrayBuffer() {
           dataset: datasetName,
           path,
           accessToken: bearerToken,
+          runtimeConfig: getRuntimeConfig(),
         });
       }),
     [createWorker, terminateWorker, bearerToken]

@@ -3998,7 +3998,7 @@
         {
           "package": {
             "name": "wasmtime",
-            "version": "47.0.1",
+            "version": "51.0.0",
             "ecosystem": "PyPI"
           },
           "licenses": [

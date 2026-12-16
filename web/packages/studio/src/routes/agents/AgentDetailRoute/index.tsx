@@ -11,6 +11,7 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { Badge, Block, Button, Flex, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { hasAgentConfig } from '@studio/api/agents/hasAgentConfig';
 import { agentSpecSource, useAgentSpecFileset } from '@studio/api/agents/useAgentSpecFileset';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ImportTracesModal } from '@studio/components/ImportTracesModal';
 import { DetailPageLayout } from '@studio/components/Layouts/DetailPageLayout';
 import {
@@ -151,7 +152,9 @@ export const AgentDetailRoute: FC = () => {
 
   const endWalkthrough = () => {
     setWalkthroughDismissed(true);
-    if (agentName) clearAgentWalkthroughPending(agentName);
+    if (agentName) {
+      clearAgentWalkthroughPending(agentName);
+    }
   };
 
   const setSelectedTab = (tab: AgentDetailTab) => {
@@ -160,7 +163,9 @@ export const AgentDetailRoute: FC = () => {
 
   const setOptimizationView = (view: OptimizationView) => {
     const params = new URLSearchParams({ [TAB_SEARCH_PARAM]: 'optimizations' });
-    if (view !== OptimizationView.Table) params.set(VIEW_SEARCH_PARAM, view);
+    if (view !== OptimizationView.Table) {
+      params.set(VIEW_SEARCH_PARAM, view);
+    }
     setSearchParams(params);
   };
 
@@ -200,7 +205,9 @@ export const AgentDetailRoute: FC = () => {
   const canRunEvaluation = !!agentName && canDeploy;
   const navigate = useNavigate();
   const runEvaluation = () => {
-    if (agentName) navigate(getAgentRunEvaluationRoute(workspace, agentName));
+    if (agentName) {
+      navigate(getAgentRunEvaluationRoute(workspace, agentName));
+    }
   };
 
   const actionFromUrl = searchParams.get(ACTION_SEARCH_PARAM);
@@ -208,14 +215,18 @@ export const AgentDetailRoute: FC = () => {
   // param either way: a link that cannot open its modal still lands on its tab. `isPending`, not
   // `isLoading`: a paused retry (hidden tab, offline) is not loading, but has not settled either.
   useEffect(() => {
-    if (!actionFromUrl || isAgentPending) return;
+    if (!actionFromUrl || isAgentPending) {
+      return;
+    }
     if (actionFromUrl === 'run-evaluation' && canRunEvaluation && agentName) {
       navigate(getAgentRunEvaluationRoute(workspace, agentName), { replace: true });
       return;
     }
     const optimizeRequested =
       actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isTracesOnly;
-    if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) setLaunchOptimizeOpen(true);
+    if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) {
+      setLaunchOptimizeOpen(true);
+    }
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current);
@@ -243,7 +254,9 @@ export const AgentDetailRoute: FC = () => {
   const displayName = agent?.name ?? agentName ?? 'Agent details';
 
   const copyAgentId = async () => {
-    if (!agent?.id) return;
+    if (!agent?.id) {
+      return;
+    }
     try {
       await navigator.clipboard.writeText(agent.id);
       success('Copied agent ID', { durationMs: 3000 });
@@ -251,6 +264,52 @@ export const AgentDetailRoute: FC = () => {
       error('Error copying agent ID', { durationMs: 3000 });
     }
   };
+
+  // Same gates as the header buttons, so the palette never offers what the page would refuse.
+  usePageCommands([
+    {
+      id: 'agent.deploy',
+      title: canDeploy ? 'Deploy agent' : 'Upload agent config',
+      keywords: ['deployment', 'run'],
+      enabled: !!agentName && !isDeploying && !isAgentPending,
+      perform: onDeploy,
+    },
+    {
+      id: 'agent.run-evaluation',
+      title: 'Run evaluation',
+      keywords: ['evaluate', 'eval', 'benchmark'],
+      enabled: canRunEvaluation,
+      perform: runEvaluation,
+    },
+    {
+      id: 'agent.optimize',
+      title: 'Optimize agent',
+      keywords: ['optimization', 'tune'],
+      // The deep link's gate plus the button's, so a traces-only agent is never offered it.
+      enabled: AGENT_OPTIMIZATIONS_ENABLED && canDeploy && !isCreatingOptimization,
+      perform: openOptimize,
+    },
+    {
+      id: 'agent.import-traces',
+      title: 'Import traces',
+      keywords: ['telemetry', 'upload'],
+      enabled: INTAKE_ENABLED && !!agentName,
+      perform: () => setImportTracesOpen(true),
+    },
+    {
+      id: 'agent.config',
+      title: 'Open agent config',
+      keywords: ['settings', 'configuration', 'yaml'],
+      perform: () => setConfigOpen(true),
+    },
+    {
+      id: 'agent.copy-id',
+      title: 'Copy agent ID',
+      keywords: ['clipboard'],
+      enabled: !!agent?.id,
+      perform: () => void copyAgentId(),
+    },
+  ]);
 
   return (
     <AccessibleTitle title={`${agentName ?? 'Agent'} details for ${workspace}`}>
@@ -534,7 +593,9 @@ export const AgentDetailRoute: FC = () => {
           successText={`Started deleting deployment '${deleteDeploymentName}'.`}
           onDelete={async () => {
             try {
-              if (!deleteDeploymentName) return false;
+              if (!deleteDeploymentName) {
+                return false;
+              }
               await deleteDeploymentMutation.mutateAsync({
                 workspace,
                 name: deleteDeploymentName,

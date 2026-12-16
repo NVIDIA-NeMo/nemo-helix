@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { ListCheckmark, Add } from '@nemo/icons/icons';
 import type { RailsConfig } from '@nemo/sdk/generated/platform/schema';
@@ -19,7 +21,6 @@ import { getMainModelName } from '@studio/routes/guardrails/GuardrailConfigTab/m
 import { getGuardrailChecksSubTabRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { type FC, useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
 
 /** Which config a run is dispatched against. */
 type RunTarget = 'draft' | 'saved';
@@ -88,8 +89,11 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
 
   const registerFlush = useCallback(
     (name: string, flush: (() => Promise<GuardrailCheckEntity>) | null) => {
-      if (flush) flushersRef.current.set(name, flush);
-      else flushersRef.current.delete(name);
+      if (flush) {
+        flushersRef.current.set(name, flush);
+      } else {
+        flushersRef.current.delete(name);
+      }
     },
     []
   );
@@ -106,7 +110,9 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
       : 'Set a main model on the Configuration tab to run tests';
 
   const handleRunAll = async () => {
-    if (!checks.length || isRunning || !hasMainModel) return;
+    if (!checks.length || isRunning || !hasMainModel) {
+      return;
+    }
     setIsFlushing(true);
     try {
       // Clicking Run blurs the focused message, dispatching that card's save. Await it, or the
@@ -158,17 +164,18 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
               { value: 'saved', children: 'Saved' },
             ]}
           />
-          <LoadingButton
-            kind="primary"
-            height={32}
-            loading={isRunning}
-            disabled={!checks.length || isRunning || !hasMainModel}
-            title={runBlockedReason}
-            onClick={() => void handleRunAll()}
-          >
-            <ListCheckmark size="16" />
-            Run {checks.length} {checks.length === 1 ? 'Test' : 'Tests'}
-          </LoadingButton>
+          <DisabledReasonTooltip reason={runBlockedReason}>
+            <LoadingButton
+              kind="primary"
+              height={32}
+              loading={isRunning}
+              disabled={!checks.length || isRunning || (!hasMainModel && 'focusable')}
+              onClick={() => void handleRunAll()}
+            >
+              <ListCheckmark size="16" />
+              Run {checks.length} {checks.length === 1 ? 'Test' : 'Tests'}
+            </LoadingButton>
+          </DisabledReasonTooltip>
         </Flex>
       </Flex>
 

@@ -135,7 +135,9 @@ const sortRecords = <T extends Pick<Task, 'name' | 'created_at' | 'updated_at'>>
   rows: T[]
 ): T[] => {
   const sort = new URL(request.url).searchParams.get('sort');
-  if (!sort) return rows;
+  if (!sort) {
+    return rows;
+  }
   const key = sort.replace(/^-/, '') as 'name' | 'created_at' | 'updated_at';
   const dir = sort.startsWith('-') ? -1 : 1;
   return rows.toSorted((a, b) => dir * String(a[key]).localeCompare(String(b[key])));
@@ -267,7 +269,9 @@ export const evaluatorHandlers = [
       return HttpResponse.json({ detail: `Taskset ${name} already exists` }, { status: 409 });
     }
     const content = resolveTasksetInput(workspace, (await request.json()) as TasksetInput);
-    if (!content) return unknownTaskRef();
+    if (!content) {
+      return unknownTaskRef();
+    }
     const now = new Date().toISOString();
     const taskset: Taskset = {
       id: `taskset-${name}`,
@@ -284,13 +288,17 @@ export const evaluatorHandlers = [
   }),
   http.put(TASKSET_URL, async ({ request, params }) => {
     const taskset = findTaskset(params.workspace, params.name);
-    if (!taskset) return notFound('Taskset');
+    if (!taskset) {
+      return notFound('Taskset');
+    }
     const content = resolveTasksetInput(
       taskset.workspace,
       (await request.json()) as TasksetInput,
       taskset.tasks
     );
-    if (!content) return unknownTaskRef();
+    if (!content) {
+      return unknownTaskRef();
+    }
     const revision = taskset.revision + 1;
     Object.assign(taskset, content, {
       revision,
@@ -301,7 +309,9 @@ export const evaluatorHandlers = [
   }),
   http.delete(TASKSET_URL, ({ params }) => {
     const taskset = findTaskset(params.workspace, params.name);
-    if (!taskset) return notFound('Taskset');
+    if (!taskset) {
+      return notFound('Taskset');
+    }
     mockTasksets.splice(mockTasksets.indexOf(taskset), 1);
     return new HttpResponse(null, { status: 204 });
   }),

@@ -312,7 +312,7 @@ nemo-helix:
           authorization_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/authorize/'
           token_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/token/'
           device_authorization_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/device/'
-          default_scopes: "openid email offline_access groups"
+          default_scopes: "openid email offline_access groups platform:read platform:write"
         server_sessions:
           encryption_key_env_var: NHX_AUTH_SESSION_ENCRYPTION_KEY
         confidential_client:
@@ -321,7 +321,7 @@ nemo-helix:
           login_redirect_uri: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/apis/auth/v2/login/callback'
           authorization_endpoint: '{{ include "nemo-helix-authentik.publicGatewayUrl" . }}/application/o/authorize/'
           token_endpoint: '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/application/o/token/'
-          default_scopes: "openid email offline_access groups"
+          default_scopes: "openid email offline_access groups platform:read platform:write"
         workload:
           client_id: "nemo-helix-workload"
           token_endpoint: '{{ include "nemo-helix-authentik.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/apis/auth/token'

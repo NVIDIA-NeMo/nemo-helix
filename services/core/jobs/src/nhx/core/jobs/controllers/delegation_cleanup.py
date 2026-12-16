@@ -19,6 +19,12 @@ class JobDelegationCleanup:
         self._entities = entities
         self._delegations = SyncWorkloadDelegationStore(entities)
         self._page = 1
+        self._sweep_in_progress = False
+
+    @property
+    def sweep_in_progress(self) -> bool:
+        """True while a multi-page sweep has pages left; the next call resumes at that page."""
+        return self._sweep_in_progress or self._page > 1
 
     def sweep(self, *, on_progress: Callable[[], None]) -> None:
         """Delete grants for finished attempts, retrying retained records on later passes."""
@@ -30,16 +36,17 @@ class JobDelegationCleanup:
                 page=self._page,
                 page_size=_PAGE_SIZE,
             ).data
-            self._page = self._page + 1 if len(grants) == _PAGE_SIZE else 1
         except Exception:
             logger.exception("Could not list workload delegations for job cleanup")
             return
+        revoked_any = False
         for grant in grants:
             try:
                 if not self._is_job_grant(grant) or not grant.attempt_id:
                     continue
                 if self._attempt_finished(grant):
                     self._delegations.revoke_by_id(grant.id)
+                    revoked_any = True
             except Exception:
                 logger.exception(
                     "Could not clean up job workload delegation; will retry",
@@ -47,6 +54,15 @@ class JobDelegationCleanup:
                 )
             finally:
                 on_progress()
+        # Only advance the offset cursor when nothing on this page was deleted; otherwise
+        # re-read the same page on the next tick so rows shifted backward are not skipped.
+        if len(grants) < _PAGE_SIZE:
+            self._page = 1
+            self._sweep_in_progress = False
+        else:
+            self._sweep_in_progress = True
+            if not revoked_any:
+                self._page += 1
 
     def cleanup_job(self, job: HelixJob, *, on_progress: Callable[[], None]) -> None:
         """Remove this job's grants before deleting its ownership records."""

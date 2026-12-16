@@ -25,9 +25,11 @@ When a request arrives with platform API scopes, the PDP checks:
 1. Does the token have at least one of the endpoint's required scopes?
 2. Does the principal have the required role permissions in the workspace?
 
-Both must pass when platform API scopes are present. Tokens with no scope claim,
-or only standard OIDC scopes, skip the scope check for compatibility and rely on
-the role-permission check.
+Direct OIDC access tokens must pass both checks on scope-protected endpoints.
+A missing scope claim or a grant with only identity-provider scopes is
+insufficient. If you only need role-based access for OIDC users, choose
+`bearer_token_source: id_token`. See [Choose a token mode](/documentation/access-control/authentication/oidc-setup#choose-a-token-mode).
+Unscoped Helix access keys also rely on role permissions.
 
 ## Scopes Are Not Groups
 

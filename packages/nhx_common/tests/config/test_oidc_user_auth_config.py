@@ -14,7 +14,7 @@ from nhx.common.config.base import (
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 
 def test_oidc_profiles_are_independently_optional() -> None:
@@ -158,7 +158,7 @@ def test_oidc_workload_profile_presence_enables_workload_configuration() -> None
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_oidc_workload_accepts_deprecated_token_review_toggle(enabled: bool) -> None:
-    with pytest.warns(FutureWarning, match="false no longer disables TokenReview"):
+    with pytest.warns(FutureWarning, match="deprecated and ignored"):
         config = OIDCWorkloadConfig.model_validate(
             {"client_id": "nemo-workload", "kubernetes_token_review_enabled": enabled}
         )
@@ -202,7 +202,7 @@ def test_oidc_workload_still_rejects_unknown_settings() -> None:
         ("client_authentication", "public_client or confidential_client"),
         ("session_encryption_key_env_var", "server_sessions.encryption_key_env_var"),
         ("workload_client_id", "workload.client_id"),
-        ("workload_kubernetes_token_review_enabled", "workload (Kubernetes TokenReview is automatic)"),
+        ("workload_kubernetes_token_review_enabled", "workload"),
     ],
 )
 def test_oidc_removed_flat_fields_have_exact_migration_error(removed_field: str, replacement: str) -> None:
@@ -287,3 +287,100 @@ def test_oidc_profiles_load_from_nested_environment(monkeypatch: pytest.MonkeyPa
     assert config.oidc.server_sessions.encryption_key_env_var == "SESSION_KEY"
     assert config.oidc.workload is not None
     assert config.oidc.workload.client_id == "workload-from-env"
+
+
+@pytest.mark.parametrize("settings", [{}, {"token_exchange": False}, {"token_exchange": True}])
+def test_oidc_external_exchange_is_public_client_opt_in(settings: dict[str, bool]) -> None:
+    config = OIDCConfig.model_validate(
+        {
+            "enabled": True,
+            "issuer": "https://idp.example.com",
+            "audience": "helix-api",
+            "public_client": {"client_id": "public", **settings},
+        }
+    )
+    assert config.token_exchange_client_id == ("public" if settings.get("token_exchange") else None)
+
+
+# Bare names every nested auth profile declares a field for: none of them may reach AuthConfig.
+_UNPREFIXED_AUTH_ENV = {
+    "ENABLED": "true",
+    "ISSUER": "https://unprefixed.example.com",
+    "AUDIENCE": "unprefixed-audience",
+    "ADDITIONAL_AUDIENCES": '["unprefixed-audience"]',
+    "CLIENT_ID": "unprefixed-client",
+    "DEFAULT_SCOPES": "unprefixed",
+    "TOKEN_ENDPOINT": "https://unprefixed.example.com/token",
+    "PRIVATE_KEY_FILE": "/unprefixed/key.pem",
+    "KEY_ID": "unprefixed-key",
+    "ENCRYPTION_KEY_ENV_VAR": "UNPREFIXED_KEY",
+    "ACCEPTED_FORMATS": "jwt",
+}
+
+
+def test_auth_profiles_ignore_unprefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in _UNPREFIXED_AUTH_ENV.items():
+        monkeypatch.setenv(name, value)
+
+    config = AuthConfig()
+
+    assert config.oidc == OIDCConfig.model_validate({})
+    assert config.oidc.enabled is False
+    assert config.oidc.audience is None
+    assert config.token_signing.private_key_file is None
+    assert config.token_signing.key_id == "nemo-helix-signing"
+    assert config.access_keys.enabled is False
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        OIDCPublicClientConfig,
+        OIDCConfidentialClientConfig,
+        OIDCServerSessionsConfig,
+        OIDCWorkloadConfig,
+    ],
+)
+def test_oidc_client_profiles_require_their_fields_explicitly(
+    monkeypatch: pytest.MonkeyPatch, profile: type[BaseModel]
+) -> None:
+    for name, value in _UNPREFIXED_AUTH_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CLIENT_SECRET_ENV_VAR", "UNPREFIXED_SECRET")
+    monkeypatch.setenv("LOGIN_REDIRECT_URI", "https://unprefixed.example.com/callback")
+
+    with pytest.raises(ValidationError):
+        profile.model_validate({})
+
+
+def test_auth_profiles_still_load_from_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NHX_AUTH_OIDC__ENABLED", "true")
+    monkeypatch.setenv("NHX_AUTH_OIDC__ISSUER", "https://idp.example.com")
+    monkeypatch.setenv("NHX_AUTH_OIDC__AUDIENCE", "s:helix")
+    monkeypatch.setenv("NHX_AUTH_OIDC__PUBLIC_CLIENT", '{"client_id": "helix-cli", "bearer_token_source": "id_token"}')
+    monkeypatch.setenv("NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE", "/etc/nhx/key.pem")
+    monkeypatch.setenv("NHX_AUTH_ACCESS_KEYS__ENABLED", "true")
+    monkeypatch.setenv("NHX_AUTH_ACCESS_KEYS__ACCEPTED_FORMATS", "jwt")
+
+    config = AuthConfig()
+
+    assert config.oidc.audience == "s:helix"
+    assert config.oidc.public_client is not None
+    assert config.oidc.public_client.client_id == "helix-cli"
+    assert config.token_signing.private_key_file == "/etc/nhx/key.pem"
+    assert config.access_keys.enabled is True
+    assert config.access_keys.accepted_formats == ["jwt"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"oidc": {"unknown": 1}},
+        {"oidc": {"public_client": {"client_id": "helix-cli", "unknown": 1}}},
+        {"token_signing": {"unknown": 1}},
+        {"access_keys": {"unknown": 1}},
+    ],
+)
+def test_auth_profiles_still_reject_unknown_keys(settings: dict[str, object]) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        AuthConfig.model_validate(settings)

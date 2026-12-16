@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-intake
-description: Instrument agents, ingest telemetry into NeMo Intake, and query spans, traces, sessions, and evaluator results. Use when connecting agent code or existing telemetry to Intake, choosing among OTLP, chat-completions, or ATIF, checking Intake and ClickHouse readiness, inspecting agent runs, or attaching evaluation scores outside the Experiments leaderboard workflow.
+description: Instrument an agent or import historical telemetry into NeMo Intake. Ingest OpenInference or OTel GenAI spans via OTLP, captured OpenAI-compatible request/response logs, ATIF trajectories, or trace exports from MLflow, LangSmith, Phoenix, and Braintrust. Check Intake and ClickHouse readiness, query traces, or attach evaluator results to spans outside a named Experiments run.
 license: Apache-2.0
 preconditions:
   - nemo_setup_complete
   - workspace_exists
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 permissions:
   - env
   - network
@@ -26,12 +26,13 @@ credentials, when required, to send a supported format to that endpoint.
 
 Set the target to the local or remote NeMo Helix origin. Only default to the
 local platform when `NHX_BASE_URL` is unset — never overwrite a remote the user
-has already configured:
+has already configured. If the destination is selected in a CLI context, set `NHX_BASE_URL` and
+`WORKSPACE` to that server and workspace first: curl does not read CLI contexts.
 
 ```bash
 : "${NHX_BASE_URL:=http://127.0.0.1:8080}"
-export NHX_BASE_URL
-export WORKSPACE=default
+: "${WORKSPACE:=${NHX_WORKSPACE:-default}}"
+export NHX_BASE_URL WORKSPACE
 
 nhx_authority=${NHX_BASE_URL#*://}
 nhx_authority=${nhx_authority%%/*}
@@ -155,7 +156,9 @@ tool, token, cost, input/output, and session fields needed for useful Intake tel
    `gen_ai.agent.name` (or `llm.agent.name` / `agent.name` for instrumentation that emits those
    conventions) on every span to a stable name for the agent. This ensures the spans can be analyzed
    by NeMo Compass in the future.
-6. Run one representative interaction, then verify it through the spans query below.
+6. Run one representative interaction, then verify it through the spans query below. For a direct
+   OTLP upload, check the response's `errors` list even on HTTP 200. Report any entries; other spans
+   in that batch may already have landed. See `references/ingest-formats.md` for the response check.
 
 Intake maps OpenInference and OTel GenAI semantic attributes into queryable model, provider, tool,
 status, token, cost, and error fields while retaining unhandled attributes.

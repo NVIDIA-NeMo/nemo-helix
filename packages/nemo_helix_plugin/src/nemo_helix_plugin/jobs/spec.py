@@ -22,6 +22,8 @@ from nemo_helix_plugin.jobs._mapping_access import JobSpecModel
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.providers import Provider
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
+from nemo_helix_plugin.refs import parse_entity_ref
+from nemo_helix_plugin.schema import NullInSpec
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
@@ -33,10 +35,14 @@ class HelixJobSecretEnvironmentVariableRef(JobSpecModel):
 
 
 class HelixJobSecret(JobSpecModel):
-    """Inline secret material submitted with a job spec."""
+    """Legacy secret entry retained for compatibility with stored job specs."""
 
     name: str = Field(description="The name of the secret")
-    value: Optional[str] = Field(default=None, description="The secret value submitted with the job")
+    value: Optional[str] = Field(
+        default=None,
+        description="Legacy inline secret value. Job creation and spec updates reject non-null values. "
+        "Use a named from_secret reference in the step environment.",
+    )
     ref_id: Optional[str] = Field(default=None, description="Reference id for the stored secret value")
 
 
@@ -152,6 +158,18 @@ class HelixJobStepSpec(JobSpecModel):
         default_factory=list,
         description="Input filesets readable by a provider-bearing sandbox; authorized at job creation.",
     )
+    secret_refs: list[str] = Field(
+        default_factory=list,
+        description="Secrets, as `name` or `workspace/name`, whose values the step reads through the Secrets API "
+        "while it runs. Authorized at job creation. A step's workload can read the value of only these Secrets "
+        "and its `from_secret` ones.",
+    )
+    secret_ids: dict[str, Annotated[str | None, NullInSpec()]] = Field(
+        default_factory=dict,
+        description="Set by the Jobs service when it authorizes the job: the ID of each Secret the step declares, "
+        "keyed by `workspace/name`. The step's workload can read a Secret's value only while the name still refers "
+        "to that Secret. A submitted value is replaced.",
+    )
     lifecycle: StepLifecycle = Field(
         default_factory=StepLifecycle, description="Lifecycle configuration settings for the step"
     )
@@ -165,6 +183,23 @@ class HelixJobStepSpec(JobSpecModel):
         if value == {}:
             return []
         return value
+
+    @field_validator("secret_refs")
+    @classmethod
+    def _validate_secret_refs(cls, value: list[str]) -> list[str]:
+        for ref in value:
+            parse_entity_ref(ref, default_workspace="")
+        return value
+
+    def declared_secrets(self, workspace: str) -> list[str]:
+        """Every Secret the step declares, ``from_secret`` and ``secret_refs`` alike, as sorted ``workspace/name``."""
+        refs = [env.from_secret.name for env in self.environment or [] if env.from_secret is not None]
+        parsed = (parse_entity_ref(ref, default_workspace=workspace) for ref in [*refs, *self.secret_refs])
+        return sorted({f"{ref.workspace}/{ref.name}" for ref in parsed})
+
+    def bound_secrets(self, workspace: str) -> dict[str, str | None]:
+        """The declared Secrets whose IDs were recorded at authorization, as ``workspace/name`` to ID."""
+        return {ref: self.secret_ids[ref] for ref in self.declared_secrets(workspace) if ref in self.secret_ids}
 
     @property
     def requires_persistent_storage(self) -> bool:

@@ -6,19 +6,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import contextmanager
 from typing import TypeVar, cast
 
 import httpx
 from httpx import AsyncClient
-from nemo_evals.jobs.secret_env import JobSecretResolver
 from nemo_helix_plugin.client.adapter import AsyncHelixClient
 from nemo_helix_plugin.client.auth import AsyncClientTokenProvider, AsyncFromSyncTokenProvider
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
-from nhx_evals_sdk import Evaluator
-from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
-from nhx_evals_sdk.execution.metric_execution import run_sync
 
 T = TypeVar("T")
 AsyncClientT = TypeVar("AsyncClientT", bound=AsyncNemoClient)
@@ -38,17 +34,6 @@ def require_platform_client(client: AsyncHelixClient | None, purpose: str) -> As
     if client is None:
         raise ValueError(f"{purpose} requires a platform client")
     return client
-
-
-def job_evaluator(secret_refs: Iterable[tuple[str, str]]) -> Evaluator:
-    """An SDK ``Evaluator`` for code running inside a job.
-
-    Args:
-        secret_refs: The ``(env_name, secret_name)`` pairs the job's compiler injected.
-    """
-    backend = LocalBackend()
-    backend.secret_resolver = JobSecretResolver(secret_refs)
-    return Evaluator(backend)
 
 
 def _async_request_hook(sync_hook: _SyncRequestHook) -> _AsyncRequestHook:
@@ -101,6 +86,8 @@ def async_client_from_sync_client(client: NemoClient) -> Generator[AsyncNemoClie
     Result persistence and Intake publication are async side effects, so they need an async client
     carrying the same platform identity.
     """
+    from nhx_evals_sdk.execution.metric_execution import run_sync
+
     http_client = AsyncClient(timeout=client._client.timeout, event_hooks=_sync_event_hooks_as_async(client))
     async_client = AsyncNemoClient(
         base_url=client.base_url,
@@ -141,5 +128,7 @@ def run_with_isolated_async_client(
         # loop-local transport so isolation does not turn authenticated clients anonymous.
         async with AsyncClient(timeout=async_client._client.timeout, event_hooks=event_hooks) as http_client:
             return await fn(async_client.with_http_client(http_client))
+
+    from nhx_evals_sdk.execution.metric_execution import run_sync
 
     return run_sync(_run)

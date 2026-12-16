@@ -26,7 +26,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Protocol
 
 import nemo_evals.agent_seeds  # noqa: F401 - registers the platform 'fileset' workspace-seed handler
 from nemo_agents_plugin.jobs.gateway_proxy import (
@@ -35,7 +35,7 @@ from nemo_agents_plugin.jobs.gateway_proxy import (
     routes_fabric_inference_through_gateway,
 )
 from nemo_evals.api.schemas import TaskRef, TasksetRef
-from nemo_evals.config import get_config
+from nemo_evals.config import EvaluatorConfig, get_config
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
@@ -133,6 +133,7 @@ from nemo_evals.task_refs import (
     validate_execution_support,
     validate_scoring,
 )
+from nemo_evals.taskset_runs.identifiers import is_run_name
 from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -162,14 +163,13 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 )
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nemo_helix_plugin.jobs.types import StoredJobSpec
-from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel
 
@@ -191,6 +191,15 @@ _SUBPROCESS_PROVIDER: Literal["subprocess"] = "subprocess"
 def _harbor_backend_error(reason: str) -> HelixJobCompilationError:
     """A Harbor backend rejection: the specific cause followed by the shared requirement."""
     return HelixJobCompilationError(f"{reason} {_HARBOR_BACKEND_REQUIREMENT}")
+
+
+def _colocated_gym_profile(target: GymRunnerTarget, config: EvaluatorConfig, *, profile: str | None) -> str | None:
+    """The configured Gym profile for a colocated job submitted without one, else ``None``."""
+    if profile is not None or config.gym_job_executor_profile == "default":
+        return None
+    if has_staged_environment(target) or config.sandboxed_gym_for_profile(None):
+        return None
+    return config.gym_job_executor_profile
 
 
 def _profile_dependency_unavailable(profile: str) -> HelixJobDependencyUnavailableError:
@@ -222,6 +231,21 @@ _FORWARDED_IDENTITY_HEADERS = frozenset(
         "X-NHX-Scopes",
     }
 )
+
+
+class _AgentEvaluationRunner(Protocol):
+    """The part of the SDK's ``AgentEvaluator`` a job drives, which loads openai on import."""
+
+    default_headers: dict[str, str] | None
+
+    def run_sync(
+        self,
+        *,
+        tasks: Sequence[AgentEvalTask],
+        trials: Sequence[AgentEvalTrial] | None = None,
+        target: AgentEvalTarget | None = None,
+        config: AgentEvalRunConfig | None = None,
+    ) -> AgentEvalResult: ...
 
 
 @dataclass(frozen=True)
@@ -480,10 +504,16 @@ class _AgentEvalJobBase(NemoJob):
         execution profile the deployment lacks, a sandbox requirement the FileSet or registered agent
         cannot meet) therefore leaves no job to own the files snapshot resolution took, so it is deleted
         here, as ``to_spec`` does for its own failures.
+
+        A name shaped like a taskset run's is refused, create and dry run alike: the run's merged record holds that
+        name, so the Job's own record would be refused after it ran. Only a caller's name can match; Jobs prefixes
+        the names it generates with the Job's source.
         """
-        del entity_client, job_name, options
+        del entity_client, options
         canonical_spec = spec if isinstance(spec, AgentEvalSpec) else AgentEvalSpec.model_validate(spec.model_dump())
         try:
+            if job_name and is_run_name(job_name):
+                raise HelixJobCompilationError(f"{job_name} is reserved for a taskset run; choose another Job name")
             return await cls._compile(canonical_spec, async_sdk=async_sdk, profile=profile)
         except Exception:
             await _discard_resolved_agent_files(canonical_spec.target, async_sdk)
@@ -496,17 +526,20 @@ class _AgentEvalJobBase(NemoJob):
         execution_profile: BaseExecutionProfile | None = None
         if isinstance(canonical_spec.target, GymRunnerTarget):
             staged = has_staged_environment(canonical_spec.target)
-            evaluator_config = get_config() if staged else None
-            require_pvc_storage = (
-                evaluator_config is not None and evaluator_config.sandbox_host_provider == "opensandbox"
-            )
+            evaluator_config = get_config()
+            gym_profile = _colocated_gym_profile(canonical_spec.target, evaluator_config, profile=profile)
+            profile = gym_profile or profile
+            require_pvc_storage = staged and evaluator_config.sandbox_host_provider == "opensandbox"
             execution_profile = await cls._execution_profile(
                 async_client=async_sdk,
                 profile=profile or "default",
                 require_pvc_storage=require_pvc_storage,
             )
+            if gym_profile is not None and execution_profile is None:
+                raise HelixJobCompilationError(
+                    f"gym_job_executor_profile {gym_profile!r} is not a Jobs execution profile"
+                )
             if staged:
-                assert evaluator_config is not None
                 try:
                     require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config, profile=profile)
                     require_fileset_sandbox_storage_identity(
@@ -567,7 +600,9 @@ class _AgentEvalJobBase(NemoJob):
                 continue
             if isinstance(item, SubprocessJobExecutionProfile):
                 return item
-            matching_profile = item
+            # The eval step runs on the CPU provider, so a GPU profile of the same name isn't the one Jobs picks.
+            if item.provider == "cpu":
+                matching_profile = item
         return matching_profile
 
     @staticmethod
@@ -626,7 +661,7 @@ class _AgentEvalJobBase(NemoJob):
         target: Target | None,
         *,
         progress: TrialProgressListener | None = None,
-    ) -> AgentEvaluator:
+    ) -> _AgentEvaluationRunner:
         """Construct the evaluator, forwarding the job's platform identity to online inference.
 
         Online generation against a *platform-routed* Model/Agent target must act as the job's
@@ -657,6 +692,8 @@ class _AgentEvalJobBase(NemoJob):
                 for key, value in headers.items()
                 if key in _FORWARDED_IDENTITY_HEADERS and isinstance(value, str)
             }
+        from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
         return AgentEvaluator(default_headers=identity_headers or None, progress=progress)
 
     @staticmethod
@@ -729,6 +766,7 @@ class _AgentEvalJobBase(NemoJob):
                 reward_key=target.reward_key,
                 agent_setup_timeout_multiplier=target.agent_setup_timeout_multiplier,
                 agent_timeout_multiplier=target.agent_timeout_multiplier,
+                verifier_timeout_multiplier=target.verifier_timeout_multiplier,
             )
             if target.n_concurrent_trials is not None:
                 harbor_config.n_concurrent_trials = target.n_concurrent_trials
@@ -763,12 +801,14 @@ class _AgentEvalJobBase(NemoJob):
         return None, None, None
 
     @staticmethod
-    def _write_result_files(result: AgentEvalResult, persistent_dir: Path) -> AgentEvalResultFiles:
-        """Persist the run bundle (trials/scores/tasks/summary) under the job's storage."""
+    def _write_result_files(
+        result: AgentEvalResult, persistent_dir: Path, frozen_tasks: bytes | None = None
+    ) -> AgentEvalResultFiles:
+        """Persist the run bundle (trials/scores/tasks/summary, and the job's tasks file) under the job's storage."""
         bundle_dir = persistent_dir / AGENT_BUNDLE_DIR
         # No HTML dashboard for job runs: the artifact is consumed programmatically, and the job
         # config asked for no dashboard before persistence became an explicit call.
-        result.persist(bundle_dir, write_dashboard=False)
+        result.persist(bundle_dir, write_dashboard=False, frozen_tasks=frozen_tasks)
         return AgentEvalResultFiles(bundle_dir=bundle_dir, summary=bundle_dir / SUMMARY_FILE_NAME)
 
     def _run_sync(
@@ -777,10 +817,13 @@ class _AgentEvalJobBase(NemoJob):
         *,
         ctx: JobContext,
         client: NemoClient,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         with async_client_from_sync_client(client) as async_client:
-            return self._run_with_client(config, ctx=ctx, platform_client=client, async_client=async_client)
+            return self._run_with_client(
+                config, ctx=ctx, platform_client=client, async_client=async_client, frozen_tasks=frozen_tasks
+            )
 
     def _run_with_client(
         self,
@@ -789,6 +832,7 @@ class _AgentEvalJobBase(NemoJob):
         ctx: JobContext,
         platform_client: NemoClient | AsyncNemoClient,
         async_client: AsyncNemoClient | None,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation with one platform client color chosen by the concrete class."""
         spec = AgentEvalSpec.model_validate(config)
@@ -826,7 +870,11 @@ class _AgentEvalJobBase(NemoJob):
                 trial_issuer=trial_issuer,
                 trial_progress=lambda harbor_config: self._trial_progress_scope(harbor_config, ctx, async_client),
                 gym_progress=(
-                    GymTrialCounter(status_details_writer(ctx, async_client), reward_key=spec.target.reward_key)
+                    GymTrialCounter(
+                        status_details_writer(ctx, async_client),
+                        reward_key=spec.target.reward_key,
+                        scoring=spec.target.scoring,
+                    )
                     if isinstance(spec.target, GymRunnerTarget)
                     else None
                 ),
@@ -870,7 +918,7 @@ class _AgentEvalJobBase(NemoJob):
             if endpoint is not None and called_target is not endpoint and result.metadata.target is not None:
                 result.metadata.target.config["url"] = endpoint.url
 
-        files = self._write_result_files(result, ctx.storage.persistent)
+        files = self._write_result_files(result, ctx.storage.persistent, frozen_tasks)
         # Stage the bundle: agent runtimes can still change files under its evidence while it uploads.
         artifact = None
         bundle_error: Exception | None = None
@@ -891,10 +939,14 @@ class _AgentEvalJobBase(NemoJob):
             raise bundle_error
         assert artifact is not None
 
-        outcome = agent_eval_outcome(result)
+        outcome = agent_eval_outcome(
+            result, external_scoring=isinstance(spec.target, GymRunnerTarget) and spec.target.scoring == "external"
+        )
         report_run_outcome(outcome, ctx=ctx, async_client=async_client)
         if outcome.failed:
             logger.error(outcome.message)
+        elif outcome.errored:
+            logger.warning(outcome.message)
 
         # Persist the queryable result record (aggregates + coverage); the full bundle (trials) lives
         # in the fileset referenced by `artifact`. Best-effort: the authoritative bundle is already
@@ -1011,7 +1063,7 @@ def _trial_credential_issuer(
         async_client,
         run_id=run_id,
         intake_workspace=ctx.workspace,
-        evaluation_name=publication.evaluation_id if publication is not None else None,
+        evaluation_name=publication.evaluation_name if publication is not None else None,
         policy=ModelPolicy(
             model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
             models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,
@@ -1101,7 +1153,7 @@ class AgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         loaded = load_attempt_tasks(config, ctx=ctx, client=client)
-        output = self._run_sync(loaded.config, ctx=ctx, client=client)
+        output = self._run_sync(loaded.config, ctx=ctx, client=client, frozen_tasks=loaded.tasks_bytes)
         _discard_tasks_file_after_success(loaded.tasks_file, output, client)
         return output
 
@@ -1118,6 +1170,12 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation in a task container and persist async side effects."""
         loaded = load_attempt_tasks(config, ctx=ctx)
-        output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        output = self._run_with_client(
+            loaded.config,
+            ctx=ctx,
+            platform_client=async_client,
+            async_client=async_client,
+            frozen_tasks=loaded.tasks_bytes,
+        )
         _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
         return output

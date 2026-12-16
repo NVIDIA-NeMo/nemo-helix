@@ -90,13 +90,17 @@ export const NewAgentHardenerManifestRoute: FC = () => {
   const inspectAgent = useInspectAgent();
   const { mutate: runInspectAgent } = inspectAgent;
   useEffect(() => {
-    if (!selectedAgent) return;
+    if (!selectedAgent) {
+      return;
+    }
     const generation = selectionGuard.begin();
     runInspectAgent(
       { workspace, agent: selectedAgent },
       {
         onSuccess: (facts) => {
-          if (!selectionGuard.isCurrent(generation)) return;
+          if (!selectionGuard.isCurrent(generation)) {
+            return;
+          }
           setValue('port', String(facts.port));
           setValue('secrets', facts.secrets.join(', '));
           setValue('egress', facts.egress.join(', '));
@@ -126,13 +130,17 @@ export const NewAgentHardenerManifestRoute: FC = () => {
       { workspace, manifestName: watch('name') || 'byo', file },
       {
         onSuccess: (ref) => {
-          if (!selectionGuard.isCurrent(generation)) return;
+          if (!selectionGuard.isCurrent(generation)) {
+            return;
+          }
           setProjectFileset(ref);
           inspectProject.mutate(
             { workspace, projectFileset: ref },
             {
               onSuccess: (facts) => {
-                if (!selectionGuard.isCurrent(generation)) return;
+                if (!selectionGuard.isCurrent(generation)) {
+                  return;
+                }
                 setDerived(facts);
                 setValue('dockerfile', facts.dockerfile);
                 setValue('startCommand', facts.start_command);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
-import { fetchEvaluatorJobs } from '@studio/api/evaluation/evaluator-jobs';
+import { fetchEvaluationJob, fetchEvaluatorJobs } from '@studio/api/evaluation/evaluator-jobs';
 import { makeEvaluatorJob } from '@studio/mocks/evaluation/jobs';
 import { server } from '@studio/mocks/node';
 import { http, HttpResponse } from 'msw';
@@ -53,4 +53,28 @@ it('scopes every job page to both evaluator sources and the local agent by publi
       ],
     });
   }
+});
+
+it('keeps the evaluator source restriction in its own $and branch when looking up a published Evaluation', async () => {
+  let filter: unknown;
+  server.use(
+    http.get('*/apis/jobs/v2/workspaces/:workspace/jobs', ({ request }) => {
+      filter = JSON.parse(new URL(request.url).searchParams.get('filter') ?? '{}');
+      return HttpResponse.json({ data: [makeEvaluatorJob()] });
+    })
+  );
+
+  await fetchEvaluationJob(DEFAULT_WORKSPACE, 'my-eval', new AbortController().signal);
+
+  expect(filter).toEqual({
+    $and: [
+      { source: { $in: ['nemo-evals', 'nemo-evals.agent-evaluate'] } },
+      {
+        $or: [
+          { 'spec.publication.intake.evaluation_name': { $eq: 'my-eval' } },
+          { 'spec.publication.intake.evaluation_id': { $eq: 'my-eval' } },
+        ],
+      },
+    ],
+  });
 });

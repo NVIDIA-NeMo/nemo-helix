@@ -50,21 +50,24 @@ failOnConsole({
       message.includes(
         'React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7.'
       )
-    )
+    ) {
       return true;
+    }
     if (
       message.includes(
         'React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7.'
       )
-    )
+    ) {
       return true;
+    }
     // KUI 1.0 emits a React.Fragment className warning from one of its primitives. Tracked in the
     // KUI upgrade ticket; silence so studio tests pass until the upstream fix lands.
     if (
       message.includes('Invalid prop `className` supplied to `React.Fragment`') ||
       message.includes('An update to CodeSnippetCode inside a test was not wrapped in act')
-    )
+    ) {
       return true;
+    }
     return false;
   },
 });
@@ -78,7 +81,9 @@ declare global {
 
 // Start MSW once per worker (setupFiles run per test file; without a guard we listen/close in a loop)
 beforeAll(async () => {
-  if (globalThis.__nemoStudioMswListening) return;
+  if (globalThis.__nemoStudioMswListening) {
+    return;
+  }
   const { server } = await import('@studio/mocks/node');
   globalThis.__nemoStudioMswServer = server;
   server.listen({

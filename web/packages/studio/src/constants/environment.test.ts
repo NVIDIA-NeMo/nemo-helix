@@ -10,6 +10,15 @@ describe('environment', () => {
     vi.unstubAllEnvs();
   });
 
+  it.each(['https://studio.example/helix', 'https://studio.example/helix/'])(
+    'joins the telemetry path to the platform base %s',
+    async (base) => {
+      vi.stubEnv('VITE_PLATFORM_BASE_URL', base);
+      const { OTEL_PROXY_URL } = await import('@studio/constants/environment');
+      expect(OTEL_PROXY_URL).toBe('https://studio.example/helix/apis/studio/v2/telemetry');
+    }
+  );
+
   it('preserves the case of a case-sensitive env var like AUTH_CLIENT_ID', async () => {
     vi.stubEnv('VITE_AUTH_CLIENT_ID', 'MixedCaseClientId');
     const { AUTH_CLIENT_ID } = await import('@studio/constants/environment');

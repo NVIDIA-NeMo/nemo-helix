@@ -259,19 +259,15 @@ async def test_the_spec_carries_the_task_and_harbors_writable_paths(tmp_path: Pa
         "/tests",
         "/solution",
         "/installed-agent",
-        "/harbor/skills",
         "/app",
         "/data",
     )
 
 
-async def test_harbors_log_mounts_and_the_tasks_skills_directory_are_writable(
-    tmp_path: Path, backend: FakeBackend
-) -> None:
+async def test_harbors_log_mounts_are_writable(tmp_path: Path, backend: FakeBackend) -> None:
     """Harbor 0.24 names a simulated user's log directory in its mounts; a host mount elsewhere isn't Harbor's."""
     environment = _environment(
         tmp_path,
-        task={"skills_dir": "/skills"},
         mounts=[
             {"type": "bind", "source": "/host/user-agent", "target": "/logs/user-agent"},
             {"type": "bind", "source": "/host/data", "target": "/data"},
@@ -281,11 +277,41 @@ async def test_harbors_log_mounts_and_the_tasks_skills_directory_are_writable(
     await environment.start(force_build=False)
 
     writable = backend.specs[0].writable_paths
-    assert "/logs/user-agent" in writable and "/skills" in writable
+    assert "/logs/user-agent" in writable
     assert "/data" not in writable
     assert "mkdir -p /logs/agent /logs/verifier /logs/artifacts /logs/user-agent" in [
         request.command for request in backend.requests
     ]
+
+
+@pytest.mark.parametrize(
+    ("task", "inject_skills", "expected"),
+    [
+        ({}, True, {"/harbor/skills"}),
+        ({"skills_dir": "/skills"}, True, {"/skills"}),
+        ({"skills_dir": "/skills"}, False, set()),
+        ({}, False, set()),
+    ],
+)
+async def test_the_skills_directory_is_writable_only_when_the_run_injects_skills(
+    tmp_path: Path, backend: FakeBackend, task: dict[str, Any], inject_skills: bool, expected: set[str]
+) -> None:
+    """Harbor writes skills only when the run gives some; otherwise a task's skills directory is only read."""
+    environment = _environment(tmp_path, task=task, inject_skills=inject_skills)
+
+    await environment.start(force_build=False)
+
+    writable = set(backend.specs[0].writable_paths)
+    assert writable & {"/harbor/skills", "/skills"} == expected
+
+
+async def test_a_separate_verifier_never_asks_for_the_skills_directory(tmp_path: Path, backend: FakeBackend) -> None:
+    """Harbor passes the job's kwargs to a separate verifier too, but uploads skills only to the agent's sandbox."""
+    verifier = _environment(tmp_path, session_id=f"{TRIAL}__verifier__grade", inject_skills=True)
+
+    await verifier.start(force_build=False)
+
+    assert "/harbor/skills" not in backend.specs[0].writable_paths
 
 
 async def test_task_env_goes_with_each_command_never_into_the_spec(tmp_path: Path, backend: FakeBackend) -> None:

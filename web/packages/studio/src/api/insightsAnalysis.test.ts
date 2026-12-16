@@ -328,7 +328,9 @@ describe('triggerInsightsRuns', () => {
 
   it('returns one result per agent, in order', async () => {
     getConfig.mockImplementation(async (_workspace, agent) => {
-      if (agent === 'missing') throw axiosErrorWithStatus(404);
+      if (agent === 'missing') {
+        throw axiosErrorWithStatus(404);
+      }
       return config({ agent });
     });
 

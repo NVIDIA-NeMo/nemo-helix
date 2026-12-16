@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-import random
+from random import uniform
 
 from nhx_evals_sdk.resilience.config import ResilienceConfig
 from nhx_evals_sdk.resilience.types import FailureClass, RetryContext
@@ -24,7 +24,7 @@ def retry_wait_seconds(context: RetryContext, config: ResilienceConfig) -> float
     exp = min(
         config.backoff_cap_ms / 1000.0, (config.backoff_initial_ms / 1000.0) * (2 ** max(0, context.attempt_number - 1))
     )
-    jittered = random.uniform(0.0, exp)
+    jittered = uniform(0.0, exp)
     pressure_mult = 1.0 + (config.pressure_gain_k * context.pressure)
     computed = jittered * pressure_mult
     server_floor = context.retry_after_seconds or 0.0

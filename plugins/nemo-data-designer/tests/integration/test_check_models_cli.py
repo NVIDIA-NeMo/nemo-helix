@@ -109,7 +109,7 @@ def test_check_models_reports_success(tmp_path: Path, monkeypatch: pytest.Monkey
     ):
         result = u.invoke_cli(["check-models", str(config_path)], client_context)
 
-    assert result.exit_code == 0, result.output
+    u.assert_cli_exit_code(result, 0)
     assert calls == [True]
     assert "All models responded successfully" in result.output
 
@@ -124,7 +124,7 @@ def test_check_models_reports_failing_model_with_error_type(tmp_path: Path, monk
     ):
         result = u.invoke_cli(["check-models", str(config_path)], client_context)
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     # The rendered report hard-wraps to the console width, so compare against
     # whitespace-normalized output rather than chasing line breaks.
     output = " ".join(result.output.split())
@@ -146,7 +146,7 @@ def test_check_models_forwards_engine_logs_naming_the_alias(tmp_path: Path, monk
     ):
         result = u.invoke_cli(["check-models", str(config_path)], client_context)
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     assert "model alias 'text'" in " ".join(result.output.split())
 
 
@@ -162,7 +162,7 @@ def test_check_models_skips_probe_when_config_cannot_resolve(tmp_path: Path, mon
     ):
         result = u.invoke_cli(["check-models", str(config_path)], client_context)
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     assert calls == []
     assert "does-not-exist" in " ".join(result.output.split())
 
@@ -177,7 +177,7 @@ def test_check_models_json_output_is_machine_readable(tmp_path: Path, monkeypatc
     ):
         result = u.invoke_cli(["check-models", str(config_path), "--output", "json"], client_context)
 
-    assert result.exit_code == 1
+    u.assert_cli_exit_code(result, 1)
     # Engine logs are suppressed for json so the document is the only thing on
     # stdout and stays parseable as a whole.
     payload = json.loads(result.stdout.strip())
@@ -196,7 +196,7 @@ def test_check_models_json_output_on_success(tmp_path: Path, monkeypatch: pytest
     ):
         result = u.invoke_cli(["check-models", str(config_path), "--output", "json"], client_context)
 
-    assert result.exit_code == 0, result.output
+    u.assert_cli_exit_code(result, 0)
     payload = json.loads(result.stdout.strip())
     assert payload["ok"] is True
     assert payload["errors"] == []
@@ -232,7 +232,7 @@ def test_check_models_engine_log_appears_exactly_once_under_a_root_handler(
     ):
         result = u.invoke_cli(["check-models", str(config_path)], client_context)
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     # Forwarded to stdout exactly once via the CLI callback.
     assert result.output.count("model alias 'text'") == 1
     # Not also delivered to the root handler (which would double-log it).
@@ -262,7 +262,7 @@ def test_check_models_json_routes_engine_logs_to_stderr_not_stdout(
     ):
         result = u.invoke_cli(["check-models", str(config_path), "--output", "json"], client_context)
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     # ``result.output`` interleaves both streams (Click >= 8.2), so assert against
     # ``result.stdout`` — mixing them back together cannot show the separation.
     assert "Checking" not in result.stdout

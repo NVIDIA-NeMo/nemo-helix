@@ -38,8 +38,8 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, TypeAdapter, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic_settings import NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 # Kept here for backward compat (used by services and tests)
@@ -73,11 +73,26 @@ Configuration.register_platform_config_class(HelixConfig)
 OIDCTokenSource = Literal["access_token", "id_token"]
 
 
-class OIDCPublicClientConfig(BaseSettings):
+class _NestedAuthConfig(BaseModel):
+    """Base for settings nested under AuthConfig.
+
+    Plain models, not BaseSettings: AuthConfig reads their values from YAML or NHX_AUTH_<SECTION>__<FIELD>, and a
+    nested BaseSettings would also read bare variables such as ENABLED or CLIENT_ID from the environment.
+    The config keeps BaseSettings' strictness: unknown keys are refused and defaults are validated.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+
+
+class OIDCPublicClientConfig(_NestedAuthConfig):
     """Public OIDC client used by browser and device-based applications."""
 
     client_id: str
     server_side_sessions: bool = False
+    token_exchange: bool = Field(
+        default=False,
+        description="Enable provider token exchange using this public client ID and its configured bearer token source.",
+    )
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
@@ -97,7 +112,7 @@ class OIDCPublicClientConfig(BaseSettings):
         return self
 
 
-class OIDCConfidentialClientConfig(BaseSettings):
+class OIDCConfidentialClientConfig(_NestedAuthConfig):
     """Confidential OIDC client whose secret is held by the auth service."""
 
     client_id: str
@@ -129,7 +144,7 @@ class OIDCConfidentialClientConfig(BaseSettings):
         return values
 
 
-class OIDCServerSessionsConfig(BaseSettings):
+class OIDCServerSessionsConfig(_NestedAuthConfig):
     """Configuration for server-managed OIDC sessions."""
 
     encryption_key_env_var: str
@@ -167,7 +182,7 @@ class OIDCServerSessionsConfig(BaseSettings):
         return origins
 
 
-class OIDCWorkloadConfig(BaseSettings):
+class OIDCWorkloadConfig(_NestedAuthConfig):
     """OIDC workload identity token-exchange client."""
 
     client_id: str
@@ -192,15 +207,14 @@ class OIDCWorkloadConfig(BaseSettings):
         TypeAdapter(bool).validate_python(values.pop("kubernetes_token_review_enabled"))
         warnings.warn(
             "auth.oidc.workload.kubernetes_token_review_enabled is deprecated and ignored. "
-            "Delete this key. Kubernetes TokenReview and its Helm RBAC are automatic when workload auth "
-            "is configured; false no longer disables TokenReview.",
+            "Delete this key. Kubernetes workload token exchange uses signed pod tokens and namespaced pod reads.",
             FutureWarning,
             stacklevel=2,
         )
         return values
 
 
-class OIDCConfig(BaseSettings):
+class OIDCConfig(_NestedAuthConfig):
     """OIDC identity-provider and client-profile configuration."""
 
     _REMOVED_CLIENT_FIELDS: ClassVar[dict[str, str]] = {
@@ -233,7 +247,7 @@ class OIDCConfig(BaseSettings):
         "workload_subject_jwks_uri": "workload.subject_jwks_uri",
         "workload_subject_issuers": "workload.subject_issuers",
         "workload_subject_jwks_cache_ttl_seconds": "workload.subject_jwks_cache_ttl_seconds",
-        "workload_kubernetes_token_review_enabled": "workload (Kubernetes TokenReview is automatic)",
+        "workload_kubernetes_token_review_enabled": "workload",
     }
 
     enabled: bool = Field(
@@ -258,6 +272,17 @@ class OIDCConfig(BaseSettings):
     confidential_client: OIDCConfidentialClientConfig | None = None
     server_sessions: OIDCServerSessionsConfig | None = None
     workload: OIDCWorkloadConfig | None = None
+
+    @property
+    def token_exchange_client_id(self) -> str | None:
+        public_client = self.public_client
+        if public_client is not None and public_client.token_exchange:
+            return public_client.client_id
+        return None
+
+    @property
+    def user_token_signing_enabled(self) -> bool:
+        return self.brokered_login_enabled or self.token_exchange_client_id is not None
 
     @property
     def brokered_login_enabled(self) -> bool:
@@ -355,6 +380,17 @@ class OIDCConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_token_exchange(self) -> Self:
+        client_id = self.token_exchange_client_id
+        if client_id is None:
+            return self
+        if not self.enabled or not self.issuer.strip():
+            raise ValueError("auth.oidc.public_client.token_exchange requires an enabled OIDC issuer")
+        if self.workload is not None and self.workload.client_id == client_id:
+            raise ValueError("OIDC and workload token exchange require different client_id values")
+        return self
+
+    @model_validator(mode="after")
     def validate_audience_required(self) -> Self:
         if self.enabled and not (self.audience and self.audience.strip()):
             raise ValueError(
@@ -407,7 +443,8 @@ class OIDCConfig(BaseSettings):
         default_factory=list,
         description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
         "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these.",
+        "when its 'aud' claim includes audience or any of these. For direct ID-token authentication "
+        "(public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.",
     )
 
     email_claim: str = Field(
@@ -454,7 +491,7 @@ class OIDCConfig(BaseSettings):
     )
 
 
-class TokenSigningConfig(BaseSettings):
+class TokenSigningConfig(_NestedAuthConfig):
     """Shared NeMo auth-service token signing configuration."""
 
     issuer: str | None = Field(
@@ -481,7 +518,7 @@ def _default_access_key_accepted_formats() -> list[Literal["jwt"]]:
 AccessKeyAcceptedFormat = Literal["jwt"]
 
 
-class AccessKeyConfig(BaseSettings):
+class AccessKeyConfig(_NestedAuthConfig):
     """NeMo Helix Scoped Access Key configuration."""
 
     enabled: bool = Field(
@@ -657,7 +694,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:
         workload = self.oidc.workload
-        if workload is None:
+        if not self.enabled or workload is None:
             return self
 
         key_id = workload.token_key_id or self.token_signing.key_id
@@ -674,7 +711,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 "configured when auth.oidc.workload is configured"
             )
         if (
-            (self.access_keys.enabled or self.oidc.brokered_login_enabled)
+            (self.access_keys.enabled or self.oidc.user_token_signing_enabled)
             and workload_private_key_file
             and platform_private_key_file
             and workload_private_key_file != platform_private_key_file
@@ -683,7 +720,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
             raise ValueError(
                 "auth.oidc.workload.token_key_id must be distinct from auth.token_signing.key_id "
                 "when auth.oidc.workload.token_private_key_file differs from "
-                "auth.token_signing.private_key_file and Scoped Access Keys or brokered OIDC login are enabled"
+                "auth.token_signing.private_key_file and Scoped Access Keys or OIDC user token signing are enabled"
             )
         return self
 

@@ -52,9 +52,13 @@ export interface DataDesignerGeneratedState {
  * Mirrors `getCloneJobRequestFromState` — the build route treats both the same way.
  */
 export const getGeneratedJobRequestFromState = (state: unknown): DataDesignerJobRequest | null => {
-  if (!state || typeof state !== 'object' || !('generatedJobRequest' in state)) return null;
+  if (!state || typeof state !== 'object' || !('generatedJobRequest' in state)) {
+    return null;
+  }
   const request = (state as { generatedJobRequest: unknown }).generatedJobRequest;
-  if (!request || typeof request !== 'object' || !('spec' in request)) return null;
+  if (!request || typeof request !== 'object' || !('spec' in request)) {
+    return null;
+  }
   return request as DataDesignerJobRequest;
 };
 
@@ -102,10 +106,14 @@ const normalizeModelConfigs = (
     }));
   }
 
-  if (modelGroups.length === 0) return configs;
+  if (modelGroups.length === 0) {
+    return configs;
+  }
   return configs.map((config) => {
     const resolved = resolveTemplateModel(modelGroups, config.model || undefined);
-    if (!resolved) return config;
+    if (!resolved) {
+      return config;
+    }
     if (config.model && config.model !== resolved.model) {
       warnings.push(
         `"${config.model}" is not available in this workspace — alias "${config.alias}" now uses "${resolved.model}".`
@@ -139,8 +147,12 @@ export const validateGeneratedJobRequest = (
 ): GeneratedConfigValidation => {
   const warnings: string[] = [];
   const config = jobRequest.spec?.config;
-  if (!config) return { status: 'invalid', errors: [ERROR_NO_CONFIG], warnings };
-  if (!config.columns?.length) return { status: 'invalid', errors: [ERROR_NO_COLUMNS], warnings };
+  if (!config) {
+    return { status: 'invalid', errors: [ERROR_NO_CONFIG], warnings };
+  }
+  if (!config.columns?.length) {
+    return { status: 'invalid', errors: [ERROR_NO_COLUMNS], warnings };
+  }
 
   const numRecords = jobRequest.spec.num_records;
   const rows =
@@ -179,6 +191,8 @@ export const validateGeneratedJobRequest = (
     seed.columns.length === 0 ? [ERROR_NO_LOADABLE_COLUMNS] : validateColumns(seed.columns);
   errors.push(...validateModels(seed.models));
 
-  if (errors.length > 0) return { status: 'invalid', errors, warnings };
+  if (errors.length > 0) {
+    return { status: 'invalid', errors, warnings };
+  }
   return { status: 'valid', jobRequest: normalized, seed, warnings };
 };

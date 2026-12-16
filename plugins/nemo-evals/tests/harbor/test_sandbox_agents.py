@@ -14,7 +14,7 @@ import pytest
 from harbor.environments.base import ExecResult
 from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
 from harbor.models.trial.paths import TrialPaths
-from nemo_evals.harbor import opensandbox_environment
+from nemo_evals.harbor import opensandbox_environment, trial_sandbox
 from nemo_evals.harbor.opensandbox_environment import AgentChannelOpenSandboxEnvironment
 from nemo_evals.harbor.setup_egress_readiness import RESOLVE_HOSTS_SCRIPT, RESOLVE_TIMEOUT_SEC
 from nhx_sandbox import egress
@@ -335,6 +335,16 @@ async def test_without_setup_hosts_the_window_does_nothing(monkeypatch):
     assert environment.calls == []
 
 
+async def test_with_verification_off_the_window_does_nothing(monkeypatch):
+    """A sandbox with no egress sidecar has no policy to open the setup hosts in, or to close them again."""
+    environment = _setup_environment(monkeypatch)
+    environment._egress_verification = "off"
+    async with environment.agent_setup_egress():
+        pass
+    assert environment.calls == []
+    assert environment.execs == []
+
+
 def test_a_task_cannot_claim_the_setup_hosts(monkeypatch):
     """The setup hosts are operator config for the window only; a task allowlist naming them is still checked."""
     environment = _setup_environment(monkeypatch)
@@ -503,7 +513,7 @@ async def test_an_image_without_a_ca_bundle_is_warned_about(caplog):
         await environment._trust_gateway_ca("/etc/nhx/ca.crt")
 
     assert "has no CA bundle" in caplog.text
-    assert environment._persistent_env["SSL_CERT_FILE"] == opensandbox_environment.CA_BUNDLE
+    assert environment._persistent_env["SSL_CERT_FILE"] == trial_sandbox.CA_BUNDLE
 
 
 async def test_a_ca_that_cannot_be_installed_fails_the_trial():

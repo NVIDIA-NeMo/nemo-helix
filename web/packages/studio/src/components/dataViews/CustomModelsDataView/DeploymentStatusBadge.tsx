@@ -65,7 +65,9 @@ function toStatusKey(state: DeploymentIndicatorState, isAdapter: boolean): strin
       // Reachable through a provider that names no deployment (an external provider
       // such as `default/build`), so there is genuinely no deployment status to
       // report. Only this case is "Available".
-      if (!state.hasDeployment) return 'available';
+      if (!state.hasDeployment) {
+        return 'available';
+      }
 
       // A deployment is expected but its status could not be read — a failed
       // request, or a response that omitted the optional field. Saying "Available"
@@ -76,7 +78,9 @@ function toStatusKey(state: DeploymentIndicatorState, isAdapter: boolean): strin
     case 'not-serving': {
       const { status } = state.deployment;
       // READY yet not serving: the gateway hasn't picked it up, so it is still coming up.
-      if (status === ModelDeploymentStatus.READY) return 'deploying';
+      if (status === ModelDeploymentStatus.READY) {
+        return 'deploying';
+      }
       return status ? fromDeploymentStatus(status, isAdapter) : 'unknown';
     }
 

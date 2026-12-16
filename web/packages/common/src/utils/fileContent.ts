@@ -26,7 +26,7 @@ export interface FetchFileContentParams {
   fullContent?: boolean;
 }
 
-function parseContentLength(header: string | null): number | null {
+export function parseContentLength(header: string | null): number | null {
   if (header === null || !/^\d+$/.test(header)) {
     return null;
   }

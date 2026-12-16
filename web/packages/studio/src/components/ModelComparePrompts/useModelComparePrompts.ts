@@ -104,13 +104,17 @@ export function useModelComparePrompts({
   const runInference = useCallback(async () => {
     const activeModels = models
       .map((m) => {
-        if (!m.modelURN) return null;
+        if (!m.modelURN) {
+          return null;
+        }
         const { workspace: modelWorkspace, name } = getPartsFromReference(m.modelURN);
         return { id: m.id, modelWorkspace, name };
       })
       .filter((m): m is { id: number; modelWorkspace: string; name: string } => m !== null);
 
-    if (activeModels.length === 0 || promptRows.length === 0) return;
+    if (activeModels.length === 0 || promptRows.length === 0) {
+      return;
+    }
 
     // Snapshot inputs at start of run; any later change invalidates this run.
     const snapshotPromptRows = promptRows;
@@ -220,7 +224,9 @@ export function useModelComparePrompts({
       let count = 0;
       promptRows.forEach((row) => {
         const r = row.responses[m.id];
-        if (!r) return;
+        if (!r) {
+          return;
+        }
         totalMs += r.stats.totalMs;
         totalTokens += r.stats.completionTokens;
         count += 1;
@@ -250,7 +256,9 @@ export function useModelComparePrompts({
 
   // Drive the prompt table from parsed preview rows + sampling controls (no separate file preview).
   useEffect(() => {
-    if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) return;
+    if (!fileResult?.keyMapping.promptKey || !fileResult.parsedRows?.length) {
+      return;
+    }
 
     abortRef.current?.abort();
     setPromptRows(buildPromptRowsFromParsedRows(fileResult, sampleSize, sampleMethod));
@@ -265,9 +273,13 @@ export function useModelComparePrompts({
       autoSelectedAgentRef.current = null;
       return;
     }
-    if (autoSelectedAgentRef.current === agentName) return;
+    if (autoSelectedAgentRef.current === agentName) {
+      return;
+    }
     const match = SAMPLE_DATASETS.find((s) => s.id === agentName);
-    if (!match) return;
+    if (!match) {
+      return;
+    }
     autoSelectedAgentRef.current = agentName;
     setPickerValue(match.id);
     setUploadedFileName(null);
@@ -289,15 +301,21 @@ export function useModelComparePrompts({
    */
   const handleDatasetSelect = useCallback(
     (value: string) => {
-      if (!value) return;
-      if (value === UPLOADED_FILE_VALUE) return;
+      if (!value) {
+        return;
+      }
+      if (value === UPLOADED_FILE_VALUE) {
+        return;
+      }
       if (value === FILESET_PICKER_VALUE) {
         setIsFilesetPickerOpen(true);
         setPickerSelectKey((k) => k + 1);
         return;
       }
       const sample = SAMPLE_DATASETS.find((s) => s.id === value);
-      if (!sample) return;
+      if (!sample) {
+        return;
+      }
       setParseError(null);
       setUploadedFileName(null);
       setPickerValue(value);
@@ -308,7 +326,9 @@ export function useModelComparePrompts({
 
   const handleFilesetPickerSubmit = useCallback(
     async (data: SubmitUploadType) => {
-      if (data.type !== 'dataset') return;
+      if (data.type !== 'dataset') {
+        return;
+      }
       setIsFilesetPickerOpen(false);
       setParseError(null);
       try {

@@ -21,6 +21,7 @@ import {
   useModelsCreateProvider,
   useModelsListProviders,
 } from '@nemo/sdk/generated/platform/model-providers';
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { Button, Flex, FormField, SidePanel, Stack, Text } from '@nvidia/foundations-react-core';
 import { InferenceModelProviderSelect } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel/InferenceModelProviderSelect';
 import {
@@ -71,13 +72,15 @@ export interface CreateInferenceProviderSidePanelProps {
 
 function normalizeHostUrl(url: string): string {
   const trimmed = url.trim().toLowerCase();
-  if (!trimmed) return trimmed;
+  if (!trimmed) {
+    return trimmed;
+  }
   try {
     const u = new URL(trimmed);
-    const path = u.pathname.replace(/\/+$/, '');
+    const path = trimTrailingSlashes(u.pathname);
     return `${u.origin}${path}`;
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return trimTrailingSlashes(trimmed);
   }
 }
 
@@ -198,7 +201,9 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      return;
+    }
     if (preset !== 'custom' && isPresetDisabled(preset)) {
       handlePresetChange('custom');
     }
@@ -248,7 +253,9 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
             type="button"
             disabled={isPending}
             onClick={() => {
-              if (!isPending) resetAndClose();
+              if (!isPending) {
+                resetAndClose();
+              }
             }}
           >
             Cancel

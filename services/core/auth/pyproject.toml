@@ -16,7 +16,7 @@ dependencies = [
     "pyyaml>=6.0.0",
     "nhx-common",
     "nhx-entities",
-    "wasmtime>=20.0.0",
+    "wasmtime>=51.0.0",
 ]
 version = "0.0.0"
 

@@ -1,0 +1,18 @@
+{
+  "skill": "nemo-data-designer-plugin",
+  "tests": [
+    {"type": "explicit", "prompt": "Use nemo-data-designer-plugin to generate a synthetic dataset.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "explicit", "prompt": "Build this pipeline with nemo-data-designer-plugin.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "explicit", "prompt": "Start nemo-data-designer-plugin.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "implicit", "prompt": "Generate synthetic rows from column definitions and constraints.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "implicit", "prompt": "Build a repeatable pipeline for generating a tabular dataset.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "implicit", "prompt": "Create sample order records from a schema, without a source dataset.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "contextual", "prompt": "I have a schema but no examples. Make a table of fictional orders where each total equals the sum of its line items.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "contextual", "prompt": "We need fresh test fixtures every week; generate the rows from our column definitions.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "contextual", "prompt": "Our demo needs mock invoices in several languages. I can describe the columns and constraints.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "negative-control", "prompt": "redacting PII in existing records", "expected_skill": "anonymizer"},
+    {"type": "negative-control", "prompt": "Redact emails in my existing CSV, preserving all other columns.", "expected_skill": "anonymizer"},
+    {"type": "negative-control", "prompt": "Compare two published evaluation runs in the leaderboard.", "expected_skill_not": "nemo-data-designer-plugin"},
+    {"type": "negative-control", "prompt": "Why is my laptop fan noisy?", "expected_skill_not": "nemo-data-designer-plugin"}
+  ]
+}

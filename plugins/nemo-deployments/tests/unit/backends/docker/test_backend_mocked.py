@@ -1227,18 +1227,12 @@ async def test_create_lora_group_fails_when_init_nonzero(
 
 
 @pytest.mark.asyncio
-async def test_create_falls_back_to_local_image_when_pull_fails(
+async def test_create_uses_a_local_image_without_pulling(
     mock_client: MagicMock,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
 ) -> None:
-    """A pull failure is tolerated when the image is already present locally.
-
-    Local-only images (e.g. the LoRA adapters sidecar ``nhx-api:local``) are not
-    pullable from a registry; the backend uses the local copy instead of failing.
-    """
-    from unittest.mock import patch
-
+    """An image the daemon already has, such as a locally built ``nhx-api:local``, is used as is."""
     with (
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
@@ -1246,13 +1240,11 @@ async def test_create_falls_back_to_local_image_when_pull_fails(
         patch("nemo_deployments_plugin.backends.docker.backend.probe_docker", return_value=ProbeResult(available=True)),
         patch("nemo_deployments_plugin.backends.docker.backend._docker_from_env", return_value=mock_docker_client),
     ):
-        # pull_images enabled so the pull path runs
         backend = DockerDeploymentBackend(mock_client, {"docker_timeout": 60, "pull_images": True})
         backend._client = mock_docker_client
 
     mock_entities.get.return_value = sample_config()
     mock_docker_client.containers.get.side_effect = NotFound("missing")
-    mock_docker_client.images.pull.side_effect = APIError("404 not found")
     mock_docker_client.images.get.return_value = MagicMock()  # present locally
     mock_docker_client.containers.create.return_value = MagicMock(id="abc123")
 
@@ -1265,19 +1257,23 @@ async def test_create_falls_back_to_local_image_when_pull_fails(
     )
 
     assert update.status == "STARTING"
-    mock_docker_client.images.get.assert_called_once()
+    mock_docker_client.images.pull.assert_not_called()
     mock_docker_client.containers.create.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_create_fails_when_pull_fails_and_no_local_image(
+@pytest.mark.parametrize(
+    "pull_error",
+    [APIError("404 not found"), DockerException("connection aborted")],
+    ids=["registry-error", "transport-error"],
+)
+async def test_create_fails_and_frees_gpus_when_a_missing_image_cannot_be_pulled(
     mock_client: MagicMock,
     mock_entities: AsyncMock,
     mock_docker_client: MagicMock,
+    pull_error: Exception,
 ) -> None:
-    """If the image cannot be pulled AND is not present locally, create fails."""
-    from unittest.mock import patch
-
+    """A missing image that cannot be pulled fails the create and returns its GPUs to the pool."""
     with (
         patch("nemo_deployments_plugin.backends.docker.backend.AsyncEntitiesClient"),
         patch("nemo_deployments_plugin.backends.docker.backend.NemoEntitiesClient", return_value=mock_entities),
@@ -1287,22 +1283,27 @@ async def test_create_fails_when_pull_fails_and_no_local_image(
     ):
         backend = DockerDeploymentBackend(mock_client, {"docker_timeout": 60, "pull_images": True})
         backend._client = mock_docker_client
+    gpu_pool = MagicMock()
+    gpu_pool.allocate_gpu.return_value = [0]
+    backend._gpu_pool = gpu_pool
 
     mock_entities.get.return_value = sample_config()
     mock_docker_client.containers.get.side_effect = NotFound("missing")
-    mock_docker_client.images.pull.side_effect = APIError("404 not found")
     mock_docker_client.images.get.side_effect = NotFound("missing locally")
+    mock_docker_client.images.pull.side_effect = pull_error
 
-    update = await backend.create_deployment(
-        workspace="default",
-        name="srv",
-        config_name="cfg1",
-        labels={"managed-by": MANAGED_BY_LABEL},
-        backend_config={},
-    )
+    with patch("nemo_deployments_plugin.backends.docker.backend.gpu_count_from_container", return_value=1):
+        update = await backend.create_deployment(
+            workspace="default",
+            name="srv",
+            config_name="cfg1",
+            labels={"managed-by": MANAGED_BY_LABEL},
+            backend_config={},
+        )
 
     assert update.status == "FAILED"
     assert "pull image" in update.status_message.lower()
+    gpu_pool.release_gpu.assert_called_once_with(deployment_key("default", "srv"))
     mock_docker_client.containers.create.assert_not_called()
 
 

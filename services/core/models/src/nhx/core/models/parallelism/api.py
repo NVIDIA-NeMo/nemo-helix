@@ -9,7 +9,7 @@ from typing import Callable
 
 import torch
 from accelerate import init_empty_weights
-from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, read_processor_keys
+from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, read_config_json, read_processor_keys
 from nhx.core.models.parallelism.constants import DEFAULT_EXCLUDE_PATTERNS, DEFAULT_INCLUDE_PATTERNS
 from nhx.core.models.parallelism.hueristics import (
     comm_cost_proxy,
@@ -187,7 +187,7 @@ def infer_model_cfg_from_hf(
         is_chat = getattr(tokenizer, "chat_template", None) is not None
 
     # Vision and audio live on the root. Dimensions below prefer the nested language config.
-    inspected = inspect_checkpoint(cfg)
+    inspected = inspect_checkpoint(cfg, read_config_json(pretrained_or_path))
     processor_keys = read_processor_keys(pretrained_or_path) if inspected.has_vision_tower else None
     root_cfg = cfg
     # Read before unwrapping: a multimodal checkpoint's text config only names its language model.
@@ -200,8 +200,10 @@ def infer_model_cfg_from_hf(
     n_layers = basic_config["num_layers"]
 
     # Detect architecture-specific features. MoE walks the root so thinker/language
-    # configs are visible; the rest describe the language stack.
-    moe_config = detect_moe_config_from_cfg(root_cfg)
+    # configs are visible; the rest describe the language stack. MoE detection runs
+    # only when the checkpoint declares experts: the loaded config's class defaults
+    # (e.g. NemotronHConfig's n_routed_experts=8) would make a dense model look MoE.
+    moe_config = detect_moe_config_from_cfg(root_cfg) if inspected.expert_count is not None else None
     mamba_config = detect_mamba_config_from_cfg(cfg, basic_config["family"], n_layers, is_trusted)
     gated_mlp = detect_gated_mlp_from_cfg(cfg)
     sliding_window_config = detect_sliding_window_from_cfg(cfg)

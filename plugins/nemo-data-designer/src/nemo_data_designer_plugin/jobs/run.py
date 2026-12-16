@@ -9,7 +9,6 @@ from data_designer.logging import _make_json_formatter
 from data_designer_nemo.context.execution import create_execution_context
 from data_designer_nemo.fileset_file_seed_reader import workspace_cvar
 from data_designer_nemo.token_usage import capture_data_designer_token_usage
-from nemo_data_designer_plugin._data_designer import create_data_designer
 from nemo_data_designer_plugin.jobs.result_manager import DataDesignerResultManager
 from nemo_data_designer_plugin.jobs.spec import DataDesignerStepConfig
 from nemo_helix_plugin.client.client import NemoClient
@@ -53,6 +52,8 @@ def _run_step_config(
     ctx: JobContext,
     client: NemoClient,
 ) -> dict[str, object]:
+    from nemo_data_designer_plugin._data_designer import create_data_designer
+
     # In dispatched-container mode the root logger has no handler;
     # attach our JSON-formatted stderr handler so the container's
     # stdout carries machine-parseable lines for log aggregation.

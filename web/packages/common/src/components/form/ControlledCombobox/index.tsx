@@ -82,7 +82,9 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const handleTempValueChange = (newValue: string) => {
     onInputValueChange?.(newValue);
-    if (hasCallerInputValue) return;
+    if (hasCallerInputValue) {
+      return;
+    }
     if (addsOnEnter) {
       setTypedValue(newValue);
     } else if (freeForm) {
@@ -94,7 +96,9 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const addTypedValue = () => {
     const entry = (hasCallerInputValue ? inputValue : typedValue)?.trim();
-    if (!entry) return false;
+    if (!entry) {
+      return false;
+    }
     const current = Array.isArray(value) ? (value as string[]) : [];
     if (!current.includes(entry)) {
       handleSelectedValueChange([...current, entry]);
@@ -105,8 +109,12 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     comboboxProps.attributes?.ComboboxTrigger?.onKeyDown?.(event);
-    if (!addsOnEnter || event.key !== 'Enter' || event.defaultPrevented) return;
-    if (addTypedValue()) event.preventDefault();
+    if (!addsOnEnter || event.key !== 'Enter' || event.defaultPrevented) {
+      return;
+    }
+    if (addTypedValue()) {
+      event.preventDefault();
+    }
   };
 
   const resolvedInputValue = hasCallerInputValue

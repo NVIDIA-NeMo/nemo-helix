@@ -61,8 +61,12 @@ function listInvalidChars(value: string): string[] {
 
 /** First rule the value breaks, phrased for a form field, or `undefined` if valid. */
 export function getEntityNameError(value: string, label = 'Name'): string | undefined {
-  if (!value) return `${label} is required.`;
-  if (ENTITY_NAME_REGEXP.test(value)) return undefined;
+  if (!value) {
+    return `${label} is required.`;
+  }
+  if (ENTITY_NAME_REGEXP.test(value)) {
+    return undefined;
+  }
 
   const suggestion = sanitizeEntityName(value);
   const hint = suggestion && suggestion !== value ? ` Try "${suggestion}".` : '';

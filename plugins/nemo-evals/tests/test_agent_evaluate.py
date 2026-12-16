@@ -669,7 +669,14 @@ async def test_an_agent_eval_job_counts_its_harbor_trials_without_listing_them(
 
     # The writer keeps only the newest pending snapshot; the last, written before the scope exits, is the final count.
     assert reported[-1] == {
-        TRIAL_COUNTS_STATUS_KEY: {"total": 1, "phases": {"cancelled": 1}, "rewarded": 0, "reward": None, "errors": {}}
+        TRIAL_COUNTS_STATUS_KEY: {
+            "total": 1,
+            "completed": 0,
+            "phases": {"cancelled": 1},
+            "rewarded": 0,
+            "reward": None,
+            "errors": {},
+        }
     }
 
 
@@ -781,13 +788,13 @@ def test_agent_eval_job_passes_async_client_to_publication(tmp_path: Path, mocke
     mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="eval-a"),
     )
     ctx = _job_context(tmp_path)
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target("openai/gpt-5.4"),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
 
     result = AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
@@ -814,12 +821,12 @@ def test_agent_eval_job_marks_published_usage_as_superseded_when_the_gateway_rec
     mocker.patch("nemo_evals.jobs.agent_evaluate._trial_credential_issuer", return_value=issuer)
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="eval-a"),
     )
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target("openai/gpt-5.4"),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
 
     AgentEvalJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
@@ -833,13 +840,13 @@ def test_agent_eval_job_records_the_publish_outcome_in_status_details(tmp_path: 
     mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
     mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.ERROR, evaluation_id="eval-a", error="intake 503"),
+        return_value=PublicationOutcome(status=HelixJobStatus.ERROR, evaluation_name="eval-a", error="intake 503"),
     )
     report = mocker.patch("nemo_evals.jobs.agent_evaluate.report_status_details")
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target("openai/gpt-5.4"),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
 
     AgentEvalJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
@@ -848,7 +855,7 @@ def test_agent_eval_job_records_the_publish_outcome_in_status_details(tmp_path: 
     assert call.args[0] == {
         "publication": {
             "status": "error",
-            "evaluation_id": "eval-a",
+            "evaluation_name": "eval-a",
             "trial_count": 0,
             "evaluator_result_count": 0,
             "skipped": [],
@@ -870,6 +877,7 @@ def test_agent_eval_job_reports_the_run_outcome_on_success(tmp_path: Path, mocke
         "total": 1,
         "errored": 0,
         "scored": 1,
+        "captured": 0,
         "failed": False,
         "message": "1 of 1 trials scored; 0 reported errors.",
     }
@@ -887,14 +895,14 @@ def test_agent_eval_job_fails_when_no_trial_scored(tmp_path: Path, mocker: Mocke
     persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="eval-a"),
     )
     report = mocker.patch("nemo_evals.jobs.agent_evaluate.report_run_outcome")
     ctx = _job_context(tmp_path)
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target("openai/gpt-5.4"),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
 
     result = AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
@@ -1403,7 +1411,7 @@ def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, Any]:
         captured["progress"] = progress
         return _FakeEvaluator()
 
-    mocker.patch("nemo_evals.jobs.agent_evaluate.AgentEvaluator", _factory)
+    mocker.patch("nhx_evals_sdk.agent_eval.evaluator.AgentEvaluator", _factory)
     return captured
 
 
@@ -3352,7 +3360,7 @@ def test_bundle_failure_attempts_summary_and_preserves_the_original_error(
     persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="eval-a"),
     )
     original = ctx.results.save
     attempted = []
@@ -3371,7 +3379,7 @@ def test_bundle_failure_attempts_summary_and_preserves_the_original_error(
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target(),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
     with pytest.raises(OSError, match="bundle upload failed") as raised:
         AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
@@ -3399,7 +3407,7 @@ def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     report = mocker.patch("nemo_evals.jobs.agent_evaluate.report_run_outcome")
     publish = mocker.patch(
         "nemo_evals.jobs.agent_evaluate.publish_agent_eval_result",
-        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="eval-a"),
+        return_value=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="eval-a"),
     )
     (ctx.storage.persistent / agent_evaluate.ENVIRONMENT_STORAGE_DIR).mkdir()
     discard = mocker.patch("nemo_evals.jobs.agent_evaluate.discard_snapshot_sync")
@@ -3415,7 +3423,7 @@ def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target(),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
     client = _sync_sdk_with_identity()
 
@@ -3424,7 +3432,7 @@ def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     assert output["status"] == ("failed" if failed else "completed")
     assert output[STATUS_DETAILS_KEY]["failed"] is failed
     assert report.call_args.args[0].failed is failed
-    assert output["publication"]["evaluation_id"] == "eval-a"
+    assert output["publication"]["evaluation_name"] == "eval-a"
     bundle = ctx.storage.persistent / "results" / DEFAULT_RESULT_NAME
     assert (bundle / "summary.json").is_file()
     assert "the bundle contains summary.json" in caplog.text
@@ -3465,7 +3473,7 @@ def test_summary_failure_does_not_mask_publication_errors(
     spec = AgentEvalSpec(
         tasks=[_task_spec()],
         target=_runner_target(),
-        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-a", agent_name="agent-a")),
+        publication=PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-a", agent_name="agent-a")),
     )
     with pytest.raises(RuntimeError, match="publication failed") as raised:
         AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
@@ -3600,3 +3608,104 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
             async_sdk=_async_sdk(),
             profile="sandbox",
         )
+
+
+def _colocated_gym_target() -> GymRunnerTarget:
+    return GymRunnerTarget(
+        source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
+        resources_server="mcqa",
+    )
+
+
+def _k8s_profile(name: str) -> KubernetesJobExecutionProfile:
+    return KubernetesJobExecutionProfile(profile=name, config=KubernetesJobExecutionProfileConfig())
+
+
+def _use_gym_profile_settings(mocker: MockerFixture, **overrides: Any) -> EvaluatorConfig:
+    settings = EvaluatorConfig(gym_job_executor_profile="gym", **overrides)
+    mocker.patch("nemo_evals.jobs.agent_compiler.config", settings)
+    mocker.patch("nemo_evals.jobs.agent_evaluate.get_config", return_value=settings)
+    mocker.patch("nemo_evals.jobs.agent_compiler.get_qualified_image", return_value="registry.example.com/tasks:test")
+    return settings
+
+
+async def _compile_gym(target: GymRunnerTarget, *, profile: str | None) -> HelixJobSpec:
+    compiled = await AgentEvalJob.compile(
+        workspace="default",
+        spec=AgentEvalSpec(tasks=[_task_spec()], target=target),
+        entity_client=object(),
+        job_name=None,
+        async_sdk=_async_sdk(),
+        profile=profile,
+    )
+    return HelixJobSpec.model_validate(compiled)
+
+
+async def test_colocated_gym_without_a_profile_runs_on_the_gym_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    assert job_spec.steps[-1].executor.profile == "gym"
+
+
+async def test_a_named_profile_wins_over_the_gym_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile="default")
+
+    assert job_spec.steps[-1].executor.profile == "default"
+
+
+async def test_sandboxed_gym_keeps_the_default_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(
+        mocker,
+        sandboxed_gym_default=True,
+        sandbox_cluster_capable=True,
+        sandbox_host_provider="docker",
+        sandbox_job_storage_pvc_claim="job-storage",
+        sandbox_runtime_image="registry.example.com/gym-host:test",
+        sandbox_policy_base_urls=("https://integrate.api.nvidia.com/v1",),
+    )
+    _patch_execution_profiles(mocker, [_k8s_profile("gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    env = {item.name for item in job_spec.steps[-1].environment or []}
+    assert GYM_SANDBOX_PLAN_ENVVAR in env
+    assert job_spec.steps[-1].executor.profile == "default"
+
+
+async def test_the_gym_profile_resolves_host_commands_when_it_is_a_subprocess_profile(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [SubprocessJobExecutionProfile(profile="gym")])
+
+    job_spec = await _compile_gym(_colocated_gym_target(), profile=None)
+
+    executor = job_spec.steps[-1].executor
+    assert isinstance(executor, SubprocessExecutionProvider)
+    assert executor.profile == "gym"
+
+
+async def test_a_gym_profile_the_jobs_service_lacks_names_the_setting(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    _patch_execution_profiles(mocker, [_k8s_profile("default")])
+
+    with pytest.raises(HelixJobCompilationError, match="gym_job_executor_profile"):
+        await _compile_gym(_colocated_gym_target(), profile=None)
+
+
+async def test_a_gpu_only_gym_profile_names_the_setting(mocker: MockerFixture) -> None:
+    _use_gym_profile_settings(mocker)
+    gpu_gym = KubernetesJobExecutionProfile(provider="gpu", profile="gym", config=KubernetesJobExecutionProfileConfig())
+    _patch_execution_profiles(mocker, [_k8s_profile("default"), gpu_gym])
+
+    with pytest.raises(HelixJobCompilationError, match="gym_job_executor_profile"):
+        await _compile_gym(_colocated_gym_target(), profile=None)
+
+
+def test_the_gym_profile_cannot_be_a_sandboxed_profile() -> None:
+    with pytest.raises(ValidationError, match="gym_job_executor_profile"):
+        EvaluatorConfig(gym_job_executor_profile="gym", sandboxed_gym_profiles={"gym": True})

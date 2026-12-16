@@ -9,7 +9,7 @@ import re
 import uuid
 from collections.abc import AsyncIterable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, NoReturn, Union
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
@@ -21,6 +21,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
+    SYSTEMONE_PATH,
     BackendFormat,
     ImmediateResponse,
     InferenceAccessRequest,
@@ -29,10 +30,10 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
-from nemo_helix_plugin.inference_middleware_types import SYSTEMONE_PATH
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
+from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.caller_context import context_headers, gateway_seal, refuse_router_keys
@@ -53,6 +54,12 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.provider_request import render_auth_header
+from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
+from nhx.core.inference_gateway.api.request_metrics_middleware import (
+    RAW_PROVIDER_PASSTHROUGH,
+    TYPED_SSE_OBSERVATION,
+    ParsedSSEBody,
+)
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
 from pydantic import BaseModel
 
@@ -120,6 +127,8 @@ PROXY_OPENAPI_EXTRA: dict = {
 
 _NAMED_EVENT_STREAM_PATH = re.compile(r"(?:^|/)(?:messages|responses(?:/[^/]+)?)/?$")
 _SSE_EVENT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# Small frames are cheaper to observe as bytes than to attach a parsed payload.
+_MIN_PARSED_SSE_FRAME_BYTES = 8 * 1024
 
 REQUEST_HEADERS_TO_DROP = frozenset(
     {
@@ -130,6 +139,7 @@ REQUEST_HEADERS_TO_DROP = frozenset(
         "x-forwarded-host",  # some backends (e.g. LiteLLM) use this to alter routing
         "x-forwarded-proto",
         "x-forwarded-for",
+        "transfer-encoding",
     }
 )
 RESPONSE_HEADERS_TO_DROP = frozenset(
@@ -197,7 +207,7 @@ async def build_next_request(
     trailing_uri: str,
     auth_token: str | None = None,
     auth_header_format: str | None = None,
-    body: dict | None = None,
+    body: dict | bytes | None = None,
     default_extra_body: dict | None = None,
     default_extra_headers: dict | None = None,
     required_extra_body: dict | None = None,
@@ -223,7 +233,7 @@ async def build_next_request(
             ``"Authorization: Bearer <auth_secret>"`` when ``None``.
         body: If the caller doesn't want to proxy the request's body,
               they can pass this argument instead. If not passed, we'll
-              proxy the body when appropriate.
+              proxy the body when appropriate. Bytes are forwarded unchanged.
         default_extra_body: Default body parameters that can be overridden by user request
         default_extra_headers: Default headers that can be overridden by user request
         required_extra_body: Required body parameters that cannot be overridden by user request
@@ -284,7 +294,7 @@ async def build_next_request(
 
 async def _get_body_bytes(
     request: Request,
-    body: dict | None,
+    body: dict | bytes | None,
     default_extra_body: dict | None,
     required_extra_body: dict | None,
 ) -> bytes | None:
@@ -307,6 +317,8 @@ async def _get_body_bytes(
     if request.method not in ["POST", "PUT", "PATCH"]:
         return None
 
+    if isinstance(body, bytes):
+        return body
     if body is not None:
         incoming_body = body
     else:
@@ -1022,6 +1034,7 @@ async def stream_response_result(
     headers: CIMultiDict[str] | dict,
     *,
     named_events: bool,
+    observe_parsed_events: bool = False,
 ) -> StreamingResponse:
     """Convert a response result or envelope back into a :class:`StreamingResponse`.
 
@@ -1032,6 +1045,9 @@ async def stream_response_result(
       ``mode="json"`` before serialization. With *named_events* (Anthropic Messages,
       OpenAI Responses), a chunk whose ``type`` is a plain event name is preceded by
       ``event: <type>``, and no ``[DONE]`` sentinel is sent.
+
+    Enable ``observe_parsed_events`` only when the Gateway owns the decoded
+    dictionaries and each frame has a fresh payload.
 
     Body-framing headers (``content-length``, ``content-encoding``,
     ``transfer-encoding``, ``content-type``) are stripped from *headers* and
@@ -1054,6 +1070,8 @@ async def stream_response_result(
             headers={**safe_headers, "content-type": "application/json"},
         )
     else:
+        observe_parsed_events = observe_parsed_events and 200 <= status_code < 300
+
         # AsyncIterator — re-encode as SSE
         async def _sse_gen():
             async for chunk in response_payload:
@@ -1064,7 +1082,11 @@ async def stream_response_result(
                     if isinstance(event_type, str) and _SSE_EVENT_NAME.fullmatch(event_type)
                     else ""
                 )
-                yield f"{event_line}data: {json.dumps(payload)}\n\n".encode()
+                frame = f"{event_line}data: {json.dumps(payload)}\n\n"
+                if observe_parsed_events and len(frame) >= _MIN_PARSED_SSE_FRAME_BYTES and type(payload) is dict:
+                    yield ParsedSSEBody(frame, payload)
+                else:
+                    yield frame.encode()
             if not named_events:
                 yield b"data: [DONE]\n\n"
 
@@ -1082,6 +1104,177 @@ def _is_systemone_path(path: str) -> bool:
 def _path_backend_format(path: str) -> BackendFormat:
     """Default backend format when neither the model entity nor middleware set one."""
     return BackendFormat.SYSTEMONE if _is_systemone_path(path) else BackendFormat.OPENAI_CHAT
+
+
+def is_json_media_type(content_type: str | None) -> bool:
+    """Whether a request ``Content-Type`` is JSON; a missing one counts as JSON for back-compat."""
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    return media_type in ("", "application/json") or media_type.endswith("+json")
+
+
+def _seed_model(virtual_model: VirtualModel, body_model: Any) -> Any:
+    """Apply the VM's ``default_model_entity`` to a requested model.
+
+    For a LoRA composite ``{base}&adapters/{ws}/{name}`` routed through the base model's VM,
+    only the base segment is replaced so the adapter suffix survives. Example: body
+    ``myvm&adapters/a-ws/a-name`` + default ``base-ws/base`` -> ``base-ws/base&adapters/a-ws/a-name``.
+    A non-composite model is replaced wholesale; with no default the model is returned as-is.
+    """
+    default = virtual_model.default_model_entity
+    if not default:
+        return body_model
+    adapter_parts = (
+        parse_adapters_suffix(body_model) if isinstance(body_model, str) and "&adapters/" in body_model else None
+    )
+    if adapter_parts is None:
+        return default
+    _, adapter_workspace, adapter_name = adapter_parts
+    return format_adapter_composite(default, adapter_workspace, adapter_name)
+
+
+def _refuse_raw_body(reason: str) -> NoReturn:
+    raise HTTPException(
+        status_code=http_status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        detail=f"{reason}, which requires a JSON request body.",
+    )
+
+
+async def _vm_preflight(
+    request: Request,
+    workspace: str,
+    vm_name: str,
+    virtual_model: VirtualModel,
+    trailing_uri: str,
+    requested_model: str | None,
+    model_cache: "ModelCache",
+    registry: "MiddlewareRegistry",
+) -> str:
+    """Run the checks every VirtualModel request passes before routing, and return its request id.
+
+    A VM in :attr:`MiddlewareRegistry.broken_vms` (a referenced ``config_id`` was deleted, a plugin
+    failed validation, or a referenced plugin isn't loaded) gets a 503 instead of silently bypassing
+    its middleware. Recovery is automatic once the next IGW polling cycle re-resolves the VM.
+    """
+    refuse_router_keys(request.headers, model_cache.router_keys())
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    await execute_access_checks(
+        registry.plugins,
+        InferenceAccessRequest(
+            request_id=request_id,
+            workspace=workspace,
+            path=trailing_uri,
+            method=request.method,
+            headers=dict(request.headers),
+            virtual_model_id=f"{workspace}/{vm_name}",
+            requested_model=requested_model,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
+        ),
+    )
+    if (workspace, vm_name) in registry.broken_vms:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"Middleware configuration unavailable for VirtualModel "
+                f"'{workspace}/{vm_name}'. A referenced config may have been "
+                "deleted, or a plugin failed to validate it."
+            ),
+        )
+    return request_id
+
+
+async def virtual_model_raw_proxy(
+    *,
+    request: Request,
+    workspace: str,
+    vm_name: str,
+    virtual_model: VirtualModel,
+    trailing_uri: str,
+    requested_model: str | None,
+    http_client: ClientSession,
+    model_cache: "ModelCache",
+    registry: "MiddlewareRegistry",
+) -> Response:
+    """Proxy a non-JSON body (multipart, binary) through a VirtualModel byte-for-byte.
+
+    The model is resolved from the VM (``default_model_entity``, or *requested_model* for a
+    LoRA composite URL name) since the body cannot carry one. Anything that needs to read or
+    rewrite the body (inference middleware, a provider's ``required_extra_body``, a System One
+    backend) is refused with 415 rather than bypassed. The caller must have read the body
+    before resolving *virtual_model*, so the checks see the configuration current at dispatch.
+    The upstream response is streamed back unchanged, including its ``Content-Type``.
+    """
+    await _vm_preflight(
+        request, workspace, vm_name, virtual_model, trailing_uri, requested_model, model_cache, registry
+    )
+    key = (workspace, vm_name)
+    if any(virtual_model.middleware_calls()) or any(
+        calls.get(key)
+        for calls in (
+            registry.request_middleware_calls,
+            registry.response_middleware_calls,
+            registry.post_response_middleware_calls,
+        )
+    ):
+        _refuse_raw_body(f"VirtualModel '{workspace}/{vm_name}' has inference middleware configured")
+
+    model = _seed_model(virtual_model, requested_model)
+    if not isinstance(model, str):
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"VirtualModel '{workspace}/{vm_name}' has no default_model_entity to route a non-JSON body.",
+        )
+    model_ref = parse_model_entity_ref(model)
+    await enforce_model_ref_access(workspace, model_ref)
+
+    entity = model_cache.get_from_model_entity(model_ref.workspace, model_ref.name)
+    if entity is None:
+        raise_model_entity_not_found(model_ref.workspace, model_ref.name)
+    if not entity.model_providers:
+        raise_no_providers_for_model_entity(model_ref.workspace, model_ref.name)
+    _, provider_info = entity.model_providers[0]
+    provider = provider_info.model_provider
+    if provider.api_key_secret_name and not provider_info.secret_value:
+        raise_unresolved_provider_secret(provider.workspace, provider.name)
+    if _is_systemone_path(trailing_uri) or resolve_backend_format(entity, virtual_model) is BackendFormat.SYSTEMONE:
+        _refuse_raw_body(f"Model '{model_ref.workspace}/{model_ref.name}' is served by a System One backend")
+    if provider.required_extra_body:
+        _refuse_raw_body(f"Model provider '{provider.workspace}/{provider.name}' sets required body parameters")
+
+    await wait_for_adapter_warmup()
+    if is_mock_provider(provider.name):
+        return await handle_mock_request(
+            request=request,
+            trailing_uri=trailing_uri,
+            default_extra_headers=provider.default_extra_headers,
+            request_body={},
+        )
+
+    next_request_info = await build_next_request(
+        request,
+        host_url=provider.host_url,
+        trailing_uri=trailing_uri,
+        auth_token=provider_info.secret_value,
+        auth_header_format=provider.auth_header_format,
+        body=await request.body(),
+        default_extra_headers=provider.default_extra_headers,
+        required_extra_headers=provider.required_extra_headers,
+    )
+    next_request_info.headers.update(context_headers(provider, request.headers, gateway_seal()))
+    response = await proxy_request(
+        http_client,
+        next_request_info,
+        upstream_context=UpstreamProviderContext(
+            model_provider_name=provider.name,
+            provider_host_url=provider.host_url,
+            model_name=f"{model_ref.workspace}/{model_ref.name}",
+            purpose=f"proxying {trailing_uri!r}",
+            workspace=workspace,
+        ),
+    )
+    request.scope.setdefault("state", {})[RAW_PROVIDER_PASSTHROUGH] = True
+    return response
 
 
 async def virtual_model_proxy(
@@ -1110,39 +1303,19 @@ async def virtual_model_proxy(
     Pipeline: seed ``body["model"]`` → inline fileset images → build context → request middleware
     → resolve model entity → proxy with served model name → restore model entity → response
     middleware → :func:`stream_response_result` → post-response fire-and-forget (non-streaming only).
-
-    If the VirtualModel is in :attr:`MiddlewareRegistry.broken_vms` (because a
-    referenced ``config_id`` was deleted upstream, a plugin failed validation, or
-    a referenced plugin isn't loaded) the request short-circuits with a 503
-    instead of silently bypassing the middleware chain. Recovery is automatic
-    once the next IGW polling cycle re-resolves the VM cleanly.
+    A VM with broken middleware configuration gets a 503 (see :func:`_vm_preflight`).
     """
-    refuse_router_keys(request.headers, model_cache.router_keys())
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
-    await execute_access_checks(
-        registry.plugins,
-        InferenceAccessRequest(
-            request_id=request_id,
-            workspace=workspace,
-            path=trailing_uri,
-            method=request.method,
-            headers=dict(request.headers),
-            virtual_model_id=f"{workspace}/{vm_name}",
-            requested_model=json_body["model"] if isinstance(json_body.get("model"), str) else None,
-            middleware_names=frozenset(
-                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
-            ),
-        ),
+    body_model = json_body.get("model")
+    request_id = await _vm_preflight(
+        request,
+        workspace,
+        vm_name,
+        virtual_model,
+        trailing_uri,
+        body_model if isinstance(body_model, str) else None,
+        model_cache,
+        registry,
     )
-    if (workspace, vm_name) in registry.broken_vms:
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                f"Middleware configuration unavailable for VirtualModel "
-                f"'{workspace}/{vm_name}'. A referenced config may have been "
-                "deleted, or a plugin failed to validate it."
-            ),
-        )
 
     request_middleware_calls = registry.request_middleware_calls.get((workspace, vm_name), [])
     logger.debug(
@@ -1155,36 +1328,13 @@ async def virtual_model_proxy(
         len(request_middleware_calls),
     )
 
-    # Seed body["model"] if a default is set on the virtual model.
-    #
-    # For a LoRA adapter, the request model is a composite
-    # ``{base}&adapters/{adapter_ws}/{adapter_name}`` routed through the *base* model's
-    # VM (see resolve_vm_for_model). In that case, splice the VM's default_model_entity
-    # into ONLY the base segment and preserve the ``&adapters/...`` suffix, so the request
-    # inherits the base VM's middleware while still resolving to the adapter's served model
-    # entity. Example: body ``myvm-ws/myvm&adapters/a-ws/a-name`` + default ``base-ws/base``
-    # → ``base-ws/base&adapters/a-ws/a-name``. A non-composite body is replaced wholesale
-    # (the existing behavior); if default_model_entity is unset, body["model"] is left as-is.
     if virtual_model.default_model_entity:
-        body_model = json_body.get("model")
-        adapter_parts = (
-            parse_adapters_suffix(body_model) if isinstance(body_model, str) and "&adapters/" in body_model else None
-        )
-        if adapter_parts is not None:
-            # Splice the request's adapter onto the VM's base entity. default_model_entity
-            # is used verbatim as the prefix (not parsed - it's an unrestricted field).
-            # Example: body ``myvm&adapters/a-ws/a-name`` + default ``base-ws/base`` ->
-            # ``base-ws/base&adapters/a-ws/a-name``.
-            _, adapter_workspace, adapter_name = adapter_parts
-            json_body["model"] = format_adapter_composite(
-                virtual_model.default_model_entity, adapter_workspace, adapter_name
-            )
-        else:
-            json_body["model"] = virtual_model.default_model_entity
+        json_body["model"] = _seed_model(virtual_model, json_body.get("model"))
 
     # Inline fileset image references before any middleware runs, so plugins (e.g.
     # guardrails) and the original_request snapshot see the actual image.
     await resolve_fileset_images(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
+    await wait_for_adapter_warmup()
 
     # Build per-request context.  original_request captures the state after model
     # seeding but before any plugin runs; plugins receive a separate InferenceRequest
@@ -1298,6 +1448,14 @@ async def virtual_model_proxy(
             model_name=restored_model_id,
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
+        )
+        reasoning_notes = translate_reasoning(
+            json_body,
+            proxy_path,
+            model_cache.metadata_for(resolved_model_entity),
+            restored_model_id,
+            resolved_model_provider_info.model_provider.default_extra_body,
+            resolved_model_provider_info.model_provider.host_url,
         )
 
         if (
@@ -1430,7 +1588,7 @@ async def virtual_model_proxy(
 
         inference_response = InferenceResponse(
             result=proxy_response_result,
-            headers=dict(response_headers),
+            headers=dict(response_headers) | reasoning_note_headers(reasoning_notes),
             response_body_annotations=dict(ctx.response_body_annotations),
         )
 
@@ -1476,6 +1634,13 @@ async def virtual_model_proxy(
             response_status,
             response_with_annotations.headers,
             named_events=_uses_named_sse_events(trailing_uri),
+            # Only the built-in decoder owns fresh JSON dicts. Plugins can
+            # retain or mutate a payload while an ASGI relay is sending it.
+            observe_parsed_events=(
+                upstream_context is not None
+                and not response_middleware_calls
+                and request.get(TYPED_SSE_OBSERVATION) is True
+            ),
         )
     except Exception:
         record_upstream_request(metric_labels, response_status, 500)

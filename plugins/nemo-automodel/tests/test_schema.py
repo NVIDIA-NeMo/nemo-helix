@@ -137,6 +137,23 @@ def test_distillation_auto_rejects_resolved_encoder_recipe() -> None:
     assert resolved.training.recipe == "auto"
 
 
+def test_an_encoder_recipe_rejects_unfreeze_modules_with_lora() -> None:
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": "embed",
+            "dataset": {"training": "default/train"},
+            "training": {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"glob": "*pooler*"}],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not supported for the bi_encoder recipe"):
+        spec.with_resolved_recipe("embedding")
+    assert spec.with_resolved_recipe("causal_lm").training.recipe == "auto"
+
+
 def test_encoder_recipes_apply_nemotron_job_defaults() -> None:
     embed = AutomodelJobInput.model_validate(
         {
@@ -445,13 +462,14 @@ def test_backend_rejects_an_unknown_kernel() -> None:
 
 @pytest.mark.parametrize(
     "backend",
-    [{"attn": "cudnn"}, {"dispatcher": "mok"}],
-    ids=["attn-cudnn", "dispatcher-mok"],
+    [{"attn": "cudnn"}, {"dispatcher": "mok"}, {"dispatcher": "uccl_ep"}],
+    ids=["attn-cudnn", "dispatcher-mok", "dispatcher-uccl-ep"],
 )
 def test_backend_rejects_kernels_the_training_image_cannot_run(backend: dict[str, str]) -> None:
-    """Automodel 0.7.0 has both, but neither runs in a Customizer job.
+    """Automodel has them, but none runs in a Customizer job.
 
     'mok' needs the mixture-of-kittens extra, which the nhx-automodel image does not install.
+    'uccl_ep' needs the UCCL-EP library, which the image does not build (Automodel's image skips it too).
     'cudnn' attention exists only for a few sparse-attention models (GLM DSA, Qwen3.8 Flash-Next).
     """
     with pytest.raises(ValidationError, match="backend"):
@@ -483,7 +501,18 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
             None,
         ),
         ({"training_type": "partial_sft", "freeze_modules": [{"glob": "*.layers.0.*"}]}, None),
-        ({"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]}, None),
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        (
+            {"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]},
+            "unfreeze_modules with LoRA needs finetuning_type lora_merged",
+        ),
         (
             {
                 "training_type": "partial_distillation",
@@ -510,7 +539,8 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
     ids=[
         "partial-full-weights-both",
         "partial-lora-freeze",
-        "partial-lora-unfreeze",
+        "partial-lora-merged-unfreeze",
+        "partial-unmerged-lora-unfreeze",
         "partial-distillation-lora-merged",
         "partial-without-selectors",
         "partial-distillation-without-teacher",
@@ -627,19 +657,24 @@ def test_a_removed_field_is_rejected(dataset: dict[str, Any], training: dict[str
 
 
 @pytest.mark.parametrize(
-    ("dataset", "export"),
+    ("dataset", "export", "backend"),
     [
-        ({"training": "default/train", "validation": None}, None),
-        ({"training": "default/train", "validation": "default/val"}, None),
-        ({"training": "default/train"}, {"primary": "hf", "pooling": "avg", "normalize": True}),
+        ({"training": "default/train", "validation": None}, None, None),
+        ({"training": "default/train", "validation": "default/val"}, None, None),
+        ({"training": "default/train"}, {"primary": "hf", "pooling": "avg", "normalize": True}, None),
+        ({"training": "default/train"}, None, {"dispatcher": "uccl_ep", "attn": "te"}),
     ],
-    ids=["validation-null", "validation-reference", "export-pooling"],
+    ids=["validation-null", "validation-reference", "export-pooling", "dispatcher-uccl-ep"],
 )
-def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any], export: dict | None) -> None:
-    """Jobs stored before ``dataset.validation`` or ``export.pooling``/``normalize`` were removed carry them."""
+def test_a_stored_job_with_a_removed_field_still_renders(
+    dataset: dict[str, Any], export: dict | None, backend: dict | None
+) -> None:
+    """Jobs stored before ``dataset.validation``, ``export.pooling``/``normalize`` or ``uccl_ep`` were removed."""
     training: dict[str, Any] = {"training_type": "sft"}
     if export is not None:
         training["retrieval"] = {"export": export}
+    if backend is not None:
+        training["backend"] = backend
     stored = {
         "model": "default/base",
         "dataset": dataset,
@@ -657,6 +692,9 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+    if backend is not None:
+        assert job.training.backend is not None
+        assert job.training.backend.dispatcher is None and job.training.backend.attn == "te"
 
 
 def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
@@ -670,3 +708,11 @@ def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> Non
         OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
     with pytest.raises(ValidationError):
         OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})
+    job = {
+        "model": "llama",
+        "dataset": {"training": "default/train"},
+        "optimizer": {"optimizer": "FusedAdam", "fused_adam": options},
+    }
+    AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "bf16"}})
+    with pytest.raises(ValidationError, match="requires bf16 weights"):
+        AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "fp16"}})

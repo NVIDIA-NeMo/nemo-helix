@@ -16,7 +16,6 @@ from typing import Any, cast
 
 import pytest
 from nhx_evals_sdk.agent_eval.runtimes.fabric import _sandbox_execution
-from nhx_evals_sdk.agent_eval.runtimes.fabric.container_runtime import FabricContainerRuntime
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.sandbox.base import SandboxHandle
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
@@ -358,14 +357,3 @@ async def test_sandbox_artifacts_under_out_are_remapped_to_the_downloaded_tree(t
     assert "elsewhere" not in trial.evidence.descriptors
     assert "escape" not in trial.evidence.descriptors  # a manifest path must not point outside the evidence dir
     assert "symlinked" not in trial.evidence.descriptors  # nor resolve outside it through a symlink in /out
-
-
-def test_container_runtime_alias_warns_and_forwards_to_sandbox_mode() -> None:
-    provider = _FakeProvider()
-    with pytest.warns(DeprecationWarning, match="FabricAgentRuntime\\(config, sandbox=provider"):
-        runtime = FabricContainerRuntime(_CONFIG, provider=provider, image="img:test")  # type: ignore[arg-type]
-
-    assert isinstance(runtime, FabricAgentRuntime)
-    info = runtime.runner_info()
-    assert info.name == "fabric"
-    assert info.config["sandbox"] == "fake" and info.config["image"] == "img:test"

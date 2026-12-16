@@ -80,7 +80,9 @@ const AssistantTopBarChatPopout: FC<{ workspace: string }> = ({ workspace }) => 
 
   // The popover dismisses on Esc / outside click; just mirror that here.
   const handleOpenChange = useCallback((open: boolean) => {
-    if (!open) setIsOpen(false);
+    if (!open) {
+      setIsOpen(false);
+    }
   }, []);
 
   // The controlled popover treats this trigger as "outside" its content, so a
@@ -88,7 +90,9 @@ const AssistantTopBarChatPopout: FC<{ workspace: string }> = ({ workspace }) => 
   // dismissal while open and let the click own the toggle.
   const handleTriggerPointerDown = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
-      if (isOpen) event.stopPropagation();
+      if (isOpen) {
+        event.stopPropagation();
+      }
     },
     [isOpen]
   );
@@ -239,7 +243,9 @@ const AssistantTopBarChatPopout: FC<{ workspace: string }> = ({ workspace }) => 
 export const AssistantTopBarChat: FC = () => {
   const workspace = useWorkspaceFromPathIfExists();
 
-  if (!ASSISTANT_STUDIO_ENABLED || !workspace) return null;
+  if (!ASSISTANT_STUDIO_ENABLED || !workspace) {
+    return null;
+  }
 
   return <AssistantTopBarChatPopout workspace={workspace} />;
 };

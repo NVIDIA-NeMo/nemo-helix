@@ -18,7 +18,9 @@ interface TrendTooltipProps {
 
 export const TrendTooltip: FC<TrendTooltipProps> = ({ active, payload, metric }) => {
   const point = payload?.[0]?.payload;
-  if (!active || !point) return null;
+  if (!active || !point) {
+    return null;
+  }
   return (
     <ChartTooltipSurface label={point.name}>
       <div className="flex flex-col gap-0.5">

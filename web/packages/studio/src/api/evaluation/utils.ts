@@ -60,7 +60,9 @@ export const evalJobConfigLabel = (job: HelixJobResponse): string | null => {
   const spec = specOf(job);
   if (evalJobKind(job) === 'dataset') {
     const dataset = asNonEmptyString(spec.dataset);
-    if (!dataset) return null;
+    if (!dataset) {
+      return null;
+    }
     const [filesetRef] = dataset.split('#');
     return filesetRef.split('/').pop() || filesetRef;
   }
@@ -81,15 +83,22 @@ export const evalDurationMs = (metadata?: Record<string, string> | null): number
   const raw = metadata?.[EVAL_DURATION_METADATA_KEY];
   // Metadata is free-form and hand-editable, so treat anything that is not a non-negative number as
   // absent. `Number('')` is 0, which would otherwise render as a confident "0ms".
-  if (raw == null || raw.trim() === '') return undefined;
+  if (raw == null || raw.trim() === '') {
+    return undefined;
+  }
   const seconds = Number(raw);
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 };
 
-export const publishedEvaluationName = (job: HelixJobResponse): string | null => {
-  const intake = asRecord(asRecord(specOf(job).publication)?.intake);
-  return asNonEmptyString(intake?.evaluation_id) ?? null;
+/** The Evaluation a spec's `publication.intake` names. Specs stored before `evaluation_id` was
+ *  renamed to `evaluation_name` still carry the old key, so both are read. */
+export const intakeEvaluationName = (intake: unknown): string | undefined => {
+  const record = asRecord(intake);
+  return asNonEmptyString(record?.evaluation_name) ?? asNonEmptyString(record?.evaluation_id);
 };
+
+export const publishedEvaluationName = (job: HelixJobResponse): string | null =>
+  intakeEvaluationName(asRecord(specOf(job).publication)?.intake) ?? null;
 
 export const toEvalJobRow = (job: HelixJobResponse): EvalJobRow => ({
   id: job.id || job.name,
@@ -122,19 +131,27 @@ interface MetricWithScore {
 export const getMetricsAsList = (tasks?: EvaluationResultTasks): MetricWithScore[] => {
   const metricsAsList: MetricWithScore[] = [];
 
-  if (!tasks) return metricsAsList;
+  if (!tasks) {
+    return metricsAsList;
+  }
 
   for (const [taskName, task] of Object.entries(tasks)) {
     const t = task as EvaluationResultTasks[string];
-    if (!t?.metrics) continue;
+    if (!t?.metrics) {
+      continue;
+    }
 
     for (const [metricName, metricValue] of Object.entries(t.metrics)) {
       const mv = metricValue as { scores?: Record<string, { value?: unknown }> };
-      if (!mv?.scores) continue;
+      if (!mv?.scores) {
+        continue;
+      }
 
       for (const [key, valueObj] of Object.entries(mv.scores)) {
         const vo = valueObj as { value?: unknown };
-        if (vo?.value == null) continue;
+        if (vo?.value == null) {
+          continue;
+        }
 
         metricsAsList.push({
           task: taskName,

@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { BASE_URL } from '@studio/constants/environment';
 
 const LEGACY_STUDIO_BASE_PATH = '/studio';
 
 const getNormalizedBaseUrl = (): string => {
-  const normalized = BASE_URL.replace(/\/+$/, '');
+  const normalized = trimTrailingSlashes(BASE_URL);
   return normalized === '/' ? '' : normalized;
 };
 
@@ -38,7 +39,9 @@ const getStudioPathname = (pathname: string): string => {
       ? pathname.slice(baseUrl.length) || '/'
       : pathname;
 
-  if (pathWithoutBaseUrl === LEGACY_STUDIO_BASE_PATH) return '/';
+  if (pathWithoutBaseUrl === LEGACY_STUDIO_BASE_PATH) {
+    return '/';
+  }
   if (pathWithoutBaseUrl.startsWith(`${LEGACY_STUDIO_BASE_PATH}/`)) {
     return pathWithoutBaseUrl.slice(LEGACY_STUDIO_BASE_PATH.length);
   }
@@ -47,7 +50,9 @@ const getStudioPathname = (pathname: string): string => {
 };
 
 const rewriteWorkspacePath = (pathname: string, currentWorkspace: string | undefined): string => {
-  if (!currentWorkspace || !pathname.startsWith('/workspaces/')) return pathname;
+  if (!currentWorkspace || !pathname.startsWith('/workspaces/')) {
+    return pathname;
+  }
 
   const [, remainder] = pathname.match(/^\/workspaces\/[^/]+(\/.*)?$/) ?? [];
   return `/workspaces/${encodeURIComponent(currentWorkspace)}${remainder ?? ''}`;
@@ -61,7 +66,9 @@ export const getStudioInternalLinkTarget = (
   origin = window.location.origin,
   currentWorkspace?: string
 ): string | undefined => {
-  if (!href) return undefined;
+  if (!href) {
+    return undefined;
+  }
 
   let url: URL;
   try {
@@ -77,7 +84,9 @@ export const getStudioInternalLinkTarget = (
     return workspaceDashboardPath ? `${workspaceDashboardPath}${url.search}${url.hash}` : undefined;
   }
 
-  if (!isStudioRoute(pathname)) return undefined;
+  if (!isStudioRoute(pathname)) {
+    return undefined;
+  }
 
   return `${rewriteWorkspacePath(pathname, currentWorkspace)}${url.search}${url.hash}`;
 };

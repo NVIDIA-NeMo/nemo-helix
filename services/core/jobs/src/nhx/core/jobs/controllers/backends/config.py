@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+from typing import Literal
 
 from nemo_helix_plugin.capabilities import probe_docker
 from nhx.common.config import Runtime
@@ -13,6 +14,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import (
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
 )
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import BaseKubernetesExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.subprocess import (
     SubprocessJobExecutionProfile,
     SubprocessJobExecutionProfileConfig,
@@ -44,12 +46,19 @@ class DefaultExecutionProfileConfig(BaseModel):
     )
 
 
+DistributedScheduler = Literal["volcano", "kai"]
+
+
 def get_default_executor_profiles_for_runtime(
     runtime: Runtime,
     defaults: DefaultExecutionProfileConfig,
     enable_subprocess_executor: bool | None = None,
+    distributed_scheduler: DistributedScheduler = "volcano",
 ) -> list:
-    """Returns a list of default executor profiles based on the deployment runtime."""
+    """Returns a list of default executor profiles based on the deployment runtime.
+
+    ``distributed_scheduler`` picks the backend of the default ``gpu_distributed`` profile.
+    """
     if enable_subprocess_executor is None:
         enable_subprocess_executor = runtime != Runtime.KUBERNETES
 
@@ -101,11 +110,15 @@ def get_default_executor_profiles_for_runtime(
                     backend="kubernetes_job",
                     config=defaults.kubernetes_job,
                 ),
-                VolcanoJobExecutionProfile(
+                KubernetesJobExecutionProfile(
                     provider="gpu_distributed",
                     profile="default",
-                    backend="volcano_job",
-                    config=defaults.volcano_job,
+                    backend="kubernetes_job",
+                    config=defaults.kubernetes_job,
+                )
+                if distributed_scheduler == "kai"
+                else VolcanoJobExecutionProfile(
+                    provider="gpu_distributed", profile="default", backend="volcano_job", config=defaults.volcano_job
                 ),
             ]
         )
@@ -197,6 +210,15 @@ def merge_executor_profiles(
                 continue
             merged_config_data = default_executor.config.model_dump()
             merged_config_data.update(custom_executor.config.model_dump(exclude_unset=True))
+            if isinstance(default_executor.config, BaseKubernetesExecutionProfileConfig) and isinstance(
+                custom_executor.config, BaseKubernetesExecutionProfileConfig
+            ):
+                # The server-only endpoint is excluded from both model dumps, so merge it explicitly.
+                # An omitted value inherits the default. Explicit null disables task I/O export for this profile.
+                config = custom_executor.config
+                if "task_io_otlp_logs_endpoint" not in config.model_fields_set:
+                    config = default_executor.config
+                merged_config_data["task_io_otlp_logs_endpoint"] = config.task_io_otlp_logs_endpoint
             merged_config = type(default_executor.config)(**merged_config_data)
             merged_executors[key] = custom_executor.model_copy(update={"config": merged_config})
         # Otherwise, just add the custom executor

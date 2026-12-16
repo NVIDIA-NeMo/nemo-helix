@@ -10,26 +10,38 @@ dataset: which column identifies a test case.
 
 from __future__ import annotations
 
+from typing import Any
+
 from nemo_evals.intake.mapping import DEFAULT_AGENT_VERSION
 from nemo_evals.intake.publish import DEFAULT_MAX_OTLP_REQUEST_BYTES
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class IntakePublicationSpec(BaseModel):
     """Publish this run's trials and scores to Intake, under an Evaluation that already exists.
 
-    ``evaluation_id`` is the *name* of a ``client.evaluations`` record. Intake stores that record as
-    its ``Experiment`` entity and the SDK's ``publish_to_intake`` calls the argument
-    ``experiment_id``, but the value is the same one either way — the parent ``client.experiments``
-    group is a different resource and is not what goes here. The job never creates the Evaluation: a
-    missing one is an error, because nothing in an eval spec can supply the dataset identity
-    ``evaluations.create`` requires.
+    ``evaluation_name`` is the *name* of a ``client.evaluations`` record — not an entity id, and not
+    the parent ``client.experiments`` group, which is a different resource. The job never creates
+    the Evaluation: a missing one is an error, because nothing in an eval spec can supply the
+    dataset identity ``evaluations.create`` requires.
+
+    ``evaluation_id`` is the former name of this field and is still accepted on input as a
+    deprecated alias, because saved job specs and older clients send it. Output always uses
+    ``evaluation_name``.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    evaluation_id: str = Field(
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_both_names(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "evaluation_name" in data and "evaluation_id" in data:
+            raise ValueError("Pass evaluation_name only; evaluation_id is its deprecated alias.")
+        return data
+
+    evaluation_name: str = Field(
         min_length=1,
+        validation_alias=AliasChoices("evaluation_name", "evaluation_id"),
         description="Name of the existing Evaluation to publish under. Must already exist; the job does not create it.",
     )
     # Both are `min_length=1` because an empty string is worse than omitting them: `agent_name=""`

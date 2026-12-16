@@ -67,7 +67,9 @@ export const NON_OVERRIDABLE_FLAGS: ReadonlySet<string> = new Set(['flagOverride
  */
 const safeStorage = (): Storage | null => {
   try {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined') {
+      return null;
+    }
     return window.localStorage ?? null;
   } catch {
     return null;
@@ -82,7 +84,9 @@ const safeStorage = (): Storage | null => {
  */
 const readOverridesBlob = (): Record<string, unknown> => {
   const storage = safeStorage();
-  if (!storage) return {};
+  if (!storage) {
+    return {};
+  }
 
   let raw: string | null = null;
   try {
@@ -91,7 +95,9 @@ const readOverridesBlob = (): Record<string, unknown> => {
     // getItem can still throw even once the getter itself succeeded.
     return {};
   }
-  if (!raw) return {};
+  if (!raw) {
+    return {};
+  }
 
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -157,7 +163,7 @@ const validEntries = (
 };
 
 /**
- * Build the env-shaped override layer to merge over `import.meta.env`.
+ * Build the env-shaped override layer to merge over the deployment settings (`readAllEnv`).
  *
  * Returns env-var-keyed strings so the caller can spread it straight into the
  * `EnvConfig` handed to `parseFlags`.
@@ -194,7 +200,9 @@ export const readStoredOverrides = (definitions: Record<string, FlagDescriptor>)
  */
 export const writeStoredOverrides = (blob: OverrideBlob): boolean => {
   const storage = safeStorage();
-  if (!storage) return false;
+  if (!storage) {
+    return false;
+  }
 
   try {
     if (Object.keys(blob).length === 0) {

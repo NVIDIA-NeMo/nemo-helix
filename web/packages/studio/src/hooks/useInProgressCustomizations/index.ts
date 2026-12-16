@@ -73,7 +73,9 @@ const toInProgressCustomization = (job: HelixJobResponse): InProgressCustomizati
   const spec = asRecord(job.spec);
   const outputName = asNonEmptyString(asRecord(spec?.output)?.name);
   // A run that declares no output has nothing for the user to wait for.
-  if (!outputName) return null;
+  if (!outputName) {
+    return null;
+  }
   return {
     jobName: job.name,
     outputName,
@@ -134,14 +136,20 @@ export const useInProgressCustomizations = (
 
   const previousJobNames = useRef<{ workspace: string; jobNames: string[] } | null>(null);
   useEffect(() => {
-    if (!enabled || !data) return;
+    if (!enabled || !data) {
+      return;
+    }
     const jobNames = runs.map((run) => run.jobName);
     const previous = previousJobNames.current;
     previousJobNames.current = { workspace, jobNames };
     // Keyed by workspace: comparing a new workspace's first result against the previous
     // one's names would read every job that did not carry over as finished.
-    if (!previous || previous.workspace !== workspace) return;
-    if (previous.jobNames.every((name) => jobNames.includes(name))) return;
+    if (!previous || previous.workspace !== workspace) {
+      return;
+    }
+    if (previous.jobNames.every((name) => jobNames.includes(name))) {
+      return;
+    }
     // Both key families: the paged list behind the table and the infinite one behind
     // every model dropdown.
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });

@@ -69,7 +69,7 @@ def test_without_a_checkpoint_training_starts_from_scratch(tmp_path: Path) -> No
 class _Flow:
     """The trainer's callback handling: its flow callback first, then ours."""
 
-    def __init__(self, *, save_strategy: str = "epoch", max_steps: int = 30) -> None:
+    def __init__(self, *, save_strategy: str = "epoch", eval_strategy: str = "epoch", max_steps: int = 30) -> None:
         pytest.importorskip("transformers")
         from transformers.trainer_callback import CallbackHandler, DefaultFlowCallback, TrainerControl, TrainerState
         from transformers.training_args import TrainingArguments
@@ -83,7 +83,7 @@ class _Flow:
             SimpleNamespace(
                 logging_first_step=False,
                 logging_strategy="steps",
-                eval_strategy="epoch",
+                eval_strategy=eval_strategy,
                 eval_delay=0,
                 save_strategy=save_strategy,
             ),
@@ -112,6 +112,29 @@ def test_a_requested_pause_saves_and_stops_at_the_end_of_the_step() -> None:
     assert flow.pause.stopped
     assert control.should_save and control.should_training_stop and control.should_log
     assert not control.should_evaluate
+
+
+@pytest.mark.parametrize(
+    ("eval_strategy", "step", "skipped"), [("steps", 10, True), ("steps", 7, False), ("no", 10, False)]
+)
+def test_a_pause_skips_a_validation_due_at_its_step(eval_strategy: str, step: int, skipped: bool) -> None:
+    """Validating first could outlast the shutdown grace, and the checkpoint would not be saved."""
+    flow = _Flow(eval_strategy=eval_strategy)
+    flow.requested.set()
+
+    assert not flow.step_end(step).should_evaluate
+    assert flow.pause.validation_skipped is skipped
+
+
+def test_the_resume_validates_once_the_checkpoint_is_restored() -> None:
+    pytest.importorskip("transformers")
+    evaluated: list[int] = []
+    pause = create_pause_callback(threading.Event(), validate_on_resume=True)
+    pause.trainer = SimpleNamespace(evaluate=lambda: evaluated.append(1))
+
+    pause.on_train_begin(None, SimpleNamespace(global_step=10), None)
+
+    assert evaluated == [1]
 
 
 def test_the_pause_step_is_saved_once() -> None:
@@ -212,6 +235,7 @@ def run_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         def train(self, resume_from_checkpoint: str | None = None) -> SimpleNamespace:
             seen["resume_from_checkpoint"] = resume_from_checkpoint
             pause = self.callbacks[-1]
+            seen["trainer_attached"] = pause.trainer is self
             if _Poller.pause:
                 pause.stopped = True
                 self.state.global_step = 7
@@ -231,7 +255,14 @@ def run_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         lambda *args, **kwargs: object(),
     )
     monkeypatch.setattr(unsloth_sft, "PausePoller", _Poller)
-    monkeypatch.setattr(unsloth_sft, "create_pause_callback", lambda requested: SimpleNamespace(stopped=False))
+    monkeypatch.setattr(
+        unsloth_sft,
+        "create_pause_callback",
+        lambda requested, validate: (
+            seen.update(validate=validate)
+            or SimpleNamespace(stopped=False, validation_skipped=seen["skipped"], trainer=None)
+        ),
+    )
     monkeypatch.setattr(_Poller, "pause", False)
 
     spec = UnslothJobOutput(
@@ -243,8 +274,9 @@ def run_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     checkpoints = tmp_path / "training" / "checkpoints"
     output = tmp_path / "output_model"
 
-    def run(*, pause: bool = False) -> tuple[dict[str, Any], dict[str, Any], _Progress]:
+    def run(*, pause: bool = False, skipped: bool = False) -> tuple[dict[str, Any], dict[str, Any], _Progress]:
         _Poller.pause = pause
+        seen["skipped"] = skipped
         progress = _Progress()
         # Kept for a test whose run raises before returning it.
         setattr(run, "progress", progress)
@@ -330,3 +362,24 @@ def test_a_resume_continues_from_the_pause_checkpoint(run_training: Any) -> None
     assert seen["resume_from_checkpoint"] == str(pause_checkpoint)
     assert progress.rewound_to == [7]
     assert not (run_training.checkpoints.parent / "PAUSED").exists()
+
+
+def test_a_resume_validates_the_step_the_pause_skipped(run_training: Any) -> None:
+    run_training(pause=True, skipped=True)
+    metadata = run_training.checkpoints.parent / "PAUSED.json"
+    assert json.loads(metadata.read_text(encoding="utf-8")) == {"validation_skipped": True}
+    _complete(run_training.checkpoints, 7)
+
+    _, seen, _ = run_training()
+
+    assert seen["validate"] and seen["trainer_attached"]
+    assert not metadata.exists()
+
+
+def test_a_resume_to_an_earlier_step_leaves_the_skipped_validation_to_the_schedule(run_training: Any) -> None:
+    run_training(pause=True, skipped=True)
+    _complete(run_training.checkpoints, 5)
+
+    _, seen, _ = run_training()
+
+    assert not seen["validate"]

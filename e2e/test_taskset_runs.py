@@ -149,15 +149,21 @@ def driver(
 def test_taskset_run_on_kubernetes(
     driver: RunDriver,
     subtests: pytest.Subtests,
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     record_property: Callable[[str, object], None],
 ) -> None:
+    failed_before = request.session.testsfailed
     fresh = driver.evidence.data["fresh_workspace"]
     exchange = {"true": True, "false": False}.get(os.environ.get("NHX_E2E_WORKLOAD_TOKEN_EXCHANGE", ""))
     if exchange is not None:  # before anything else: in the wrong mode the row would pass while proving nothing
-        discovery = discover_nhx_config(driver.client.base_url)
-        driver.evidence.record(workload_token_exchange=discovery.workload_token_exchange_enabled)
-        check_workload_discovery(discovery, exchange=exchange)
+        try:
+            discovery = discover_nhx_config(driver.client.base_url)
+            driver.evidence.record(workload_token_exchange=discovery.workload_token_exchange_enabled)
+            check_workload_discovery(discovery, exchange=exchange)
+        except Exception:
+            record_property("failed_prerequisite", "workload_discovery")
+            raise
     # The nightly's report warns when a green step used more than half its cap.
     driver.evidence.record("test_1", caps_s={"submit": TEST_1_SUBMIT_CAP, "run": RUN_CAP})
     driver.evidence.record("test_2", caps_s={"submit": TEST_2_CAP, "run": TEST_2_CAP})
@@ -177,6 +183,9 @@ def test_taskset_run_on_kubernetes(
     task_jobs = {task.name: task.task.job if task.task else None for task in status.tasks}
     driver.evidence.record("test_1", task_jobs=task_jobs, bundle_job=status.bundle)
     record_property("task_jobs", task_jobs)
+    # Before the checks, so a run that ended wrong still leaves its cycles; a run that never ended leaves them
+    # through the finalizer's diagnostics.
+    driver.evidence.record("test_1", controller_cycles=driver.save_controller_cycles())
     check_run(status)
 
     if exchange is not None:
@@ -218,6 +227,7 @@ def test_taskset_run_on_kubernetes(
     with subtests.test("no sandbox left"):
         context = os.environ.get("NHX_E2E_KUBE_CONTEXT")
         if not context:
+            driver.evidence.record("test_1", skipped=True)
             pytest.skip("NHX_E2E_KUBE_CONTEXT is not set; the nightly sets it")
         left = subprocess.run(
             ["kubectl", "--context", context, "get", "batchsandboxes", "-A", "-l", f"nemo-run={run_id}", "-o", "name"],
@@ -229,6 +239,8 @@ def test_taskset_run_on_kubernetes(
         assert left.returncode == 0, f"[dispatch] kubectl failed: {left.stderr.strip()}"
         assert not left.stdout.strip(), f"[dispatch] sandboxes left behind: {left.stdout.split()}"
 
+    # JUnit groups both submissions under one case. A failed subtest does not stop the resubmission.
+    driver.evidence.record("test_1", checks_passed=request.session.testsfailed == failed_before)
     with subtests.test("resubmit by taskset"):
         test_2_end = time.monotonic() + TEST_2_CAP
         driver.evidence.record("test_2", taskset_ref=taskset_ref)  # test_2's output never prints it
@@ -305,6 +317,8 @@ def test_taskset_run_cancel_paths(driver: RunDriver) -> None:
     cancelled = driver.wait("e1", queued, cap=120)
     jobs, _ = driver.task_jobs(cancelled)
     check_cancelled_while_queued(cancelled, jobs)
+    # Submitting the hold run comes first, but checking its cancellation comes last.
+    driver.evidence.record("e1", checks_passed=True)
 
     assert driver.job_status(hold_jobs[0]) == "active", f"[cancel] {hold_jobs[0]} ended before C3's cancel"
     out = driver.cli("jobs", "cancel", hold_jobs[0], cap=30)
@@ -313,3 +327,4 @@ def test_taskset_run_cancel_paths(driver: RunDriver) -> None:
     driver.wait("hold", hold, cap=SLOW_SECONDS + 300)
     results = driver.results(hold, stage="cancel")
     check_foreign_job_cancel(results, hold_jobs[0])
+    driver.evidence.record("hold", checks_passed=True)

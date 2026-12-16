@@ -74,7 +74,9 @@ export function SecretSearchableSelect<T extends FieldValues>({
   }, [secretsPages?.pages, ensureOptionValue]);
 
   const handleLoadMoreSecrets = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
+    if (hasNextPage && !isFetchingNextPage) {
+      await fetchNextPage();
+    }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return (

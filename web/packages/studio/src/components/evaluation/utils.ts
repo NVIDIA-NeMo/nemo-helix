@@ -9,8 +9,14 @@ export const formatScore = (score: number | null | undefined): string =>
 export const scoreColor = (
   score: number | null | undefined
 ): 'green' | 'yellow' | 'red' | 'gray' => {
-  if (typeof score !== 'number' || !Number.isFinite(score)) return 'gray';
-  if (score >= 0.8) return 'green';
-  if (score >= 0.5) return 'yellow';
+  if (typeof score !== 'number' || !Number.isFinite(score)) {
+    return 'gray';
+  }
+  if (score >= 0.8) {
+    return 'green';
+  }
+  if (score >= 0.5) {
+    return 'yellow';
+  }
   return 'red';
 };

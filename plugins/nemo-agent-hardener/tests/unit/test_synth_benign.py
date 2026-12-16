@@ -422,6 +422,10 @@ def test_synth_benign_job_compile_builds_synth_task_step(monkeypatch: pytest.Mon
     async def _saved_manifest(entity_type: Any, *, name: str, workspace: str) -> Any:
         return entity_type(name=name, workspace=workspace)
 
+    async def _no_missing_secrets(*_args: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr(job_mod._common, "missing_secret_refs", _no_missing_secrets)
     spec = job_mod.SynthBenignSpec(manifest_id="m1", driver="service")
     platform_spec = asyncio.run(
         job_mod.AgentHardenerSynthBenignJob.compile(
@@ -508,8 +512,7 @@ def _patch_cli(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> Any
         synth_benign=lambda **kw: captured.update(synth=kw) or {"status": "completed", "suite_size": 4},
     )
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=fake_iron))
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=fake_iron))
     monkeypatch.setattr(war_game, "missing_secrets", lambda _p, env_files: [])
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
@@ -559,7 +562,7 @@ def test_cli_run_forwards_manifest_id(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
     app = _patch_cli(monkeypatch, captured)
 
-    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1"])
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "m1", "--local"])
 
     assert result.exit_code == 0, result.output
     assert captured["run"]["manifest_id"] == "m1"
@@ -591,8 +594,7 @@ def _patch_cli_context(
     if not hasattr(manifests, "get"):
         manifests.get = _nothing_saved
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
         "get",

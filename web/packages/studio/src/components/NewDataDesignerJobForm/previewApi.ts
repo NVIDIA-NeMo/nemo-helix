@@ -10,7 +10,9 @@ import { readLineDelimitedStream } from '@studio/util/lineStream';
  * Format preview log text for display: lines that are JSON are pretty-printed for readability.
  */
 export function formatPreviewLogsForDisplay(raw: string): string {
-  if (!raw.trim()) return raw;
+  if (!raw.trim()) {
+    return raw;
+  }
   return raw
     .split('\n')
     .map((line) => {
@@ -18,7 +20,9 @@ export function formatPreviewLogsForDisplay(raw: string): string {
       const isJson =
         (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
         (trimmed.startsWith('[') && trimmed.endsWith(']'));
-      if (!isJson) return line;
+      if (!isJson) {
+        return line;
+      }
       try {
         return JSON.stringify(JSON.parse(trimmed), null, 2);
       } catch {
@@ -51,7 +55,9 @@ export const orderPreviewColumns = (
 ): string[] => {
   const seen = new Set<string>();
   for (const record of records) {
-    for (const key of Object.keys(record)) seen.add(key);
+    for (const key of Object.keys(record)) {
+      seen.add(key);
+    }
   }
   const configured = columnOrder.filter((name) => seen.has(name));
   const configuredSet = new Set(configured);
@@ -73,7 +79,9 @@ const asRecordList = (value: unknown): PreviewRecord[] =>
  */
 export function dispatchPreviewLine(line: string, handlers: PreviewStreamHandlers): void {
   const trimmed = line.trim();
-  if (!trimmed) return;
+  if (!trimmed) {
+    return;
+  }
 
   let decoded: unknown;
   try {
@@ -98,7 +106,9 @@ export function dispatchPreviewLine(line: string, handlers: PreviewStreamHandler
     }
     return;
   }
-  if (frame?.kind === 'error') handlers.onError(message);
+  if (frame?.kind === 'error') {
+    handlers.onError(message);
+  }
   handlers.onLog(message);
   handlers.onStatus(formatPreviewLogsForDisplay(message));
 }
@@ -126,7 +136,9 @@ export async function streamPreview(
   }
 
   const body = response.body;
-  if (!body) throw new Error('No response body');
+  if (!body) {
+    throw new Error('No response body');
+  }
 
   await readLineDelimitedStream(body, (line) => dispatchPreviewLine(line, handlers));
 }

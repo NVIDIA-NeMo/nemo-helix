@@ -39,7 +39,9 @@ export const ColumnFilterPanel = ({ defaultExpanded }: ColumnFilterPanelProps) =
   const { table } = useInnerDataViewContext();
   const filterableColumns = table.getAllLeafColumns().filter((col) => col.getCanFilter());
 
-  if (filterableColumns.length === 0) return null;
+  if (filterableColumns.length === 0) {
+    return null;
+  }
 
   const expandedIds = defaultExpanded ?? filterableColumns.map((col) => col.id);
 
@@ -70,8 +72,12 @@ export const ColumnFilterPanel = ({ defaultExpanded }: ColumnFilterPanelProps) =
 
   const getSlotContent = (column: DataViewColumn): React.ReactNode => {
     const filter = column.columnDef.meta?.filter;
-    if (!filter) return null;
-    if (filter.loading) return <Spinner description="Loading filters..." size="small" />;
+    if (!filter) {
+      return null;
+    }
+    if (filter.loading) {
+      return <Spinner description="Loading filters..." size="small" />;
+    }
     return filterMap[filter.type]?.(column, filter) ?? null;
   };
 

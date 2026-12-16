@@ -92,6 +92,42 @@ def test_a_function_call_becomes_a_tool_span_paired_with_its_result() -> None:
     }
 
 
+def test_recorded_tool_intervals_require_unique_call_identity_and_extend_root_bounds() -> None:
+    ids = [
+        "timed",
+        "nested",
+        "reused",
+        "reused",
+        "ambiguous",
+        "missing",
+        "open",
+        "closed",
+        "mixed",
+        "wrong_name",
+        "reversed",
+    ]
+    output = [{"type": "function_call", "call_id": key, "name": "shell"} for key in ids]
+    interval = {"started_at": 1788534870.123, "completed_at": 1788534872.456}
+    observations = [
+        {"tool_call_id": "attempt", "native_tool_call_id": "nested", "timings": [interval]},
+        {"tool_call_id": "timed", **interval},
+        {"tool_call_id": "open", "started_at": interval["started_at"]},
+        {"tool_call_id": "closed", "completed_at": interval["completed_at"]},
+        {"tool_call_id": "mixed", "timings": [interval, interval]},
+        {"tool_call_id": "reused", **interval},
+        {"tool_call_id": "wrong_name", "tool_name": "other", **interval},
+        {"tool_call_id": "reversed", "started_at": interval["started_at"], "completed_at": 1},
+        {"tool_call_id": "ambiguous", "invocation_id": "first", **interval},
+        {"tool_call_id": "ambiguous", "invocation_id": "second", **interval},
+    ]
+    root, _, *tools = _spans({"response": {"output": output}, "ng_trajectory": {"tool_calls": observations}})
+    start, end = 1788534870_123_000_000, 1788534872_456_000_000
+    expected = {"timed": (start, end), "nested": (start, end), "open": (start, 0), "reversed": (start, 0)}
+    for span, key in zip(tools, ids, strict=True):
+        assert (span.start_time_unix_nano, span.end_time_unix_nano) == expected.get(key, (0, 0))
+    assert (root.start_time_unix_nano, root.end_time_unix_nano) == (start, end)
+
+
 def test_a_call_without_an_id_does_not_inherit_an_unkeyed_output() -> None:
     # Results are joined by call id. An output missing one used to be filed under ``None``, which a
     # call also missing one would then read back — reporting another tool's output as its own.

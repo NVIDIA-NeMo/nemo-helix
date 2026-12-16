@@ -114,6 +114,25 @@ Review the [NeMo Helix Helm Chart reference](/documentation/kubernetes-deploymen
 | AKS, GKE, OKE, or on-prem | Provide an RWX-capable StorageClass for shared jobs storage, configure an ingress or Gateway API route, and install the GPU and network operators required by your node pool.                                        |
 | OpenShift                 | Add the OpenShift security context overrides from [OpenShift](/documentation/kubernetes-deployment/setup/helm/openshift).                                                                                            |
 
+### ArgoCD and offline `helm template` workflows
+
+By default, the chart generates up to three Secrets on install and preserves
+them across `helm upgrade` using Helm's `lookup` function. Tools that render the
+chart offline via `helm template`—such as ArgoCD or `helm template | kubectl apply`
+pipelines—run with `lookup` disabled, so chart-generated secrets are regenerated
+on every sync and break existing tokens or database authentication. (Flux's
+`helm-controller` executes Helm upgrades against the cluster, where `lookup` is
+enabled.)
+
+When deploying with ArgoCD or offline `helm template`, provide pre-existing
+Kubernetes Secrets for every enabled component that would otherwise generate one:
+
+| Generated secret | When created by default | Pre-existing Secret values |
+| --- | --- | --- |
+| Token signing RSA key | `platformConfig.auth.enabled: true` with workload exchange, Scoped Access Keys, or OIDC user token signing and no explicit `private_key_file` | `secrets.tokenSigning.existingSecret.name` (and `key`) |
+| Embedded PostgreSQL password | `postgresql.enabled: true` and `postgresql.auth.password` is empty | `postgresql.auth.existingSecret` (and `existingSecretPasswordKey`), or disable embedded PostgreSQL and use `externalDatabase` |
+| Embedded ClickHouse password | `clickhouse.enabled: true` and `clickhouse.auth.password` is empty | `clickhouse.auth.existingSecret` (and `existingSecretPasswordKey`), or disable embedded ClickHouse and use `externalClickhouse` |
+
 ### Local single-node clusters
 
 For `minikube` or `kind`, the default StorageClass often does not satisfy a `ReadWriteMany` claim. For a single-node QA smoke test, create a static hostPath PV and a matching StorageClass:
@@ -208,7 +227,7 @@ For multi-node GPU jobs on EKS, also configure EFA networking as described in [M
 
 The chart does not install these. Install them before the workloads that need them:
 
-- [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano), required for multi-node scheduling
+- [Volcano](/documentation/kubernetes-deployment/setup/helm/volcano) or [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) (Kubernetes 1.28+), one of the two is required for multi-node scheduling
 - [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking), required for multi-node NCCL device injection
 - [OpenSandbox](/documentation/kubernetes-deployment/setup/helm/open-sandbox) required for sandboxed GRPO; [Kata](/documentation/kubernetes-deployment/setup/helm/opensandbox-kata) for VM-isolated sandboxes. To lock down the sandbox's cluster access, see [Secure Sandboxed GRPO](/documentation/kubernetes-deployment/setup/helm/sandboxed-grpo).
 
@@ -307,8 +326,17 @@ nemo workspaces list
 Remove `platformConfig.auth.oidc.workload.kubernetes_token_review_enabled` from
 retained values, or `auth.oidc.workload.kubernetes_token_review_enabled` from
 standalone platform YAML. Both boolean values are temporarily accepted as
-deprecated input and ignored. TokenReview and its Helm RBAC follow the workload
-profile automatically; `false` no longer disables TokenReview.
+deprecated input and ignored.
+
+Helm grants the API ServiceAccount permission to read individual pods when the
+API and auth are enabled and Helm's rendered configuration contains a workload
+profile. The grant covers the release namespace and, when enabled, the builder
+namespace.
+
+Before upgrading, set up pod access in each workload namespace where you manage
+Kubernetes permissions outside the chart. In that namespace, create a `Role`
+that grants `get` on `pods` and a `RoleBinding` that grants the role to the API
+ServiceAccount in the release namespace. See the [example in Deployment Secrets](/documentation/access-control/deployment/deployment-secrets#kubernetes-workload-pod-access).
 
 Remove `platformConfig.models.huggingface_model_puller` from existing values
 before upgrading. The `models.huggingface_model_puller` configuration key was

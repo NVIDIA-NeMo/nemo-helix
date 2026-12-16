@@ -36,7 +36,7 @@ def builder_auth(monkeypatch: pytest.MonkeyPatch) -> AuthClient:
                 scopes=["platform:write"],
                 raw_claims={
                     "nhx_workload_job": "build-own",
-                    "nhx_workload_job_uid": "own-id",
+                    "nhx_workload_job_id": "own-id",
                     "nhx_workload_workspace": "default",
                 },
             ),
@@ -138,7 +138,7 @@ async def test_build_reads_enforce_job_binding_before_returning_data(
     entity_id = response.json()["id"]
     if owner == "missing-claim":
         assert builder_auth.resolved_bearer_token is not None
-        builder_auth.resolved_bearer_token.claims.raw_claims.pop("nhx_workload_job_uid")
+        builder_auth.resolved_bearer_token.claims.raw_claims.pop("nhx_workload_job_id")
     permission_check = AsyncMock(return_value=ordinary_read)
     monkeypatch.setattr(AuthClient, "check_permissions", permission_check)
     monkeypatch.setitem(app.dependency_overrides, get_auth_client, lambda: builder_auth)

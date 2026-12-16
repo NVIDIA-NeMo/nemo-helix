@@ -9,7 +9,7 @@ from enum import StrEnum
 
 from nhx.common.config import AuthConfig
 
-from .broker_tokens import is_broker_access_token_candidate, validate_broker_access_token
+from .broker_tokens import EXCHANGED_TOKEN_SOURCE_CLAIM, is_broker_access_token_candidate, validate_broker_access_token
 from .jwt import JWTValidator
 from .models import Principal
 from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
@@ -85,6 +85,7 @@ def _workload_access_principal_from_claims(claims: TokenClaims) -> Principal:
 class ResolvedBearerToken:
     claims: TokenClaims
     token_kind: ResolvedTokenKind
+    require_api_scope: bool = False
 
     @property
     def principal(self) -> Principal:
@@ -97,6 +98,17 @@ class ResolvedBearerToken:
     @property
     def scopes(self) -> list[str]:
         return self.claims.scopes
+
+    @property
+    def access_key_resources(self) -> dict[str, list[str]] | None:
+        if self.token_kind != ResolvedTokenKind.ACCESS_KEY:
+            return None
+        metadata = self.claims.raw_claims.get("nhx_access_key")
+        if not isinstance(metadata, dict) or "resources" not in metadata:
+            return None
+        from .access_keys import validate_access_key_resources
+
+        return validate_access_key_resources(metadata["resources"])
 
     def principal_headers(self) -> dict[str, str]:
         headers = self.principal.get_headers()
@@ -120,7 +132,11 @@ async def resolve_bearer_token(
         claims = await validate_broker_access_token(config, token)
         if claims is None:
             return None
-        return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN)
+        return ResolvedBearerToken(
+            claims=claims,
+            token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN,
+            require_api_scope=claims.raw_claims.get(EXCHANGED_TOKEN_SOURCE_CLAIM) == "access_token",
+        )
 
     if config.access_keys.enabled and not skip_access_key_check:
         from .access_keys import is_access_key_token_candidate, validate_access_key_token
@@ -177,4 +193,8 @@ async def resolve_bearer_token(
             and not (oidc_claims.verified_access_token_header or token_use == "access" or token_type == "Bearer")
         ):
             return None
-    return ResolvedBearerToken(claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
+    return ResolvedBearerToken(
+        claims=oidc_claims,
+        token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN,
+        require_api_scope=config.oidc.enabled,
+    )

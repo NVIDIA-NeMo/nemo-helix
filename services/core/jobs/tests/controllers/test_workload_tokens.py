@@ -7,12 +7,14 @@ import tarfile
 
 import httpx
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.common.auth import AuthContext, Principal, WorkloadDelegationEntity, docker_delegation_name
 from nhx.common.entities import SYSTEM_WORKSPACE
 from nhx.core.jobs.controllers.backends.workload_tokens import (
     WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS,
     build_token_archive,
     create_authenticated_workload_delegation_store,
+    step_service_attributes,
     workload_delegation_expires_at,
 )
 
@@ -123,3 +125,11 @@ def _workload_delegation_entity() -> WorkloadDelegationEntity:
         auth_context=AuthContext.from_principal(Principal(id="creator@example.com")),
         expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
     )
+
+
+def test_a_declared_secret_without_a_recorded_id_is_not_granted(test_step_pending: HelixJobStepWithContext) -> None:
+    """A step authorized before Secret IDs were recorded must be resubmitted, not trusted by name."""
+    test_step_pending.step_spec.secret_refs = ["team/bound", "team/unbound"]
+    test_step_pending.step_spec.secret_ids = {"team/bound": "secret-bound", "team/undeclared": "secret-undeclared"}
+
+    assert step_service_attributes(test_step_pending)["secrets"] == {"readable": {"team/bound": "secret-bound"}}

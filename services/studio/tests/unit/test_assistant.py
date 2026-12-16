@@ -2111,8 +2111,12 @@ def test_platform_route_stream_uses_deployed_assistant(monkeypatch: pytest.Monke
     assert "Required job-progress behavior:" in captured["studio_system_prompt"]
     assert "you MUST call job_progress" in captured["studio_system_prompt"]
     assert f"studio_session_id='{session_id}'" in captured["studio_system_prompt"]
-    assert "The approval context for nemo_api is injected by Studio" in captured["studio_system_prompt"]
-    assert "mutating calls will automatically pause for the user's approval" in captured["studio_system_prompt"]
+    assert (
+        f"For every nemo_api mutation and deploy_guardrail call, pass studio_session_id='{session_id}'"
+        in captured["studio_system_prompt"]
+    )
+    assert "Read-only nemo_api calls do not require this argument" in captured["studio_system_prompt"]
+    assert "approval context for nemo_api is injected" not in captured["studio_system_prompt"]
     assert (
         "For a newly created agent, use studio_link with destination='agent_chat'" in captured["studio_system_prompt"]
     )

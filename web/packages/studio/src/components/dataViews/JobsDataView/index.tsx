@@ -102,7 +102,9 @@ export const JobsDataView = () => {
   // Surface plugin sources not in the static list (e.g. nemo-agents-plugin).
   const seenSourcesRef = useRef<Set<string>>(new Set());
   for (const job of jobsData?.data ?? []) {
-    if (job.source) seenSourcesRef.current.add(job.source);
+    if (job.source) {
+      seenSourcesRef.current.add(job.source);
+    }
   }
 
   const staticSourceValues = new Set(sourceFilterOptions.map((option) => option.value));
@@ -118,6 +120,14 @@ export const JobsDataView = () => {
     accessor((original) => original?.name || '', {
       id: 'name',
       header: 'Name',
+    }),
+    accessor((original) => original.created_by ?? 'Unknown', {
+      id: 'created_by',
+      header: 'Created by',
+      enableSorting: false,
+      meta: {
+        filter: { type: 'text', label: 'Created by', placeholder: 'Filter by creator' },
+      },
     }),
     accessor((original) => original?.source || '', {
       id: 'source',
@@ -135,7 +145,9 @@ export const JobsDataView = () => {
       },
       cell: ({ row, column: col }) => {
         const sourceValue = row.original.source;
-        if (!sourceValue) return '-';
+        if (!sourceValue) {
+          return '-';
+        }
         return (
           <SourceTag
             source={sourceValue}
