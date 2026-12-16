@@ -222,17 +222,21 @@ async def submit_build_set(
         raise MissingSecrets(
             "the push step needs platform secrets that don't exist, or that you can't read: " + ", ".join(missing)
         )
-    # `fetch` reads them as the builder, acting for the caller, and Files then checks only that the caller has a
-    # role in the fileset's workspace; so check here, as the caller, that they may read each one.
-    unreadable = [
-        f"{fileset_workspace}/{name}"
-        for fileset_workspace, name in referenced_filesets(plan)
-        if not await fileset_readable(fileset_workspace, name)
-    ]
-    if unreadable and not await _job_exists_for(plan.job_name, digest, get_job_fields):
-        raise UnreadableFilesets(
-            "the build reads filesets that don't exist, or that you can't read: " + ", ".join(unreadable)
-        )
+    # A resubmit of a request whose job exists returns that job and creates none, so nothing it does reads a
+    # fileset; only a submit that creates the job needs the filesets checked.
+    adopting = await _job_exists_for(plan.job_name, digest, get_job_fields)
+    if not adopting:
+        # `fetch` reads them as the builder, acting for the caller, and Files then checks only that the caller has
+        # a role in the fileset's workspace; so check here, as the caller, that they may read each one.
+        unreadable = [
+            f"{fileset_workspace}/{name}"
+            for fileset_workspace, name in referenced_filesets(plan)
+            if not await fileset_readable(fileset_workspace, name)
+        ]
+        if unreadable:
+            raise UnreadableFilesets(
+                "the build reads filesets that don't exist, or that you can't read: " + ", ".join(unreadable)
+            )
 
     images: list[ContainerImage] = []
     created: list[ContainerImage] = []
@@ -250,16 +254,13 @@ async def submit_build_set(
             if (reason := _moved(images[-1], row)) is not None:
                 moved.append(reason)
 
-    if moved:
-        # This request's own job, if it exists, was compiled where its rows are: rejoin it, as any resubmit does.
+    if moved and not adopting:
+        # This request's own job, if it existed, was compiled where its rows are, and would be rejoined below.
         # Without one, a job compiled now would be refused at push, so refuse here, while the caller can choose.
-        try:
-            existing_job = await get_job_fields(plan.job_name)
-        except NotFoundError:
-            existing_job = None
-        if existing_job is None or existing_job.get("request_digest") != digest:
-            await fail_rows(entity_client, created, f"not built: {moved[0]}")
-            raise BuildConflict(moved[0])
+        await fail_rows(entity_client, created, f"not built: {moved[0]}")
+        raise BuildConflict(moved[0])
+    if adopting:
+        # Never created here: if the job was deleted since, creating it again would skip the fileset check.
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
         return SubmitResult(job=plan.job_name, images=images)
 
@@ -295,8 +296,7 @@ async def submit_build_set(
 
 
 async def _job_exists_for(job_name: str, digest: str, get_job_fields: GetJobFields) -> bool:
-    """Whether this request's job already exists. A resubmit of it creates nothing that reads the filesets: it
-    returns what the first submit, which checked them, made."""
+    """Whether this request's job already exists, rather than none, or one another request holds."""
     try:
         fields = await get_job_fields(job_name)
     except NotFoundError:

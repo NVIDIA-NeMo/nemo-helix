@@ -234,6 +234,7 @@ class TestOrdering:
         client = FakeEntityClient()
         await _submit(client, build_set=case.request(), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.img0",
             "create:demo-1.img1",
             "create_job",
@@ -312,14 +313,13 @@ class TestResubmission:
         client.events.clear()
 
         second = await _submit(client, jobs, case.request(), backend=case.backend)
-        # Nothing is created, and nothing written.
+        # Nothing is created, and nothing written: not even an attempt at the job.
         assert client.events == [
+            "get_job:builder-demo-1",
             "conflict:demo-1.img0",
             "get:demo-1.img0",
             "conflict:demo-1.img1",
             "get:demo-1.img1",
-            "job_conflict",
-            "get_job:builder-demo-1",
         ]
         assert [i.name for i in second.images] == [i.name for i in first.images]
         assert len(client.rows) == 2 and len(jobs.jobs) == 1
@@ -333,7 +333,7 @@ class TestResubmission:
 
         with pytest.raises(BuildConflict, match="new revision"):
             await _submit(client, jobs, case.request(fileset="fs-b"), backend=case.backend)
-        assert client.events == ["conflict:demo-1.img0", "get:demo-1.img0"]
+        assert client.events == ["get_job:builder-demo-1", "conflict:demo-1.img0", "get:demo-1.img0"]
 
     @pytest.mark.asyncio
     async def test_rows_waiting_at_a_destination_the_builder_no_longer_publishes_to_are_refused(self) -> None:
@@ -385,6 +385,7 @@ class TestResubmission:
         with pytest.raises(BuildConflict, match="new revision"):
             await _submit(client, jobs, case.request(names=["extra", "img0"]), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.extra",
             "conflict:demo-1.img0",
             "get:demo-1.img0",
@@ -403,6 +404,7 @@ class TestResubmission:
         with pytest.raises(BuildConflict, match="not created by this request"):
             await _submit(client, jobs, case.request(), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.img0",
             "create:demo-1.img1",
             "job_conflict",
@@ -503,6 +505,36 @@ class TestRefusals:
         assert again.job == first.job
         assert [image.name for image in again.images] == [image.name for image in first.images]
         assert list(jobs.jobs) == [first.job]
+
+    @pytest.mark.asyncio
+    async def test_a_resubmit_whose_job_exists_asks_files_nothing_and_creates_no_job(self) -> None:
+        """So Files being down can't fail it, and nothing it does reads a fileset."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        checked: list[str] = []
+        client.events.clear()
+        await _submit(client, jobs, filesets_checked=checked)
+        assert checked == []
+        assert "create_job" not in client.events and "job_conflict" not in client.events
+
+    @pytest.mark.asyncio
+    async def test_a_job_deleted_after_the_lookup_is_not_created_again_unchecked(self) -> None:
+        """The job was there when the fileset check was skipped; if it's gone by now, nothing recreates it."""
+
+        class VanishingJobs(FakeJobs):
+            async def get_job_fields(self, name: str) -> Mapping[str, Any]:
+                fields = await super().get_job_fields(name)
+                del self.jobs[name]
+                return fields
+
+        client = FakeEntityClient()
+        first = FakeJobs(client.events)
+        await _submit(client, first)
+        jobs = VanishingJobs(client.events)
+        jobs.jobs = dict(first.jobs)
+        await _submit(client, jobs, unreadable_filesets=frozenset({"default/fs-a"}))
+        assert jobs.jobs == {}
 
     @pytest.mark.asyncio
     async def test_a_job_another_request_holds_does_not_excuse_an_unreadable_fileset(self) -> None:

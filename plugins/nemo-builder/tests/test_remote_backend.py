@@ -153,7 +153,7 @@ class TestSubmit:
     async def test_rows_are_written_pending_in_the_services_repository(self) -> None:
         client = FakeEntityClient()
         await _submit(client)
-        assert client.events == ["create:demo-1.app", "create_job"]
+        assert client.events == ["get_job:builder-demo-1", "create:demo-1.app", "create_job"]
         row = client.rows["demo-1.app"]
         assert (row.status, row.registry, row.repository) == (
             "pending",
