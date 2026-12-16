@@ -3,9 +3,11 @@
 
 """The frozen sandbox policy and the resolver that copies an operator profile into it."""
 
+import json
+
 import pytest
 from harbor.models.task.config import TaskConfig
-from nemo_evals.config import HarborTaskJobsConfig
+from nemo_evals.config import EvaluatorConfig, HarborTaskJobsConfig
 from nemo_evals.harbor.remote.profile import (
     ResolvedHarborSandboxPolicy,
     ResourceOverrides,
@@ -14,6 +16,7 @@ from nemo_evals.harbor.remote.profile import (
 )
 from nemo_evals.harbor.remote.resources import defaulted_resources_notice, task_sandboxes
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy, task_resources_violation
+from nemo_helix_plugin.config import Configuration
 from pydantic import ValidationError
 
 
@@ -134,6 +137,7 @@ def test_resolver_freezes_named_profile_and_platform_server(harbor_config, sandb
     policy = resolve_sandbox_policy(harbor_config, sandbox_platform, SandboxSelection(profile="harbor-open"))
     assert policy.profile == "harbor-open"
     assert policy.egress_allow == ("igw.svc.cluster.local", "inference-api.nvidia.com")
+    assert policy.backend is None and policy.connection is not None
     assert policy.connection.domain == sandbox_platform.sandbox_server_domain
     assert policy.connection.protocol == "http" and policy.connection.use_server_proxy is True
     assert policy.max_sandbox_lifetime_s == 30_600
@@ -266,3 +270,162 @@ def test_resolver_freezes_a_profile_that_turns_the_egress_check_off(harbor_confi
     assert ResolvedHarborSandboxPolicy.model_validate_json(policy.model_dump_json()) == policy
     with pytest.raises(ValidationError):
         with_profile(harbor_config, egress_verification="none")
+
+
+BACKEND_PROFILE = {
+    "backend": "test-backend",
+    "backend_options": {"project": "evals", "auth": {"token_file": "/etc/sandbox/token"}},
+    "egress_allow": ["igw.svc.cluster.local"],
+}
+
+
+def on_backend(**settings: object) -> HarborTaskJobsConfig:
+    """A deployment whose default profile runs on a registered sandbox backend."""
+    return HarborTaskJobsConfig.model_validate(
+        {
+            "default_sandbox_profile": "on-backend",
+            "sandbox_profiles": {"on-backend": BACKEND_PROFILE | settings, "harbor-standard": {}},
+        }
+    )
+
+
+def test_a_backend_profile_freezes_its_backend_and_needs_no_opensandbox_server(sandbox_platform):
+    """A backend profile resolves on a platform with no OpenSandbox server, and its plan names no OpenSandbox check."""
+    platform = sandbox_platform.model_copy(update={"sandbox_cluster_capable": False, "sandbox_server_domain": None})
+
+    policy = resolve_sandbox_policy(on_backend(), platform)
+
+    assert (policy.backend, policy.backend_options, policy.connection) == (
+        "test-backend",
+        BACKEND_PROFILE["backend_options"],
+        None,
+    )
+    assert policy.egress_allow == ("igw.svc.cluster.local",)
+    assert policy.egress_verification is None  # the backend applies the rules, and nothing reads them back
+    assert ResolvedHarborSandboxPolicy.model_validate_json(policy.model_dump_json()) == policy
+
+
+def test_a_profile_without_a_backend_still_runs_on_opensandbox(sandbox_platform):
+    """A profile with no backend still resolves to the platform's OpenSandbox server."""
+    policy = resolve_sandbox_policy(on_backend(), sandbox_platform, SandboxSelection(profile="harbor-standard"))
+    assert policy.backend is None and policy.backend_options == {}
+    assert policy.connection is not None and policy.connection.domain == sandbox_platform.sandbox_server_domain
+
+
+def test_a_plan_frozen_before_backends_still_loads(sandbox_policy):
+    """A plan saved before backend settings existed loads unchanged."""
+    earlier = sandbox_policy.model_dump(mode="json", exclude={"backend", "backend_options", "platform_egress"})
+    assert ResolvedHarborSandboxPolicy.model_validate(earlier) == sandbox_policy
+
+
+def test_an_opensandbox_plan_reads_as_it_did_before_backends(sandbox_policy):
+    """A task Job on an older dispatcher image refuses keys it doesn't know, so they're left out at their defaults."""
+    dumped = sandbox_policy.model_dump(mode="json")
+    assert not {"backend", "backend_options", "platform_egress"} & dumped.keys()
+    assert dumped["egress_verification"] == sandbox_policy.egress_verification
+
+
+def test_a_backend_plan_keeps_its_backend_settings(sandbox_platform):
+    """A backend run's plan keeps its backend settings through a save and load."""
+    policy = resolve_sandbox_policy(on_backend(platform_egress=True, egress_allow=[]), sandbox_platform)
+    dumped = policy.model_dump(mode="json")
+    assert (dumped["backend"], dumped["platform_egress"]) == ("test-backend", True)
+    assert "connection" not in dumped or dumped["connection"] is None
+    assert ResolvedHarborSandboxPolicy.model_validate(dumped) == policy
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"backend": "test-backend"},  # both an OpenSandbox server and a backend
+        {"connection": None},  # neither
+        {"backend_options": {"project": "evals"}},  # options without a backend
+        {"platform_egress": True},  # the platform's network rules without a backend
+        {"connection": None, "backend": "test-backend"},  # a backend with OpenSandbox's egress check
+        {"egress_verification": None},  # an OpenSandbox connection without it
+    ],
+    ids=["both", "neither", "options", "platform-egress", "backend-egress-check", "no-egress-check"],
+)
+def test_a_policy_names_one_place_to_run(sandbox_policy, update):
+    """A plan must name exactly one place to run, with only that place's settings."""
+    with pytest.raises(ValidationError):
+        ResolvedHarborSandboxPolicy.model_validate(sandbox_policy.model_dump() | update)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"connection": {"request_timeout_s": 30}},
+        {"egress_verification": "off"},
+        {"agent_setup_egress": ["registry.npmjs.org"]},
+        {"gpu_types": ["A100"]},
+    ],
+)
+def test_a_backend_profile_refuses_settings_only_opensandbox_reads(setting):
+    """Each OpenSandbox-only setting is refused on a backend profile, rather than silently ignored."""
+    (name,) = setting
+    with pytest.raises(ValidationError, match=rf"{name} only apply to OpenSandbox"):
+        on_backend(**setting)
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ({"api_key": "sk-123"}, "api_key"),
+        ({"auth": {"token": "abc"}}, "auth.token"),
+        ({"password": "hunter2", "project": "evals"}, "password"),
+        ({"token_file": "an-opaque-bearer-value-0123456789"}, "token_file"),  # a token where its file belongs
+    ],
+)
+def test_backend_options_name_credentials_by_their_files(options, named):
+    """Backend options that hold a credential, rather than its file's path, fail when the deployment starts."""
+    with pytest.raises(ValidationError, match=rf"backend_options {named} look like credentials"):
+        on_backend(backend_options=options)
+
+
+def test_a_refused_credential_is_not_quoted_in_the_error():
+    """Pydantic quotes the input by default, which would log the very credential the check refuses."""
+    settings = {
+        "harbor": {"sandbox_profiles": {"harbor-standard": {"backend": "b", "backend_options": {"api_key": "sk-123"}}}}
+    }
+    with pytest.raises(ValidationError, match="look like credentials") as refused:
+        EvaluatorConfig(runs=settings)
+    assert "sk-123" not in str(refused.value)
+
+
+def test_a_backend_profile_from_the_environment_loads_beside_a_yaml_evals_section(monkeypatch):
+    """The platform's loader dumps the environment's settings and validates them again under the YAML's, which sets
+    every field; the OpenSandbox defaults that dump writes out aren't settings the profile chose."""
+    runs = {"harbor": {"default_sandbox_profile": "on-backend", "sandbox_profiles": {"on-backend": BACKEND_PROFILE}}}
+    monkeypatch.setenv("NEMO_EVALS_RUNS", json.dumps(runs))
+
+    config = Configuration.global_settings_to_service_config({"evals": {"container_image_ref": "x"}}, EvaluatorConfig)
+
+    assert config.runs.harbor is not None
+    assert config.runs.harbor.sandbox_profiles["on-backend"].backend == "test-backend"
+
+
+def test_backend_options_need_a_backend():
+    """Backend options on an OpenSandbox profile would be ignored, so they're refused."""
+    with pytest.raises(ValidationError, match="backend_options and platform_egress need a backend"):
+        HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": {"backend_options": {"a": 1}}}})
+
+
+def test_a_platform_egress_profile_freezes_it_and_lists_no_hosts(sandbox_platform):
+    """A platform_egress profile's plan records it and carries no hosts of its own."""
+    config = on_backend(platform_egress=True, egress_allow=[])
+    policy = resolve_sandbox_policy(config, sandbox_platform)
+    assert policy.platform_egress is True and policy.egress_allow == ()
+
+
+@pytest.mark.parametrize("hosts", [{"egress_allow": ["igw.svc.cluster.local"]}, {"agent_channel": ["igw.svc"]}])
+def test_platform_egress_refuses_hosts_nothing_would_apply(hosts):
+    """Under the platform's rules the profile's own hosts would never apply, so listing any is refused."""
+    with pytest.raises(ValidationError, match="can't also list egress_allow or agent_channel"):
+        on_backend(platform_egress=True, **({"egress_allow": []} | hosts))
+
+
+def test_platform_egress_needs_a_backend():
+    """platform_egress on an OpenSandbox profile would be ignored, so it's refused."""
+    with pytest.raises(ValidationError, match="platform_egress need a backend"):
+        HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": {"platform_egress": True}}})

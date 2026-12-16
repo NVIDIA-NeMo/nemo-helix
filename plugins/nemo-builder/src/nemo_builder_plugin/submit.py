@@ -18,11 +18,12 @@ from nemo_builder_plugin.identity import ImageReference
 from nemo_builder_plugin.plan import BuildPlan, PlannedImage
 from nemo_builder_plugin.schema import BuildSet
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +75,9 @@ def referenced_secrets(spec: HelixJobSpec, workspace: str) -> list[tuple[str, st
         for variable in step.environment or []:
             if variable.from_secret is None:
                 continue
-            secret_workspace, _, name = variable.from_secret.name.rpartition("/")
-            if (ref := (secret_workspace or workspace, name)) not in found:
+            # Parsed as Jobs parses it, so this check and the job read the same secret.
+            parsed = parse_entity_ref(variable.from_secret.name, default_workspace=workspace)
+            if (ref := (parsed.workspace, parsed.name)) not in found:
                 found.append(ref)
     return found
 
@@ -203,6 +205,7 @@ async def submit_build_set(
 
     images: list[ContainerImage] = []
     created: list[ContainerImage] = []
+    moved: list[str] = []
     for row in _rows_for(plan, digest):
         try:
             created.append(await entity_client.create(row))
@@ -210,13 +213,24 @@ async def submit_build_set(
         except EntityConflictError:
             try:
                 images.append(await _adopt(entity_client, row, digest, build_set, workspace))
-            except BuildConflict:
-                await fail_rows(
-                    entity_client,
-                    created,
-                    f"not built: {build_set.name} revision {build_set.revision} belongs to a different request",
-                )
+            except BuildConflict as exc:
+                await fail_rows(entity_client, created, f"not built: {exc}")
                 raise
+            if (reason := _moved(images[-1], row)) is not None:
+                moved.append(reason)
+
+    if moved:
+        # This request's own job, if it exists, was compiled where its rows are: rejoin it, as any resubmit does.
+        # Without one, a job compiled now would be refused at push, so refuse here, while the caller can choose.
+        try:
+            existing_job = await get_job_fields(plan.job_name)
+        except NotFoundError:
+            existing_job = None
+        if existing_job is None or existing_job.get("request_digest") != digest:
+            await fail_rows(entity_client, created, f"not built: {moved[0]}")
+            raise BuildConflict(moved[0])
+        logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
+        return SubmitResult(job=plan.job_name, images=images)
 
     request = CreateHelixJobRequest(
         name=plan.job_name,
@@ -286,6 +300,20 @@ async def _adopt(
     if existing.provenance.request_digest != digest:
         raise _different_request(build_set)
     return existing
+
+
+def _moved(existing: ContainerImage, row: ContainerImage) -> str | None:
+    """Why a job compiled now couldn't publish ``existing``, if it's still waiting at a destination ``row`` isn't at.
+
+    The push step refuses an image whose compiled refs aren't where its row is.
+    """
+    was, now = f"{existing.registry}/{existing.repository}", f"{row.registry}/{row.repository}"
+    if existing.status not in ("queued", "pending") or was == now:
+        return None
+    return (
+        f"{existing.name} is waiting to be published to {was}, but the builder now publishes to {now}. "
+        "Submit a new revision."
+    )
 
 
 def _different_request(build_set: BuildSet) -> BuildConflict:

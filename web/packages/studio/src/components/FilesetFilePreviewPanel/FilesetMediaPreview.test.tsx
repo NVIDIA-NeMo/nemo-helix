@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useFilesDownloadFile } from '@nemo/sdk/generated/platform/files';
-import { FilesetVideoPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview';
+import { FilesetMediaPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetMediaPreview';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { fireEvent, render, screen } from '@testing-library/react';
 
@@ -30,7 +30,7 @@ function downloadResult(data: Blob | undefined, error: Error | null = null, isLo
   } as ReturnType<typeof useFilesDownloadFile>);
 }
 
-describe('FilesetVideoPreview', () => {
+describe('FilesetMediaPreview', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     createObjectURL.mockReturnValue('blob:episode-00');
@@ -49,7 +49,7 @@ describe('FilesetVideoPreview', () => {
   ])('renders %s with controls and keeps its URL valid for seeking', async (filePath, mimeType) => {
     const { unmount } = render(
       <TestProviders>
-        <FilesetVideoPreview {...props} filePath={filePath} mimeType={mimeType} />
+        <FilesetMediaPreview {...props} filePath={filePath} mimeType={mimeType} />
       </TestProviders>
     );
     const video = await screen.findByLabelText(filePath.split('/').at(-1)!);
@@ -68,10 +68,27 @@ describe('FilesetVideoPreview', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
   });
 
+  it('renders audio with an audio element and offers a download on playback failure', async () => {
+    render(
+      <TestProviders>
+        <FilesetMediaPreview {...props} filePath="clips/sample.wav" mimeType="audio/wav" />
+      </TestProviders>
+    );
+    const audio = await screen.findByLabelText('sample.wav');
+    expect(audio.tagName).toBe('AUDIO');
+    expect(audio).toHaveAttribute('src', 'blob:episode-00');
+    expect(createObjectURL.mock.calls[0]![0].type).toBe('audio/wav');
+    fireEvent.error(audio);
+    expect(screen.getByRole('link', { name: 'Download audio' })).toHaveAttribute(
+      'download',
+      'sample.wav'
+    );
+  });
+
   it('replaces the selected video, releases its URL and resets playback errors', async () => {
     const { rerender } = render(
       <TestProviders>
-        <FilesetVideoPreview
+        <FilesetMediaPreview
           {...props}
           filePath="episodes/episode_00.mov"
           mimeType="video/quicktime"
@@ -87,7 +104,7 @@ describe('FilesetVideoPreview', () => {
     downloadResult(new Blob(['next video']));
     rerender(
       <TestProviders>
-        <FilesetVideoPreview {...props} filePath="episodes/episode_01.mp4" />
+        <FilesetMediaPreview {...props} filePath="episodes/episode_01.mp4" />
       </TestProviders>
     );
     expect(await screen.findByLabelText('episode_01.mp4')).toHaveAttribute(
@@ -102,7 +119,7 @@ describe('FilesetVideoPreview', () => {
   it('offers the download when the browser only decodes audio', async () => {
     render(
       <TestProviders>
-        <FilesetVideoPreview {...props} filePath="episodes/episode_00.ogv" mimeType="video/ogg" />
+        <FilesetMediaPreview {...props} filePath="episodes/episode_00.ogv" mimeType="video/ogg" />
       </TestProviders>
     );
     const video = await screen.findByLabelText('episode_00.ogv');
@@ -118,13 +135,13 @@ describe('FilesetVideoPreview', () => {
   it('releases the URL when fetching is disabled', async () => {
     const { rerender } = render(
       <TestProviders>
-        <FilesetVideoPreview {...props} />
+        <FilesetMediaPreview {...props} />
       </TestProviders>
     );
     await screen.findByLabelText('episode_00.mp4');
     rerender(
       <TestProviders>
-        <FilesetVideoPreview {...props} enabled={false} />
+        <FilesetMediaPreview {...props} enabled={false} />
       </TestProviders>
     );
     expect(screen.queryByLabelText('episode_00.mp4')).not.toBeInTheDocument();
@@ -136,7 +153,7 @@ describe('FilesetVideoPreview', () => {
     async (size) => {
       const preview = (filePath: string) => (
         <TestProviders>
-          <FilesetVideoPreview {...props} filePath={filePath} size={size} />
+          <FilesetMediaPreview {...props} filePath={filePath} size={size} />
         </TestProviders>
       );
       const { rerender } = render(preview('a.mp4'));
@@ -157,7 +174,7 @@ describe('FilesetVideoPreview', () => {
     downloadResult(undefined, null, true);
     render(
       <TestProviders>
-        <FilesetVideoPreview {...props} />
+        <FilesetMediaPreview {...props} />
       </TestProviders>
     );
     expect(screen.getByLabelText('Loading video...')).toBeInTheDocument();
@@ -168,7 +185,7 @@ describe('FilesetVideoPreview', () => {
     downloadResult(undefined, new Error('Access denied'));
     render(
       <TestProviders>
-        <FilesetVideoPreview {...props} />
+        <FilesetMediaPreview {...props} />
       </TestProviders>
     );
     expect(screen.getByText('Error: Access denied')).toBeInTheDocument();

@@ -332,7 +332,8 @@ def _results_from_log(log: str | bytes) -> dict[str, int]:
         if not line.startswith(RESULT_MARKER):
             continue
         parts = line.split()
-        if len(parts) == 3 and parts[2].isdigit():
+        # ASCII only: `str.isdigit` also accepts digits such as "²", which `int` refuses.
+        if len(parts) == 3 and parts[2].isascii() and parts[2].isdigit():
             results[parts[1]] = int(parts[2])
     return results
 

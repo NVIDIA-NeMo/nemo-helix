@@ -214,6 +214,16 @@ async def test_an_unknown_profile_is_a_404_naming_the_profiles(preview, taskset)
     assert "harbor-standard, harbor-web" in response.json()["detail"]
 
 
+async def test_a_profile_on_a_sandbox_backend_is_a_422_naming_the_backend(preview, taskset):
+    """The preview describes OpenSandbox's rules, which a backend's sandboxes don't follow."""
+    config = HarborTaskJobsConfig.model_validate(
+        {"sandbox_profiles": {"harbor-standard": {}, "managed": {"backend": "test-backend"}}}
+    )
+    response = await preview("managed", config=config)
+    assert response.status_code == 422
+    assert "'test-backend' sandbox backend" in response.json()["detail"]
+
+
 async def test_an_unknown_taskset_is_a_422(preview, taskset):
     assert (await preview(taskset="default/missing")).status_code == 422
 

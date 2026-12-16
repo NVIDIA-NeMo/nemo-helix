@@ -32,7 +32,7 @@ from nemo_builder_plugin.submit import (
     submit_build_set,
 )
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
@@ -99,6 +99,10 @@ class FakeJobs:
 
     async def get_job_fields(self, name: str) -> Mapping[str, Any]:
         self.events.append(f"get_job:{name}")
+        if name not in self.jobs:
+            raise NotFoundError(
+                httpx.Response(404, json={"detail": "no job"}, request=httpx.Request("GET", "http://j"))
+            )
         return self.jobs[name].custom_fields or {}
 
 
@@ -323,6 +327,46 @@ class TestResubmission:
         assert client.events == ["conflict:demo-1.img0", "get:demo-1.img0"]
 
     @pytest.mark.asyncio
+    async def test_rows_waiting_at_a_destination_the_builder_no_longer_publishes_to_are_refused(self) -> None:
+        """The push step would refuse them, so submit does, before creating a job, while the caller can choose."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        del jobs.jobs["builder-demo-1"]  # The first job was never created: its rows wait on a retry.
+        client.events.clear()
+
+        with pytest.raises(BuildConflict, match=r"now publishes to new\.example\.com/.*new revision"):
+            await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert "create_job" not in client.events and not jobs.jobs
+        assert all(row.status == "pending" and row.registry == "reg.example.com" for row in client.rows.values())
+
+    @pytest.mark.asyncio
+    async def test_rows_waiting_on_their_own_live_job_rejoin_it_wherever_the_builder_now_publishes(self) -> None:
+        """That job pushes where it was compiled, which is where its rows are: nothing new is started."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs, config=_config())
+        client.events.clear()
+
+        second = await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert second.job == first.job and "create_job" not in client.events
+        assert {row.registry for row in second.images} == {"reg.example.com"}
+        assert len(jobs.jobs) == 1
+
+    @pytest.mark.asyncio
+    async def test_rows_already_settled_are_adopted_wherever_they_are(self) -> None:
+        """The push step skips a row that isn't waiting, so where it was published doesn't matter."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        for row in client.rows.values():
+            row.status = "ready"
+        del jobs.jobs["builder-demo-1"]
+
+        result = await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert {row.registry for row in result.images} == {"reg.example.com"}
+
+    @pytest.mark.asyncio
     async def test_rows_written_before_a_collision_are_failed(self, case: Case) -> None:
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
@@ -400,6 +444,14 @@ class TestRefusals:
         client = FakeEntityClient()
         with pytest.raises(MissingSecrets, match="default/builder-signing-key$"):
             await _submit(client, unreadable=frozenset({"default/builder-signing-key"}))
+        assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_qualified_secret_is_checked_in_its_own_workspace(self) -> None:
+        client = FakeEntityClient()
+        config = _config(signing_key_secret="system/builder-signing-key")
+        with pytest.raises(MissingSecrets, match="system/builder-signing-key$"):
+            await _submit(client, config=config, unreadable=frozenset({"system/builder-signing-key"}))
         assert client.events == []
 
     @pytest.mark.asyncio
