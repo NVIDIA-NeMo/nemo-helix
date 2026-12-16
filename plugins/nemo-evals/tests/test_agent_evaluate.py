@@ -36,6 +36,7 @@ from nemo_evals.jobs.agent_evaluate import (
 )
 from nemo_evals.jobs.agent_spec import (
     AgentEvalInputSpec,
+    AgentEvalOutputSpec,
     AgentEvalSpec,
     AgentEvalTaskInput,
     AgentTarget,
@@ -1202,6 +1203,13 @@ def test_harbor_env_secret_missing_from_job_environment_names_the_secret(
         f"env_secrets['OPENAI_API_KEY'] -> secret {ref!r} was not injected into this job's environment. "
         f"Check the secret exists in workspace {workspace!r}: nemo secrets get openai-key --workspace {workspace}"
     )
+
+
+def test_harbor_rejects_colliding_kwargs_on_submit_but_can_read_old_jobs() -> None:
+    target = HarborRunnerTarget(agent_kwargs={"extra_env": {"HOME": "/work"}})
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.extra_env.*env_vars.*env_secrets"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+    assert AgentEvalOutputSpec(target=target, task_count=1).target == target
 
 
 def test_harbor_target_refuses_plaintext_credentials_in_agent_kwargs() -> None:
