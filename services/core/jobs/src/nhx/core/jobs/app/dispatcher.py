@@ -518,7 +518,7 @@ class JobDispatcher:
                     status=HelixJobStatus.CREATED,
                     spec=job.spec,
                     platform_spec=job.platform_spec,
-                )
+                ).with_auth_context(auth_context)
             )
             await self._start_attempt(job, attempt)
             job.current_attempt_id = attempt.id
@@ -547,10 +547,12 @@ class JobDispatcher:
         attempt = await self._current_attempt_for_job(job_entity)
         return create_platform_job_response(job_entity, attempt)
 
-    async def _current_attempt_for_job(self, job: HelixJob) -> HelixJobAttempt | None:
+    async def _current_attempt_for_job(
+        self, job: HelixJob, *, reader: EntityClient | None = None
+    ) -> HelixJobAttempt | None:
         if job.current_attempt_id is None:
             return None
-        attempt = await self.get_attempt(job.current_attempt_id)
+        attempt = await self.get_attempt(job.current_attempt_id, reader=reader)
         if attempt is None:
             reason = "missing"
         elif attempt.workspace != job.workspace:
@@ -593,9 +595,8 @@ class JobDispatcher:
             return None
         fields = update.model_fields_set
         async with _get_job_mutation_lock(resolved.name, workspace):
-            # The caller's reads can hide the execution identity and grants. Read them with the
-            # definition for a description edit, then persist the change as the caller.
-            reader = self.store if "spec" in fields else self.store.as_service("jobs", internal=True)
+            # Caller-scoped reads hide both protected identities. Persist changes as the caller.
+            reader = self.store.as_service("jobs", internal=True)
             try:
                 job = await reader.get_by_id(HelixJob, resolved.id)
             except EntityNotFoundError:
@@ -611,13 +612,16 @@ class JobDispatcher:
                 reject_inline_job_secrets(update.platform_spec)
                 await self.validate_job_secrets(update.platform_spec, workspace)
 
-            attempt = await self._current_attempt_for_job(job)
+            attempt = await self._current_attempt_for_job(job, reader=reader)
 
             if "description" in fields:
                 job.description = update.description
             if "spec" in fields:
                 assert update.spec is not None
                 assert update.platform_spec is not None
+                if attempt is not None and attempt.auth_context is None and job.auth_context is not None:
+                    # Older attempts relied on the Job. Preserve their identity before replacing it.
+                    await self.store.update(attempt.with_auth_context(job.auth_context))
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
                 # A replacement definition runs as its author, without the original service's grants.
@@ -786,10 +790,10 @@ class JobDispatcher:
             "Created first step for job", extra={"job": job.name, "workspace": job.workspace, "step": first_step.name}
         )
 
-    async def get_attempt(self, attempt_id: str) -> Optional[HelixJobAttempt]:
+    async def get_attempt(self, attempt_id: str, *, reader: EntityClient | None = None) -> Optional[HelixJobAttempt]:
         """Get an attempt by ID."""
         try:
-            return await self.store.get_by_id(HelixJobAttempt, attempt_id)
+            return await (reader or self.store).get_by_id(HelixJobAttempt, attempt_id)
         except EntityNotFoundError:
             return None
 
@@ -1008,7 +1012,7 @@ class JobDispatcher:
                     status=step.status,
                     status_details=step.status_details,
                     error_details=step.error_details,
-                    auth_context=job.auth_context,
+                    auth_context=attempt.execution_auth_context(job),
                     created_at=step.created_at,
                     updated_at=step.updated_at,
                 )
@@ -1127,7 +1131,7 @@ class JobDispatcher:
                 status=step.status,
                 status_details=step.status_details,
                 error_details=step.error_details,
-                auth_context=job.auth_context,
+                auth_context=attempt.execution_auth_context(job),
                 created_at=step.created_at,
                 updated_at=step.updated_at,
             )
@@ -1817,6 +1821,11 @@ class JobDispatcher:
             job_entity.platform_spec = job_entity.platform_spec.model_copy(
                 update={"secrets": [secret.model_copy(update={"value": None}) for secret in secrets]}
             )
+        if auth_context is None:
+            # Internal reruns without a caller keep the owner's identity, but grants belong to the original attempt.
+            stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_entity.id)
+            if stored.auth_context is not None:
+                auth_context = stored.auth_context.model_copy(update={"service_attributes": {}})
         next_attempt = await self.store.create(
             HelixJobAttempt(
                 name=attempt_ref_id,
@@ -1827,18 +1836,13 @@ class JobDispatcher:
                 spec=job_entity.spec,
                 platform_spec=job_entity.platform_spec,
                 status_details=next_details,
-            )
+            ).with_auth_context(auth_context)
         )
         try:
             # Update job with new attempt ID. Re-apply the caller's auth context the
             # same way create does, so the rerun runs as the person who requested it.
             job_entity.current_attempt_id = next_attempt.id
             job_entity.status = next_attempt.status
-            if auth_context is None:
-                # The caller's reads strip the stored auth context, and an update replaces the
-                # job's data, so without a caller's context, write back the job's own.
-                stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_entity.id)
-                auth_context = stored.auth_context
             job_entity.with_auth_context(auth_context)
             job_entity = await self.store.update(job_entity)
         except Exception:

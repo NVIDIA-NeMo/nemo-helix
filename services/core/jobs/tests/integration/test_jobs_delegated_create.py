@@ -142,19 +142,19 @@ def test_service_create_for_user_without_access_is_forbidden(
     assert denied.value.status_code == 403
 
 
-def test_service_grant_is_stored_under_the_callers_name_until_a_definition_update(
+def test_definition_edit_preserves_the_queued_attempts_identity_and_grant(
     client: NemoClient, group_workspace: tuple[str, str]
 ) -> None:
     workspace, group = group_workspace
     email = unique_email("creator")
     user = Principal(id=email, email=email, groups=[group], authz_aliases=[email])
     name = short_unique_name("granted")
-    grant = {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}
+    grant = {"result_publish": {"result_type": "evaluate"}}
     service = JobsClient.from_client(_on_behalf_of(client, user))
-    reader = JobsClient.from_client(as_user(client, SERVICE_PRINCIPAL))
+    controller = JobsClient.from_client(as_user(client, "service:jobs"))
 
     def execution_context() -> AuthContext:
-        steps = list(reader.list_steps(name=name, workspace=workspace).items())
+        steps = list(controller.list_steps(name=name, workspace=workspace).items())
         assert len(steps) == 1
         assert steps[0].auth_context is not None
         return steps[0].auth_context
@@ -174,17 +174,42 @@ def test_service_grant_is_stored_under_the_callers_name_until_a_definition_updat
     assert edited.description == "changed"
     assert execution_context() == original
 
-    editor.update_job(
+    replacement = _job(name).platform_spec
+    replacement.steps[0].config = {"revision": 2}
+    updated = editor.update_job(
         name=name,
         workspace=workspace,
-        body=UpdateHelixJobRequest(
-            description="new definition", spec={"revision": 2}, platform_spec=_job(name).platform_spec
-        ),
+        body=UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=replacement),
+    ).data()
+    assert updated.spec == {"revision": 2}
+    assert updated.attempt_id == edited.attempt_id
+    assert updated.attempt_id is not None
+    assert execution_context() == original
+    [queued] = controller.list_attempt_steps(job=name, attempt=updated.attempt_id, workspace=workspace).items()
+    assert queued.auth_context == original
+    assert queued.step_spec is not None
+    assert queued.step_spec.config == {}
+    [visible] = editor.list_attempt_steps(job=name, attempt=updated.attempt_id, workspace=workspace).items()
+    assert visible.auth_context is None
+
+    controller.update_attempt_step_status(
+        workspace=workspace,
+        job=name,
+        attempt=queued.attempt_id,
+        name=queued.name,
+        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, expected_step_id=queued.id),
     )
-    replaced = execution_context()
-    assert replaced.principal_id == editor_email
-    assert replaced.principal_on_behalf_of is None
-    assert replaced.service_attributes == {}
+    rerun = editor.rerun_job(workspace=workspace, job=name).data()
+    assert rerun.attempt_id is not None and rerun.attempt_id != queued.attempt_id
+    steps = {step.attempt_id: step for step in controller.list_steps(name=name, workspace=workspace).items()}
+    assert steps[queued.attempt_id].auth_context == original
+    new_step = steps[rerun.attempt_id]
+    assert new_step.step_spec is not None
+    assert new_step.step_spec.config == {"revision": 2}
+    assert new_step.auth_context is not None
+    assert new_step.auth_context.principal_id == editor_email
+    assert new_step.auth_context.principal_on_behalf_of is None
+    assert new_step.auth_context.service_attributes == {}
 
 
 def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:

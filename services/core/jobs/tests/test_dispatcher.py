@@ -3663,13 +3663,17 @@ async def test_rerun_saves_the_callers_auth_context(
 
 
 @pytest.mark.asyncio
-async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
+async def test_rerun_without_a_caller_keeps_the_owner_but_drops_service_grants(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
 ):
-    """The job is read with auth_context stripped. Without a caller's, rerun saves back the job's own."""
-    owner = AuthContext(principal_id="owner@example.com", principal_email="owner@example.com")
+    """The caller's read hides the stored context. Only the first attempt can use its grants."""
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"result_publish": {"result_type": "evaluate"}}},
+    )
     job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
     step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
     assert step is not None
@@ -3696,7 +3700,14 @@ async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
         rerun = await mock_dispatcher.rerun_job(job.name, DEFAULT_WORKSPACE)
 
     assert rerun is not None
-    assert saved_auth == [owner]
+    expected = owner.model_copy(update={"service_attributes": {}})
+    assert saved_auth == [expected]
+    assert job.attempt_id is not None
+    assert rerun.attempt_id is not None
+    first = await mock_store.get_by_id(HelixJobAttempt, job.attempt_id)
+    second = await mock_store.get_by_id(HelixJobAttempt, rerun.attempt_id)
+    assert first.auth_context == owner
+    assert second.auth_context == expected
 
 
 def _download_and_train_request(request: CreateHelixJobRequest, name: str) -> CreateHelixJobRequest:
@@ -3934,14 +3945,22 @@ async def test_list_attempts_paginates_and_marks_current(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_attempt", [False, True])
 async def test_update_job_preserves_attempt_snapshot(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
+    legacy_attempt: bool,
 ):
-    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    owner = AuthContext(principal_id="creator@example.com")
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
     original_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     original_spec = dict(original_attempt.spec)
+    if legacy_attempt:
+        # Older Jobs stored the execution identity only on the mutable definition.
+        await mock_store.update(original_attempt.with_auth_context(None))
 
     updated = await mock_dispatcher.update_job(
         created.name,
@@ -3951,13 +3970,17 @@ async def test_update_job_preserves_attempt_snapshot(
             spec={"revision": 2},
             platform_spec=TestConstants.PLATFORM_SPEC,
         ),
+        auth_context=editor,
     )
 
     assert updated is not None
     assert updated.description == "updated description"
     assert updated.spec == {"revision": 2}
+    stored_job = await mock_store.get_by_id(HelixJob, created.id)
+    assert stored_job.auth_context == editor
     stored_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     assert stored_attempt.spec == original_spec
+    assert stored_attempt.auth_context == owner
 
 
 @pytest.mark.asyncio
