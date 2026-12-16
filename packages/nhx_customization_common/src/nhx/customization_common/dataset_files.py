@@ -13,17 +13,19 @@ Every Customizer backend picks its files by the same rule:
   directory (``val/``, ``validation/``, ``dev/``).
 - When no file matches either way, every top-level ``.jsonl`` file holds training data.
 
-Names match case-sensitively. A ``.json`` file is left out of a split that has ``.jsonl``
-files, so a dataset can carry wrapped JSON beside its rows. Paths are relative to the
-fileset root, as it lists them.
+Names match case-sensitively. A ``.json`` file holds a JSON array of rows or JSON Lines (see
+:func:`as_jsonl`) and is left out of a split that has ``.jsonl`` files, so a dataset can
+carry wrapped JSON beside its rows. Paths are relative to the fileset root, as it lists them.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Iterable, Sequence
+import re
+from collections.abc import Iterable, Iterator, Sequence
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,95 @@ def select_split_files(paths: Iterable[str], suffixes: Sequence[str] = DATA_SUFF
                 f"Found {len(train)} JSONL files without train/val naming. Treating all as training data: {train}"
             )
     return _prefer_jsonl(train), _prefer_jsonl(validation)
+
+
+def as_jsonl(files: Iterable[Path], out_dir: Path) -> list[Path]:
+    """Return *files* as JSONL: ``.json`` arrays are rewritten to ``out_dir``, other files pass through.
+
+    A ``.json`` file whose first character is not ``[`` is taken to be JSON Lines and passes through.
+
+    Use a separate *out_dir* for each call, as the written names only differ within one call.
+
+    Raises:
+        ValueError: If a ``.json`` file starting with ``[`` is not a JSON array of objects.
+    """
+    result = []
+    for index, file in enumerate(files):
+        if file.suffix.lower() != ".json" or not _is_array(file):
+            result.append(file)
+            continue
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{index}-{file.stem}.jsonl"
+        with out.open("w", encoding="utf-8") as sink:
+            for row in _json_array_rows(file):
+                sink.write(json.dumps(row) + "\n")
+        result.append(out)
+    return result
+
+
+_WHITESPACE = re.compile(r"\s*")
+
+
+def _skip_whitespace(text: str, pos: int = 0) -> int:
+    match = _WHITESPACE.match(text, pos)
+    return match.end() if match else pos
+
+
+def _is_array(file: Path) -> bool:
+    """Whether the first non-whitespace character of *file* opens a JSON array."""
+    with file.open(encoding="utf-8") as f:
+        return f.read(4096).lstrip().startswith("[")
+
+
+# The characters that may follow the last token of a JSON array of objects: "" is the start of the file.
+_MAY_FOLLOW = {"": "[", "[": "{]", ",": "{", "}": ",]"}
+
+
+def _json_array_rows(file: Path, chunk_size: int = 1 << 20) -> Iterator[dict]:
+    """Yield the objects of a JSON array file one at a time, holding about a chunk plus one row in memory.
+
+    Raises:
+        ValueError: If the file is not a JSON array of objects.
+    """
+    text, last = "", ""
+    with file.open(encoding="utf-8") as f:
+        for chunk in iter(lambda: f.read(chunk_size), ""):
+            rows, text, last = _parse_rows(text + chunk, last, file)
+            yield from rows
+            if last == "]":
+                return
+    raise ValueError(f"{file} must be a JSON array of objects")
+
+
+def _parse_rows(text: str, last: str, file: Path) -> tuple[list[dict], str, str]:
+    """Parse the complete rows at the start of *text*, which follows a token *last* of the array in *file*.
+
+    Returns:
+        The rows, the unparsed rest of *text* (a partial row, to extend with the next chunk), and the last token.
+
+    Raises:
+        ValueError: If *text* is not the next part of a JSON array of objects.
+    """
+    rows = []
+    pos = _skip_whitespace(text)
+    while pos < len(text):
+        char = text[pos]
+        if char not in _MAY_FOLLOW.get(last, ""):
+            raise ValueError(f"{file} must be a JSON array of objects")
+        if char == "{":
+            try:
+                row, pos = json.JSONDecoder().raw_decode(text, pos)
+            except json.JSONDecodeError:
+                break  # the row continues in the next chunk
+            rows.append(row)
+            last = "}"
+        else:
+            pos += 1
+            last = char
+        if last == "]":
+            break
+        pos = _skip_whitespace(text, pos)
+    return rows, text[pos:], last
 
 
 def _data_files(paths: Iterable[str], suffixes: Sequence[str]) -> list[str]:

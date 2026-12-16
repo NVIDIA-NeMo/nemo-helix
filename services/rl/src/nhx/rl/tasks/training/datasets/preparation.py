@@ -26,7 +26,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, Union
 
-from nhx.customization_common.dataset_files import select_split_files
+from nhx.customization_common.dataset_files import as_jsonl, select_split_files
 from nhx.rl.app.constants import DEFAULT_SEED
 
 logger = logging.getLogger(__name__)
@@ -35,11 +35,6 @@ logger = logging.getLogger(__name__)
 MERGED_DIR = "merged"
 TRAIN_FILE = "train.jsonl"
 VAL_FILE = "validation.jsonl"
-
-# Dataset files are JSONL only: everything downstream (schema detection, _merge_files,
-# _create_val_split) is line-delimited, so a plain .json array/object would produce
-# invalid merged data or split failures.
-DATA_SUFFIXES = (".jsonl",)
 
 
 class DatasetSchema(str, Enum):
@@ -259,7 +254,7 @@ def select_dataset_files(paths: list[str]) -> tuple[list[str], list[str]]:
     Raises:
         DatasetFormatError: If no training files can be found.
     """
-    train_files, val_files = select_split_files(paths, DATA_SUFFIXES)
+    train_files, val_files = select_split_files(paths)
     if not train_files:
         raise DatasetFormatError(
             "No training files found. Expected files matching patterns like train*.jsonl or a train/ directory."
@@ -471,6 +466,8 @@ def prepare_dataset(
 
     # Discover files
     train_files, val_files = discover_dataset_files(dataset_path)
+    train_files = as_jsonl(train_files, merged_dir / "train_json")
+    val_files = as_jsonl(val_files, merged_dir / "validation_json")
 
     # Merge training files
     if len(train_files) == 1 and not val_files:
