@@ -15,6 +15,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from nemo_helix_plugin.secrets.client import SecretsClient
+from nemo_helix_plugin.secrets.grants import ReadableSecretsGrant
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceMemberRequest
@@ -100,11 +101,16 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
                 query_params={"wait_role_propagation": False},
             )
         portal.call(apply_embedded_policy_document)
-        for workspace in ("own", *victim_bindings):
-            SecretsClient.from_client(admin).create_secret(
+        secret_ids = {
+            f"{workspace}/credential": SecretsClient.from_client(admin)
+            .create_secret(
                 workspace=workspace,
                 body=HelixSecretCreateRequest(name="credential", value=SecretStr(f"secret-{workspace}")),
             )
+            .data()
+            .id
+            for workspace in ("own", *victim_bindings)
+        }
 
         config = get_auth_config()
         with (
@@ -129,7 +135,11 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
             client = ctx.test_client
             # Neither the authenticated delegation nor Alice's unmodified workload
             # credential has access to any victim workspace before member creation.
-            alice_token = issue_subprocess_job_access_token(config, task_id="task-alice", submitter=alice)
+            # Grant every credential, as a step declaring them all would, so only identity can deny a read.
+            readable = ReadableSecretsGrant(readable=secret_ids).service_attributes()
+            alice_token = issue_subprocess_job_access_token(
+                config, task_id="task-alice", submitter=alice, service_attributes=readable
+            )
             for name in victim_bindings:
                 path = f"/apis/secrets/v2/workspaces/{name}/secrets/credential/access"
                 assert client.get(path, headers=headers).status_code == 403
@@ -174,7 +184,9 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
             stored = client.get(f"/apis/entities/v2/entities/{job_id}", headers=service_headers)
             assert stored.status_code == 200, stored.text
             context = AuthContext.model_validate(stored.json()["data"]["_auth_context"])
-            token = issue_subprocess_job_access_token(config, task_id="task-member", submitter=context.to_principal())
+            token = issue_subprocess_job_access_token(
+                config, task_id="task-member", submitter=context.to_principal(), service_attributes=readable
+            )
             resolved = portal.call(partial(resolve_workload_access_token, config, token))
             assert resolved is not None
             runtime_headers = {"Authorization": f"Bearer {token}"}

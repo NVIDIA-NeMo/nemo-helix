@@ -1371,7 +1371,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix deletes it once the job succeeds.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")

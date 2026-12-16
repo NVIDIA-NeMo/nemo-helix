@@ -167,6 +167,14 @@ def _validate_seed_type_for_execution_context(seed_type: str) -> None:
         raise NDDInvalidConfigError(_UNSUPPORTED_SEED_TYPES_MESSAGE)
 
 
+def seed_secret_refs(dd_config: dd.DataDesignerConfig) -> list[str]:
+    """The Helix Secrets the seed reader resolves while the job runs."""
+    seed_source = _get_seed_source(dd_config)
+    if isinstance(seed_source, dd.HuggingFaceSeedSource) and seed_source.token is not None:
+        return [seed_source.token]
+    return []
+
+
 def _get_seed_source(dd_config: dd.DataDesignerConfig) -> SeedSource | None:
     return dd_config.seed_config.source if dd_config.seed_config else None
 

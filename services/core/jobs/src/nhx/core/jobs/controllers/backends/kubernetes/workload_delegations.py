@@ -32,6 +32,7 @@ from nhx.core.jobs.app.constants import (
 )
 from nhx.core.jobs.controllers.backends.exceptions import JobStorageError
 from nhx.core.jobs.controllers.backends.kubernetes.common import list_pods_by_labels
+from nhx.core.jobs.controllers.backends.workload_tokens import step_service_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
             raise JobStorageError("Kubernetes workload identity requires a Pod UID for on-behalf-of delegation")
 
         auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
+        auth_context.service_attributes = step_service_attributes(step)
         delegation = build_kubernetes_pod_uid_workload_delegation(
             scope=WorkloadDelegationScope(
                 workload_workspace=step.workspace,

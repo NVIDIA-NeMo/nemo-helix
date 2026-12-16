@@ -800,12 +800,14 @@ class _AgentEvalJobBase(NemoJob):
         return None, None, None
 
     @staticmethod
-    def _write_result_files(result: AgentEvalResult, persistent_dir: Path) -> AgentEvalResultFiles:
-        """Persist the run bundle (trials/scores/tasks/summary) under the job's storage."""
+    def _write_result_files(
+        result: AgentEvalResult, persistent_dir: Path, frozen_tasks: bytes | None = None
+    ) -> AgentEvalResultFiles:
+        """Persist the run bundle (trials/scores/tasks/summary, and the job's tasks file) under the job's storage."""
         bundle_dir = persistent_dir / AGENT_BUNDLE_DIR
         # No HTML dashboard for job runs: the artifact is consumed programmatically, and the job
         # config asked for no dashboard before persistence became an explicit call.
-        result.persist(bundle_dir, write_dashboard=False)
+        result.persist(bundle_dir, write_dashboard=False, frozen_tasks=frozen_tasks)
         return AgentEvalResultFiles(bundle_dir=bundle_dir, summary=bundle_dir / SUMMARY_FILE_NAME)
 
     def _run_sync(
@@ -814,10 +816,13 @@ class _AgentEvalJobBase(NemoJob):
         *,
         ctx: JobContext,
         client: NemoClient,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         with async_client_from_sync_client(client) as async_client:
-            return self._run_with_client(config, ctx=ctx, platform_client=client, async_client=async_client)
+            return self._run_with_client(
+                config, ctx=ctx, platform_client=client, async_client=async_client, frozen_tasks=frozen_tasks
+            )
 
     def _run_with_client(
         self,
@@ -826,6 +831,7 @@ class _AgentEvalJobBase(NemoJob):
         ctx: JobContext,
         platform_client: NemoClient | AsyncNemoClient,
         async_client: AsyncNemoClient | None,
+        frozen_tasks: bytes | None = None,
     ) -> dict:
         """Run the agent evaluation with one platform client color chosen by the concrete class."""
         spec = AgentEvalSpec.model_validate(config)
@@ -911,7 +917,7 @@ class _AgentEvalJobBase(NemoJob):
             if endpoint is not None and called_target is not endpoint and result.metadata.target is not None:
                 result.metadata.target.config["url"] = endpoint.url
 
-        files = self._write_result_files(result, ctx.storage.persistent)
+        files = self._write_result_files(result, ctx.storage.persistent, frozen_tasks)
         # Stage the bundle: agent runtimes can still change files under its evidence while it uploads.
         artifact = None
         bundle_error: Exception | None = None
@@ -1146,7 +1152,7 @@ class AgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation locally and persist its result bundle as artifacts."""
         loaded = load_attempt_tasks(config, ctx=ctx, client=client)
-        output = self._run_sync(loaded.config, ctx=ctx, client=client)
+        output = self._run_sync(loaded.config, ctx=ctx, client=client, frozen_tasks=loaded.tasks_bytes)
         _discard_tasks_file_after_success(loaded.tasks_file, output, client)
         return output
 
@@ -1163,6 +1169,12 @@ class AsyncAgentEvalJob(_AgentEvalJobBase):
     ) -> dict:
         """Run the agent evaluation in a task container and persist async side effects."""
         loaded = load_attempt_tasks(config, ctx=ctx)
-        output = self._run_with_client(loaded.config, ctx=ctx, platform_client=async_client, async_client=async_client)
+        output = self._run_with_client(
+            loaded.config,
+            ctx=ctx,
+            platform_client=async_client,
+            async_client=async_client,
+            frozen_tasks=loaded.tasks_bytes,
+        )
         _discard_tasks_file_after_success(loaded.tasks_file, output, async_client)
         return output

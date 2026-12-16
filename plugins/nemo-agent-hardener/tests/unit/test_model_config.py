@@ -105,6 +105,21 @@ def test_effective_models_none_when_nothing_selected(tmp_path: Path) -> None:
     assert run_module._effective_models(sdk, config, ctx=make_job_context(tmp_path)) is None
 
 
+@pytest.mark.parametrize("pinned", [{"attack": {"model": "pinned/atk"}}, None])
+def test_effective_models_are_the_ones_pinned_at_submit(tmp_path: Path, pinned: dict[str, Any] | None) -> None:
+    """A manifest edited while the job was queued is not read: the step's grant covers only the pinned models."""
+
+    def edited_manifest(**_kwargs: Any) -> Any:
+        raise AssertionError("the manifest must not be read")
+
+    sdk = make_sdk(SimpleNamespace(get_entity_by_name=edited_manifest))
+    config = {"manifest_id": "m1", "models": {"attack": {"model": "override/atk"}}, "pinned_models": pinned}
+
+    merged = run_module._effective_models(sdk, config, ctx=make_job_context(tmp_path))
+
+    assert merged == (WarGameModels.model_validate(pinned) if pinned else None)
+
+
 def test_inject_gateway_url_never_rewrites_the_victims_model() -> None:
     """The victim's LLM is the target under test; the war-game binds its endpoint, never its model."""
     config = {"models": {"main": {"provider": "nvidia", "model": "orig"}, "other": {"model": "orig2"}}}
