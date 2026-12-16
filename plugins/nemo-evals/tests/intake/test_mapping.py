@@ -232,6 +232,19 @@ def test_trial_metadata_wins_without_mutating_caller_extra() -> None:
     assert extra == original
 
 
+def test_extra_cannot_mark_a_successful_trial_as_failed_or_suppress_its_usage() -> None:
+    body = trial_to_atif_ingest(
+        _trial(),
+        run_id="run-1",
+        evaluation_name="exp-1",
+        agent_name="a",
+        started_at=STARTED_AT,
+        extra={"error": {"type": "StaleError"}, USAGE_SUPERSEDED_ATTRIBUTE: True},
+    )
+
+    assert "extra" not in body
+
+
 def test_trial_to_atif_ingest_includes_final_metrics_when_given() -> None:
     body = trial_to_atif_ingest(
         _trial(),

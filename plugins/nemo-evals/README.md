@@ -35,6 +35,7 @@ After uploading a run's logs, pass the fileset name to
 `"logs_fileset": "demo/run-logs#"` to each ATIF trajectory's `extra` object.
 The trailing `#` denotes the fileset root. You can also pass a qualified
 reference such as `demo/run-logs#run-42` to identify a directory within a fileset.
+Blank values and local paths such as `/tmp/run/logs` are rejected before publication.
 
 This interim convention is available in `extra.logs_fileset` after decoding
 the root span's `raw_attributes` JSON in Intake's detailed span response.

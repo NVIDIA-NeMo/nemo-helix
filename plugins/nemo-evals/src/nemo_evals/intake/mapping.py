@@ -701,8 +701,8 @@ def trial_to_atif_ingest(
     span's ``start_time`` a function of the run, not of when it was published.
 
     ``usage_superseded`` marks the trajectory as one whose model calls the Inference Gateway recorded in the session
-    (``USAGE_SUPERSEDED_ATTRIBUTE``). The trial's error and gateway marker take precedence
-    over matching keys in the caller's trajectory-level ``extra``.
+    (``USAGE_SUPERSEDED_ATTRIBUTE``). Caller-supplied ``extra`` adds trajectory metadata.
+    Only the trial and ``usage_superseded`` determine the error and gateway markers.
     """
     output_text = trial.output.output_text if trial.output is not None else None
     if agent_version == DEFAULT_AGENT_VERSION and steps is not None and steps.agent_version:
@@ -743,7 +743,9 @@ def trial_to_atif_ingest(
         "steps": step_payload,
         "evaluation_context": run_task_to_evaluation_context(trial, evaluation_name=evaluation_name),
     }
-    trajectory_extra = dict(extra or {})
+    trajectory_extra = {
+        key: value for key, value in (extra or {}).items() if key not in ("error", USAGE_SUPERSEDED_ATTRIBUTE)
+    }
     if trial.error is not None:
         error: dict[str, object] = {"type": trial.error.type}
         if trial.error.message is not None:

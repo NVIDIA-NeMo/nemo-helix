@@ -503,6 +503,7 @@ async def test_trial_without_scores_still_ingests_trajectory() -> None:
         ("run-logs", "ws-2/run-logs#"),
         ("archive/run-logs#", "archive/run-logs#"),
         ("archive/logs#run-1", "archive/logs#run-1"),
+        ("fileset://archive/logs#run-1", "archive/logs#run-1"),
     ],
 )
 async def test_each_atif_trial_links_to_the_run_logs(logs_fileset: str, expected: str, tmp_path: Path) -> None:
@@ -522,6 +523,18 @@ async def test_each_atif_trial_links_to_the_run_logs(logs_fileset: str, expected
         assert parse_fileset_ref(ref, workspace_fallback=None) == parse_fileset_ref(
             logs_fileset, workspace_fallback="ws-2"
         )
+
+
+@pytest.mark.parametrize("value", ["", "   ", "archive/ #logs", "/tmp/run/logs", "./run-logs", r"C:\run\logs"])
+async def test_invalid_logs_fileset_fails_before_publication(value: str) -> None:
+    intake = InMemoryIntakeService()
+    with pytest.raises(ValueError, match="logs_fileset"):
+        await publish_to_intake(
+            _result([_trial("t-1")], []), client=intake.client(), evaluation_name="exp-1", logs_fileset=value
+        )
+
+    assert intake.evaluation_lookups == []
+    assert intake.atif_requests == []
 
 
 async def test_explicit_workspace_overrides_client_default() -> None:

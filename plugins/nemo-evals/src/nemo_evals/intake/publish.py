@@ -35,6 +35,7 @@ from nemo_helix_plugin.intake.types import (
     EvaluatorResultCreateRequest,
     TraceFilterParam,
 )
+from nemo_helix_plugin.refs import LocalDir, classify_output_target
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, TrialMeasurements
@@ -219,6 +220,10 @@ async def publish_to_intake(
     resolved_workspace = intake.require_workspace(workspace)
     atif_extra: dict[str, object] | None = None
     if logs_fileset is not None:
+        # The fileset parser accepts legacy paths and would turn /tmp/run/logs into tmp/run#logs.
+        location = logs_fileset.partition("#")[0]
+        if not location or any(c.isspace() for c in location) or classify_output_target(location) is LocalDir:
+            raise ValueError("logs_fileset must be a fileset name or reference to uploaded logs")
         ref = build_fileset_ref(logs_fileset, workspace=resolved_workspace)
         # The fileset helper drops the empty path. Keep it explicit in ATIF.
         atif_extra = {"logs_fileset": ref if "#" in ref else f"{ref}#"}
