@@ -58,9 +58,9 @@ const AuthErrorView = ({
   };
 
   return (
-    <main className="min-h-screen bg-surface-sunken text-primary">
+    <main className="min-h-0 flex-1 overflow-y-auto bg-surface-sunken text-primary">
       <ErrorMessage
-        height="100vh"
+        height="100%"
         header="Unable to verify session"
         message={
           canSignIn
@@ -118,7 +118,14 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   }
 
   if (isAuthError) {
-    return <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />;
+    // The banner stays mounted here: the session query fails when the server is down, and the
+    // banner's probe is what refetches it on recovery.
+    return (
+      <div className="flex h-screen flex-col">
+        <ConnectionBanner />
+        <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />
+      </div>
+    );
   }
 
   if (isAuthPending) {

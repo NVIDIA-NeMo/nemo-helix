@@ -186,6 +186,24 @@ describe('PageLayout command palette', () => {
 });
 
 describe('PageLayout connection banner', () => {
+  it('stays mounted on the session error view so recovery can clear the error', () => {
+    mocks.useAuthAutoLogin.mockReturnValue({
+      canSignIn: true,
+      canSignOut: true,
+      isAuthError: true,
+      isAuthPending: false,
+      isSignedOut: false,
+      signIn: vi.fn(),
+    });
+    mocks.bannerMounts = 0;
+
+    render(<PageLayout />, { wrapper: MemoryRouter });
+
+    // The session query fails when the server is down; its recovery refetch is driven by the banner's probe.
+    expect(screen.getByText('Unable to verify session')).toBeInTheDocument();
+    expect(mocks.bannerMounts).toBe(1);
+  });
+
   it('keeps the banner mounted across workspace switches', () => {
     mocks.useAuthAutoLogin.mockReturnValue({
       isAuthError: false,
