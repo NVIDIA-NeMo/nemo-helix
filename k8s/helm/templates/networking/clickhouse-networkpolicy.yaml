@@ -1,0 +1,40 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- if and (include "nemo-common.clickhouse.enabled" .) .Values.networkPolicies.enabled .Values.networkPolicies.clickhouse.enabled }}
+{{- $clickhouse := .Values.networkPolicies.clickhouse -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-clickhouse-ingress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  labels:
+    app.kubernetes.io/component: clickhouse
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: clickhouse
+      {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if or .Values.api.enabled $clickhouse.extraIngress }}
+  ingress:
+    {{- if .Values.api.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ .Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8123
+        - protocol: TCP
+          port: 9000
+    {{- end }}
+    {{- with $clickhouse.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

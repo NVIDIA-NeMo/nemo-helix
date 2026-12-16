@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Exercise NetworkPolicies with workload identity auth, shared TLS endpoint egress,
+# embedded ClickHouse, Envoy proxy, builder namespace isolation, and multi-namespace workloads.
+platformConfig:
+  platform:
+    base_url: https://helix.example.com
+  auth:
+    enabled: true
+    oidc:
+      workload:
+        client_id: helix-workload
+
+builder:
+  enabled: true
+  namespace: helix-builds
+
+networkPolicies:
+  enabled: true
+  tlsEndpoint:
+    ipBlocks:
+      - cidr: 10.20.30.40/32
+    peers:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/component: controller
+  jobs:
+    extraNamespaces:
+      - helix-jobs
+  deployments:
+    extraNamespaces:
+      - helix-deployments
+  builder:
+    controlStep:
+      kubernetesApi:
+        ipBlocks:
+          - cidr: 10.96.0.1/32

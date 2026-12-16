@@ -333,6 +333,19 @@ multinodeNetworking:
 networkPolicies:
   # -- Create NetworkPolicy resources for enabled subpolicies.
   enabled: false
+  # -- Shared egress target for the TLS-terminating platform endpoint (for example an Ingress or Gateway controller on a private CIDR or in-cluster namespace). Applied to managed jobs, deployments, and builder step egress policies whenever peers or ipBlocks are configured.
+  # @default -- Enabled with empty peers and ipBlocks (no rule rendered until configured), targeting TCP port 443.
+  tlsEndpoint:
+    # -- Enable the shared TLS endpoint egress rule when peers or ipBlocks are configured.
+    enabled: true
+    # -- NetworkPolicyPeer entries (namespaceSelector / podSelector) matching the TLS-terminating Ingress or Gateway pods.
+    peers: []
+    # -- CIDR blocks (each with `cidr` and optional `except`) matching a private LoadBalancer or external TLS endpoint IP that externalEgress excludes.
+    ipBlocks: []
+    # -- Ports allowed to the TLS endpoint.
+    ports:
+      - protocol: TCP
+        port: 443
   # -- NetworkPolicy configuration for the Platform API pods.
   # @default -- This object has the following default values for API pod ingress isolation.
   api:
@@ -344,24 +357,46 @@ networkPolicies:
     sameReleasePods:
       # -- Enable ingress from same-release pods.
       enabled: true
-    # -- Allow managed job pods to reach the Platform API pods.
-    managedJobs:
-      # -- Enable ingress from managed job pods.
+    # -- Allow the chart's Envoy proxy pods (`app.kubernetes.io/component: nhx-envoy`) to reach the Platform API pods when auth and Envoy are enabled. Keeps Envoy-to-API traffic allowed even if sameReleasePods is disabled.
+    envoyProxy:
+      # -- Enable explicit ingress from the chart's Envoy proxy pods when auth and Envoy are enabled.
       enabled: true
+    # -- Allow managed job pods to reach the Platform API pods directly. Covers the release namespace and any namespaces in networkPolicies.jobs.extraNamespaces.
+    managedJobs:
+      # -- Enable direct ingress from managed job pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
       # -- Pod selector for managed job pods. The default matches Kubernetes/Volcano pods created by the jobs controller.
       podSelector:
         matchLabels:
           app: nemo-job
           nhx.nvidia.com/managed_by: jobs-controller
-    # -- Allow Models-controller weight-puller pods in the same namespace to reach the Files API. Model servers and sandbox pods are not included.
+    # -- Allow Models-controller weight-puller pods to reach the Files API directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces. Model servers and sandbox pods are not included.
     modelPullers:
-      # -- Enable ingress from Models-controller weight-puller pods.
-      enabled: true
-    # -- Allow Models-controller serving pods with LoRA sidecars in the same namespace to reach the Models and Files APIs.
+      # -- Enable direct ingress from Models-controller weight-puller pods. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
+    # -- Allow Models-controller serving pods with LoRA sidecars to reach the Models and Files APIs directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces.
     modelAdapters:
-      # -- Enable ingress from Models-controller serving pods with LoRA sidecars.
-      enabled: true
+      # -- Enable direct ingress from Models-controller serving pods with LoRA sidecars. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
+    # -- Allow build step pods in builder.namespace to reach the Platform API pods directly when builder.enabled is true.
+    builderSteps:
+      # -- Enable direct ingress from builder step pods. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
     # -- Extra NetworkPolicy ingress rules appended to the API policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
+    extraIngress: []
+
+  # -- NetworkPolicy configuration for the Envoy proxy pods (rendered only when auth.enabled and envoyProxy.enabled are true).
+  # @default -- This object has the following default values for Envoy proxy pod ingress isolation.
+  envoyProxy:
+    # -- Create NetworkPolicy resources that isolate Envoy proxy pod ingress.
+    enabled: true
+    # -- Optional NetworkPolicy port for the Envoy proxy. Empty uses envoyProxy.service.port.
+    port: ""
+    # -- Allow pods from the same Helm release namespace that carry the chart selector labels to reach the Envoy proxy pods.
+    sameReleasePods:
+      # -- Enable ingress from same-release pods.
+      enabled: true
+    # -- Extra NetworkPolicy ingress rules appended to the Envoy proxy policy, for cluster-specific ingress controllers, gateways, monitoring, or debugging pods.
     extraIngress: []
 
   # -- Ingress isolation for embedded PostgreSQL. Requires a NetworkPolicy-enforcing CNI and the top-level switch. Only same-release API and controller pods are allowed by default.
@@ -369,6 +404,13 @@ networkPolicies:
     # -- Create the embedded PostgreSQL ingress policy.
     enabled: true
     # -- Additional ingress rules for cluster-specific database clients. Kubernetes NetworkPolicy allowances are additive.
+    extraIngress: []
+
+  # -- Ingress isolation for embedded ClickHouse. Requires a NetworkPolicy-enforcing CNI and the top-level switch. Only same-release API pods are allowed by default.
+  clickhouse:
+    # -- Create the embedded ClickHouse ingress policy.
+    enabled: true
+    # -- Additional ingress rules for cluster-specific ClickHouse clients. Kubernetes NetworkPolicy allowances are additive.
     extraIngress: []
 
   # -- NetworkPolicy configuration for the core controller pods.
@@ -390,15 +432,17 @@ networkPolicies:
   jobs:
     # -- Create NetworkPolicy resources that isolate managed job pod egress.
     enabled: true
+    # -- Additional namespaces where managed job pods run (multi-namespace job execution profiles). The chart renders the jobs egress policy into the release namespace and each listed namespace.
+    extraNamespaces: []
     # -- Pod selector for managed job pods. The default matches Kubernetes/Volcano pods created by the jobs controller.
     podSelector:
       matchLabels:
         app: nemo-job
         nhx.nvidia.com/managed_by: jobs-controller
-    # -- Allow managed job pods to reach the in-namespace Platform API pods.
+    # -- Allow managed job pods to reach the Platform API pods directly.
     platformApi:
-      # -- Enable the default egress exception to the platform API pods. Disable only when managed job pods should not call the in-namespace API, or when API access is supplied through cluster-specific extraEgress rules.
-      enabled: true
+      # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
       # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
       port: ""
     # -- Allow DNS lookup from managed job pods.
@@ -439,6 +483,220 @@ networkPolicies:
       ports: []
     # -- Extra NetworkPolicy egress rules appended to the managed job policy, for cluster-specific dependencies or additional allowed CIDRs.
     extraEgress: []
+
+  # -- NetworkPolicy configuration for workload pods created by the deployments plugin (`managed-by: nemo-deployments`), including agent deployments and model serving/puller pods.
+  # @default -- This object has the following default values for managed deployment pod ingress and egress isolation.
+  deployments:
+    # -- Create NetworkPolicy resources that isolate managed deployment pods.
+    enabled: true
+    # -- Additional namespaces where managed deployment pods run (multi-namespace deployment executors). The chart renders the deployment policies into the release namespace and each listed namespace.
+    extraNamespaces: []
+    # -- Pod selector for managed deployment pods.
+    podSelector:
+      matchLabels:
+        managed-by: nemo-deployments
+    # -- Ingress isolation for managed deployment pods. Admits only Platform API pods by default, preventing lateral workload-to-workload traffic.
+    ingress:
+      # -- Create the managed deployments ingress policy.
+      enabled: true
+      # -- Allow Platform API pods in the release namespace to reach managed deployment pods (for inference gateway and agent invoke proxying).
+      platformApi:
+        # -- Enable ingress from Platform API pods.
+        enabled: true
+      # -- Extra NetworkPolicy ingress rules appended to the managed deployments ingress policy (for monitoring, direct gateways, or node-level probe CIDRs on CNIs such as kube-router).
+      extraIngress: []
+    # -- Egress isolation for managed deployment pods.
+    egress:
+      # -- Create the managed deployments egress policy.
+      enabled: true
+      # -- Allow managed deployment pods to reach the Platform API pods directly.
+      platformApi:
+        # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+        enabled: null
+        # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
+        port: ""
+      # -- Allow DNS lookup from managed deployment pods.
+      dns:
+        # -- Enable egress to DNS pods.
+        enabled: true
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to external CIDR blocks. Excludes private, loopback, and link-local ranges by default.
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for managed deployment pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for managed deployments. Enabling an IPv6 Service family alone does not expand the external egress allowlist.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy egress rules appended to the managed deployments egress policy.
+      extraEgress: []
+
+  # -- NetworkPolicy configuration for pods in the container image build namespace (rendered only when builder.enabled is true).
+  # @default -- Isolates untrusted Kaniko build sandboxes (default-deny ingress, public-only egress) and builder step pods (default-deny ingress on all steps, scoped egress on fetch/push steps).
+  builder:
+    # -- Create NetworkPolicy resources in builder.namespace when builder.enabled is true.
+    enabled: true
+    # -- Isolation for untrusted Kaniko build sandbox pods (`nhx.nvidia.com/sandbox: "true"`).
+    sandbox:
+      # -- Create the Kaniko build sandbox NetworkPolicy.
+      enabled: true
+      # -- Pod selector for Kaniko build sandbox pods.
+      podSelector:
+        matchLabels:
+          nhx.nvidia.com/sandbox: "true"
+      # -- Optional cluster DNS egress for Kaniko sandboxes. Disabled by default because sandboxes use public DNS resolvers (platformConfig.builder.sandbox.dns_nameservers).
+      dns:
+        # -- Enable cluster DNS egress for Kaniko sandboxes.
+        enabled: false
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to public external CIDR blocks (covers public DNS and public base image registries).
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for Kaniko sandbox pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for Kaniko sandbox pods.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy ingress rules appended to the Kaniko sandbox policy. Empty means default-deny ingress.
+      extraIngress: []
+      # -- Extra NetworkPolicy egress rules appended to the Kaniko sandbox policy.
+      extraEgress: []
+    # -- Isolation for builder step pods (`fetch`, `build`, `push`) in builder.namespace.
+    steps:
+      # -- Create default-deny ingress for all builder step pods and egress isolation for fetch/push step pods.
+      enabled: true
+      # -- Pod selector for all builder step pods (used for default-deny ingress).
+      allStepsPodSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+      # -- Pod selector for fetch and push step pods (used for egress isolation; excludes the `build` supervisor step by default because it calls the cluster-specific Kubernetes API server).
+      egressPodSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+        matchExpressions:
+          - key: nhx.nvidia.com/job_step_name
+            operator: In
+            values:
+              - fetch
+              - push
+      # -- Allow builder step pods to reach the Platform API pods in the release namespace directly.
+      platformApi:
+        # -- Enable direct egress to the Platform API pods. Null (auto) allows direct egress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+        enabled: null
+        # -- Optional NetworkPolicy port for the platform API. Empty uses api.service.port.
+        port: ""
+      # -- Allow DNS lookup from builder step pods.
+      dns:
+        # -- Enable egress to DNS pods.
+        enabled: true
+        # -- Namespace selector for DNS pods.
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kube-system
+        # -- Pod selector for DNS pods.
+        podSelector:
+          matchLabels:
+            k8s-app: kube-dns
+        # -- DNS ports to allow.
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      # -- Allow egress to external CIDR blocks (for container registries and public TLS endpoints).
+      externalEgress:
+        # -- Enable egress to external CIDR blocks.
+        enabled: true
+        # -- External destination CIDR blocks for builder step pods.
+        ipBlocks:
+          - cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        # -- Opt-in IPv6 destinations for builder step pods.
+        ipv6IPBlocks: []
+        # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
+        ports: []
+      # -- Extra NetworkPolicy ingress rules appended to the builder steps ingress policy. Empty means default-deny ingress.
+      extraIngress: []
+      # -- Extra NetworkPolicy egress rules appended to the builder steps egress policy (for example a private in-cluster container registry).
+      extraEgress: []
+    # -- Optional egress policy for the `build` (control/supervisor) step pod, which needs Kubernetes API access to create and watch Kaniko sandboxes. Enable once kubernetesApi peers or ipBlocks are configured for your cluster.
+    controlStep:
+      # -- Create an egress NetworkPolicy for the `build` supervisor step pod. Automatically enabled if kubernetesApi peers or ipBlocks are configured, or set true explicitly.
+      enabled: false
+      # -- Pod selector for the `build` supervisor step pod.
+      podSelector:
+        matchLabels:
+          app: nemo-job
+          nhx.nvidia.com/managed_by: jobs-controller
+          nhx.nvidia.com/job_step_name: build
+      # -- Kubernetes API server destinations for the `build` supervisor step pod.
+      kubernetesApi:
+        # -- NetworkPolicyPeer entries matching the Kubernetes API server pods (for clusters where control-plane pods are selectable).
+        peers: []
+        # -- CIDR blocks matching the Kubernetes API server endpoint IPs.
+        ipBlocks: []
+        # -- Kubernetes API server ports.
+        ports:
+          - protocol: TCP
+            port: 443
+          - protocol: TCP
+            port: 6443
+      # -- Extra NetworkPolicy egress rules appended to the `build` supervisor step egress policy.
+      extraEgress: []
 
   # -- Per-step ingress NetworkPolicies created by the jobs controller for steps that declare `network`, such as sandboxed GRPO training.
   # @default -- This object has the following default values for per-step ingress isolation.

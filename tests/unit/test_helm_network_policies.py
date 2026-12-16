@@ -1,0 +1,571 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+CHART = Path(__file__).resolve().parents[2] / "k8s/helm"
+VAP_API_VERSION = "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy"
+pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required")
+
+WORKLOAD_AUTH_ARGS = [
+    "--set",
+    "platformConfig.auth.enabled=true",
+    "--set",
+    "platformConfig.auth.oidc.workload.client_id=helix-workload",
+    "--set",
+    "platformConfig.platform.base_url=https://helix.example.com",
+]
+
+
+def render(*args: str, namespace: str = "helix") -> list[dict]:
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "customer",
+            str(CHART),
+            "-n",
+            namespace,
+            "--no-hooks",
+            "--api-versions",
+            VAP_API_VERSION,
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def network_policies(docs: list[dict]) -> dict[tuple[str | None, str], dict]:
+    return {
+        (doc["metadata"].get("namespace"), doc["metadata"]["name"]): doc
+        for doc in docs
+        if doc.get("kind") == "NetworkPolicy"
+    }
+
+
+def ingress_peers(policy: dict) -> list[dict]:
+    return [peer for rule in policy["spec"].get("ingress", []) for peer in rule.get("from", [])]
+
+
+def egress_peers(policy: dict) -> list[dict]:
+    return [peer for rule in policy["spec"].get("egress", []) for peer in rule.get("to", [])]
+
+
+def test_opt_in_network_policies_are_disabled_by_default() -> None:
+    policies = network_policies(render())
+    assert policies == {}
+
+
+def test_single_namespace_defaults_render_core_and_workload_policies() -> None:
+    policies = network_policies(render("--set", "networkPolicies.enabled=true"))
+
+    assert set(policies) == {
+        (None, "customer-nemo-helix-api-ingress"),
+        (None, "customer-nemo-helix-postgres-ingress"),
+        (None, "customer-nemo-helix-clickhouse-ingress"),
+        (None, "customer-nemo-helix-core-controller-ingress"),
+        (None, "customer-nemo-helix-jobs-egress"),
+        (None, "customer-nemo-helix-deployments-ingress"),
+        (None, "customer-nemo-helix-deployments-egress"),
+    }
+
+    api_selector = {
+        "app.kubernetes.io/component": "nhx-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+
+    # ClickHouse allows only API pods on HTTP (8123) and native (9000) ports.
+    clickhouse = policies[(None, "customer-nemo-helix-clickhouse-ingress")]
+    assert clickhouse["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "clickhouse"
+    assert clickhouse["spec"]["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": api_selector}}],
+            "ports": [{"protocol": "TCP", "port": 8123}, {"protocol": "TCP", "port": 9000}],
+        }
+    ]
+
+    # Deployments ingress admits only API pods in the same namespace.
+    dep_ingress = policies[(None, "customer-nemo-helix-deployments-ingress")]
+    assert dep_ingress["spec"]["podSelector"] == {"matchLabels": {"managed-by": "nemo-deployments"}}
+    assert dep_ingress["spec"]["ingress"] == [{"from": [{"podSelector": {"matchLabels": api_selector}}]}]
+
+    # Without workload identity auth, jobs and deployments keep direct API connectivity.
+    api_ingress = policies[(None, "customer-nemo-helix-api-ingress")]
+    api_from = ingress_peers(api_ingress)
+    assert {
+        "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}}
+    } in api_from
+    assert {
+        "podSelector": {
+            "matchLabels": {
+                "nhx.nvidia.com/managed-by": "models-controller",
+                "nhx.nvidia.com/models-role": "puller",
+            }
+        }
+    } in api_from
+    assert {
+        "podSelector": {
+            "matchLabels": {
+                "nhx.nvidia.com/managed-by": "models-controller",
+                "nhx.nvidia.com/models-role": "server",
+                "nhx.nvidia.com/lora-adapters": "true",
+            }
+        }
+    } in api_from
+    assert not any("namespaceSelector" in peer for peer in api_from)
+
+    for name in ("customer-nemo-helix-jobs-egress", "customer-nemo-helix-deployments-egress"):
+        assert {"podSelector": {"matchLabels": api_selector}} in egress_peers(policies[(None, name)])
+
+
+def test_auth_without_workload_identity_renders_envoy_policy_and_keeps_direct_api() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "networkPolicies.api.sameReleasePods.enabled=false",
+        )
+    )
+
+    assert (None, "customer-nemo-helix-envoy-ingress") in policies
+    envoy = policies[(None, "customer-nemo-helix-envoy-ingress")]
+    assert envoy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "nhx-envoy"
+    assert envoy["spec"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "nemo-helix",
+                            "app.kubernetes.io/instance": "customer",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }
+    ]
+
+    # Even with sameReleasePods disabled, Envoy is still explicitly admitted to API.
+    api_from = ingress_peers(policies[(None, "customer-nemo-helix-api-ingress")])
+    assert {
+        "podSelector": {
+            "matchLabels": {
+                "app.kubernetes.io/component": "nhx-envoy",
+                "app.kubernetes.io/name": "nemo-helix",
+                "app.kubernetes.io/instance": "customer",
+            }
+        }
+    } in api_from
+    # Legacy auth without workload identity still keeps direct workload access.
+    assert {
+        "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}}
+    } in api_from
+
+
+def test_workload_identity_auth_blocks_direct_workload_to_api_traffic() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            *WORKLOAD_AUTH_ARGS,
+        )
+    )
+
+    api_selector = {
+        "app.kubernetes.io/component": "nhx-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+
+    # API ingress denies managed jobs, model pullers, model adapters, and builder steps.
+    api_from = ingress_peers(policies[(None, "customer-nemo-helix-api-ingress")])
+    for peer in api_from:
+        labels = peer.get("podSelector", {}).get("matchLabels", {})
+        assert labels.get("app") != "nemo-job"
+        assert labels.get("nhx.nvidia.com/managed-by") != "models-controller"
+        assert "namespaceSelector" not in peer
+
+    # Envoy and same-release control plane pods remain admitted.
+    assert {
+        "podSelector": {
+            "matchLabels": {
+                "app.kubernetes.io/component": "nhx-envoy",
+                "app.kubernetes.io/name": "nemo-helix",
+                "app.kubernetes.io/instance": "customer",
+            }
+        }
+    } in api_from
+
+    # Workload egress policies omit direct platformApi egress.
+    for key in (
+        (None, "customer-nemo-helix-jobs-egress"),
+        (None, "customer-nemo-helix-deployments-egress"),
+        ("helix-builds", "customer-nemo-helix-builder-steps-egress"),
+    ):
+        for peer in egress_peers(policies[key]):
+            assert peer.get("podSelector", {}).get("matchLabels") != api_selector
+
+    # API can still reach managed deployments for inbound invoke/inference proxying.
+    dep_ingress = policies[(None, "customer-nemo-helix-deployments-ingress")]
+    assert {"podSelector": {"matchLabels": api_selector}} in ingress_peers(dep_ingress)
+
+
+def test_workload_identity_direct_api_can_be_explicitly_overridden() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "networkPolicies.api.managedJobs.enabled=true",
+            "--set",
+            "networkPolicies.jobs.platformApi.enabled=true",
+            *WORKLOAD_AUTH_ARGS,
+        )
+    )
+
+    api_selector = {
+        "app.kubernetes.io/component": "nhx-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+    assert {
+        "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}}
+    } in ingress_peers(policies[(None, "customer-nemo-helix-api-ingress")])
+    assert {"podSelector": {"matchLabels": api_selector}} in egress_peers(
+        policies[(None, "customer-nemo-helix-jobs-egress")]
+    )
+
+
+def test_shared_tls_endpoint_applies_to_all_workload_egress_policies() -> None:
+    tls_endpoint = {
+        "enabled": True,
+        "peers": [
+            {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+                "podSelector": {"matchLabels": {"app.kubernetes.io/component": "controller"}},
+            }
+        ],
+        "ipBlocks": [{"cidr": "10.20.30.40/32"}],
+        "ports": [{"protocol": "TCP", "port": 443}],
+    }
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set-json",
+            "networkPolicies.tlsEndpoint=" + json.dumps(tls_endpoint),
+            "--set-json",
+            'networkPolicies.builder.controlStep.kubernetesApi.ipBlocks=[{"cidr":"10.96.0.1/32"}]',
+            *WORKLOAD_AUTH_ARGS,
+        )
+    )
+
+    expected_rule = {
+        "to": [
+            tls_endpoint["peers"][0],
+            {"ipBlock": {"cidr": "10.20.30.40/32"}},
+        ],
+        "ports": [{"protocol": "TCP", "port": 443}],
+    }
+    for key in (
+        (None, "customer-nemo-helix-jobs-egress"),
+        (None, "customer-nemo-helix-deployments-egress"),
+        ("helix-builds", "customer-nemo-helix-builder-steps-egress"),
+        ("helix-builds", "customer-nemo-helix-builder-control-egress"),
+    ):
+        assert expected_rule in policies[key]["spec"]["egress"]
+
+    # Untrusted Kaniko sandboxes must NOT receive the platform TLS endpoint rule.
+    assert expected_rule not in policies[("helix-builds", "customer-nemo-helix-builder-sandbox")]["spec"]["egress"]
+
+
+def test_multi_namespace_jobs_and_deployments_render_cross_namespace_rules() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set-json",
+            'networkPolicies.jobs.extraNamespaces=["jobs-a","helix","jobs-a","jobs-b"]',
+            "--set-json",
+            'networkPolicies.deployments.extraNamespaces=["agents-ns"]',
+            namespace="helix",
+        )
+    )
+
+    api_selector = {
+        "app.kubernetes.io/component": "nhx-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+    release_ns_selector = {"matchLabels": {"kubernetes.io/metadata.name": "helix"}}
+
+    # Jobs egress rendered once per unique namespace.
+    for ns in (None, "jobs-a", "jobs-b"):
+        policy = policies[(ns, "customer-nemo-helix-jobs-egress")]
+        peers = egress_peers(policy)
+        if ns is None:
+            assert {"podSelector": {"matchLabels": api_selector}} in peers
+        else:
+            assert {"namespaceSelector": release_ns_selector, "podSelector": {"matchLabels": api_selector}} in peers
+
+    # Deployments ingress & egress rendered in both release namespace and extra namespace.
+    dep_in_extra = policies[("agents-ns", "customer-nemo-helix-deployments-ingress")]
+    assert dep_in_extra["spec"]["ingress"] == [
+        {"from": [{"namespaceSelector": release_ns_selector, "podSelector": {"matchLabels": api_selector}}]}
+    ]
+    dep_eg_extra = policies[("agents-ns", "customer-nemo-helix-deployments-egress")]
+    assert {"namespaceSelector": release_ns_selector, "podSelector": {"matchLabels": api_selector}} in egress_peers(
+        dep_eg_extra
+    )
+
+    # API ingress admits jobs and model pullers/adapters from the extra namespaces (when workload auth is off).
+    api_from = ingress_peers(policies[(None, "customer-nemo-helix-api-ingress")])
+    for extra_job_ns in ("jobs-a", "jobs-b"):
+        assert {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": extra_job_ns}},
+            "podSelector": {"matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}},
+        } in api_from
+    assert {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agents-ns"}},
+        "podSelector": {
+            "matchLabels": {
+                "nhx.nvidia.com/managed-by": "models-controller",
+                "nhx.nvidia.com/models-role": "puller",
+            }
+        },
+    } in api_from
+    assert {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agents-ns"}},
+        "podSelector": {
+            "matchLabels": {
+                "nhx.nvidia.com/managed-by": "models-controller",
+                "nhx.nvidia.com/models-role": "server",
+                "nhx.nvidia.com/lora-adapters": "true",
+            }
+        },
+    } in api_from
+
+
+def test_builder_namespace_isolates_kaniko_sandboxes_and_steps() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set",
+            "builder.namespace=custom-builds",
+            "--set",
+            "builder.devRegistry.enabled=true",
+            "--set",
+            "builder.devRegistry.password=secret",
+            namespace="helix",
+        )
+    )
+
+    # Kaniko sandbox policy: default-deny ingress, public egress + devRegistry only (no cluster DNS, no API).
+    sandbox = policies[("custom-builds", "customer-nemo-helix-builder-sandbox")]
+    assert sandbox["spec"]["podSelector"] == {"matchLabels": {"nhx.nvidia.com/sandbox": "true"}}
+    assert sandbox["spec"]["policyTypes"] == ["Ingress", "Egress"]
+    assert "ingress" not in sandbox["spec"]
+    sandbox_egress = sandbox["spec"]["egress"]
+    assert not any(
+        peer.get("podSelector", {}).get("matchLabels", {}).get("k8s-app") == "kube-dns"
+        for rule in sandbox_egress
+        for peer in rule.get("to", [])
+    )
+    dev_registry_rule = {
+        "to": [
+            {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "helix"}},
+                "podSelector": {
+                    "matchLabels": {
+                        "app.kubernetes.io/component": "nhx-builder-registry",
+                        "app.kubernetes.io/name": "nemo-helix",
+                        "app.kubernetes.io/instance": "customer",
+                    }
+                },
+            }
+        ],
+        "ports": [{"protocol": "TCP", "port": 5000}],
+    }
+    assert dev_registry_rule in sandbox_egress
+
+    # Steps ingress: default-deny for all builder job steps.
+    steps_in = policies[("custom-builds", "customer-nemo-helix-builder-steps-ingress")]
+    assert steps_in["spec"]["podSelector"] == {
+        "matchLabels": {"app": "nemo-job", "nhx.nvidia.com/managed_by": "jobs-controller"}
+    }
+    assert "ingress" not in steps_in["spec"]
+
+    # Steps egress: targets fetch and push only (leaves `build` supervisor step unblocked for K8s API by default).
+    steps_eg = policies[("custom-builds", "customer-nemo-helix-builder-steps-egress")]
+    assert steps_eg["spec"]["podSelector"]["matchExpressions"] == [
+        {"key": "nhx.nvidia.com/job_step_name", "operator": "In", "values": ["fetch", "push"]}
+    ]
+    assert dev_registry_rule in steps_eg["spec"]["egress"]
+    assert ("custom-builds", "customer-nemo-helix-builder-control-egress") not in policies
+
+
+def test_clickhouse_policy_omitted_when_external_or_disabled() -> None:
+    disabled = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "networkPolicies.clickhouse.enabled=false",
+        )
+    )
+    assert (None, "customer-nemo-helix-clickhouse-ingress") not in disabled
+
+    external = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "-f",
+            str(CHART / "ci/24-external-clickhouse.yaml"),
+        )
+    )
+    assert (None, "customer-nemo-helix-clickhouse-ingress") not in external
+
+
+def test_tls_endpoint_disabled_suppresses_rule_even_when_configured() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "networkPolicies.tlsEndpoint.enabled=false",
+            "--set-json",
+            'networkPolicies.tlsEndpoint.ipBlocks=[{"cidr":"10.20.30.40/32"}]',
+        )
+    )
+    for name in ("customer-nemo-helix-jobs-egress", "customer-nemo-helix-deployments-egress"):
+        assert not any(
+            peer.get("ipBlock") == {"cidr": "10.20.30.40/32"} for peer in egress_peers(policies[(None, name)])
+        )
+
+
+def test_multi_namespace_with_workload_identity_blocks_direct_api_in_every_namespace() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set-json",
+            'networkPolicies.jobs.extraNamespaces=["jobs-ns"]',
+            "--set-json",
+            'networkPolicies.deployments.extraNamespaces=["agents-ns"]',
+            "--set-json",
+            'networkPolicies.tlsEndpoint.ipBlocks=[{"cidr":"10.20.30.40/32"}]',
+            *WORKLOAD_AUTH_ARGS,
+            namespace="helix",
+        )
+    )
+
+    api_selector = {
+        "app.kubernetes.io/component": "nhx-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+
+    # API ingress denies cross-namespace jobs, model pullers, and model adapters under workload identity auth.
+    assert not any(
+        "namespaceSelector" in peer for peer in ingress_peers(policies[(None, "customer-nemo-helix-api-ingress")])
+    )
+
+    # Every workload egress policy in every namespace omits direct API egress and includes tlsEndpoint.
+    for key in (
+        (None, "customer-nemo-helix-jobs-egress"),
+        ("jobs-ns", "customer-nemo-helix-jobs-egress"),
+        (None, "customer-nemo-helix-deployments-egress"),
+        ("agents-ns", "customer-nemo-helix-deployments-egress"),
+    ):
+        peers = egress_peers(policies[key])
+        assert not any(peer.get("podSelector", {}).get("matchLabels") == api_selector for peer in peers)
+        assert {"ipBlock": {"cidr": "10.20.30.40/32"}} in peers
+
+    # API still has cross-namespace ingress to deployments in extra namespaces.
+    assert {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "helix"}},
+        "podSelector": {"matchLabels": api_selector},
+    } in ingress_peers(policies[("agents-ns", "customer-nemo-helix-deployments-ingress")])
+
+
+def test_custom_api_component_label_propagates_to_all_new_policies() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set-string",
+            "api.componentLabel=legacy-api",
+            namespace="helix",
+        )
+    )
+
+    expected_api = {
+        "app.kubernetes.io/component": "legacy-api",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+    assert {"podSelector": {"matchLabels": expected_api}} in ingress_peers(
+        policies[(None, "customer-nemo-helix-clickhouse-ingress")]
+    )
+    assert {"podSelector": {"matchLabels": expected_api}} in ingress_peers(
+        policies[(None, "customer-nemo-helix-deployments-ingress")]
+    )
+    assert {"podSelector": {"matchLabels": expected_api}} in egress_peers(
+        policies[(None, "customer-nemo-helix-deployments-egress")]
+    )
+    assert {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "helix"}},
+        "podSelector": {"matchLabels": expected_api},
+    } in egress_peers(policies[("helix-builds", "customer-nemo-helix-builder-steps-egress")])
+
+
+def test_ipv6_opt_in_applies_to_deployments_and_builder_policies() -> None:
+    v6_blocks = [{"cidr": "::/0", "except": ["fc00::/7"]}]
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set",
+            "networking.ipFamilies[0]=IPv6",
+            "--set-json",
+            "networkPolicies.deployments.egress.externalEgress.ipv6IPBlocks=" + json.dumps(v6_blocks),
+            "--set-json",
+            "networkPolicies.builder.sandbox.externalEgress.ipv6IPBlocks=" + json.dumps(v6_blocks),
+            "--set-json",
+            "networkPolicies.builder.steps.externalEgress.ipv6IPBlocks=" + json.dumps(v6_blocks),
+            namespace="helix",
+        )
+    )
+
+    for key in (
+        (None, "customer-nemo-helix-deployments-egress"),
+        ("helix-builds", "customer-nemo-helix-builder-sandbox"),
+        ("helix-builds", "customer-nemo-helix-builder-steps-egress"),
+    ):
+        assert {"ipBlock": v6_blocks[0]} in egress_peers(policies[key])

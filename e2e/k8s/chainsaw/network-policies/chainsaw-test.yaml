@@ -41,6 +41,33 @@ spec:
               spec:
                 policyTypes:
                   - Egress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-clickhouse-ingress
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-deployments-ingress
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-deployments-egress
+              spec:
+                policyTypes:
+                  - Egress
 
     - name: create open in-cluster target
       try:
@@ -82,6 +109,50 @@ spec:
             apiVersion: v1
             kind: Pod
             name: nhx-np-open-http
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-deployment-target
+              spec:
+                selector:
+                  app: nhx-np-deployment-target
+                ports:
+                  - name: http
+                    port: 8080
+                    targetPort: http
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-deployment-target
+                labels:
+                  app: nhx-np-deployment-target
+                  managed-by: nemo-deployments
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: http
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: http
+                        containerPort: 8080
+                    command:
+                      - python
+                      - -m
+                      - http.server
+                      - "8080"
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-deployment-target
             for:
               condition:
                 name: Ready
@@ -214,6 +285,38 @@ spec:
                 path: "{.status.phase}"
                 value: Succeeded
             timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-api-to-deployment
+                labels:
+                  app.kubernetes.io/name: nemo-helix
+                  app.kubernetes.io/instance: nemo-helix
+                  app.kubernetes.io/component: nhx-api
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-deployment-target:8080/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-api-to-deployment
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
 
     - name: assert denied traffic
       try:
@@ -303,6 +406,96 @@ spec:
             apiVersion: v1
             kind: Pod
             name: nhx-np-denied-controller
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-clickhouse
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-clickhouse:8123/ping
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-denied-clickhouse
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-deployment-open-http
+                labels:
+                  managed-by: nemo-deployments
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-open-http:8080/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-deployment-open-http
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-deployment
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nhx-np-deployment-target:8080/
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-denied-deployment
             for:
               jsonPath:
                 path: "{.status.phase}"

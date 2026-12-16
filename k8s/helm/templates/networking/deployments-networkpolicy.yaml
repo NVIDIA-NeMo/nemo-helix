@@ -1,0 +1,144 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- if and .Values.networkPolicies.enabled .Values.networkPolicies.deployments.enabled }}
+{{- $deployments := .Values.networkPolicies.deployments -}}
+{{- $ingress := $deployments.ingress | default dict -}}
+{{- $egress := $deployments.egress | default dict -}}
+{{- $ingressEnabled := ternary $ingress.enabled true (kindIs "bool" $ingress.enabled) -}}
+{{- $egressEnabled := ternary $egress.enabled true (kindIs "bool" $egress.enabled) -}}
+{{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
+{{- $ingressApi := $ingress.platformApi | default (dict "enabled" true) -}}
+{{- $ingressApiAllowed := and .Values.api.enabled (ternary $ingressApi.enabled true (kindIs "bool" $ingressApi.enabled)) -}}
+{{- $egressApi := $egress.platformApi | default dict -}}
+{{- $egressApiAllowed := and .Values.api.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $egressApi.enabled "workloadAuth" $workloadAuth)) -}}
+{{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
+{{- $externalBlocks := ($egress.externalEgress | default dict).ipBlocks | default list -}}
+{{- if include "nemo-helix.ipv6Enabled" . -}}
+{{- $externalBlocks = concat $externalBlocks (($egress.externalEgress | default dict).ipv6IPBlocks | default list) -}}
+{{- end -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $deployments.extraNamespaces) | fromYamlArray -}}
+{{- $emitted := false -}}
+{{- range $ns := $namespaces }}
+{{- if $ingressEnabled }}
+{{- if $emitted }}
+---
+{{- end }}
+{{- $emitted = true }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-deployments-ingress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  {{- if ne $ns $.Release.Namespace }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/component: nhx-deployments
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $deployments.podSelector | nindent 4 }}
+  policyTypes:
+    - Ingress
+  {{- if or $ingressApiAllowed $ingress.extraIngress }}
+  ingress:
+    {{- if $ingressApiAllowed }}
+    - from:
+        {{- if eq $ns $.Release.Namespace }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- end }}
+    {{- end }}
+    {{- with $ingress.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if $egressEnabled }}
+{{- if $emitted }}
+---
+{{- end }}
+{{- $emitted = true }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-deployments-egress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  {{- if ne $ns $.Release.Namespace }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/component: nhx-deployments
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $deployments.podSelector | nindent 4 }}
+  policyTypes:
+    - Egress
+  {{- if or ($egress.dns | default dict).enabled $egressApiAllowed $tlsEndpointRule (and ($egress.externalEgress | default dict).enabled $externalBlocks) $egress.extraEgress }}
+  egress:
+    {{- if ($egress.dns | default dict).enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $egress.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $egress.dns.podSelector | nindent 12 }}
+      ports:
+        {{- toYaml $egress.dns.ports | nindent 8 }}
+    {{- end }}
+    {{- if $egressApiAllowed }}
+    - to:
+        {{- if eq $ns $.Release.Namespace }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ default $.Values.api.service.port $egressApi.port }}
+    {{- end }}
+    {{- with $tlsEndpointRule }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if and ($egress.externalEgress | default dict).enabled $externalBlocks }}
+    - to:
+        {{- range $block := $externalBlocks }}
+        - ipBlock:
+            cidr: {{ $block.cidr | quote }}
+            {{- with $block.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- with $egress.externalEgress.ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $egress.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -194,6 +194,21 @@ true
 {{- end -}}
 
 {{/*
+Determine if workload identity authentication is enabled from the calculated platform config
+(auth.enabled == true and auth.oidc.workload is non-empty).
+Returns "true" when workload identity auth is active, empty string otherwise.
+*/}}
+{{- define "nemo-helix.workloadIdentityEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
 */}}
@@ -1031,3 +1046,65 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- define "nemo-helix.modelsFilesAuthSecretName" -}}
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
+
+{{/*
+Resolve a workload-to-API direct connectivity toggle whose default depends on workload identity auth.
+When explicit is a boolean (true or false), that value wins.
+When explicit is unset/null, returns "true" only when workload identity auth is NOT enabled.
+Usage: include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $val "workloadAuth" $workloadAuth)
+*/}}
+{{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
+{{- if kindIs "bool" .explicit -}}
+{{- if .explicit }}true{{- end -}}
+{{- else if not .workloadAuth -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+Compute the deduplicated list of target namespaces for a multi-namespace workload NetworkPolicy.
+Always starts with the Helm release namespace, followed by any non-empty entries in extraNamespaces.
+Usage: include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $list) | fromYamlArray
+*/}}
+{{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
+{{- $namespaces := list .releaseNamespace -}}
+{{- range .extraNamespaces | default list -}}
+{{- $ns := toString . | trim -}}
+{{- if and $ns (not (has $ns $namespaces)) -}}
+{{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/*
+Render the shared TLS-terminating endpoint egress rule when enabled and at least one peer or ipBlock is configured.
+Usage: include "nemo-helix.networkPolicies.tlsEndpointEgressRule" .
+*/}}
+{{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
+{{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $enabled := true -}}
+{{- if kindIs "bool" $tls.enabled -}}
+{{- $enabled = $tls.enabled -}}
+{{- end -}}
+{{- $peers := $tls.peers | default list -}}
+{{- $blocks := $tls.ipBlocks | default list -}}
+{{- if and $enabled (or $peers $blocks) -}}
+- to:
+    {{- with $peers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $block := $blocks }}
+    - ipBlock:
+        cidr: {{ $block.cidr | quote }}
+        {{- with $block.except }}
+        except:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
+  {{- with $tls.ports }}
+  ports:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+{{- end -}}
