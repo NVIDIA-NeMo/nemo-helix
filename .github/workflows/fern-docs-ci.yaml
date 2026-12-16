@@ -66,8 +66,8 @@ jobs:
           cache-dependency-glob: uv.lock
           version: ${{ env.UV_VERSION }}
 
-      - name: Test docs linters
-        run: uv run --frozen pytest docs/_scripts -q
+      - name: Test docs linters and Fern scripts
+        run: uv run --frozen pytest docs/_scripts docs/fern/scripts -q
 
       - name: Lint docs snippets
         run: make docs-lint-snippets
