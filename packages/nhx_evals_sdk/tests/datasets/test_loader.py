@@ -4,6 +4,7 @@
 """Regression tests for row limits during dataset loading."""
 
 import gzip
+import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -13,7 +14,7 @@ import pyarrow.feather as pa_feather
 import pyarrow.orc as pa_orc
 import pyarrow.parquet as pa_parquet
 import pytest
-from nhx_evals_sdk import load_dataset_as_dicts
+from nhx_evals_sdk import load_dataset, load_dataset_as_dicts
 from nhx_evals_sdk.datasets.loader import DatasetLoadError, load_file, normalize_dataset, prepare_dataset_rows
 from nhx_evals_sdk.values.datasets import DatasetInput, DatasetRows
 from pytest_mock import MockerFixture
@@ -35,6 +36,54 @@ def test_limit_counts_first_jsonl_object_with_utf8_bom(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.gz"])
+def test_bom_prefixed_leading_null_never_reaches_arrow(tmp_path: Path, suffix: str, mocker: MockerFixture) -> None:
+    path = tmp_path / f"data{suffix}"
+    content = '  null\n{"x": 1}\n'.encode("utf-8-sig")
+    path.write_bytes(gzip.compress(content) if suffix.endswith(".gz") else content)
+    # Calling the real reader here can crash the process on PyArrow 24.
+    loader_json = mocker.patch("nhx_evals_sdk.datasets.loader.pa_json")
+
+    for limit in (None, 1):
+        assert prepare_dataset_rows(path, None, limit) == [{"x": 1}]
+    loader_json.read_json.assert_not_called()
+
+
+@pytest.mark.parametrize("suffix", [".json", ".json.gz"])
+def test_limit_keeps_multiline_object_before_other_files(tmp_path: Path, suffix: str) -> None:
+    content = b'{\n  "x": 1,\n  "details": {"answer": "yes"}\n}\n'
+    (tmp_path / f"a{suffix}").write_bytes(gzip.compress(content) if suffix.endswith(".gz") else content)
+    (tmp_path / "b.csv").write_text("x\n2\n")
+
+    assert prepare_dataset_rows(tmp_path, None, 1) == [{"x": 1, "details": {"answer": "yes"}}]
+
+
+def test_multiline_object_stops_before_invalid_record(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"details": {"x": 1}\n}\ninvalid\n')
+
+    assert prepare_dataset_rows(path, None, 1) == [{"details": {"x": 1}}]
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_nested_closing_brace_does_not_end_a_later_record(tmp_path: Path, limit: int | None) -> None:
+    path = tmp_path / "data.jsonl"
+    details = {"text": 'escaped " and \\ and brackets }][{'}
+    path.write_text('{"x": 1}\n{"x": 2, "details": ' + json.dumps(details) + "\n}\n")
+
+    assert prepare_dataset_rows(path, None, limit) == [{"x": 1, "details": None}, {"x": 2, "details": details}]
+
+
+def test_large_multiline_object_is_not_reparsed_at_every_nested_brace(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = tmp_path / "data.json"
+    row = {"messages": [{"metadata": {"turn": i}} for i in range(1_000)]}
+    path.write_text(json.dumps(row, indent=2) + "\ninvalid\n")
+    loader_json = mocker.patch("nhx_evals_sdk.datasets.loader.json", wraps=json)
+
+    assert prepare_dataset_rows(path, None, 1) == [row]
+    assert loader_json.loads.call_count <= 1
+
+
+@pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.gz"])
 def test_limit_stops_before_invalid_jsonl(tmp_path: Path, suffix: str) -> None:
     path = tmp_path / f"data{suffix}"
     content = b'\n{"x": 1}\n  \n{"x": 2}\ninvalid\n'
@@ -43,6 +92,13 @@ def test_limit_stops_before_invalid_jsonl(tmp_path: Path, suffix: str) -> None:
     assert prepare_dataset_rows(path, None, 2) == [{"x": 1}, {"x": 2}]
     with pytest.raises(DatasetLoadError):
         prepare_dataset_rows(path, None, None)
+
+
+@pytest.mark.parametrize("invalid", [b'{"x": "\xff"}', b'{"x": "a\nb"}', b'{"x": 1}junk'])
+def test_invalid_selected_record_still_skips_the_file(tmp_path: Path, invalid: bytes) -> None:
+    (tmp_path / "a.jsonl").write_bytes(invalid)
+    (tmp_path / "b.csv").write_text("x\n2\n")
+    assert prepare_dataset_rows(tmp_path, None, 1) == prepare_dataset_rows(tmp_path, None, None) == [{"x": 2}]
 
 
 def test_limit_reads_only_requested_gzip_lines(tmp_path: Path, mocker: MockerFixture) -> None:
@@ -68,9 +124,10 @@ def test_corrupt_gzip_is_skipped(tmp_path: Path, caplog: pytest.LogCaptureFixtur
 
 def test_limit_bounds_arrow_rows_even_for_multiple_objects_per_line(tmp_path: Path) -> None:
     path = tmp_path / "data.jsonl"
-    path.write_text('{"x": 1} {"x": 2}\n')
+    path.write_text('{"x": 1} {"x": 2}\ninvalid\n')
 
     assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+    assert prepare_dataset_rows(path, None, 2) == [{"x": 1}, {"x": 2}]
 
 
 def test_directory_limit_stops_before_opening_later_files(tmp_path: Path, mocker: MockerFixture) -> None:
@@ -107,6 +164,25 @@ def test_limit_keeps_schema_promotion_across_selected_files(tmp_path: Path) -> N
     assert prepare_dataset_rows(tmp_path, None, 2) == prepare_dataset_rows(tmp_path, None, None)[:2]
 
 
+@pytest.mark.parametrize("value", [2, 2**53 + 1, -(2**53 + 1)])
+def test_limit_promotes_numbers_in_partial_jsonl_file(tmp_path: Path, value: int) -> None:
+    (tmp_path / "a.jsonl").write_text('{"x": 1.5, "nested": {"values": [1.5]}}\n')
+    first = json.dumps({"x": value, "nested": {"values": [value]}})
+    (tmp_path / "b.jsonl").write_text(first + '\n{"x": 2.5, "nested": {"values": [2.5]}}\n')
+
+    assert load_dataset(tmp_path, None, max_size=2).equals(load_dataset(tmp_path, None).slice(0, 2))
+
+
+def test_limit_preserves_timestamp_like_text_in_partial_jsonl_file(tmp_path: Path) -> None:
+    (tmp_path / "a.jsonl").write_text('{"x": "unknown", "events": [{"date": "unknown", "score": null}]}\n')
+    (tmp_path / "b.jsonl").write_text(
+        '{"x": "2025-01-01", "events": [{"date": "2025-01-02", "score": 1}]}\n'
+        '{"x": "unknown", "events": [{"date": "unknown", "score": 2}]}\n'
+    )
+
+    assert load_dataset(tmp_path, None, max_size=2).equals(load_dataset(tmp_path, None).slice(0, 2))
+
+
 def test_limit_stops_at_mixed_type_rows_even_when_arrow_cannot_infer_a_schema(tmp_path: Path) -> None:
     path = tmp_path / "data.jsonl"
     path.write_text('{"x": 1}\n{"x": "two"}\ninvalid\n')
@@ -122,13 +198,44 @@ def test_limit_skips_mixed_type_file_when_another_file_loads(tmp_path: Path) -> 
     assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 3}, {"x": 4}]
 
 
-@pytest.mark.parametrize("non_object", ["null", "[1]"])
+@pytest.mark.parametrize("non_object", ["null", "[1]", '[{"x": 0}]'])
 def test_limit_skips_non_object_jsonl_when_another_file_loads(tmp_path: Path, non_object: str) -> None:
     (tmp_path / "a.jsonl").write_text(non_object + '\n{"x": 1}\n')
     (tmp_path / "b.csv").write_text("x\n2\n3\n")
 
     assert prepare_dataset_rows(tmp_path, None, None) == [{"x": 2}, {"x": 3}]
     assert prepare_dataset_rows(tmp_path, None, 1) == [{"x": 2}]
+
+
+def test_limit_counts_nonleading_null_as_an_arrow_row(tmp_path: Path) -> None:
+    (tmp_path / "a.jsonl").write_text('{"x": 1}\nnull\n{"x": 3}\n')
+    (tmp_path / "b.csv").write_text("x\n4\n5\n")
+
+    assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 1}, {"x": None}]
+    assert prepare_dataset_rows(tmp_path, None, 3) == prepare_dataset_rows(tmp_path, None, None)[:3]
+
+
+def test_later_type_conflict_does_not_shift_null_row_in_fallback(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\nnull\n{"x": "two"}\n')
+    for limit in (None, 2, 3):
+        rows = prepare_dataset_rows(path, None, limit)
+        assert [row.get("x") for row in rows] == [1, None, "two"][:limit]
+
+
+@pytest.mark.parametrize("limit", [None, 131_074])
+def test_null_at_arrow_block_boundary_is_normalized(tmp_path: Path, limit: int | None, mocker: MockerFixture) -> None:
+    # Removing the blank line puts null exactly at the start of Arrow's second 1 MiB block.
+    # Inspect the bytes before calling native code to avoid a segfault if this regresses.
+    path = tmp_path / "data.jsonl"
+    block = b'{"x":1}\n' * 131_072
+    path.write_bytes(b"\n" + block + b'null\n{"x":2}\n')
+    loader_json = mocker.patch("nhx_evals_sdk.datasets.loader.pa_json")
+    loader_json.read_json.return_value = pa.table({"x": [1]})
+
+    load_file(path, max_size=limit)
+    loader_json.read_json.assert_called_once()
+    assert loader_json.read_json.call_args.args[0].getvalue() == block + b'{}\n{"x":2}\n'
 
 
 def test_python_fallback_shares_the_limit_across_files(tmp_path: Path) -> None:
@@ -159,10 +266,27 @@ def test_file_loaders_reject_nonpositive_limits(tmp_path: Path, limit: int) -> N
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl"])
 def test_limit_slices_json_array(tmp_path: Path, suffix: str) -> None:
-    path = tmp_path / f"data{suffix}"
-    path.write_text('[{"x": 1}\n, {"x": 2}\n]')
+    (tmp_path / "a.jsonl").write_text('{"x": 0.5}\n')
+    (tmp_path / f"b{suffix}").write_text('[{"x": 1}\n, {"x": 2.5}\n]')
 
-    assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+    assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 0.5}, {"x": 1.0}]
+
+
+@pytest.mark.parametrize("limit", [None, 2, 10])
+def test_mixed_array_uses_the_same_fallback_and_file_selection(tmp_path: Path, limit: int | None) -> None:
+    path = tmp_path / "a.json"
+    path.write_text('[{"x": 1}, null, {"x": 2, "answer": "yes"}]')
+
+    assert prepare_dataset_rows(path, None, limit) == [{"x": 1}, {"x": 2, "answer": "yes"}]
+    (tmp_path / "b.csv").write_text("x\n3\n4\n")
+    assert prepare_dataset_rows(tmp_path, None, limit) == [{"x": 3}, {"x": 4}]
+
+
+def test_json_array_keeps_fields_first_seen_on_a_later_object(tmp_path: Path) -> None:
+    path = tmp_path / "data.json"
+    path.write_text('[{"x": 1}, {"x": 2, "answer": "yes"}]')
+    expected = [{"x": 1, "answer": None}, {"x": 2, "answer": "yes"}]
+    assert prepare_dataset_rows(path, None, 2) == prepare_dataset_rows(path, None, None) == expected
 
 
 def test_json_document_must_be_a_valid_array_even_with_a_limit(tmp_path: Path) -> None:
@@ -192,10 +316,16 @@ def test_empty_array_is_valid_but_missing_json_rows_raise(tmp_path: Path, limit:
         prepare_dataset_rows(path, None, limit)
 
 
-@pytest.mark.parametrize("non_object", ["null", "[]", "[1]"])
+@pytest.mark.parametrize("non_object", ["null", "[]", "[1]", '[{"x": 0}]'])
 def test_limit_counts_only_json_objects(tmp_path: Path, non_object: str) -> None:
     path = tmp_path / "data.jsonl"
     path.write_text(non_object + '\n{"x": 1}\ninvalid\n')
+    assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+
+
+def test_single_line_array_document_in_jsonl(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('[{"x": 1}, {"x": 2}]\n\n')
     assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
 
 
