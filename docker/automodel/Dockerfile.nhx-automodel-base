@@ -14,6 +14,12 @@
 ARG AUTOMODEL_BRANCH=main
 ARG AUTOMODEL_COMMIT=de943aadbfa5fed92218c975f4159efa9266dff3
 ARG PYTORCH_BASE=nvcr.io/nvidia/pytorch:26.09-py3
+# nvidia-nvshmem-cu13 that magi-attention-wheel and DeepEP build against. Both extensions find
+# libnvshmem_host through an RPATH into the system site-packages, so the published image installs
+# this same version at the same path.
+ARG NVSHMEM_VERSION=3.6.5
+# RDMA_CORE_HOME layout from Automodel's docker/Dockerfile; see docker/automodel/install-rdma-core.sh.
+ARG RDMA_CORE_HOME=/opt/rdma-core/build
 
 FROM causal-conv1d-wheel-image AS causal-conv1d-wheel-src
 FROM mamba-ssm-wheel-image AS mamba-ssm-wheel-src
@@ -29,6 +35,48 @@ RUN git clone --branch ${AUTOMODEL_BRANCH} https://github.com/NVIDIA-NeMo/Automo
     git checkout ${AUTOMODEL_COMMIT} && \
     for patch in /tmp/automodel-patches/*.patch; do git apply --verbose "$patch"; done && \
     rm -rf /opt/Automodel/.git /tmp/automodel-patches
+
+# DeepEP provides both the `deepep` and `hybridep` MoE dispatchers (deep_ep.Buffer and
+# deep_ep.HybridEPBuffer). Build it the way Automodel's docker/Dockerfile does at the pinned
+# commit: the revision is Automodel's [tool.uv.sources] deep_ep rev and the patch is its
+# docker/common/deepep.patch, so a re-pin picks up upstream's DeepEP build. Only these two files
+# reach the build stage, so BuildKit reuses the DeepEP build until either changes.
+FROM automodel-clone AS deep-ep-source
+RUN mkdir -p /deep-ep && \
+    sed -n 's/^deep_ep = { git = "[^"]*", rev = "\([0-9a-f]*\)" }$/\1/p' /opt/Automodel/pyproject.toml > /deep-ep/rev && \
+    [ "$(wc -l < /deep-ep/rev)" = 1 ] && grep -Eqx '[0-9a-f]{40}' /deep-ep/rev && \
+    cp /opt/Automodel/docker/common/deepep.patch /deep-ep/deepep.patch
+
+# Built against the NGC torch the training venv uses (it is created with --system-site-packages).
+# HYBRID_EP_MULTINODE=1 builds HybridEP's inter-node path; without it multi-node EP jobs fail.
+# HybridEP defaults to arch 10.0 alone when TORCH_CUDA_ARCH_LIST is unset; DeepEP needs SM90+.
+FROM ${PYTORCH_BASE} AS deep-ep-builder
+ARG NVSHMEM_VERSION
+ARG RDMA_CORE_HOME
+ARG DEEP_EP_CUDA_ARCH_LIST="9.0 10.0 12.0"
+ENV RDMA_CORE_HOME=${RDMA_CORE_HOME}
+RUN --mount=type=bind,source=docker/automodel/install-rdma-core.sh,target=/tmp/install-rdma-core.sh,readonly \
+    bash /tmp/install-rdma-core.sh libnvidia-ml-dev && \
+    pip install --no-cache-dir "nvidia-nvshmem-cu13==${NVSHMEM_VERSION}" && \
+    nvshmem_lib="$(pip show nvidia-nvshmem-cu13 | sed -n 's/^Location: //p')/nvidia/nvshmem/lib" && \
+    ln -sf "${nvshmem_lib}/libnvshmem_host.so.3" "${nvshmem_lib}/libnvshmem_host.so"
+COPY --from=deep-ep-source /deep-ep/ /tmp/deep-ep/
+# The source archive (patched, with the NCCL submodule HybridEP compiles in) goes into the image's
+# source distributions; collect-python-sdists.py cannot fetch git-only packages.
+RUN rev="$(cat /tmp/deep-ep/rev)" && \
+    git clone https://github.com/deepseek-ai/DeepEP.git /src/DeepEP && \
+    cd /src/DeepEP && \
+    git fetch origin "${rev}" && \
+    git checkout --detach FETCH_HEAD && \
+    git submodule update --init --recursive && \
+    patch -p1 < /tmp/deep-ep/deepep.patch && \
+    mkdir -p /source /wheels && \
+    tar --exclude=.git -czf "/source/DeepEP-${rev}.tar.gz" -C /src DeepEP && \
+    HYBRID_EP_MULTINODE=1 \
+    CPLUS_INCLUDE_PATH=/usr/local/cuda/include/cccl \
+    TORCH_CUDA_ARCH_LIST="${DEEP_EP_CUDA_ARCH_LIST}" \
+    pip wheel --no-cache-dir --no-build-isolation --no-deps -w /wheels . && \
+    ls /wheels/deep_ep-*.whl
 
 FROM ${PYTORCH_BASE} AS nhx-automodel-base-builder
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \
@@ -83,13 +131,18 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 #     UV_HTTP_TIMEOUT=120 uv sync --locked --extra all --all-groups
 
 # Install AFTER Automodel sync - uv sync drops packages not in its lockfile.
+# deep_ep is Automodel's `moe` extra, which this image does not sync; like Automodel's image, it
+# comes from the source build above instead.
 RUN --mount=from=causal-conv1d-wheel-src,target=/tmp/causal-conv1d-wheel-src,readonly \
     --mount=from=mamba-ssm-wheel-src,target=/tmp/mamba-ssm-wheel-src,readonly \
     --mount=from=magi-attention-wheel-src,target=/tmp/magi-attention-wheel-src,readonly \
+    --mount=from=deep-ep-builder,source=/wheels,target=/tmp/deep-ep-wheels,readonly \
     uv pip install --no-cache-dir --no-deps \
     /tmp/causal-conv1d-wheel-src/wheels/cu13.4/causal_conv1d-*cp312*.whl \
     /tmp/mamba-ssm-wheel-src/wheels/cu13.4/mamba_ssm-2.3.0-cp312*.whl \
-    /tmp/magi-attention-wheel-src/wheels/cu13.4/magi_attention-*cp312*.whl
+    /tmp/magi-attention-wheel-src/wheels/cu13.4/magi_attention-*cp312*.whl \
+    /tmp/deep-ep-wheels/deep_ep-*.whl
+COPY --from=deep-ep-builder /source/ /source-distributions/nhx-automodel-base/git/
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     git clone https://github.com/bitsandbytes-foundation/bitsandbytes.git && \
@@ -193,10 +246,17 @@ RUN --mount=type=bind,source=docker/scripts/remove-listed-files.py,target=/tmp/r
     --mount=type=bind,source=docker/removals/files/base/pytorch-ngc-common.txt,target=/tmp/common-file-removals.txt,readonly \
     python /tmp/remove-listed-files.py /tmp/common-file-removals.txt
 
-# magi_attn_comm (magi-attention-wheel) loads libnvshmem_host through an RPATH into the system
-# site-packages it was built against, so install the same NVSHMEM with the system pip, before
-# PATH puts /opt/venv first. Keep NVSHMEM_VERSION equal to the magi-attention-wheel build.
-ARG NVSHMEM_VERSION=3.6.5
+# DeepEP's HybridEP links libmlx5 and libibverbs, and its inter-node kernels JIT-compile against
+# RDMA_CORE_HOME at runtime, so the published image keeps the layout the deep-ep-builder baked in.
+ARG RDMA_CORE_HOME
+ENV RDMA_CORE_HOME=${RDMA_CORE_HOME}
+RUN --mount=type=bind,source=docker/automodel/install-rdma-core.sh,target=/tmp/install-rdma-core.sh,readonly \
+    bash /tmp/install-rdma-core.sh
+
+# magi_attn_comm (magi-attention-wheel) and deep_ep_cpp load libnvshmem_host through an RPATH into
+# the system site-packages they were built against, so install the same NVSHMEM with the system
+# pip, before PATH puts /opt/venv first.
+ARG NVSHMEM_VERSION
 RUN pip install --no-cache-dir "nvidia-nvshmem-cu13==${NVSHMEM_VERSION}"
 
 # Patch installed HTTP and OAuth clients in both the training venv and the NGC system
