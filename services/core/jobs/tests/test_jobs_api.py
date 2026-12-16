@@ -2370,7 +2370,7 @@ async def test_job_reads_preserve_attempt_lookup_failures(
         ) as client:
             response = await client.get(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{owner.id}{suffix}")
     assert response.status_code == 500 and response.text == "Internal Server Error"
-    lookup.assert_awaited_once_with(owner.current_attempt_id)
+    lookup.assert_awaited_once_with(owner.current_attempt_id, reader=None)
     assert not any(record.getMessage() == "Invalid current Attempt reference" for record in caplog.records)
     current = await mock_store.get_by_id(HelixJob, owner.id)
     assert current.current_attempt_id == owner.current_attempt_id and current.db_version == owner.db_version

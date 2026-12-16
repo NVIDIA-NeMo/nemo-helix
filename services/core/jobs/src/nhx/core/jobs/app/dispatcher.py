@@ -567,6 +567,11 @@ class JobDispatcher:
         )
         raise JobHasNoAttemptError(f"Current attempt for job '{job.name}' does not exist.")
 
+    async def _preserve_attempt_identity(self, job: HelixJob, attempt: HelixJobAttempt) -> None:
+        """Save a legacy attempt's identity before changing the Job. Both reads must include protected fields."""
+        if attempt.auth_context is None and job.auth_context is not None:
+            await self.store.update(attempt.with_auth_context(job.auth_context))
+
     @staticmethod
     def _require_published(job: HelixJob) -> None:
         if job.status in HelixJobStatus.lifecycle_pending():
@@ -619,9 +624,8 @@ class JobDispatcher:
             if "spec" in fields:
                 assert update.spec is not None
                 assert update.platform_spec is not None
-                if attempt is not None and attempt.auth_context is None and job.auth_context is not None:
-                    # Older attempts relied on the Job. Preserve their identity before replacing it.
-                    await self.store.update(attempt.with_auth_context(job.auth_context))
+                if attempt is not None:
+                    await self._preserve_attempt_identity(job, attempt)
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
                 # A replacement definition runs as its author, without the original service's grants.
@@ -1101,6 +1105,21 @@ class JobDispatcher:
 
         attempt_by_id = await self._list_by_ids(HelixJobAttempt, {s.attempt_id for s in all_steps}, workspace)
         job_by_id = await self._list_by_ids(HelixJob, {a.job for a in attempt_by_id.values()}, workspace)
+
+        # An edit or rerun can save a legacy attempt's identity between the two reads above.
+        # Read those attempts after their Jobs, as list_attempt_steps does. Drop any that disappeared.
+        legacy_ids = {
+            attempt.id
+            for attempt in attempt_by_id.values()
+            if attempt.auth_context is None
+            and (job := job_by_id.get(attempt.job)) is not None
+            and job.parent is None
+            and job.auth_context is not None
+        }
+        if legacy_ids:
+            for attempt_id in legacy_ids:
+                del attempt_by_id[attempt_id]
+            attempt_by_id.update(await self._list_by_ids(HelixJobAttempt, legacy_ids, workspace))
 
         result = []
         for step in all_steps:
@@ -1774,8 +1793,9 @@ class JobDispatcher:
         creation deadline. Do not blindly delete the prepared Attempt: a failed
         Job update response does not prove that its publication did not commit.
         """
+        reader = self.store.as_service("jobs", internal=True)
         try:
-            job_entity = await self.store.get_by_id(HelixJob, job_id)
+            job_entity = await reader.get_by_id(HelixJob, job_id)
         except EntityNotFoundError:
             return None
         if job_entity.workspace != workspace:
@@ -1784,7 +1804,7 @@ class JobDispatcher:
         if job_entity.parent is not None:
             raise JobOperationConflictError(f"Cannot rerun job '{job_entity.name}' directly. Retry its JobGroup.")
 
-        attempt = await self._current_attempt_for_job(job_entity)
+        attempt = await self._current_attempt_for_job(job_entity, reader=reader)
         if attempt is None:
             raise JobHasNoAttemptError(f"Job '{job_entity.name}' has not run yet.")
 
@@ -1807,6 +1827,7 @@ class JobDispatcher:
                 f"Cannot rerun job '{job_entity.name}': storage has been reclaimed. Create a new job."
             )
 
+        await self._preserve_attempt_identity(job_entity, attempt)
         for step in await self._list_all_entities(
             HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace
         ):
@@ -1821,11 +1842,9 @@ class JobDispatcher:
             job_entity.platform_spec = job_entity.platform_spec.model_copy(
                 update={"secrets": [secret.model_copy(update={"value": None}) for secret in secrets]}
             )
-        if auth_context is None:
+        if auth_context is None and job_entity.auth_context is not None:
             # Internal reruns without a caller keep the owner's identity, but grants belong to the original attempt.
-            stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_entity.id)
-            if stored.auth_context is not None:
-                auth_context = stored.auth_context.model_copy(update={"service_attributes": {}})
+            auth_context = job_entity.auth_context.model_copy(update={"service_attributes": {}})
         next_attempt = await self.store.create(
             HelixJobAttempt(
                 name=attempt_ref_id,

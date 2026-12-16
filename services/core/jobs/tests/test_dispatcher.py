@@ -2457,6 +2457,62 @@ async def test_list_steps_looks_up_attempts_and_jobs_in_batches(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edit", "rerun"])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_list_steps_keeps_attempt_identity_when_job_changes_between_reads(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    change: str,
+    legacy: bool,
+):
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"result_publish": {"result_type": "evaluate"}}},
+    )
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    if legacy:
+        await mock_store.update(attempt.with_auth_context(None))
+    if change == "rerun":
+        step = await mock_dispatcher.get_current_job_step_by_name(created.id, "basic", DEFAULT_WORKSPACE)
+        assert step is not None
+        await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+
+    # Commit the change after the scheduler reads the attempt but before it reads the Job.
+    list_by_ids = mock_dispatcher._list_by_ids
+
+    async def change_before_job_read(entity_type, ids, workspace):
+        if entity_type is HelixJob:
+            if change == "rerun":
+                await mock_dispatcher.rerun_job(created.id, DEFAULT_WORKSPACE, auth_context=editor)
+            else:
+                replacement = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+                replacement.steps[0].config = {"revision": 2}
+                await mock_dispatcher.update_job(
+                    created.id,
+                    DEFAULT_WORKSPACE,
+                    UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=replacement),
+                    auth_context=editor,
+                )
+        return await list_by_ids(entity_type, ids, workspace)
+
+    with patch.object(mock_dispatcher, "_list_by_ids", side_effect=change_before_job_read):
+        steps, _ = await mock_dispatcher.list_steps(
+            HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, ALL_WORKSPACES
+        )
+
+    assert (await mock_store.get_by_id(HelixJob, created.id)).auth_context == editor
+    [listed] = steps
+    assert listed.attempt_id == attempt.id
+    assert listed.step_spec == attempt.get_first_step()
+    assert listed.auth_context == owner
+
+
+@pytest.mark.asyncio
 async def test_list_steps_drops_a_step_whose_job_no_longer_exists(sample_platform_job_request: CreateHelixJobRequest):
     """A step is listed only with its attempt and job, as when each was fetched by ID."""
     from unittest.mock import AsyncMock, MagicMock
@@ -3660,6 +3716,11 @@ async def test_rerun_saves_the_callers_auth_context(
 
     assert rerun is not None
     assert saved_auth == [caller]
+    # The earlier attempt has no saved identity and must not inherit the rerun caller's.
+    steps, _ = await mock_dispatcher.list_steps(
+        HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
+    )
+    assert {step.attempt_id: step.auth_context for step in steps} == {job.attempt_id: None, rerun.attempt_id: caller}
 
 
 @pytest.mark.asyncio

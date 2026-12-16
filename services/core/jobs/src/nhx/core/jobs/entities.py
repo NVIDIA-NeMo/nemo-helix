@@ -138,8 +138,10 @@ class HelixJobAttempt(EntityBase):
         return self
 
     def execution_auth_context(self, job: HelixJob) -> AuthContext | None:
-        # Group members and attempts created before snapshots use the parent Job's identity.
-        return self._auth_context or job.auth_context
+        # The Job cannot supply the identity of a previous standalone attempt.
+        if self._auth_context is None and (job.parent is not None or job.current_attempt_id == self.id):
+            return job.auth_context
+        return self._auth_context
 
     @model_validator(mode="after")
     def set_parent_from_job(self):
