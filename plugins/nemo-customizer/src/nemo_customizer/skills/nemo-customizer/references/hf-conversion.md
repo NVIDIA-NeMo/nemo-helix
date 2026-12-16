@@ -3,7 +3,7 @@
 
 # Hugging Face dataset conversion
 
-Run from **nemo-helix** git root: `uv run python …` (the workspace environment has `datasets` and `huggingface_hub`).
+Run the Python below with an interpreter that has `datasets` and `huggingface_hub`, for example `uv run --no-project --with datasets --with huggingface_hub python <script>`. No repository checkout is needed.
 
 ## Chat-template check
 
@@ -64,12 +64,12 @@ if len(rows) < 2:
 random.Random(42).shuffle(rows)
 n_test = min(500, max(1, len(rows) // 10))
 splits = {
-    Path("/tmp/train-data/train.jsonl"): [train_format(row) for row in rows[n_test:]],
+    Path(f"/tmp/{DATASET_NAME}/train.jsonl"): [train_format(row) for row in rows[n_test:]],
     # CHAT rows whatever the training shape: the eval reads item.messages. Own directory and fileset.
-    Path("/tmp/test-data/test.jsonl"): rows[:n_test],
+    Path(f"/tmp/{DATASET_NAME}-test/test.jsonl"): rows[:n_test],
 }
 if "validation" in ds:
-    splits[Path("/tmp/train-data/validation.jsonl")] = [train_format(to_chat(ex)) for ex in ds["validation"]]
+    splits[Path(f"/tmp/{DATASET_NAME}/validation.jsonl")] = [train_format(to_chat(ex)) for ex in ds["validation"]]
 for path, rows in splits.items():
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
@@ -77,7 +77,7 @@ for path, rows in splits.items():
             f.write(json.dumps(row) + "\n")
 ```
 
-Then upload `/tmp/train-data/` to the dataset fileset and `/tmp/test-data/test.jsonl` to `<DATASET_NAME>-test` (`SKILL.md` § **Workflow** step 2). Validate with `nemo files list <DATASET_NAME> --workspace default`.
+The fileset name comes from the directory name, so the directories are `/tmp/<DATASET_NAME>/` (train, validation) and `/tmp/<DATASET_NAME>-test/` (test). Upload the test split with `nemo customization --upload-dataset /tmp/<DATASET_NAME>-test`; the training directory goes up at submit with `--upload-dataset /tmp/<DATASET_NAME>` (`SKILL.md` § **Workflow**). To upload by hand instead, see `references/in-depth-workflow.md` step 2.
 
 ## Image rows
 
@@ -86,8 +86,9 @@ When a source row has an image, write the image next to the JSONL and emit a par
 Automodel does not convert the Hugging Face dataset. Upload one directory that is already this shape. For CORD-v2, run the helper and upload the directory it writes. That fileset holds `train/` and `validation/`:
 
 ```bash
+# Run from this skill's directory, or give the script's full path.
 uv run --no-project --with datasets --with pillow \
-  plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/import_cord.py \
+  scripts/import_cord.py \
   --output /tmp/cord-v2
 nemo files filesets create cord-v2 --workspace default --purpose dataset
 nemo files upload /tmp/cord-v2/ cord-v2 --workspace default

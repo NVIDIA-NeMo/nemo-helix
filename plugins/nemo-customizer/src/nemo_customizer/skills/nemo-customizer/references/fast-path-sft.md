@@ -3,7 +3,7 @@
 
 # Fast path — automodel and unsloth (SFT / LoRA)
 
-Copy-paste commands and job JSON for the two Docker/Kubernetes GPU SFT backends, after `SKILL.md` § **Pre-flight** and **Plugin pick**. The rules each step must follow are in `SKILL.md` § **Workflow**.
+Copy-paste commands and job JSON for the two Docker/Kubernetes GPU SFT backends, after `SKILL.md` § **Pre-flight** and **Plugin pick**. The default path in `SKILL.md` § **Workflow** creates the model and dataset at submit (`--upload-*`) and waits with `--wait`. This file holds the job JSON templates and the manual commands behind `references/in-depth-workflow.md`, whose steps set the rules each command here must follow.
 
 Substitute `<hf-repo>`, `<hf-dataset>`, `<model-entity>`, `<weights-fileset>`, `<dataset-fileset>`, `<output-name>`.
 
@@ -14,13 +14,13 @@ Substitute `<hf-repo>`, `<hf-dataset>`, `<model-entity>`, `<weights-fileset>`, `
 ```bash
 DATASET=<dataset-fileset>   # e.g. commonsense_qa
 nemo files filesets create "$DATASET" --workspace default --purpose dataset
-nemo files upload /tmp/train-data/train.jsonl "$DATASET" --workspace default --remote-path train.jsonl
+nemo files upload "/tmp/$DATASET/train.jsonl" "$DATASET" --workspace default --remote-path train.jsonl
 # validation.jsonl if present
 nemo files list "$DATASET" --workspace default
 
 # The frozen test split, in its own fileset (post-training-eval.md)
 nemo files filesets create "$DATASET-test" --workspace default --purpose dataset
-nemo files upload /tmp/test-data/test.jsonl "$DATASET-test" --workspace default --remote-path test.jsonl
+nemo files upload "/tmp/$DATASET-test/test.jsonl" "$DATASET-test" --workspace default --remote-path test.jsonl
 ```
 
 **2. Model** — skip if entity exists (`nemo models list --workspace default`).
@@ -51,7 +51,7 @@ Instead of steps 1 and 2, `--upload-model <local path or HF repo id>` and `--upl
 - **`--upload-dataset` fills the one dataset reference:** automodel's `dataset.training`, unsloth's `dataset.path`, rl's `dataset`. Upload a directory holding the training file and, optionally, the validation file (`train.jsonl` + `validation.jsonl`); every backend tells them apart by name, and without a validation file holds out a share of the training rows.
 - **`--upload-environment` uploads a Gym package, it does not build one**; the **nemo-gym-environments** skill builds and validates it. automodel and unsloth reject the flag.
 - **Names come from the source** (`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` → `nvidia-nemotron-3-5-lightning-30b-a3b-bf16`, `sft-data/` → `sft-data`). A name the platform would reject gets a `model-`/`dataset-` prefix (`2024-train.jsonl` → `dataset-2024-train`).
-- **`--exist-ok` applies to whichever sources were passed.** An existing dataset fileset has its files deleted and the local source uploaded in their place (the CLI prints `Replaced the files of <ref> with the local source.`), so ask the user first, as SKILL.md step 2 says. An existing model or environment is reused as it is (`Reused <ref>, which already existed.`).
+- **`--exist-ok` applies to whichever sources were passed.** An existing dataset fileset has its files deleted and the local source uploaded in their place (the CLI prints `Replaced the files of <ref> with the local source.`), so ask the user first, as `SKILL.md` § **Workflow** step 1 says. An existing model or environment is reused as it is (`Reused <ref>, which already existed.`).
 - **`--dry-run` with `--upload-model`, `--upload-dataset` or `--upload-environment` uploads nothing.** It checks the job JSON and, with `--upload-dataset`, the first 10 rows of the local dataset (every row with `--dry-run-full`). The model and dataset references and the execution profile do not exist yet, so submit checks them after the upload.
 - **A vision model needs its spec before submit.** With image rows, create the model with the first form, then wait for its spec (`dataset-formats.md` § **Image rows**). The second form submits before the model's inspection finishes, so the job compiles as text SFT.
 
@@ -83,7 +83,7 @@ To serve the output when the job finishes, add `deployment_config`: `"default/<c
 ```bash
 nemo customization automodel --job-json /tmp/job.json --workspace default > /tmp/automodel-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/automodel-submit.json'))['name'])")
-bash plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/poll_customization_job.sh "$JOB"
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
 ```
 
 Or poll manually: `nemo jobs get-status "$JOB"` every 30–60s.
@@ -131,7 +131,7 @@ If the model uses `messages` chat format (preferred when the tokenizer has a cha
 ```bash
 nemo customization unsloth --job-json /tmp/job.json --workspace default > /tmp/unsloth-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/unsloth-submit.json'))['name'])")
-bash plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/poll_customization_job.sh "$JOB"
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
 ```
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>` on submit (default is `gpu`).

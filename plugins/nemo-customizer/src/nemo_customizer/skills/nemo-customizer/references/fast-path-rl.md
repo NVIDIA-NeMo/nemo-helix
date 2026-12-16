@@ -3,7 +3,7 @@
 
 # Fast path — rl (GRPO and DPO)
 
-Commands and job JSON for the `rl` backend, after `SKILL.md` § **Pre-flight** and the **platform check** in **Plugin pick**. The rules each step must follow are in `SKILL.md` § **Workflow**.
+Commands and job JSON for the `rl` backend, after `SKILL.md` § **Pre-flight** and the **platform check** in **Plugin pick**. The default path in `SKILL.md` § **Workflow** creates the model, dataset and environment at submit (`--upload-*`) and waits with `--wait`. This file holds the job JSON templates and the manual commands behind `references/in-depth-workflow.md`, whose steps set the rules each command here must follow.
 
 ## Fast path — rl (GRPO)
 
@@ -87,7 +87,7 @@ It runs one full epoch; `references/defaults.md` has the bounded-run alternative
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/poll_customization_job.sh "$JOB"
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
 ```
 
 Report progress with `references/reporting.md` § **RL (GRPO) example**.
@@ -132,7 +132,7 @@ nemo files list "$DATASET" --workspace default
 ```bash
 nemo customization rl --job-json /tmp/job.json --workspace default > /tmp/rl-submit.json   # add --profile <name> if the default gpu profile is wrong
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/rl-submit.json'))['name'])")
-bash plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/poll_customization_job.sh "$JOB"
+bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; optional, `--wait` is the default
 ```
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>`. `nemo customization rl explain` prints the live schema.
