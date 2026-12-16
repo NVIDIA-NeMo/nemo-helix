@@ -163,3 +163,18 @@ class TestSigningAnImage:
         for key, layer in zip((EC_KEY, RSA_KEY), layers, strict=True):
             payload = oci_registry.blobs[(row.repository, layer["digest"])]
             _verify(key, payload, base64.b64decode(layer["annotations"][SIGNATURE_ANNOTATION]))
+
+    @pytest.mark.parametrize("annotation", ["é", "not base64!"])
+    def test_a_stored_signature_that_does_not_decode_is_kept_and_another_is_added(
+        self, oci_registry, annotation: str
+    ) -> None:
+        row, key = _row(), SigningKey(_private_pem(EC_KEY))
+        registry = Registry(row.registry, AUTHORIZATION, http=oci_registry.client())
+        sign_image(registry, row, DIGEST, key)
+        manifest = oci_registry.manifest(row.repository, signature_tag(DIGEST))
+        manifest["layers"][0]["annotations"][SIGNATURE_ANNOTATION] = annotation
+        registry.put_manifest(row.repository, signature_tag(DIGEST), json.dumps(manifest).encode(), OCI_MANIFEST)
+
+        sign_image(registry, row, DIGEST, key)
+        layers = oci_registry.manifest(row.repository, signature_tag(DIGEST))["layers"]
+        assert [layer["annotations"][SIGNATURE_ANNOTATION] == annotation for layer in layers] == [True, False]

@@ -432,6 +432,24 @@ class TestPublishAll:
         [record] = [r for r in caplog.records if "demo-1-0" in r.getMessage()]
         assert "its build failed" in record.getMessage() and record.exc_info is None
 
+    def test_an_output_that_cannot_be_listed_fails_that_image_and_not_the_rest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[str]
+    ) -> None:
+        digest = self._work(tmp_path, monkeypatch, "demo-1-0", "demo-1-1")
+        unreadable = tmp_path / "out" / "demo-1-0"
+        real_iterdir = Path.iterdir
+
+        def iterdir(self: Path):
+            if self == unreadable:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", iterdir)
+        code = _publish_all(
+            self._config("demo-1-0", "demo-1-1"), builder=FakeBuilder(digest, events), sign=_sign(events)
+        )
+        assert code == 1 and self._completed(events) == ["demo-1-1"]
+
     def test_a_rerun_skips_what_already_settled(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[str]
     ) -> None:

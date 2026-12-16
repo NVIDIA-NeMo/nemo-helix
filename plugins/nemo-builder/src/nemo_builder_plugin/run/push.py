@@ -384,13 +384,14 @@ def _publish_all(config: PushStepConfig, *, builder: _Builder, sign: Sign | None
                 failures += 1
             continue
         layout = Path(work.output(image.image))
-        # Nothing there, or only the directory the kubelet made for the sandbox's output: the build failed. A pull
-        # that failed for a copy removes its slot. Anything else is the sandbox's output, which validate_layout checks.
-        if not layout.is_symlink() and (not layout.exists() or (layout.is_dir() and not any(layout.iterdir()))):
-            logger.warning("no layout for %s; skipping (its build failed)", sanitize_for_log(image.image))
-            failures += 1
-            continue
         try:
+            # Nothing there, or only the directory the kubelet made for the sandbox's output: the build failed. A
+            # pull that failed for a copy removes its slot. Anything else is the sandbox's output, which
+            # validate_layout checks. Inside the handler, so a directory that can't be listed fails only its image.
+            if not layout.is_symlink() and (not layout.exists() or (layout.is_dir() and not any(layout.iterdir()))):
+                logger.warning("no layout for %s; skipping (its build failed)", sanitize_for_log(image.image))
+                failures += 1
+                continue
             _push_one(row, image, layout, builder=builder, sign=sign, plain_http=config.plain_http)
             published += 1
         except Exception:

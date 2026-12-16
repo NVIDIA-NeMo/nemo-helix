@@ -9,7 +9,6 @@ Signatures are in cosign's format, stored where cosign looks, so `cosign verify 
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import json
 from collections.abc import Callable, Mapping
@@ -110,7 +109,7 @@ def _stored_signature(layer: Mapping[str, object]) -> bytes:
         return b""
     try:
         return base64.b64decode(encoded, validate=True)
-    except binascii.Error:
+    except ValueError:  # binascii.Error for bad base64; a plain ValueError for non-ASCII text
         return b""
 
 
