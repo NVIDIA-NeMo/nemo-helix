@@ -11,11 +11,12 @@ import { useMcpStatus } from '@studio/api/agents/useMcpStatus';
 import { ModelChat } from '@studio/components/ModelChat';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
+import { LeaveRunningChatGuard } from '@studio/routes/agents/AgentDetailRoute/LeaveRunningChatGuard';
 import {
   NO_HEALTHY_DEPLOYMENTS_MESSAGE,
   NoHealthyDeploymentsBanner,
 } from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
-import { useCallback, type FC, type RefObject } from 'react';
+import { useCallback, useState, type FC, type RefObject } from 'react';
 
 interface ChatPlaygroundContentProps {
   workspace: string;
@@ -68,6 +69,7 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
     resetSession,
     recoverFromError,
   } = useAgentChatSession(workspace, modelUnavailableMessage ? undefined : chatDeployment);
+  const [isRunning, setIsRunning] = useState(false);
 
   const handleChatError = useCallback(
     (error: Error) => {
@@ -80,6 +82,7 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
 
   return (
     <Stack ref={chatAreaRef} className="h-full min-h-0 w-full">
+      <LeaveRunningChatGuard isRunning={isRunning} />
       {showBanner && (
         <Block padding="4" className="shrink-0">
           <NoHealthyDeploymentsBanner
@@ -111,6 +114,7 @@ export const ChatPlaygroundContent: FC<ChatPlaygroundContentProps> = ({
           extraHeaders={extraHeaders}
           onError={handleChatError}
           onReset={resetSession}
+          onRunningChange={setIsRunning}
           disabled={
             isDeploymentsLoading ||
             !chatDeployment ||
