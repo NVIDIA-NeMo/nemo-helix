@@ -10,6 +10,7 @@ must still run the batch exactly once.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import io
 import json
 import threading
@@ -137,15 +138,65 @@ def test_a_lost_results_answer_is_asked_again(
     assert len(helper.batches) == 1
 
 
-def test_a_chunk_retried_from_the_start_picks_up_the_same_batch(
+def test_lost_results_answers_are_asked_again_without_submitting_again(
     rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Enough lost results answers to fail one attempt: the retry submits under the same id."""
-    calls = _fail_first(monkeypatch, "/rollouts/results", times=3)
+    """More lost results answers in a row than rollout_max_attempts: still only results is asked again."""
+    calls = _fail_first(monkeypatch, "/rollouts/results", times=5)
     results = run_coro_sync(_session(rollout_url, rollout_max_attempts=3).arun_rollouts([{"id": 1}]))
     assert [row["id"] for row in results] == [1]
     assert len(helper.batches) == 1
-    assert sum(1 for url in calls if url.endswith("/rollouts/submit")) == 2
+    assert sum(1 for url in calls if url.endswith("/rollouts/submit")) == 1
+
+
+def test_a_host_that_restarts_during_lost_results_runs_the_batch_once(
+    rollout_url: str, helper: _Helper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host restarts while results answers are lost. Asking again reports the loss; submitting again would
+    have run the chunk a second time on the new host's empty registry."""
+    original = SandboxedGymSession._async_call
+    lost = 0
+
+    def call(self: SandboxedGymSession, url: str, body: bytes, **kwargs: Any) -> bytes:
+        nonlocal lost
+        answer = original(self, url, body, **kwargs)
+        if url.endswith("/rollouts/results") and lost < 3:
+            lost += 1
+            if lost == 3:
+                runtime._ASYNC_ROLLOUTS._entries.clear()
+            raise RolloutTransportError(f"{url} lost its answer", retryable=True, origin="proxy")
+        return answer
+
+    monkeypatch.setattr(SandboxedGymSession, "_async_call", call)
+    with pytest.raises(RolloutTransportError, match="no record"):
+        run_coro_sync(_session(rollout_url, rollout_max_attempts=3).arun_rollouts([{"id": 1}]))
+    assert len(helper.batches) == 1
+
+
+def test_a_retried_chunk_keeps_its_place_in_rollout_max_in_flight(
+    rollout_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost submit answer leaves the batch running on the host, so the chunk keeps its slot while it retries."""
+    active, most = 0, 0
+
+    class _Slow(_Helper):
+        def run_examples(self, examples: list[dict], head_server_config: Any = None) -> Iterator[Any]:
+            async def one(row: dict) -> tuple[dict, dict]:
+                nonlocal active, most
+                active += 1
+                most = max(most, active)
+                await asyncio.sleep(0.2)
+                active -= 1
+                return row, {"reward": 1.0, "id": row.get("id")}
+
+            return (one(row) for row in examples)
+
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", _Slow())
+    _fail_first(monkeypatch, "/rollouts/submit", times=1)
+    session = _session(rollout_url, rollout_chunk_size=1, rollout_max_in_flight=1)
+    results = run_coro_sync(session.arun_rollouts([{"id": 1}, {"id": 2}]))
+    assert sorted(row["id"] for row in results) == [1, 2]
+    assert most == 1
 
 
 def test_a_host_without_the_async_api_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -250,12 +301,30 @@ def test_a_full_host_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "submit", "results", "results"]
 
 
-def test_a_malformed_results_answer_is_a_contract_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    _answers(monkeypatch, b'{"request_id": "r1", "state": "running"}', b'{"no": "results"}')
+@pytest.mark.parametrize("answer", [b'{"no": "results"}', b'{"results": null, "unknown": []}'])
+def test_a_malformed_results_answer_is_a_contract_failure(monkeypatch: pytest.MonkeyPatch, answer: bytes) -> None:
+    seen = _answers(monkeypatch, b'{"request_id": "r1", "state": "running"}', answer, b"{}")
     with pytest.raises(RolloutTransportError) as exc:
         run_coro_sync(_session("http://host/rollouts/run").arun_rollouts([{"id": 1}]))
     assert exc.value.retryable is False
     assert "not a results object" in str(exc.value)
+    # The chunk failed for good, so its batch is still acknowledged and stops holding a slot on the host.
+    assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "results", "results"]
+
+
+class _CutOff(io.BytesIO):
+    """An error body whose connection drops while it's being read."""
+
+    def read(self, *args: Any) -> bytes:
+        raise http.client.IncompleteRead(b"")
+
+
+def test_a_cut_off_error_body_keeps_its_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 whose body can't be read is still a full host, asked again, not a crash."""
+    full = urllib.error.HTTPError("http://host/x", 429, "full", Message(), _CutOff())
+    seen = _answers(monkeypatch, full, b'{"request_id": "r1", "state": "running"}', _done, b"{}")
+    assert run_coro_sync(_session("http://host/rollouts/run").arun_rollouts([{"id": 1}])) == [{"id": 1}]
+    assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "submit", "results", "results"]
 
 
 def test_more_chunks_in_flight_than_the_host_keeps_is_refused_up_front() -> None:

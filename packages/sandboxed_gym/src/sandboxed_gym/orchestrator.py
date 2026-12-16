@@ -106,13 +106,25 @@ def _json_bytes(value: Any) -> bytes:
     return json.dumps(value).encode("utf-8")
 
 
+def _error_body(exc: urllib.error.HTTPError) -> str:
+    """An HTTP error's body, or "" if the connection dropped while it was being read.
+
+    Read inside an ``except HTTPError`` block, where a second exception would skip the caller's other handlers
+    and escape as itself. Without the body, the error is still classified by its status code.
+    """
+    try:
+        return exc.read().decode("utf-8", errors="replace")
+    except (OSError, http.client.HTTPException):
+        return ""
+
+
 def _async_http_error(url: str, exc: urllib.error.HTTPError, *, submit: bool) -> RolloutTransportError:
     """Classify an HTTP error from an async rollout route.
 
     Every async request is safe to resend, so anything that might pass is retryable; only what the host
     itself refused, or a host without the API, fails the chunk at once.
     """
-    detail = exc.read().decode("utf-8", errors="replace")
+    detail = _error_body(exc)
     if submit and exc.code == 404:
         return RolloutTransportError(
             f"the Gym host at {url} has no async rollout API (HTTP 404): its image predates it. Use a newer "
@@ -447,8 +459,7 @@ class SandboxedGymSession:
             with open_host(self.host, url, timeout=30) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"gym host /entries failed: HTTP {exc.code} {detail}") from exc
+            raise RuntimeError(f"gym host /entries failed: HTTP {exc.code} {_error_body(exc)}") from exc
         entries = body.get("entries") if isinstance(body, dict) else None
         if not isinstance(entries, dict):
             raise RuntimeError("gym host /entries did not return an entries object")
@@ -526,24 +537,36 @@ class SandboxedGymSession:
         # One id for every attempt at this chunk: with the async protocol, a resend under the same id is the
         # same batch on the host rather than a second run of it.
         request_id = uuid.uuid4().hex
-        for attempt in range(1, self._max_attempts + 1):
+        # Held across retries and their backoff: a failed attempt may still be running on the host, such as an
+        # async batch whose submit answer was lost, so freeing its slot could put more chunks in flight than
+        # rollout_max_in_flight allows.
+        async with semaphore:
+            results = await self._attempt_chunk(label, chunk, request_id)
+        if on_results is not None:
             try:
-                async with semaphore:
-                    # Logged before the POST and inside the semaphore, so the line appears when the
-                    # chunk actually goes out. The completion log below is reached only by a chunk
-                    # that came back, which leaves a stalled batch -- the failure this transport
-                    # exists to survive -- with nothing in the log at all.
-                    LOGGER.info(
-                        "rollout %s: POST %d example(s)%s",
-                        label,
-                        len(chunk),
-                        "" if attempt == 1 else f" (attempt {attempt}/{self._max_attempts})",
-                    )
-                    started = time.monotonic()
-                    if self._rollout_protocol == "async":
-                        results = await asyncio.to_thread(self._post_chunk_async, chunk, request_id)
-                    else:
-                        results = await asyncio.to_thread(self._post_chunk, chunk)
+                await on_results(results)
+            except Exception:
+                LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
+        return results
+
+    async def _attempt_chunk(self, label: str, chunk: list[dict[str, Any]], request_id: str) -> list[Any]:
+        """Send one chunk, retrying what's retryable up to ``rollout_max_attempts`` times."""
+        for attempt in range(1, self._max_attempts + 1):
+            # Logged before the POST, so the line appears when the chunk actually goes out. The completion log
+            # below is reached only by a chunk that came back, which leaves a stalled batch -- the failure this
+            # transport exists to survive -- with nothing in the log at all.
+            LOGGER.info(
+                "rollout %s: POST %d example(s)%s",
+                label,
+                len(chunk),
+                "" if attempt == 1 else f" (attempt {attempt}/{self._max_attempts})",
+            )
+            started = time.monotonic()
+            try:
+                if self._rollout_protocol == "async":
+                    results = await asyncio.to_thread(self._post_chunk_async, chunk, request_id)
+                else:
+                    results = await asyncio.to_thread(self._post_chunk, chunk)
             except RolloutTransportError as exc:
                 if not exc.retryable or attempt == self._max_attempts:
                     raise RolloutTransportError(
@@ -561,15 +584,9 @@ class SandboxedGymSession:
                     backoff,
                     exc,
                 )
-                # Slept outside the semaphore so a backing-off chunk frees its slot.
                 await asyncio.sleep(backoff)
                 continue
             LOGGER.info("rollout %s: %d result(s) in %.1fs", label, len(results), time.monotonic() - started)
-            if on_results is not None:
-                try:
-                    await on_results(results)
-                except Exception:
-                    LOGGER.warning("rollout %s: could not report its results' progress", label, exc_info=True)
             return results
         raise AssertionError("unreachable: the loop either returns or raises")
 
@@ -598,7 +615,7 @@ class SandboxedGymSession:
             ) as response:
                 payload = response.read()
         except urllib.error.HTTPError as exc:
-            raise self._transport_error(exc.read().decode("utf-8", errors="replace"), exc.code, chunk, started) from exc
+            raise self._transport_error(_error_body(exc), exc.code, chunk, started) from exc
         except urllib.error.URLError as exc:
             # Raised before any response headers arrived, so the host almost certainly never began
             # this chunk. Safe to retry.
@@ -626,17 +643,25 @@ class SandboxedGymSession:
         """Run one chunk through the host's ``/rollouts/submit`` and ``/rollouts/results``.
 
         Unlike ``_post_chunk``, no request here outlives a results wait, and every one is safe to send again:
-        the host keeps the batch under ``request_id`` and holds its result until it is acknowledged. So a
-        connection that drops, at any point, is retried rather than failing the chunk, and a retry of the whole
-        chunk (same id) picks up the batch already running instead of starting a second one.
+        the host keeps the batch under ``request_id`` and holds its result until it is acknowledged. A submit
+        whose answer was lost is retried under the same id, which the host treats as the batch already running.
+
+        Once the host has accepted the batch, only the results request is retried. Submitting again then would
+        hide a host that restarted and lost the batch: its empty registry would take the same id as new work and
+        run the chunk a second time, where asking for results gets the ``unknown`` that reports the loss.
         """
         body = _json_bytes({"request_id": request_id, "examples": chunk})
         self._ensure_request_fits(body)
         submit_url, results_url = self._async_urls()
         started = time.monotonic()
         self._async_call(submit_url, body, timeout=60, submit=True)
-        response, size = self._wait_for_result(results_url, request_id, started)
-        self._acknowledge(results_url, request_id)
+
+        # Accepted, so this id is never submitted again. Acknowledged on every way out, a failure included, so
+        # the host releases the batch's slot rather than holding it until the job ends.
+        try:
+            response, size = self._wait_for_result(results_url, request_id, started)
+        finally:
+            self._acknowledge(results_url, request_id)
         if size > self._max_response_bytes:
             raise RolloutTransportError(
                 f"rollout response exceeds max_response_bytes ({size} > {self._max_response_bytes})",
@@ -646,29 +671,42 @@ class SandboxedGymSession:
         return self._results_from(response)
 
     def _wait_for_result(self, results_url: str, request_id: str, started: float) -> tuple[Any, int]:
-        """Ask for the batch's result until it arrives. Returns the decoded response and the answer's size."""
+        """Ask for the batch's result until it arrives. Returns the decoded response and the answer's size.
+
+        A failed request is asked again until the chunk's deadline, however many fail in a row: the batch is
+        already running, so an outage only delays its result. Every error raised here is therefore final.
+        """
         # The host gives up on the batch at rollout_timeout_s and reports it as deadline_exceeded; the extra
         # wait leaves room for that report to arrive before this side stops asking.
         give_up_at = started + self._rollout_timeout_s + 2 * self._results_wait_s
         poll = _json_bytes({"ids": [request_id], "ack": [], "wait_s": self._results_wait_s})
-        # Consecutive failures only: a batch can run for hours, and an occasional dropped poll over that time is
-        # expected, not a sign the host is gone.
         failures = 0
+        last_failure: RolloutTransportError | None = None
         while time.monotonic() <= give_up_at:
             try:
                 # The timeout covers the host's wait plus the round trip.
                 raw = self._async_call(results_url, poll, timeout=self._results_wait_s + 30)
             except RolloutTransportError as exc:
-                failures += 1
-                if not exc.retryable or failures >= self._max_attempts:
+                if not exc.retryable:
                     raise
+                failures += 1
+                last_failure = exc
                 LOGGER.warning("rollout %s: results request failed (%d), asking again: %s", request_id, failures, exc)
-                time.sleep(self._retry_backoff_s * failures)
+                # Capped, so a long outage is still rechecked about as often as a results wait.
+                time.sleep(min(self._retry_backoff_s * failures, self._results_wait_s))
                 continue
-            failures = 0
+            failures, last_failure = 0, None
             response = self._result_for(raw, request_id)
             if response is not None:
                 return response, len(raw)
+
+        if last_failure is not None:
+            raise RolloutTransportError(
+                f"rollout {request_id} got no result within {self._rollout_timeout_s:g}s: the host stopped "
+                f"answering ({failures} results request(s) in a row failed, the last with: {last_failure})",
+                retryable=False,
+                origin=last_failure.origin,
+            )
         raise RolloutTransportError(
             f"rollout {request_id} reported no result within {self._rollout_timeout_s:g}s although the host "
             f"should have ended it as deadline_exceeded by then; its deadline is likely set longer than "
@@ -720,6 +758,8 @@ class SandboxedGymSession:
         try:
             answer = json.loads(raw.decode("utf-8"))
             results, unknown = answer["results"], answer["unknown"]
+            if not isinstance(results, list) or not isinstance(unknown, list):
+                raise TypeError("results and unknown must be lists")
         except (UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
             raise RolloutTransportError(
                 f"the Gym host answered /rollouts/results with something that is not a results object: {exc}",
