@@ -4,6 +4,7 @@
 """Stored run/status/task HTTP contracts, query validation and real authorization."""
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ from fastapi import FastAPI
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
 from nemo_evals.api.taskset_run_schemas import to_controller_status
 from nemo_evals.api.v2.taskset_runs import router
+from nemo_evals.entities import AgentEvalResultEntity
 from nemo_evals.service import EvaluatorPluginService
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
@@ -25,7 +27,6 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunPhase,
     TasksetRunProgress,
 )
-from nemo_evals.taskset_runs.model_usage import ModelUsage, TaskModelUsage, UsageSource
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
@@ -39,7 +40,6 @@ from nemo_helix_plugin.entities import ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
-from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx.core.entities.service import EntitiesService
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter
@@ -1129,45 +1129,116 @@ def test_the_wildcard_workspace_gives_nobody_the_controller_status(tmp_path, ser
             assert "cycle_finished_at" not in response.text and "stale" not in response.text
 
 
-async def test_usage_is_opt_in_and_scoped_to_the_accepted_member(
-    read_client, seed_run, entity_store, async_client, monkeypatch
-):
-    run = await seed_run()
-    ref = "default/task-files#results/att/agent-eval-results"
+@pytest.fixture
+async def usage_run(seed_run, entity_store, files_service, files_client, monkeypatch):
+    run = await seed_run(result_state=ResultState.READY)
     await add_members(
         entity_store,
         run,
         [
             TasksetRunMemberEntity(
-                name="task-0",
+                name=f"task-{index}",
                 workspace="default",
-                task_index=0,
+                task_index=index,
                 phase=MemberPhase.SUCCEEDED,
-                task_job="run-selected-task-0",
-                bundle_ref=ref,
-            ),
-            TasksetRunMemberEntity(name="task-1", workspace="default", task_index=1, phase=MemberPhase.REGISTERED),
+                task_job=f"run-selected-task-{index}",
+                bundle_ref=f"default/task-files-{index}#results/task-att/agent-eval-results",
+            )
+            for index in range(25)
         ],
     )
-    lookup = AsyncMock(return_value={0: TaskModelUsage(status="observed", models={"served": ModelUsage(calls=3)})})
-    monkeypatch.setattr("nemo_evals.api.service.taskset_run_service.read_model_usage", lookup)
+    await add_members(
+        entity_store,
+        run,
+        [
+            TasksetRunMemberEntity(name="task-25", workspace="default", task_index=25, phase=MemberPhase.REGISTERED),
+        ],
+    )
+    await entity_store.create(
+        AgentEvalResultEntity(
+            name=run.name,
+            workspace=run.workspace,
+            job_id=f"{run.name}-bundle-1",
+            target_kind=None,
+            target_name=None,
+            target_url=None,
+            scores={"scores": []},
+            bundle_ref="default/merged-files#results/bundle-att/agent-eval-results",
+        )
+    )
+    files_service.filesets[("default", "merged-files")] = {
+        "results/bundle-att/agent-eval-results/model_usage.json": json.dumps(
+            {str(index): {"status": "observed", "models": {"served": {"calls": index + 1}}} for index in range(25)}
+        ).encode()
+    }
+    monkeypatch.setattr(AsyncFilesClient, "from_client", lambda client: files_client)
+    # The bounded reader consumes a raw HTTP stream; make the in-memory fixture behave like a server.
+    original = files_service._file
+
+    async def streamed_file(*args):
+        response = await original(*args)
+        if response.status_code == 200:
+            return httpx.Response(200, stream=httpx.ByteStream(response.content))
+        return response
+
+    monkeypatch.setattr(files_service, "_file", streamed_file)
+    return run
+
+
+async def test_usage_is_opt_in_and_reads_one_saved_snapshot_per_page(
+    read_client,
+    usage_run,
+    files_service,
+):
     tasks = f"{PATH}/run-selected/tasks"
     assert "model_usage" not in (await read_client.get(tasks)).json()["data"][0]
     assert "model_usage" not in (await read_client.get(f"{tasks}/0")).json()
-    assert (await read_client.get(f"{tasks}/9?include_model_usage=true")).status_code == 404
-    assert (await read_client.get(f"{tasks}/1?include_model_usage=true")).status_code == 200
-    lookup.assert_not_awaited()
+    assert (await read_client.get(f"{tasks}/99?include_model_usage=true")).status_code == 404
+    assert (await read_client.get(f"{tasks}/25?include_model_usage=true")).status_code == 200
+    assert not files_service.calls
     page = await read_client.get(tasks, params={"include_model_usage": True})
+    assert page.status_code == 200
+    data = page.json()["data"]
+    assert len(data) == 26
+    assert data[0]["model_usage"]["models"]["served"]["calls"] == 1
+    assert data[24]["model_usage"]["models"]["served"]["calls"] == 25
+    assert "model_usage" not in data[25]
+    assert files_service.calls == [("download", "default", "merged-files")]
     detail = await read_client.get(f"{tasks}/0", params={"include_model_usage": True})
-    assert page.status_code == detail.status_code == 200
-    first, pending = page.json()["data"]
-    assert "model_usage" not in pending
-    assert first["model_usage"] == detail.json()["model_usage"]
-    assert first["model_usage"]["models"]["served"]["calls"] == 3
-    assert lookup.await_count == 2
-    for entry in lookup.await_args_list:
-        args = entry.kwargs
-        assert args["workspace"] == "default" and args["run_id"] == run.name
-        assert args["sources"] == [UsageSource(0, ref)]
-        assert isinstance(args["files"], AsyncFilesClient) and isinstance(args["intake"], AsyncIntakeClient)
-        assert args["files"]._client is args["intake"]._client is async_client._client
+    assert detail.json()["model_usage"] == data[0]["model_usage"]
+    assert files_service.calls == [("download", "default", "merged-files")] * 2
+
+
+async def test_usage_is_absent_until_the_merged_result_is_ready(
+    read_client,
+    usage_run,
+    entity_store,
+    files_service,
+):
+    usage_run.result_state = ResultState.PENDING
+    await entity_store.update(usage_run)
+    response = await read_client.get(f"{PATH}/run-selected/tasks?include_model_usage=true")
+    assert response.status_code == 200
+    assert all("model_usage" not in row for row in response.json()["data"])
+    assert not files_service.calls
+
+
+@pytest.mark.parametrize("failure", [403, 404, 500])
+async def test_unreadable_snapshot_does_not_break_task_reads(
+    read_client,
+    usage_run,
+    files_service,
+    failure,
+):
+    files_service.failures["download"] = failure
+    response = await read_client.get(f"{PATH}/run-selected/tasks?include_model_usage=true")
+    assert response.status_code == 200
+    usage = response.json()["data"][0]["model_usage"]
+    assert usage["status"] == "unavailable" and usage["collection_error"] == "snapshot_unavailable"
+
+
+async def test_snapshot_timeout_is_distinct_from_missing_telemetry(read_client, usage_run, monkeypatch):
+    lookup = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr("nemo_evals.api.service.taskset_run_service.load_model_usage", lookup)
+    response = await read_client.get(f"{PATH}/run-selected/tasks?include_model_usage=true")
+    assert response.json()["data"][0]["model_usage"]["collection_error"] == "timeout"

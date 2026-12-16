@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Harbor evidence and the real gateway OTLP and Intake HTTP contracts, without a cluster."""
+"""Accepted Job attempts and the real gateway OTLP, Intake HTTP, and bundle contracts."""
 
 import asyncio
 import json
@@ -12,17 +12,16 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from nemo_evals.gateway.routing import JUDGE_SCORE, JUDGE_THRESHOLD, ROUTER_OUTCOME, ROUTER_SESSION, SELECTED_MODEL
-from nemo_evals.gateway.spans import call_span
+from nemo_evals.gateway.spans import JOB_ATTEMPT_ATTRIBUTE, CallerSpan, call_span
 from nemo_evals.gateway.tokens import TrialClaims
 from nemo_evals.gateway.usage import TokenUsage
 from nemo_evals.jobs.harbor_scoring import harbor_scoring_task
 from nemo_evals.taskset_runs import model_usage
 from nemo_evals.taskset_runs.bundle_writer import write_taskset_bundle
-from nemo_evals.taskset_runs.model_usage import UsageSource, read_model_usage
+from nemo_evals.taskset_runs.model_usage import UsageSource, load_model_usage, read_model_usage
 from nemo_evals.taskset_runs.specs import AcceptedTaskOutput, TasksetBundleSpec
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
-from nemo_helix_plugin.intake.span_attributes import GATEWAY_CALL_ATTRIBUTE
 from nemo_helix_plugin.schema import Page, PaginationData
 from nhx.intake.spans.api.dependencies import get_spans_service, require_workspace_access
 from nhx.intake.spans.api.spans import router
@@ -32,41 +31,35 @@ from nhx.testing.client import mock_async_nemo_client
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import build_trials_from_job_dir
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 
 RUN = "run-0123456789abcdef"
 TRIAL = "test__abc"
 SESSION = f"{RUN}-task-0:{TRIAL}"
-ROOT = "results/att/agent-eval-results"
-SOURCE = UsageSource(0, f"default/task-files#{ROOT}")
+TRACE = sha256(SESSION.encode()).hexdigest()[:32]
+ATTEMPT = "att"
+ROOT = f"results/{ATTEMPT}/agent-eval-results"
+REF = f"default/task-files#{ROOT}"
 NOW = datetime(2026, 10, 15, 12, tzinfo=UTC)
-BOX = {
-    "session_id": f"{TRIAL}__env",
-    "role": "agent",
-    "ip": "10.2.3.4",
-    "started_at": NOW.isoformat(),
-    "stopped_at": (NOW + timedelta(seconds=10)).isoformat(),
-}
-RECORD = "nemo-applied-egress-sandbox.json"
 
 
-def call(second=0, *, attrs=None, routing=False, session=SESSION, tokens=None):
+def call(
+    second=0, *, attrs=None, routing=False, session=SESSION, attempt=ATTEMPT, tokens=None, span_id=None, parent=None
+):
     at = NOW + timedelta(seconds=second)
     resource = call_span(
-        TrialClaims(session=session, intake_workspace="default", model_access="open"),
+        TrialClaims(session=session, job_attempt_id=attempt, intake_workspace="default", model_access="open"),
         name="chat.completions",
         started_at=at,
         ended_at=at + timedelta(seconds=1),
         error=False,
         routing=routing,
+        span_id=span_id,
+        caller=CallerSpan(TRACE, parent) if parent else None,
         attributes={
             "gen_ai.request.model": "requested",
             "gen_ai.operation.name": "chat",
-            **(
-                tokens
-                or TokenUsage(
-                    uncached_input_tokens=7, cached_input_tokens=2, cache_write_input_tokens=3, output_tokens=4
-                )
-            ).attributes(),
+            **(tokens or TokenUsage(7, 2, 3, 4)).attributes(),
             **(attrs or {}),
         },
     )
@@ -80,24 +73,28 @@ def call(second=0, *, attrs=None, routing=False, session=SESSION, tokens=None):
 
 
 class Spans:
-    """Stand in for storage below Intake's filter parser, one span per page."""
+    """Storage below Intake's actual filter parser, one span per page."""
 
     def __init__(self):
         self.rows = []
         self.queries = []
         self.fail_page = None
+        self.hold_page = None
 
     async def list_spans(self, *, filters, page, page_size, mode, sort):
-        [marker] = filters.raw_attribute_filters
-        self.queries.append(
-            (filters.workspace, filters.session_id, filters.source_format, marker.key, marker.value, page)
-        )
+        marker, attempt = filters.raw_attribute_filters
+        assert attempt.key == JOB_ATTEMPT_ATTRIBUTE and attempt.value == ATTEMPT
+        self.queries.append((filters.workspace, filters.session_id, marker.key, page))
         if self.fail_page == page:
             raise HTTPException(403)
+        if self.hold_page == page:
+            await asyncio.Event().wait()
         matches = [
             row
             for row in self.rows
-            if row.attributes_bool.get(marker.key) is marker.value and row.session_id == filters.session_id
+            if row.attributes_bool.get(marker.key) is marker.value
+            and row.attributes_string.get(attempt.key) == attempt.value
+            and row.session_id == filters.session_id
         ]
         data = matches[page - 1 : page]
         return Page[IntakeSpan](
@@ -129,12 +126,12 @@ async def intake(spans):
 
 
 @pytest.fixture
-def evidence(tmp_path, harbor_plan):
-    """Run the Harbor adapter and serializer to get the exact trial ID, path and descriptor keys."""
+def trials(tmp_path, harbor_plan):
+    """Use real Harbor serialization, with no sandbox records or peer IP."""
     task = harbor_scoring_task(harbor_plan.spec.tasks[0].spec, reward_key="reward")
     job = tmp_path / "evidence" / "harbor" / "job"
     trial = job / TRIAL
-    (trial / "artifacts").mkdir(parents=True)
+    trial.mkdir(parents=True)
     (trial / "result.json").write_text(
         json.dumps(
             {
@@ -149,20 +146,17 @@ def evidence(tmp_path, harbor_plan):
             }
         )
     )
-    (trial / RECORD).write_text(json.dumps(BOX))
-    (trial / "nemo-applied-egress-verifier.json").write_text(
-        json.dumps(BOX | {"role": "verifier", "session_id": f"{TRIAL}__verifier__test"})
-    )
-    (trial / "artifacts" / "nemo-applied-egress-fake.json").write_text(json.dumps(BOX))
     result = AgentEvaluator().run_sync(
-        tasks=[task], trials=build_trials_from_job_dir(job, [task]), config=AgentEvalRunConfig(run_id=f"{RUN}-task-0")
+        tasks=[task],
+        trials=build_trials_from_job_dir(job, [task]),
+        config=AgentEvalRunConfig(run_id=f"{RUN}-task-0"),
     )
     result.persist(tmp_path, write_dashboard=False)
-    return trial
+    return [AgentEvalTrial.model_validate_json(row) for row in (tmp_path / "trials.jsonl").read_bytes().splitlines()]
 
 
 @pytest.fixture
-async def files(tmp_path, evidence, harbor_plan):
+async def files(tmp_path, trials, harbor_plan):
     def serve(request):
         if request.url.path.endswith("/task-files/files"):
             return httpx.Response(
@@ -171,7 +165,7 @@ async def files(tmp_path, evidence, harbor_plan):
                     "data": [
                         {
                             "path": f"{ROOT}/{path.name}",
-                            "file_ref": f"{SOURCE.bundle_ref}/{path.name}",
+                            "file_ref": f"{REF}/{path.name}",
                             "file_url": path.as_uri(),
                             "size": path.stat().st_size,
                         }
@@ -195,25 +189,26 @@ async def files(tmp_path, evidence, harbor_plan):
         yield client
 
 
-async def read(files, intake):
-    return (await read_model_usage(files=files, intake=intake, workspace="default", run_id=RUN, sources=[SOURCE]))[0]
+async def read(intake, trials, *, ref=REF):
+    return (
+        await read_model_usage(intake=intake, workspace="default", run_id=RUN, sources=[UsageSource(0, ref, trials)])
+    )[0]
 
 
-async def test_live_usage_matches_merged_bundle(files, intake, spans, harbor_plan, harbor_run, tmp_path):
+async def test_only_the_accepted_attempt_is_counted_without_sandbox_records(intake, spans, trials):
     leaf = call(attrs={"gen_ai.response.model": "served"})
-    # ClickHouse's default DateTime64 read gives naive UTC, even for OTLP times with an offset.
     leaf.start_time = NOW.replace(tzinfo=None)
     leaf.end_time = (NOW + timedelta(seconds=1)).replace(tzinfo=None)
     spans.rows = [
         leaf,
-        leaf,
+        leaf,  # Duplicate storage rows do not double count.
         call(session=f"{RUN}-task-1:{TRIAL}"),
-        call(9, attrs={"client.address": BOX["ip"], "gen_ai.response.model": "served"}),
-        call(1, routing=True),  # A router without a reported decision.
+        call(attempt="previous"),
+        call(attempt=None),
+        call(3600, attrs={"gen_ai.response.model": "served", "client.address": "unknown"}),
     ]
-    usage = await read(files, intake)
-    assert usage.status == "observed"
-    assert list(usage.models) == ["served"] and not usage.routing
+    usage = await read(intake, trials)
+    assert usage.status == "observed" and not usage.routing
     assert usage.models["served"].model_dump() == {
         "calls": 2,
         "uncached_input_tokens": 14,
@@ -222,215 +217,175 @@ async def test_live_usage_matches_merged_bundle(files, intake, spans, harbor_pla
         "output_tokens": 8,
         "calls_missing_usage": 0,
     }
-    assert spans.queries == [("default", SESSION, "otel", GATEWAY_CALL_ATTRIBUTE, True, page) for page in (1, 2, 3)] + [
-        ("default", SESSION, "otel", ROUTER_OUTCOME, True, 1)
-    ]
+    assert len(spans.queries) == 4
 
+
+async def test_snapshot_is_registered_by_persistence(files, intake, spans, trials, harbor_plan, harbor_run, tmp_path):
+    spans.rows = [call()]
+    usage = await read(intake, trials)
     spec = TasksetBundleSpec(
         workspace="default",
         run_id=RUN,
         plan_ref=harbor_run.plan_ref,
         plan_digest=sha256(harbor_plan.model_dump_json().encode()).hexdigest(),
-        accepted=[AcceptedTaskOutput(task_index=0, job=f"{RUN}-task-0", bundle_ref=SOURCE.bundle_ref)],
+        accepted=[AcceptedTaskOutput(task_index=0, job=f"{RUN}-task-0", bundle_ref=REF)],
         started_at=NOW,
         finished_at=NOW + timedelta(seconds=20),
     )
+    result = await write_taskset_bundle(spec, tmp_path / "merged", files=files, intake=intake)
     out = tmp_path / "merged"
-    result = await write_taskset_bundle(spec, out, files=files, intake=intake)
     assert json.loads((out / "run.json").read_text())["artifacts"]["model_usage"] == "model_usage.json"
     assert json.loads((out / "model_usage.json").read_text()) == {"0": usage.model_dump(mode="json", exclude_none=True)}
     spans.fail_page = 1
     denied = await write_taskset_bundle(spec, out, files=files, intake=intake)
     assert denied.summary == result.summary
-    assert json.loads((out / "model_usage.json").read_text())["0"]["status"] == "unavailable"
+    saved = json.loads((out / "model_usage.json").read_text())["0"]
+    assert saved["status"] == "unavailable" and saved["incomplete_sessions"] == [SESSION]
 
 
-async def test_routing_uses_actual_choices_in_session_order_and_counts_only_leaf_usage(files, intake, spans):
-    parent = {ROUTER_OUTCOME: True, ROUTER_SESSION: "a"}
+async def test_decisions_link_native_and_callback_provider_usage(intake, spans, trials):
+    parent = "1" * 16
+    nested = "2" * 16
     spans.rows = [
-        call(4, routing=True, attrs=parent | {SELECTED_MODEL: "big"}),
-        call(1, routing=True, attrs=parent | {SELECTED_MODEL: "small"}),
-        call(2, routing=True, attrs=parent | {SELECTED_MODEL: "big", ROUTER_SESSION: "b"}),
-        call(3, routing=True, attrs=parent | {SELECTED_MODEL: "small"}),
-        call(3, attrs={"gen_ai.response.model": "judge"}),
+        call(4, routing=True, span_id=parent, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "big", ROUTER_SESSION: "a"}),
         call(
-            4,
+            1,
             attrs={
-                "gen_ai.response.model": "served",
-                SELECTED_MODEL: "ws/model",
+                SELECTED_MODEL: "ws/small",
+                "gen_ai.response.model": "provider-small",
+                ROUTER_SESSION: "a",
                 JUDGE_SCORE: 0.0,
                 JUDGE_THRESHOLD: 0.7,
             },
         ),
-        call(11, routing=True, attrs=parent | {SELECTED_MODEL: "late"}),
+        call(4, parent=parent, attrs={"gen_ai.response.model": "provider-big"}),
+        call(5, parent=parent, routing=True, span_id=nested, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "nested"}),
+        call(5, parent=nested, attrs={"gen_ai.response.model": "provider-big"}),
+        call(6, attrs={"gen_ai.response.model": "unrelated"}),  # Same session, different parent.
     ]
-    usage = await read(files, intake)
-    assert usage.status == "partial"
-    assert usage.unattributed_routing == {"outside_lifetime": 1}
-    assert {model: counts.calls for model, counts in usage.models.items()} == {"served": 1, "judge": 1}
+    usage = await read(intake, trials)
+    assert usage.status == "observed"
     sessions = {s.router_session_id: s for s in usage.routing}
-    assert all(s.session_id == SESSION for s in usage.routing)
-    assert [d.selected_model for d in sessions["a"].decisions] == ["small", "small", "big"]
-    assert sessions["a"].switches == 1 and sessions["b"].switches == 0
-    assert sessions[None].decisions[0].model_dump() == {
-        "selected_model": "ws/model",
-        "judge_verdict": {"score": 0.0, "threshold": 0.7},
-    }
+    native, callback = sessions["a"].decisions
+    assert sessions["a"].switches == 1
+    assert native.selected_model == "ws/small" and native.provider_model == "provider-small"
+    assert native.judge_verdict.score == 0 and native.judge_verdict.threshold == 0.7
+    assert native.models["provider-small"].output_tokens == 4
+    assert callback.selected_model == "big" and callback.provider_model == "provider-big"
+    assert callback.models["provider-big"].calls == 2
+    assert sessions[None].decisions[0].models["provider-big"].calls == 1
+    assert usage.models["provider-big"].calls == 2  # Parents and nested decisions don't inflate totals.
 
 
-@pytest.mark.parametrize(
-    ("changes", "reason"),
-    [
-        ({"ip": None}, "missing_ip"),
-        ({"stopped_at": None}, "incomplete_lifetime"),
-        ({"started_at": None}, "incomplete_lifetime"),
-        ({"role": "verifier"}, "missing_evidence"),
-        ({"session_id": "other"}, "unreadable_evidence"),
-        ({"stopped_at": "2026-10-15T11:59:59Z"}, "unreadable_evidence"),
-        ({"started_at": "2026-10-15T12:00:00"}, "unreadable_evidence"),
-        ({"ip": "invalid"}, "unreadable_evidence"),
-    ],
-)
-async def test_incomplete_or_foreign_evidence_excludes_calls(files, intake, spans, evidence, changes, reason):
-    (evidence / RECORD).write_text(json.dumps(BOX | changes))
-    spans.rows = [call(attrs={SELECTED_MODEL: "choice"})]
-    usage = await read(files, intake)
-    assert usage.status == "partial" and usage.unattributed == {reason: 1}
-    assert not usage.models and not usage.routing
-
-
-async def test_reused_ip_and_overlapping_boxes(files, intake, spans, evidence, tmp_path):
-    rows = tmp_path / "trials.jsonl"
-    row = json.loads(rows.read_text())
-    descriptors = row["evidence"]["descriptors"]
-    name = "nemo-applied-egress-other.json"
-    descriptors[f"artifact:{name}"] = {"kind": "artifact", "ref": f"{descriptors['trial_dir']['ref']}/{name}"}
-    rows.write_text(json.dumps(row))
-    (evidence / name).write_text(json.dumps(BOX | {"ip": "10.2.3.5", "session_id": TRIAL}))
+async def test_callback_with_multiple_provider_models_keeps_the_breakdown(intake, spans, trials):
+    parent = "1" * 16
     spans.rows = [
-        call(),
-        call(1, attrs={"client.address": BOX["ip"]}),
-        call(2, attrs={"client.address": "10.2.3.9"}),
-        call(-1),
-        call(10),
-        call(11),
+        call(routing=True, span_id=parent, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "small"}),
+        call(parent=parent, attrs={"gen_ai.response.model": "judge"}),
+        call(parent=parent, attrs={"gen_ai.response.model": "generation"}),
     ]
-    usage = await read(files, intake)
-    assert usage.unattributed == {"ambiguous_sandbox": 1, "address_mismatch": 1, "outside_lifetime": 3}
-    assert usage.models["requested"].calls == 1
-    (evidence / name).write_text(
-        json.dumps(
-            BOX
-            | {
-                "started_at": (NOW + timedelta(seconds=11)).isoformat(),
-                "stopped_at": (NOW + timedelta(seconds=12)).isoformat(),
-            }
-        )
-    )
-    usage = await read(files, intake)
-    assert usage.unattributed == {"address_mismatch": 1, "outside_lifetime": 2}
-    assert usage.models["requested"].calls == 3
+    usage = await read(intake, trials)
+    [decision] = usage.routing[0].decisions
+    assert decision.provider_model is None
+    assert set(decision.models) == {"judge", "generation"}
+    assert all(counts.calls == 1 for counts in decision.models.values())
 
 
-async def test_missing_telemetry_is_distinct_from_zero_and_partial_pages(files, intake, spans):
-    empty = await read(files, intake)
-    assert empty.status == "unavailable" and not empty.models and empty.missing_sessions == [SESSION]
+async def test_missing_usage_zero_and_partial_pages_are_distinct(intake, spans, trials):
+    empty = await read(intake, trials)
+    assert empty.status == "unavailable" and empty.missing_sessions == [SESSION]
+    assert empty.collection_error is None
     spans.rows = [
         call(tokens=TokenUsage()),
         call(1, tokens=TokenUsage(0, 0, 0, 0), attrs={"gen_ai.response.model": "zero"}),
     ]
-    usage = await read(files, intake)
-    assert usage.status == "partial"
-    assert usage.models["requested"].calls_missing_usage == 1
+    usage = await read(intake, trials)
+    assert usage.status == "partial" and usage.models["requested"].calls_missing_usage == 1
     assert usage.models["requested"].uncached_input_tokens is None
-    assert usage.models["zero"].cached_input_tokens == 0 and usage.models["zero"].output_tokens == 0
+    assert usage.models["zero"].cached_input_tokens == usage.models["zero"].output_tokens == 0
     spans.fail_page = 2
-    usage = await read(files, intake)
+    usage = await read(intake, trials)
     assert usage.status == "partial" and usage.incomplete_sessions == [SESSION]
     assert "zero" not in usage.models
 
 
-async def test_optional_reads_have_a_shared_deadline(monkeypatch, intake):
-    async def stalled(request):
-        await asyncio.Event().wait()
-        raise AssertionError
-
-    monkeypatch.setattr(model_usage, "_READ_TIMEOUT_SECONDS", 0.01)
-    async with mock_async_nemo_client(stalled, AsyncFilesClient) as files:
-        async with asyncio.timeout(1):
-            usage = await read_model_usage(
-                files=files,
-                intake=intake,
-                workspace="default",
-                run_id=RUN,
-                sources=[UsageSource(i, SOURCE.bundle_ref) for i in range(20)],
-            )
-    assert len(usage) == 20 and all(row.status == "unavailable" for row in usage.values())
+async def test_timeout_preserves_counts_and_is_explicit(monkeypatch, intake, spans, trials):
+    spans.rows = [call(), call(1)]
+    spans.hold_page = 2
+    monkeypatch.setattr(model_usage, "_TASK_READ_TIMEOUT_SECONDS", 0.02)
+    usage = await read(intake, trials)
+    assert usage.status == "partial" and usage.collection_error == "timeout"
+    assert usage.models["requested"].calls == 1
 
 
-async def test_incomplete_counts_are_never_filled_from_harbor_or_assumed_zero(files, intake, spans):
+async def test_global_budget_marks_even_unstarted_tasks_as_timed_out(monkeypatch, intake, spans, trials):
+    spans.hold_page = 1
+    monkeypatch.setattr(model_usage, "_READ_TIMEOUT_SECONDS", 0.02)
+    snapshots = await read_model_usage(
+        intake=intake,
+        workspace="default",
+        run_id=RUN,
+        sources=[UsageSource(index, REF, trials) for index in range(20)],
+    )
+    assert len(snapshots) == 20
+    assert all(row.status == "unavailable" and row.collection_error == "timeout" for row in snapshots.values())
+
+
+async def test_inconsistent_counts_are_not_assumed_zero(intake, spans, trials):
     spans.rows = [
         call(tokens=TokenUsage(output_tokens=5), attrs={"gen_ai.usage.input_tokens": 10}),
         call(1, tokens=TokenUsage(1, 3, 0, 2), attrs={"gen_ai.usage.input_tokens": 2}),
         call(2, tokens=TokenUsage(1, 3, 0, 0), attrs={"gen_ai.usage.input_tokens": 20}),
     ]
-    usage = await read(files, intake)
+    usage = await read(intake, trials)
     counts = usage.models["requested"]
     assert usage.status == "partial" and counts.calls == counts.calls_missing_usage == 3
     assert counts.cached_input_tokens is None and counts.uncached_input_tokens is None
     assert counts.output_tokens == 7
 
 
-async def test_multiple_rows_for_one_trial_do_not_duplicate_calls_or_select_a_window(files, intake, spans, tmp_path):
-    rows = tmp_path / "trials.jsonl"
-    rows.write_bytes(rows.read_bytes() * 2)
+async def test_duplicate_trial_rows_do_not_duplicate_usage(intake, spans, trials):
     spans.rows = [call()]
-    usage = await read(files, intake)
-    assert usage.unattributed == {"ambiguous_trial": 1}
-    assert not usage.models
+    usage = await read(intake, trials * 2)
+    assert usage.unattributed == {"ambiguous_trial": 1} and not usage.models
 
 
-async def test_only_root_sandbox_evidence_in_the_accepted_bundle_is_read(files, intake, spans, tmp_path):
-    rows = tmp_path / "trials.jsonl"
-    row = json.loads(rows.read_text())
-    descriptors = row["evidence"]["descriptors"]
-    directory = f"evidence/harbor/../{TRIAL}"
-    descriptors["trial_dir"]["ref"] = directory
-    descriptors[f"artifact:{RECORD}"]["ref"] = f"{directory}/{RECORD}"
-    rows.write_text(json.dumps(row))
-    spans.rows = [call()]
-    assert (await read(files, intake)).unattributed == {"missing_evidence": 1}
-    usage = await read_model_usage(
-        files=files, intake=intake, workspace="default", run_id=RUN, sources=[UsageSource(0, "other/files#path")]
-    )
-    assert usage[0].status == "unavailable" and len(spans.queries) == 2
+@pytest.mark.parametrize("ref", ["other/files#results/att/agent-eval-results", "default/files#path"])
+async def test_foreign_or_unscoped_bundle_does_not_authorize_usage(intake, spans, trials, ref):
+    usage = await read(intake, trials, ref=ref)
+    assert usage.status == "unavailable" and usage.collection_error in {"read_failed", "missing_attempt"}
+    assert not spans.queries
 
 
-async def test_page_and_record_limits_are_explicit(monkeypatch, files, intake, spans):
+async def test_page_and_saved_snapshot_limits_are_explicit(monkeypatch, files, intake, spans, trials, tmp_path):
     spans.rows = [call(), call(1)]
     monkeypatch.setattr(model_usage, "_MAX_PAGES", 1)
-    usage = await read(files, intake)
+    usage = await read(intake, trials)
     assert usage.status == "partial" and usage.incomplete_sessions == [SESSION]
     assert usage.models["requested"].calls == 1
-    assert len(spans.queries) == 2
-    monkeypatch.setattr(model_usage, "_MAX_RECORD_BYTES", 10)
-    spans.rows = [call()]
-    assert (await read(files, intake)).unattributed == {"unreadable_evidence": 1}
+    (tmp_path / "model_usage.json").write_text(json.dumps({"0": usage.model_dump(mode="json")}))
+    assert (await load_model_usage(files=files, workspace="default", bundle_ref=REF))["0"] == usage
+    monkeypatch.setattr(model_usage, "_MAX_SNAPSHOT_BYTES", 10)
+    with pytest.raises(ValueError, match="Oversized"):
+        await load_model_usage(files=files, workspace="default", bundle_ref=REF)
 
 
-async def test_excluded_callback_decisions_mark_usage_partial_without_counting_parent_tokens(files, intake, spans):
-    spans.rows = [
-        call(attrs={"gen_ai.response.model": "served"}),
-        call(-1, routing=True, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "small"}),
-    ]
-    usage = await read(files, intake)
-    assert usage.status == "partial"
-    assert usage.unattributed_routing == {"outside_lifetime": 1}
+async def test_excluded_callback_decision_marks_usage_partial_without_parent_tokens(intake, spans, trials):
+    parent = call(routing=True, attrs={ROUTER_OUTCOME: True, SELECTED_MODEL: "small"})
+    parent.end_time = NOW - timedelta(seconds=1)
+    spans.rows = [call(attrs={"gen_ai.response.model": "served"}), parent]
+    usage = await read(intake, trials)
+    assert usage.status == "partial" and usage.unattributed_routing == {"invalid_timestamp": 1}
     assert not usage.unattributed and not usage.routing
-    assert usage.models["served"].calls == 1
-    assert usage.models["served"].output_tokens == 4
-    spans.rows = spans.rows[1:]
-    excluded_only = await read(files, intake)
-    assert excluded_only.status == "partial"
-    assert excluded_only.unattributed_routing == {"outside_lifetime": 1}
-    assert not excluded_only.models
+    assert usage.models["served"].calls == 1 and usage.models["served"].output_tokens == 4
+
+
+async def test_distinct_routers_in_one_session_do_not_create_false_switches(intake, spans, trials):
+    spans.rows = [
+        call(attrs={SELECTED_MODEL: "ws/small", ROUTER_SESSION: "a", "nemo.virtual_model": "ws/router-a"}),
+        call(1, attrs={SELECTED_MODEL: "ws/big", ROUTER_SESSION: "a", "nemo.virtual_model": "ws/router-b"}),
+    ]
+    usage = await read(intake, trials)
+    assert usage.status == "observed"
+    assert {session.virtual_model for session in usage.routing} == {"ws/router-a", "ws/router-b"}
+    assert all(len(session.decisions) == 1 and session.switches == 0 for session in usage.routing)

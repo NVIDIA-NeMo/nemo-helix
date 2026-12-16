@@ -58,7 +58,6 @@ SUBMIT_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 """Submit answers once the run is accepted, which can take minutes; a connect is quick or not happening."""
 
 _TASKS_PAGE_SIZE = 1000
-_USAGE_PAGE_SIZE = 25  # Each accepted task adds optional Files and Intake reads.
 _TASKSET_CACHE_SIZE = 64
 
 _TasksetKey = tuple[str, str, str]
@@ -85,7 +84,7 @@ class TaskResult(NamedTask):
 
     @property
     def model_usage(self) -> TaskModelUsage | None:
-        """Live gateway usage when requested for a task with an accepted bundle."""
+        """Saved gateway usage when requested after the run's merged bundle is ready."""
         return self.task.model_usage if self.task else None
 
 
@@ -315,7 +314,7 @@ class EvaluatorTasksetRunsResource:
     ) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
-        Pass ``include_model_usage=True`` to read each accepted task's gateway calls and routing decisions.
+        Pass ``include_model_usage=True`` to read saved gateway usage and routing decisions once the merged bundle is ready.
         Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
@@ -357,7 +356,7 @@ class EvaluatorTasksetRunsResource:
                 run.run_id,
                 workspace=run.workspace,
                 page=number,
-                page_size=_USAGE_PAGE_SIZE if include_model_usage else _TASKS_PAGE_SIZE,
+                page_size=_TASKS_PAGE_SIZE,
                 include_model_usage=include_model_usage,
             )
             rows += page.data
@@ -504,7 +503,7 @@ class AsyncEvaluatorTasksetRunsResource:
     ) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
-        Pass ``include_model_usage=True`` to read each accepted task's gateway calls and routing decisions.
+        Pass ``include_model_usage=True`` to read saved gateway usage and routing decisions once the merged bundle is ready.
         Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
@@ -539,7 +538,7 @@ class AsyncEvaluatorTasksetRunsResource:
                 run.run_id,
                 workspace=run.workspace,
                 page=number,
-                page_size=_USAGE_PAGE_SIZE if include_model_usage else _TASKS_PAGE_SIZE,
+                page_size=_TASKS_PAGE_SIZE,
                 include_model_usage=include_model_usage,
             )
             rows += page.data

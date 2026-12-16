@@ -31,7 +31,7 @@ from nemo_evals.api.taskset_run_schemas import (
     to_task,
 )
 from nemo_evals.config import EvaluatorConfig, HarborTaskJobsConfig, platform_config
-from nemo_evals.entities import TasksetEntity, TasksetRevisionEntity
+from nemo_evals.entities import AgentEvalResultEntity, TasksetEntity, TasksetRevisionEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.harbor.remote.preparation import (
     ImagePreparer,
@@ -63,9 +63,9 @@ from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_evals.taskset_runs.entities import MemberPhase
+from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunEntity
 from nemo_evals.taskset_runs.identifiers import derive_run_id
-from nemo_evals.taskset_runs.model_usage import UsageSource, read_model_usage
+from nemo_evals.taskset_runs.model_usage import TaskModelUsage, load_model_usage
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
@@ -351,7 +351,7 @@ class TasksetRunService:
             workspace: Workspace containing the run and its children.
             run_id: Public run name whose persisted entity ID scopes the members.
             phase: Optional member phase filter; None includes every phase.
-            include_model_usage: Read the accepted tasks' sandbox evidence and gateway calls as the caller.
+            include_model_usage: Read the merged bundle's saved model usage as the caller.
             page: One-based page number.
             page_size: Maximum records on the requested page.
 
@@ -366,7 +366,7 @@ class TasksetRunService:
         result = await self._store.list_members(run, phase=phase, page=page, page_size=page_size)
         tasks = [to_task(member) for member in result.data]
         if include_model_usage:
-            await self._add_model_usage(workspace, run_id, tasks)
+            await self._add_model_usage(run, tasks)
         return Page(
             data=tasks,
             pagination=result.pagination,
@@ -450,23 +450,29 @@ class TasksetRunService:
         wait = timedelta(seconds=harbor.agent_layer_wait_seconds)
         return PlannedAgentLayers(key=agent_layer_key(agent), wait_until=self._clock() + wait)
 
-    async def _add_model_usage(self, workspace: str, run_id: str, tasks: list[TasksetRunTask]) -> None:
-        sources = [
-            UsageSource(task.task_index, task.bundle_ref)
-            for task in tasks
-            if task.phase == MemberPhase.SUCCEEDED and task.bundle_ref
-        ]
-        if not sources:
+    async def _add_model_usage(self, run: TasksetRunEntity, tasks: list[TasksetRunTask]) -> None:
+        accepted = [task for task in tasks if task.phase == MemberPhase.SUCCEEDED and task.bundle_ref]
+        if not accepted or run.result_state != ResultState.READY:
             return
-        snapshots = await read_model_usage(
-            files=AsyncFilesClient.from_client(self._async_client),
-            intake=AsyncIntakeClient.from_client(self._async_client),
-            workspace=workspace,
-            run_id=run_id,
-            sources=sources,
-        )
-        for task in tasks:
-            task.model_usage = snapshots.get(task.task_index)
+        try:
+            # One record and one snapshot read per page, independent of its number of tasks.
+            async with asyncio.timeout(10):
+                record = await self._entities.get(AgentEvalResultEntity, name=run.name, workspace=run.workspace)
+                snapshots = await load_model_usage(
+                    files=AsyncFilesClient.from_client(self._async_client),
+                    workspace=run.workspace,
+                    bundle_ref=record.bundle_ref,
+                )
+            for task in accepted:
+                task.model_usage = snapshots.get(str(task.task_index)) or TaskModelUsage(
+                    collection_error="snapshot_unavailable"
+                )
+        except Exception as exc:
+            logger.info("Cannot read run %s usage snapshot (%s)", run.name, type(exc).__name__)
+            for task in accepted:
+                task.model_usage = TaskModelUsage(
+                    collection_error="timeout" if isinstance(exc, TimeoutError) else "snapshot_unavailable"
+                )
 
     async def get_task(
         self, workspace: str, run_id: str, task_index: int, *, include_model_usage: bool = False
@@ -490,7 +496,7 @@ class TasksetRunService:
 
         task = TasksetRunTaskDetail.model_validate(to_task(member).model_dump())
         if include_model_usage:
-            await self._add_model_usage(workspace, run_id, [task])
+            await self._add_model_usage(run, [task])
         if member.task_job is None:
             return task
 

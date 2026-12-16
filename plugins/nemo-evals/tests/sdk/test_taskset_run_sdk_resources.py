@@ -719,7 +719,7 @@ def test_tasks_and_results_request_typed_model_usage_on_every_page(make_runs):
     usage = {
         "status": "partial",
         "models": {"served": {"calls": 2, "cached_input_tokens": 0}},
-        "unattributed": {"missing_ip": 1},
+        "unattributed": {"invalid_timestamp": 1},
         "routing": [
             {
                 "session_id": "trial-session",

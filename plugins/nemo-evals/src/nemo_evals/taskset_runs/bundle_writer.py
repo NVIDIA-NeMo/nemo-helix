@@ -122,21 +122,15 @@ async def write_taskset_bundle(
     with tempfile.TemporaryDirectory(prefix="taskset-bundle-") as scratch:
         parts = [await read_task_bundle(files, accepted, Path(scratch)) for accepted in spec.accepted]
     result = merge_task_bundles(spec, plan, parts)
-    result.persist(out_dir, write_dashboard=True)
     # Trial names and native task names can repeat across task Jobs. The plan index is stable and unique.
     snapshots = await read_model_usage(
-        files=files,
         intake=intake,
         workspace=spec.workspace,
         run_id=spec.run_id,
         sources=[UsageSource(part.accepted.task_index, part.accepted.bundle_ref, part.trials) for part in parts],
     )
     usage = {str(index): snapshot.model_dump(mode="json", exclude_none=True) for index, snapshot in snapshots.items()}
-    (out_dir / "model_usage.json").write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
-    manifest = out_dir / "run.json"
-    run = json.loads(manifest.read_text(encoding="utf-8"))
-    run["artifacts"]["model_usage"] = "model_usage.json"
-    manifest.write_text(json.dumps(run, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    result.persist(out_dir, write_dashboard=True, extra_artifacts={"model_usage": usage})
     return result
 
 

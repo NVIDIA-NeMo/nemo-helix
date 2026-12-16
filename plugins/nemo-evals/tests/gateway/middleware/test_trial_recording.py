@@ -44,6 +44,7 @@ from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, Span
 NOW = datetime.now(UTC)
 TRIAL = TrialClaims(
     session="run-1:hello__abc",
+    job_attempt_id="job-attempt-2",
     intake_workspace="evals",
     evaluation="run-1",
     task="hello",
@@ -201,6 +202,7 @@ async def test_a_call_made_with_a_trial_token_is_recorded_in_the_trial() -> None
     assert span.name == "chat.completions"
     attributes = _attributes(span)
     assert attributes[SESSION_ID_ATTRIBUTE] == TRIAL.session
+    assert attributes["nemo.evals.job_attempt_id"] == TRIAL.job_attempt_id
     assert attributes[TEST_CASE_NAME_ATTRIBUTE] == "hello"
     assert attributes[GATEWAY_CALL_ATTRIBUTE] is True
     assert attributes["gen_ai.operation.name"] == "chat"

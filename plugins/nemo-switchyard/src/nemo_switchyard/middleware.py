@@ -16,6 +16,7 @@ from nemo_helix_plugin.inference_middleware import (
     NemoInferenceMiddleware,
     VirtualModel,
 )
+from nemo_helix_plugin.inference_routing import SWITCHYARD_NAMESPACE
 from nemo_switchyard import _state
 from nemo_switchyard._native_config import (
     NATIVE_CONFIG_TYPES,
@@ -68,7 +69,7 @@ class SwitchyardMiddleware(NemoInferenceMiddleware):
                 headers=dict(request.headers),
                 transport=IgwJudgeTransport(self),
                 lock=binding.lock,
-                state=ctx.state(_MIDDLEWARE_NAME),
+                state=ctx.state(SWITCHYARD_NAMESPACE),
             )
         except InferenceMiddlewareError:
             raise

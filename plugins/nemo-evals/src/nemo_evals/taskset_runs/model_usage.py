@@ -1,17 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Join accepted Harbor task bundles to the gateway calls recorded in their trial sessions."""
+"""Collect gateway usage for accepted Job attempts and read their persisted snapshots."""
 
 import asyncio
 import json
 import logging
-import re
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Literal
 
 from filesets import parse_fileset_ref
@@ -23,6 +21,7 @@ from nemo_evals.gateway.routing import (
     SELECTED_MODEL,
     route_label,
 )
+from nemo_evals.gateway.spans import JOB_ATTEMPT_ATTRIBUTE
 from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.taskset_runs.identifiers import task_job_name
 from nemo_helix_plugin.files.client import AsyncFilesClient
@@ -30,17 +29,15 @@ from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.span_attributes import GATEWAY_CALL_ATTRIBUTE
 from nemo_helix_plugin.intake.types import Span
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
-from nhx_sandbox.harbor_sessions import sandbox_role
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)
 
-# One budget for the entire optional read, including retries and queueing, even when merging hundreds of tasks.
-_READ_TIMEOUT_SECONDS = 10
+# Collection runs once in the bundle Job, never on task-list requests.
+_READ_TIMEOUT_SECONDS = 60
+_TASK_READ_TIMEOUT_SECONDS = 10
 _MAX_PAGES = 50
-_MAX_SANDBOXES = 16
-_MAX_TRIAL_BYTES = 16 * 1024 * 1024
-_MAX_RECORD_BYTES = 256 * 1024
+_MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 
 
 class ModelUsage(BaseModel):
@@ -93,6 +90,12 @@ class JudgeVerdict(BaseModel):
 
 class RoutingDecision(BaseModel):
     selected_model: str
+    provider_model: str | None = Field(
+        default=None, description="Served model when the decision has exactly one observed provider model."
+    )
+    models: dict[str, ModelUsage] = Field(
+        default_factory=dict, description="Usage on this native call or linked callback descendants, by served model."
+    )
     judge_verdict: JudgeVerdict | None = None
 
 
@@ -101,6 +104,7 @@ class RoutingSession(BaseModel):
 
     session_id: str
     router_session_id: str | None = None
+    virtual_model: str | None = None
     decisions: list[RoutingDecision]
     switches: int
 
@@ -109,6 +113,7 @@ class TaskModelUsage(BaseModel):
     """A best-effort snapshot. No readable gateway calls does not imply a free run."""
 
     status: Literal["observed", "partial", "unavailable"] = "unavailable"
+    collection_error: Literal["timeout", "read_failed", "missing_attempt", "snapshot_unavailable"] | None = None
     models: dict[str, ModelUsage] = Field(default_factory=dict)
     unattributed: dict[str, int] = Field(default_factory=dict, description="Gateway calls by exclusion reason.")
     unattributed_routing: dict[str, int] = Field(
@@ -125,58 +130,16 @@ class TaskModelUsage(BaseModel):
 class UsageSource:
     task_index: int
     bundle_ref: str
-    # The bundle Job has already parsed these rows and qualified their evidence references.
-    trials: list[AgentEvalTrial] | None = None
-
-
-class _Sandbox(BaseModel):
-    role: Literal["agent", "verifier"]
-    session_id: str
-    ip: IPv4Address | IPv6Address | None
-    started_at: AwareDatetime | None
-    stopped_at: AwareDatetime | None
+    trials: list[AgentEvalTrial]
 
 
 def _intake_time(value: datetime) -> datetime:
-    # ClickHouse's default DateTime64 decoder returns naive UTC. Sandbox records must carry their offset.
+    # ClickHouse's default DateTime64 decoder returns naive UTC.
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
-def _exclusion(span: Span, address: object, sandboxes: list[_Sandbox]) -> str | None:
-    # Trial tokens identify the session even without a socket peer (e.g. router callbacks).
-    # Incomplete records can make another match ambiguous, but can never authorize attribution.
-    if not sandboxes:
-        return "missing_evidence"
-    start = _intake_time(span.started_at)
-    if span.ended_at is None or (end := _intake_time(span.ended_at)) < start:
-        return "invalid_timestamp"
-    candidates = [
-        box
-        for box in sandboxes
-        if (box.started_at is None or box.started_at <= start) and (box.stopped_at is None or end <= box.stopped_at)
-    ]
-    if not candidates:
-        return "outside_lifetime"
-    if address is not None:
-        try:
-            peer = ip_address(str(address))
-        except ValueError:
-            return "invalid_address"
-        candidates = [box for box in candidates if box.ip is None or box.ip == peer]
-        if not candidates:
-            return "address_mismatch"
-    if len(candidates) != 1:
-        return "ambiguous_sandbox"
-    box = candidates[0]
-    if box.ip is None:
-        return "missing_ip"
-    if box.started_at is None or box.stopped_at is None:
-        return "incomplete_lifetime"
-    return None
-
-
-async def _download(files: AsyncFilesClient, workspace: str, bundle_ref: str, name: str, limit: int) -> bytes:
-    owner, fileset, path = parse_fileset_ref(f"{bundle_ref}/{name}", workspace_fallback=None)
+def _bundle_path(workspace: str, bundle_ref: str) -> tuple[str, str]:
+    owner, fileset, path = parse_fileset_ref(bundle_ref, workspace_fallback=None)
     if (
         owner != workspace
         or not fileset
@@ -185,6 +148,12 @@ async def _download(files: AsyncFilesClient, workspace: str, bundle_ref: str, na
         or any(part in {"", ".", ".."} for part in path.split("/"))
     ):
         raise ValueError("Invalid task bundle reference")
+    return fileset, path
+
+
+async def _download(files: AsyncFilesClient, workspace: str, bundle_ref: str, name: str, limit: int) -> bytes:
+    fileset, root = _bundle_path(workspace, bundle_ref)
+    path = f"{root}/{name}"
     response = await files.download_file(workspace=workspace, name=fileset, path=path)
     data = bytearray()
     async with response.stream(chunk_size=65536) as chunks:
@@ -195,45 +164,15 @@ async def _download(files: AsyncFilesClient, workspace: str, bundle_ref: str, na
     return bytes(data)
 
 
-async def _sandboxes(files: AsyncFilesClient, workspace: str, bundle_ref: str, trial: AgentEvalTrial) -> list[_Sandbox]:
-    """Only follow root records under evidence/harbor/<job>/<trial>, never an agent's artifact alias."""
-    descriptors = trial.evidence.descriptors if trial.evidence else {}
-    directory = descriptors.get("trial_dir")
-    if not directory or not directory.ref:
-        return []
-    relative = directory.ref.removeprefix(f"{bundle_ref}/")
-    parts = relative.split("/")
-    if (
-        len(parts) != 4
-        or parts[:2] != ["evidence", "harbor"]
-        or parts[-1] != trial.id
-        or any(part in {"", ".", ".."} for part in parts)
-        or any(c in relative for c in "#%\\?\x00")
-    ):
-        return []
-    names = [
-        key.removeprefix("artifact:")
-        for key, descriptor in descriptors.items()
-        if re.fullmatch(r"artifact:nemo-applied-egress-[\w.-]+\.json", key)
-        and descriptor.ref == f"{directory.ref}/{key.removeprefix('artifact:')}"
-    ]
-    if len(names) > _MAX_SANDBOXES:
-        raise ValueError("Too many sandbox records")
-    boxes = []
-    for name in names:
-        record = await _download(files, workspace, bundle_ref, f"{relative}/{name}", _MAX_RECORD_BYTES)
-        box = _Sandbox.model_validate_json(record, strict=True)
-        if box.role != "agent":
-            continue
-        if sandbox_role(box.session_id, trial.id) != "agent":
-            raise ValueError("Sandbox session does not belong to this trial")
-        if box.started_at and box.stopped_at and box.started_at > box.stopped_at:
-            raise ValueError("Invalid sandbox lifetime")
-        boxes.append(box)
-    return boxes
+async def load_model_usage(*, files: AsyncFilesClient, workspace: str, bundle_ref: str) -> dict[str, TaskModelUsage]:
+    """Read the saved snapshot once, bounded in size. The caller supplies the merged result's ref."""
+    data = await _download(files, workspace, bundle_ref, "model_usage.json", _MAX_SNAPSHOT_BYTES)
+    return TypeAdapter(dict[str, TaskModelUsage]).validate_json(data)
 
 
-async def _gateway_spans(intake: AsyncIntakeClient, workspace: str, session: str, marker: str) -> AsyncIterator[Span]:
+async def _gateway_spans(
+    intake: AsyncIntakeClient, workspace: str, session: str, attempt: str, marker: str
+) -> AsyncIterator[Span]:
     # Intake projects the gateway marker out of raw_attributes. Its typed client encodes the boolean as JSON.
     response = await intake.list_spans(
         workspace=workspace,
@@ -241,7 +180,11 @@ async def _gateway_spans(intake: AsyncIntakeClient, workspace: str, session: str
             "mode": "detailed",
             "sort": "started_at",
             "page_size": 100,
-            "filter": {"session_id": session, "source": "otel", "attributes": {marker: True}},
+            "filter": {
+                "session_id": session,
+                "source": "otel",
+                "attributes": {marker: True, JOB_ATTEMPT_ATTRIBUTE: attempt},
+            },
         },
     )
     seen: set[tuple[str | None, str]] = set()
@@ -278,15 +221,18 @@ async def _read_session(
     intake: AsyncIntakeClient,
     workspace: str,
     session: str,
-    boxes: list[_Sandbox],
+    attempt: str,
     evidence_error: str | None,
 ) -> None:
-    outcomes: dict[str | None, list[tuple[datetime, str, RoutingDecision]]] = defaultdict(list)
+    outcomes: dict[tuple[str | None, str | None], list[tuple[datetime, str, RoutingDecision]]] = defaultdict(list)
+    parents: dict[tuple[str | None, str], Span] = {}
+    decisions: dict[tuple[str | None, str], RoutingDecision] = {}
+    leaves: list[tuple[Span, dict[str, object], str]] = []
     has_calls = False
-    # A callback router's CHAIN parent supplies decisions only. Its leaves own all token usage.
+    # A callback parent's descendants own the usage. Parent totals are never counted.
     for marker in (GATEWAY_CALL_ATTRIBUTE, ROUTER_OUTCOME):
         try:
-            async for span in _gateway_spans(intake, workspace, session, marker):
+            async for span in _gateway_spans(intake, workspace, session, attempt, marker):
                 parent = marker == ROUTER_OUTCOME
                 if parent != (span.kind == "CHAIN"):
                     continue
@@ -298,17 +244,24 @@ async def _read_session(
                 if not isinstance(attrs, dict):
                     reason = "invalid_attributes"
                     attrs = {}
-                reason = reason or _exclusion(span, attrs.get("client.address"), boxes)
-                if not reason and (decision := _decision(attrs)):
-                    outcomes[route_label(attrs.get(ROUTER_SESSION))].append(
-                        (_intake_time(span.started_at), span.span_id, decision)
-                    )
+                if attrs.get(JOB_ATTEMPT_ATTRIBUTE) != attempt:
+                    reason = reason or "attempt_mismatch"
+                if span.ended_at is None or _intake_time(span.ended_at) < _intake_time(span.started_at):
+                    reason = reason or "invalid_timestamp"
+                key = (span.trace_id, span.span_id)
+                decision = _decision(attrs) if not reason else None
+                if decision is not None:
+                    group = (route_label(attrs.get(ROUTER_SESSION)), route_label(attrs.get("nemo.virtual_model")))
+                    outcomes[group].append((_intake_time(span.started_at), span.span_id, decision))
                 if parent:
                     if reason:
                         usage.unattributed_routing[reason] = usage.unattributed_routing.get(reason, 0) + 1
+                    else:
+                        parents[key] = span
+                        if decision is not None:
+                            decisions[key] = decision
                     continue
                 has_calls = True
-                # Intake exposes a distinct response model in raw attributes, otherwise the forwarded model.
                 model = route_label(attrs.get("gen_ai.response.model") or span.model)
                 if reason or not model:
                     reason = reason or "missing_model"
@@ -317,73 +270,109 @@ async def _read_session(
                     usage.models.setdefault(model, ModelUsage()).add(
                         span, attrs.get("nemo.usage.uncached_input_tokens")
                     )
+                    leaves.append((span, attrs, model))
+                    if decision is not None:
+                        decision.models.setdefault(model, ModelUsage()).add(
+                            span, attrs.get("nemo.usage.uncached_input_tokens")
+                        )
         except Exception as exc:
             logger.info("Incomplete gateway span read (%s)", type(exc).__name__)
             if session not in usage.incomplete_sessions:
                 usage.incomplete_sessions.append(session)
+    # Use trace and parent IDs, never router labels, to attach callback usage. Multiple models (e.g. a judge
+    # and generation model) remain separate; provider_model stays absent when the choice is ambiguous.
+    for span, attrs, model in leaves:
+        parent_id = span.parent_span_id
+        visited: set[str] = set()
+        while span.trace_id is not None and parent_id is not None and parent_id not in visited:
+            visited.add(parent_id)
+            key = (span.trace_id, parent_id)
+            if (parent := parents.get(key)) is None:
+                break
+            if (decision := decisions.get(key)) is not None:
+                decision.models.setdefault(model, ModelUsage()).add(span, attrs.get("nemo.usage.uncached_input_tokens"))
+            parent_id = parent.parent_span_id
     if not has_calls:
         usage.missing_sessions.append(session)
-    for affinity, rows in outcomes.items():
-        decisions = [item for _, _, item in sorted(rows, key=lambda row: row[:2])]
-        switches = sum(a.selected_model != b.selected_model for a, b in zip(decisions, decisions[1:], strict=False))
+    for (affinity, virtual_model), rows in outcomes.items():
+        ordered = [item for _, _, item in sorted(rows, key=lambda row: row[:2])]
+        for decision in ordered:
+            if not decision.models:
+                usage.unattributed_routing["missing_provider_usage"] = (
+                    usage.unattributed_routing.get("missing_provider_usage", 0) + 1
+                )
+            if len(decision.models) == 1:
+                decision.provider_model = next(iter(decision.models))
+        switches = sum(a.selected_model != b.selected_model for a, b in zip(ordered, ordered[1:], strict=False))
         usage.routing.append(
-            RoutingSession(session_id=session, router_session_id=affinity, decisions=decisions, switches=switches)
+            RoutingSession(
+                session_id=session,
+                router_session_id=affinity,
+                virtual_model=virtual_model,
+                decisions=ordered,
+                switches=switches,
+            )
         )
 
 
-async def _read_task(
-    source: UsageSource, files: AsyncFilesClient, intake: AsyncIntakeClient, workspace: str, run_id: str
-) -> TaskModelUsage:
-    usage = TaskModelUsage()
-    bundle_ref = source.bundle_ref.rstrip("/")
-    trials = source.trials
-    if trials is None:
-        data = await _download(files, workspace, bundle_ref, "trials.jsonl", _MAX_TRIAL_BYTES)
-        trials = [AgentEvalTrial.model_validate_json(row) for row in data.splitlines() if row.strip()]
-    job = task_job_name(run_id, source.task_index)
-    counts = Counter(trial.id for trial in trials)
-    for trial_id, trial in {trial.id: trial for trial in trials}.items():
-        session = session_id_for(job, trial_id)
-        boxes = []
-        error = None
-        if counts[trial_id] > 1:
-            error = "ambiguous_trial"
-        else:
-            try:
-                boxes = await _sandboxes(files, workspace, bundle_ref, trial)
-            except Exception as exc:
-                logger.info("Cannot read task %d sandbox evidence (%s)", source.task_index, type(exc).__name__)
-                error = "unreadable_evidence"
-        await _read_session(usage, intake, workspace, session, boxes, error)
+def _finish_status(usage: TaskModelUsage) -> None:
     if usage.models or usage.unattributed or usage.unattributed_routing or usage.routing:
         incomplete = (
-            usage.missing_sessions
+            usage.collection_error
+            or usage.missing_sessions
             or usage.incomplete_sessions
             or usage.unattributed
             or usage.unattributed_routing
             or any(m.calls_missing_usage for m in usage.models.values())
         )
         usage.status = "partial" if incomplete else "observed"
-    return usage
+
+
+async def _read_task(
+    usage: TaskModelUsage, source: UsageSource, intake: AsyncIntakeClient, workspace: str, run_id: str
+) -> None:
+    _, path = _bundle_path(workspace, source.bundle_ref.rstrip("/"))
+    parts = path.split("/")
+    if len(parts) < 3 or parts[-3] != "results" or parts[-1] != "agent-eval-results":
+        usage.collection_error = "missing_attempt"
+        return
+    attempt = parts[-2]
+    job = task_job_name(run_id, source.task_index)
+    counts = Counter(trial.id for trial in source.trials)
+    for trial_id in counts:
+        session = session_id_for(job, trial_id)
+        await _read_session(
+            usage, intake, workspace, session, attempt, "ambiguous_trial" if counts[trial_id] > 1 else None
+        )
 
 
 async def read_model_usage(
-    *, files: AsyncFilesClient, intake: AsyncIntakeClient, workspace: str, run_id: str, sources: Sequence[UsageSource]
+    *, intake: AsyncIntakeClient, workspace: str, run_id: str, sources: Sequence[UsageSource]
 ) -> dict[int, TaskModelUsage]:
-    """Share a bounded optional read between task pages and the bundle Job. Never invalidate scores."""
-    results = {source.task_index: TaskModelUsage() for source in sources}
+    """Collect once in the bundle Job, preserving completed counts and making timeouts explicit."""
+    results = {source.task_index: TaskModelUsage(collection_error="timeout") for source in sources}
     limit = asyncio.Semaphore(8)
 
     async def read(source: UsageSource) -> None:
-        async with limit:
-            try:
-                results[source.task_index] = await _read_task(source, files, intake, workspace, run_id)
-            except Exception as exc:
-                logger.info("Cannot read task %d model usage (%s)", source.task_index, type(exc).__name__)
+        usage = results[source.task_index]
+        try:
+            async with limit:
+                usage.collection_error = None
+                async with asyncio.timeout(_TASK_READ_TIMEOUT_SECONDS):
+                    await _read_task(usage, source, intake, workspace, run_id)
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            usage.collection_error = "timeout"
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+        except Exception as exc:
+            usage.collection_error = "read_failed"
+            logger.info("Cannot read task %d model usage (%s)", source.task_index, type(exc).__name__)
+        finally:
+            _finish_status(usage)
 
     try:
         async with asyncio.timeout(_READ_TIMEOUT_SECONDS):
             await asyncio.gather(*(read(source) for source in sources))
     except TimeoutError:
-        logger.info("Model usage read timed out, returning completed tasks")
+        logger.info("Model usage collection timed out, preserving completed counts")
     return results

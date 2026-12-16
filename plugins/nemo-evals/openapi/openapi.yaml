@@ -1111,14 +1111,14 @@ paths:
         \ Jobs.\n\nArgs:\n    workspace: Workspace containing the run and its children.\n\
         \    run_id: Public run name whose persisted entity ID scopes the members.\n\
         \    phase: Optional stored member phase filter.\n    include_model_usage:\
-        \ Read live gateway counts and routing decisions for tasks with accepted bundles.\n\
-        \    page: One-based page number, validated by FastAPI.\n    page_size: Maximum\
-        \ page size, from 1 to 1000.\n    service: Shared request-scoped run service.\n\
-        \nReturns:\n    Stored task page and filtered counts; existing runs with no\
-        \ members return\n    an empty page. Null Job, Job status and error details\
-        \ are omitted.\n\nRaises:\n    HTTPException: Permission denied (403), the\
-        \ parent run is absent (404), or an unexpected\n        storage or projection\
-        \ failure occurs (sanitized 500)."
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    page: One-based page number, validated by FastAPI.\n    page_size:\
+        \ Maximum page size, from 1 to 1000.\n    service: Shared request-scoped run\
+        \ service.\n\nReturns:\n    Stored task page and filtered counts; existing\
+        \ runs with no members return\n    an empty page. Null Job, Job status and\
+        \ error details are omitted.\n\nRaises:\n    HTTPException: Permission denied\
+        \ (403), the parent run is absent (404), or an unexpected\n        storage\
+        \ or projection failure occurs (sanitized 500)."
       operationId: list_taskset_run_tasks_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks_get
       parameters:
       - name: workspace
@@ -1147,10 +1147,10 @@ paths:
         required: false
         schema:
           type: boolean
-          description: Read per-model gateway usage for accepted tasks.
+          description: Read saved per-model gateway usage after bundle finalization.
           default: false
           title: Include Model Usage
-        description: Read per-model gateway usage for accepted tasks.
+        description: Read saved per-model gateway usage after bundle finalization.
       - name: page
         in: query
         required: false
@@ -1198,12 +1198,12 @@ paths:
         \ reports them while it runs.\n\nArgs:\n    workspace: Workspace containing\
         \ the run and its children.\n    run_id: Public run name.\n    task_index:\
         \ Zero-based task index, as the run's task list gives it.\n    include_model_usage:\
-        \ Read live gateway counts and routing decisions for the accepted bundle.\n\
-        \    service: Shared request-scoped run service.\n\nReturns:\n    The stored\
-        \ task with ``trials`` read from its task Job now; omitted before the task\
-        \ has a Job,\n    when the Job reported no trials, or when the caller can't\
-        \ read it.\n\nRaises:\n    HTTPException: Permission denied (403), the run\
-        \ or task is absent (404), or an unexpected failure (500)."
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    service: Shared request-scoped run service.\n\nReturns:\n  \
+        \  The stored task with ``trials`` read from its task Job now; omitted before\
+        \ the task has a Job,\n    when the Job reported no trials, or when the caller\
+        \ can't read it.\n\nRaises:\n    HTTPException: Permission denied (403), the\
+        \ run or task is absent (404), or an unexpected failure (500)."
       operationId: get_taskset_run_task_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks__task_index__get
       parameters:
       - name: workspace
@@ -1232,10 +1232,10 @@ paths:
         required: false
         schema:
           type: boolean
-          description: Read per-model gateway usage for this task.
+          description: Read saved per-model gateway usage after bundle finalization.
           default: false
           title: Include Model Usage
-        description: Read per-model gateway usage for this task.
+        description: Read saved per-model gateway usage after bundle finalization.
       responses:
         '200':
           description: Successful Response
@@ -9541,6 +9541,18 @@ components:
         selected_model:
           type: string
           title: Selected Model
+        provider_model:
+          title: Provider Model
+          description: Served model when the decision has exactly one observed provider
+            model.
+          type: string
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+          description: Usage on this native call or linked callback descendants, by
+            served model.
         judge_verdict:
           $ref: '#/components/schemas/JudgeVerdict'
       type: object
@@ -9554,6 +9566,9 @@ components:
           title: Session Id
         router_session_id:
           title: Router Session Id
+          type: string
+        virtual_model:
+          title: Virtual Model
           type: string
         decisions:
           items:
@@ -10178,6 +10193,14 @@ components:
           - unavailable
           title: Status
           default: unavailable
+        collection_error:
+          title: Collection Error
+          type: string
+          enum:
+          - timeout
+          - read_failed
+          - missing_attempt
+          - snapshot_unavailable
         models:
           additionalProperties:
             $ref: '#/components/schemas/ModelUsage'
@@ -11270,8 +11293,8 @@ components:
         model_usage:
           allOf:
           - $ref: '#/components/schemas/TaskModelUsage'
-          description: Gateway usage for the accepted bundle, when include_model_usage
-            is requested.
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
       additionalProperties: false
       type: object
       required:
@@ -11338,8 +11361,8 @@ components:
         model_usage:
           allOf:
           - $ref: '#/components/schemas/TaskModelUsage'
-          description: Gateway usage for the accepted bundle, when include_model_usage
-            is requested.
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;

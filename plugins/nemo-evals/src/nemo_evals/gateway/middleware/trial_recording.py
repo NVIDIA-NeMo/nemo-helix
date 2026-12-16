@@ -39,6 +39,13 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
     NemoInferenceMiddleware,
 )
+from nemo_helix_plugin.inference_routing import (
+    JUDGE_SCORE_STATE_KEY,
+    JUDGE_THRESHOLD_STATE_KEY,
+    ROUTER_SESSION_STATE_KEY,
+    SELECTED_MODEL_STATE_KEY,
+    SWITCHYARD_NAMESPACE,
+)
 from nemo_helix_plugin.models.refs import parse_workspace_name_ref
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -99,7 +106,7 @@ class _ObservedCall:
         self.response_model = model_from_payload(payload) or self.response_model
 
     def observe_route(self, response: InferenceResponse) -> None:
-        native = self.ctx.state("nemo-switchyard")
+        native = self.ctx.state(SWITCHYARD_NAMESPACE)
         callback = self.ctx.provider_calls_back_as_caller
         if callback:
             # Switchyard server 0.3 reports the choice in a response header, also for SSE.
@@ -108,22 +115,22 @@ class _ObservedCall:
                 None,
             )
         else:
-            selected = native.get("selected_model")
+            selected = native.get(SELECTED_MODEL_STATE_KEY)
         if not (model := route_label(selected)):
             return
         self.routing[SELECTED_MODEL] = model
         session = (
             router_session(self.ctx.original_request.headers, native=False)
             if callback
-            else route_label(native.get("session_id"))
+            else route_label(native.get(ROUTER_SESSION_STATE_KEY))
         )
         if session:
             self.routing[ROUTER_SESSION] = session
         if callback:
             self.routing[ROUTER_OUTCOME] = True
-        elif native.has("judge_score") and native.has("judge_threshold"):
-            self.routing[JUDGE_SCORE] = native.get("judge_score")
-            self.routing[JUDGE_THRESHOLD] = native.get("judge_threshold")
+        elif native.has(JUDGE_SCORE_STATE_KEY) and native.has(JUDGE_THRESHOLD_STATE_KEY):
+            self.routing[JUDGE_SCORE] = native.get(JUDGE_SCORE_STATE_KEY)
+            self.routing[JUDGE_THRESHOLD] = native.get(JUDGE_THRESHOLD_STATE_KEY)
 
     def finished(
         self, started_at: datetime, *, cancelled: bool, error: bool = False, routing_span: str | None = None

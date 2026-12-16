@@ -493,7 +493,7 @@ class TasksetRunTask(BaseModel):
     model_usage: TaskModelUsage | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Gateway usage for the accepted bundle, when include_model_usage is requested.",
+        description="Saved gateway usage when include_model_usage is requested and the merged bundle is ready.",
     )
 
 

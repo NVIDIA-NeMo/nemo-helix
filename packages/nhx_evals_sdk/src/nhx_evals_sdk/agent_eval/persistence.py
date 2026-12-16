@@ -6,14 +6,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from nhx_evals_sdk.agent_eval.dashboard import write_dashboard
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, BundleLocation
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 #: Filename of the rendered HTML dashboard inside a bundle.
 DASHBOARD_FILENAME = "report.html"
@@ -24,6 +24,7 @@ def persist_run(
     output_dir: str | Path,
     *,
     write_html_dashboard: bool = True,
+    extra_artifacts: Mapping[str, JsonValue] | None = None,
 ) -> BundleLocation:
     """Write a completed run to a bundle at ``output_dir`` and report where it landed.
 
@@ -34,6 +35,11 @@ def persist_run(
     Set ``write_html_dashboard=False`` to skip rendering ``report.html`` — the dashboard is written
     here so the manifest can record it in a single pass.
     """
+    extras = extra_artifacts or {}
+    reserved = {"metadata", "tasks", "trials", "scores", "summary", "run", "report"}
+    for name in extras:
+        if not name or name in reserved or any(not (c.isascii() and (c.isalnum() or c in "_-")) for c in name):
+            raise ValueError(f"Invalid or reserved artifact name: {name!r}")
     validated_trials = [AgentEvalTrial.model_validate(trial) for trial in result.trials]
     path = Path(output_dir)
     path.mkdir(parents=True, exist_ok=True)
@@ -48,7 +54,11 @@ def persist_run(
     _write_json(path / "summary.json", result.summary)
 
     location = BundleLocation(output_dir=path, dashboard_path=dashboard_path)
-    _write_json(path / "run.json", _run_manifest(result, location))
+    manifest = _run_manifest(result, location)
+    for name, payload in extras.items():
+        _write_json(path / f"{name}.json", payload)
+        manifest["artifacts"][name] = f"{name}.json"
+    _write_json(path / "run.json", manifest)
     return location
 
 
@@ -67,7 +77,7 @@ def _run_manifest(result: AgentEvalResult, location: BundleLocation) -> dict[str
     }
 
 
-def _write_json(path: Path, value: BaseModel | dict[str, Any]) -> None:
+def _write_json(path: Path, value: BaseModel | JsonValue) -> None:
     if isinstance(value, BaseModel):
         payload = value.model_dump(mode="json")
     else:

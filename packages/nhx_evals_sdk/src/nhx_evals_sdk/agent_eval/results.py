@@ -40,7 +40,7 @@ from nhx_evals_sdk.values.results import (
     serialize_value,
     summary_aggregate_record,
 )
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, model_validator
 
 #: Key an observation grouping is bucketed by — a metric output, optionally scoped to a task.
 _GroupKey = TypeVar("_GroupKey", bound=tuple[str, ...])
@@ -628,7 +628,13 @@ class AgentEvalResult(BaseModel):
         "never attached after the fact. None for a purely in-memory run.",
     )
 
-    def persist(self, output_dir: str | Path | None = None, *, write_dashboard: bool = True) -> BundleLocation:
+    def persist(
+        self,
+        output_dir: str | Path | None = None,
+        *,
+        write_dashboard: bool = True,
+        extra_artifacts: Mapping[str, JsonValue] | None = None,
+    ) -> BundleLocation:
         """Write this run to a bundle and return where it landed.
 
         Deliberately a call rather than something ``AgentEvaluator.run`` does for you: computing an
@@ -641,6 +647,7 @@ class AgentEvalResult(BaseModel):
         resolves while the original directory is still there.
 
         Set ``write_dashboard=False`` to skip rendering ``report.html``.
+        ``extra_artifacts`` adds named JSON payloads to the bundle and its manifest.
         """
         # Imported here rather than at module scope: persistence imports this module for the types it
         # writes, so a top-level import would be circular.
@@ -653,7 +660,7 @@ class AgentEvalResult(BaseModel):
                 "output_dir, or set work_dir on the AgentEvalRunConfig so evidence and bundle share "
                 "a directory"
             )
-        return persist_run(self, target, write_html_dashboard=write_dashboard)
+        return persist_run(self, target, write_html_dashboard=write_dashboard, extra_artifacts=extra_artifacts)
 
     def to_records(self, view: ResultView = "rows") -> list[dict[str, Any]]:
         """Convert this run into flat dictionaries for export or inspection.

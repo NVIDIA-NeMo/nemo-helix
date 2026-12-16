@@ -19,6 +19,12 @@ from nemo_helix_plugin.inference_middleware import (
     NemoInferenceMiddleware,
     PluginStateNamespace,
 )
+from nemo_helix_plugin.inference_routing import (
+    JUDGE_SCORE_STATE_KEY,
+    JUDGE_THRESHOLD_STATE_KEY,
+    ROUTER_SESSION_STATE_KEY,
+    SELECTED_MODEL_STATE_KEY,
+)
 from nemo_switchyard._native_availability import load_libsy, native_rust_bindings_available
 from nemo_switchyard._openai_protocol import (
     apply_llm_request_to_openai_body,
@@ -296,19 +302,19 @@ async def _run_native_stream(
     apply_outcome_to_request(request, outcome, original_llm_request)
     # The trial recorder can read the choice without adding private fields to the provider request.
     if state is not None:
-        state.set("selected_model", request.body["model"])
-        state.delete("session_id")
+        state.set(SELECTED_MODEL_STATE_KEY, request.body["model"])
+        state.delete(ROUTER_SESSION_STATE_KEY)
         for key, value in libsy_headers.items():
             if key.lower() == _SESSION_HEADER:
-                state.set("session_id", value)
+                state.set(ROUTER_SESSION_STATE_KEY, value)
                 break
-        state.delete("judge_score")
-        state.delete("judge_threshold")
+        state.delete(JUDGE_SCORE_STATE_KEY)
+        state.delete(JUDGE_THRESHOLD_STATE_KEY)
         evidence = getattr(getattr(outcome, "metadata", None), "evidence", None)
         if isinstance(evidence, Mapping) and evidence.get("source") == "llm-classifier":
             # libsy exposes a probability and threshold. Keep free-form evidence out of telemetry.
-            for key in ("score", "threshold"):
+            for key, state_key in (("score", JUDGE_SCORE_STATE_KEY), ("threshold", JUDGE_THRESHOLD_STATE_KEY)):
                 value = evidence.get(key)
                 if type(value) in (float, int) and 0 <= value <= 1:
-                    state.set(f"judge_{key}", value)
+                    state.set(state_key, value)
     return request
