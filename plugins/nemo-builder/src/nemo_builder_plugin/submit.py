@@ -229,7 +229,7 @@ async def submit_build_set(
         for fileset_workspace, name in referenced_filesets(plan)
         if not await fileset_readable(fileset_workspace, name)
     ]
-    if unreadable:
+    if unreadable and not await _job_exists_for(plan.job_name, digest, get_job_fields):
         raise UnreadableFilesets(
             "the build reads filesets that don't exist, or that you can't read: " + ", ".join(unreadable)
         )
@@ -292,6 +292,16 @@ async def submit_build_set(
         len(images),
     )
     return SubmitResult(job=plan.job_name, images=images)
+
+
+async def _job_exists_for(job_name: str, digest: str, get_job_fields: GetJobFields) -> bool:
+    """Whether this request's job already exists. A resubmit of it creates nothing that reads the filesets: it
+    returns what the first submit, which checked them, made."""
+    try:
+        fields = await get_job_fields(job_name)
+    except NotFoundError:
+        return False
+    return fields.get("request_digest") == digest
 
 
 async def fail_rows(entity_client: _EntityWriter, rows: list[ContainerImage], detail: str) -> bool:

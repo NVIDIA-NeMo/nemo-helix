@@ -43,6 +43,8 @@ _POD_TIMEOUT_SECONDS = 60 * 60
 _POD_DEADLINE_SECONDS = _POD_TIMEOUT_SECONDS + 5 * 60
 # How long to wait before watching a sandbox again after a watch ends without its result.
 _REWATCH_DELAY_SECONDS = 5
+# How much longer than the server's own watch timeout the client waits on a silent connection.
+_WATCH_READ_SLACK_SECONDS = 30
 
 #: (status, text in the body) of the create errors a sandbox retries.
 _RETRYABLE_ERRORS = ((403, "exceeded quota"), (429, ""))
@@ -220,6 +222,11 @@ def _await_pod(api: k8s.CoreV1Api, *, name: str, namespace: str) -> str:
                 namespace=namespace,
                 field_selector=f"metadata.name={name}",
                 timeout_seconds=max(int(remaining), 1),
+                # The server closes the watch at `timeout_seconds`; this ends one whose connection went silent.
+                _request_timeout=(
+                    min(_CREATE_TIMEOUT_SECONDS, max(remaining, 1.0)),
+                    max(int(remaining), 1) + _WATCH_READ_SLACK_SECONDS,
+                ),
             ):
                 phase = event["object"].status.phase
                 logger.info("sandbox %s: %s", sanitize_for_log(name), sanitize_for_log(phase))
@@ -227,13 +234,23 @@ def _await_pod(api: k8s.CoreV1Api, *, name: str, namespace: str) -> str:
                     return phase + _terminations(event["object"])
                 if monotonic() > deadline:
                     break
-        except (ApiException, HTTPError) as exc:
+        except ApiException as exc:
+            if not _retryable(exc):
+                raise
+            logger.warning("watch on sandbox %s failed (%s); watching again", sanitize_for_log(name), exc)
+        except HTTPError as exc:
             logger.warning("watch on sandbox %s failed (%s); watching again", sanitize_for_log(name), exc)
         finally:
             watcher.stop()
         # Not straight back: a watch that keeps closing at once would otherwise spin.
         sleep(min(_REWATCH_DELAY_SECONDS, max(deadline - monotonic(), 0)))
     return "Unknown"
+
+
+def _retryable(exc: ApiException) -> bool:
+    """Whether a watch the API server refused may succeed if opened again: an expired version, throttling, or the
+    server's own error. Anything else, such as a watch RBAC denies, would fail the same way for the whole hour."""
+    return exc.status in (410, 429) or (exc.status or 0) >= 500
 
 
 def _terminations(pod: k8s.V1Pod) -> str:

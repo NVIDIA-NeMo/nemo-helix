@@ -20,7 +20,7 @@ from nemo_builder_plugin.completion import Caller, current_caller, submit_refusa
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.service import BuilderService, get_settle
 from nemo_builder_plugin.settle import settle
-from nemo_builder_plugin.submit import SubmitResult
+from nemo_builder_plugin.submit import SubmitResult, UnreadableFilesets
 from nemo_helix_plugin.authz import CallerKind, get_path_rules
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import get_nemo_client
@@ -446,3 +446,79 @@ class TestAResubmitFindsItsJob:
         assert ("GET", "/apis/jobs/v2/workspaces/ws-a/jobs/builder-build-1") in [
             (r.method, r.url.path) for r in requests
         ]
+
+
+class TestFilesetsAreCheckedAsTheCaller:
+    """The route asks Files for each fileset with the caller's client, in the fileset's own workspace."""
+
+    STATUS = {"ws-a/ctx": 200, "tools/fs-tools": 403, "ws-a/gone": 404}
+
+    def _post(self, monkeypatch: pytest.MonkeyPatch, submit) -> tuple[httpx.Response, list[httpx.Request]]:
+        requests: list[httpx.Request] = []
+
+        def platform(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            path = request.url.path
+            if path.endswith("/execution-profiles"):
+                return httpx.Response(200, json=[])
+            prefix = "/apis/files/v2/workspaces/"
+            workspace, _, name = path.removeprefix(prefix).partition("/filesets/")
+            status = self.STATUS[f"{workspace}/{name}"]
+            if status != 200:
+                return httpx.Response(status, json={"detail": "no"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "fs-1",
+                    "name": name,
+                    "workspace": workspace,
+                    "description": "",
+                    "purpose": "generic",
+                    "storage": {"type": "local", "path": "/x"},
+                    "metadata": {},
+                    "custom_fields": {},
+                    "project": "",
+                    "created_at": "2026-12-16T00:00:00Z",
+                    "updated_at": "2026-12-16T00:00:00Z",
+                },
+            )
+
+        monkeypatch.setattr(service, "load_backend", lambda *_args: None)
+        monkeypatch.setattr(service, "submit_build_set", submit)
+        client = AsyncNemoClient(
+            base_url="http://platform.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(platform))
+        )
+        app = _app(AsyncMock())
+        app.dependency_overrides[get_nemo_client] = lambda: client
+        body = {"name": "build", "revision": 1, "build_specs": [{"source": {"fileset": "ctx"}}]}
+        return TestClient(app).post("/v2/workspaces/ws-a/builds", json=body), requests
+
+    def test_a_fileset_is_readable_only_when_files_returns_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: dict[str, bool] = {}
+
+        async def submit(*_args, fileset_readable, **_kwargs) -> SubmitResult:
+            for ref in self.STATUS:
+                workspace, _, name = ref.partition("/")
+                seen[ref] = await fileset_readable(workspace, name)
+            return SubmitResult(job="builder-build-1", images=[])
+
+        response, requests = self._post(monkeypatch, submit)
+
+        assert response.status_code == 201, response.text
+        assert seen == {"ws-a/ctx": True, "tools/fs-tools": False, "ws-a/gone": False}
+        assert [r.url.path for r in requests if "/filesets/" in r.url.path] == [
+            "/apis/files/v2/workspaces/ws-a/filesets/ctx",
+            "/apis/files/v2/workspaces/tools/filesets/fs-tools",
+            "/apis/files/v2/workspaces/ws-a/filesets/gone",
+        ]
+
+    def test_an_unreadable_fileset_is_a_409(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def submit(*_args, **_kwargs) -> SubmitResult:
+            raise UnreadableFilesets(
+                "the build reads filesets that don't exist, or that you can't read: tools/fs-tools"
+            )
+
+        response, _ = self._post(monkeypatch, submit)
+
+        assert response.status_code == 409
+        assert "tools/fs-tools" in response.json()["detail"]

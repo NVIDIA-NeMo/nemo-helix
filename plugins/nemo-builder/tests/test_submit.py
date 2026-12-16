@@ -470,7 +470,7 @@ class TestRefusals:
             await _submit(
                 client, build_set=case.request(), backend=case.backend, unreadable_filesets=frozenset({"default/fs-a"})
             )
-        assert client.events == []
+        assert client.events == ["get_job:builder-demo-1"]
 
     @pytest.mark.asyncio
     async def test_a_mount_fileset_the_caller_cannot_read_writes_nothing(self) -> None:
@@ -489,7 +489,28 @@ class TestRefusals:
         )
         with pytest.raises(UnreadableFilesets, match="tools/fs-tools$"):
             await _submit(client, build_set=build_set, unreadable_filesets=frozenset({"tools/fs-tools"}))
-        assert client.events == []
+        assert client.events == ["get_job:builder-demo-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_resubmit_whose_job_exists_is_adopted_though_its_fileset_is_gone(self, case: Case) -> None:
+        """The first submit checked the filesets and created the job; a resubmit only returns what it made."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs, case.request(), backend=case.backend)
+        again = await _submit(
+            client, jobs, case.request(), backend=case.backend, unreadable_filesets=frozenset({"default/fs-a"})
+        )
+        assert again.job == first.job
+        assert [image.name for image in again.images] == [image.name for image in first.images]
+        assert list(jobs.jobs) == [first.job]
+
+    @pytest.mark.asyncio
+    async def test_a_job_another_request_holds_does_not_excuse_an_unreadable_fileset(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, _set())
+        with pytest.raises(UnreadableFilesets):
+            await _submit(client, jobs, _set(tag="v2"), unreadable_filesets=frozenset({"default/fs-a"}))
 
     @pytest.mark.asyncio
     async def test_each_fileset_is_checked_once_in_its_own_workspace(self) -> None:

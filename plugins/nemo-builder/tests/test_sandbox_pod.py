@@ -33,7 +33,7 @@ from nemo_builder_plugin.steps import (
     SandboxSpec,
     WorkLayout,
 )
-from urllib3.exceptions import ProtocolError
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 
 def _sandbox(**overrides: object) -> SandboxSpec:
@@ -504,8 +504,12 @@ class TestAwaitPod:
         remaining = list(streams)
 
         class Watch:
-            def stream(self, *args: object, timeout_seconds: int, **kwargs: object) -> list[dict[str, object]]:
+            def stream(
+                self, *args: object, timeout_seconds: int, _request_timeout: tuple[float, float], **kwargs: object
+            ) -> list[dict[str, object]]:
                 timeouts.append(timeout_seconds)
+                # The client gives up on a silent connection soon after the server would have closed it.
+                assert _request_timeout[1] <= timeout_seconds + supervise._WATCH_READ_SLACK_SECONDS
                 clock.now += 60
                 stream = remaining.pop(0) if remaining else []
                 if isinstance(stream, Exception):
@@ -537,6 +541,26 @@ class TestAwaitPod:
     def test_a_watch_that_fails_is_opened_again(self, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
         phase, timeouts, _ = self._await(monkeypatch, [error, [self._event("Failed")]])
         assert phase == "Failed"
+        assert len(timeouts) == 2
+
+    @pytest.mark.parametrize("status", [401, 403, 404])
+    def test_a_watch_the_api_server_refuses_is_not_retried(self, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+        with pytest.raises(ApiException):
+            self._await(monkeypatch, [ApiException(status=status, reason="refused"), [self._event("Succeeded")]])
+
+    @pytest.mark.parametrize("status", [410, 429, 500, 503])
+    def test_a_watch_that_fails_for_now_is_opened_again(self, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+        phase, timeouts, _ = self._await(
+            monkeypatch, [ApiException(status=status, reason="later"), [self._event("Failed")]]
+        )
+        assert phase == "Failed"
+        assert len(timeouts) == 2
+
+    def test_a_watch_that_goes_silent_is_opened_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        phase, timeouts, _ = self._await(
+            monkeypatch, [ReadTimeoutError(None, "", "read timed out"), [self._event("Succeeded")]]
+        )
+        assert phase == "Succeeded"
         assert len(timeouts) == 2
 
     def test_only_the_deadline_ends_the_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
