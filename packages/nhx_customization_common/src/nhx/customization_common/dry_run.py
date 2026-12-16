@@ -12,13 +12,17 @@ stream, from the Files service, so nothing is downloaded to job storage and noth
 from __future__ import annotations
 
 import asyncio
+import codecs
+import json
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.types import JobDryRunCheck
+from nhx.customization_common.dataset_files import json_array_rows, parse_array_rows
 from nhx.customization_common.schemas.file_io import FileSetRef
 
 ROWS_TO_CHECK = 10
@@ -122,9 +126,19 @@ async def _next_chunk(chunks: AsyncIterator[bytes]) -> bytes | None:
 
 
 def _lines(next_chunk: Callable[[], bytes | None], source: str) -> Iterator[str]:
-    """The lines of a file read chunk by chunk, decoded as the validator asks for them."""
+    """The lines of a file read chunk by chunk, decoded as the validator asks for them.
+
+    A JSON array gives one line per row, as training reads it.
+    """
+    chunks = iter(next_chunk, None)
+    first = next(chunks, None)
+    chunks = chain([] if first is None else [first], chunks)
+    if first is not None and first.lstrip().startswith(b"["):
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        yield from (json.dumps(row) for row in json_array_rows((decoder.decode(c) for c in chunks), source))
+        return
     pending, number, rows = b"", 0, 0
-    while (chunk := next_chunk()) is not None:
+    for chunk in chunks:
         *complete, pending = (pending + chunk).split(b"\n")
         for line in complete:
             number += 1
@@ -147,7 +161,7 @@ def _decode(line: bytes, number: int, source: str) -> str:
 async def _read_head(files: AsyncFilesClient, workspace: str, name: str, path: str, size: int) -> bytes:
     """Read from the start of a file until it holds :data:`ROWS_TO_CHECK` complete nonblank lines."""
     data = b""
-    while len(data) < min(size, _MAX_BYTES) and _complete_rows(data) < ROWS_TO_CHECK:
+    while len(data) < min(size, _MAX_BYTES) and _complete_rows(data, path) < ROWS_TO_CHECK:
         end = min(len(data) + _CHUNK_BYTES, size)
         response = await files.with_headers({"Range": f"bytes={len(data)}-{end - 1}"}).download_file(
             workspace=workspace, name=name, path=path
@@ -156,28 +170,45 @@ async def _read_head(files: AsyncFilesClient, workspace: str, name: str, path: s
     return data
 
 
-def _complete_rows(data: bytes) -> int:
-    """Count the nonblank lines of *data* that end in a newline; training skips blank lines."""
-    return sum(1 for line in data.split(b"\n")[:-1] if line.strip())
+def _complete_rows(data: bytes, source: str) -> int:
+    """Count the complete rows of *data*: a JSON array's objects, or the nonblank lines that end in a newline."""
+    array_rows = _array_rows(data, source)
+    if array_rows is not None:
+        return len(array_rows)
+    return sum(1 for line in data.split(b"\n")[:-1] if line.strip())  # training skips blank lines
+
+
+def _array_rows(data: bytes, source: str) -> list[dict] | None:
+    """The complete rows at the start of *data* if it is a JSON array, else None."""
+    if not data.lstrip().startswith(b"["):
+        return None
+    return parse_array_rows(codecs.getincrementaldecoder("utf-8")().decode(data), "", source)[0]
 
 
 def _validate_head(dataset: DatasetRows, head: bytes, *, at_end: bool, source: str) -> None:
     """Validate the first :data:`ROWS_TO_CHECK` complete rows in *head*."""
     if at_end and not head.strip():
         raise ValueError(f"{source} is empty.")
-    lines = head.split(b"\n")
-    if not at_end:
-        lines = lines[:-1]  # The last line may be cut off mid-row.
-    try:
-        text = [line.decode("utf-8") for line in lines]
-    except UnicodeDecodeError as e:
-        raise ValueError(f"{source} is not UTF-8 text: {e}") from e
-    rows, kept = 0, []
-    for line in text:
-        if rows == ROWS_TO_CHECK:
-            break
-        kept.append(line)
-        rows += bool(line.strip())
+    array_rows = _array_rows(head, source)
+    if array_rows is not None:
+        if at_end and not array_rows:
+            raise ValueError(f"{source} is empty.")
+        kept = [json.dumps(row) for row in array_rows[:ROWS_TO_CHECK]]
+        rows = len(kept)
+    else:
+        lines = head.split(b"\n")
+        if not at_end:
+            lines = lines[:-1]  # The last line may be cut off mid-row.
+        try:
+            text = [line.decode("utf-8") for line in lines]
+        except UnicodeDecodeError as e:
+            raise ValueError(f"{source} is not UTF-8 text: {e}") from e
+        rows, kept = 0, []
+        for line in text:
+            if rows == ROWS_TO_CHECK:
+                break
+            kept.append(line)
+            rows += bool(line.strip())
     if rows == 0:
         raise ValueError(
             f"The first row of {source} is longer than {_MAX_BYTES // (1024 * 1024)} MiB, "

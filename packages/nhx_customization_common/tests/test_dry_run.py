@@ -144,6 +144,18 @@ def test_a_first_row_past_the_read_limit_fails(tmp_path: Path, monkeypatch: pyte
     )
 
 
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_json_array_is_checked_a_row_at_a_time(full: bool) -> None:
+    rows = [{"text": f"row {i}"} for i in range(30)]
+    check = await _check(_FakeFiles({"train.json": json.dumps(rows, indent=2).encode()}), _dataset(), full=full)
+    assert check.passed, check.message
+
+    rows[2] = {"prompt": "no text"}
+    files = _FakeFiles({"train.json": json.dumps(rows, indent=2).encode()})
+    check = await _check(files, _dataset(), full=full)
+    assert (check.passed, check.message) == (False, "ws/data#train.json line 3 has no 'text'")
+
+
 async def test_a_fileset_path_scopes_the_files() -> None:
     files = _FakeFiles({"sft/train.jsonl": _rows(3), "train.jsonl": b"{broken"})
     check = await _check(files, _dataset("ws/data#sft"))

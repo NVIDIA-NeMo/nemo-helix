@@ -86,12 +86,13 @@ def select_split_files(paths: Iterable[str], suffixes: Sequence[str] = DATA_SUFF
     files = _data_files(paths, suffixes)
     train = [path for path in files if split_of(path) == "train"]
     validation = [path for path in files if split_of(path) == "validation"]
-    if not train and not validation:
-        train = [path for path in files if "/" not in path and path.endswith(".jsonl")]
-        if len(train) > 1:
+    if not any(path.endswith(".jsonl") for path in train + validation):
+        fallback = [path for path in files if "/" not in path and path.endswith(".jsonl")]
+        if len(fallback) > 1:
             logger.warning(
-                f"Found {len(train)} JSONL files without train/val naming. Treating all as training data: {train}"
+                f"Found {len(fallback)} JSONL files without train/val naming. Treating all as training data: {fallback}"
             )
+        train += fallback
     return _prefer_jsonl(train), _prefer_jsonl(validation)
 
 
@@ -138,23 +139,27 @@ _MAY_FOLLOW = {"": "[", "[": "{]", ",": "{", "}": ",]"}
 
 
 def _json_array_rows(file: Path, chunk_size: int = 1 << 20) -> Iterator[dict]:
-    """Yield the objects of a JSON array file one at a time, holding about a chunk plus one row in memory.
+    """Yield the objects of a JSON array file one at a time, holding about a chunk plus one row in memory."""
+    with file.open(encoding="utf-8") as f:
+        yield from json_array_rows(iter(lambda: f.read(chunk_size), ""), file)
+
+
+def json_array_rows(chunks: Iterable[str], source: object) -> Iterator[dict]:
+    """Yield the objects of a JSON array, given its text in chunks.
 
     Raises:
-        ValueError: If the file is not a JSON array of objects.
+        ValueError: If the text is not a JSON array of objects, with nothing but whitespace after it.
     """
     text, last = "", ""
-    with file.open(encoding="utf-8") as f:
-        for chunk in iter(lambda: f.read(chunk_size), ""):
-            rows, text, last = _parse_rows(text + chunk, last, file)
-            yield from rows
-            if last == "]":
-                return
-    raise ValueError(f"{file} must be a JSON array of objects")
+    for chunk in chunks:
+        rows, text, last = parse_array_rows(text + chunk, last, source)
+        yield from rows
+    if last != "]":
+        raise ValueError(f"{source} must be a JSON array of objects")
 
 
-def _parse_rows(text: str, last: str, file: Path) -> tuple[list[dict], str, str]:
-    """Parse the complete rows at the start of *text*, which follows a token *last* of the array in *file*.
+def parse_array_rows(text: str, last: str, source: object) -> tuple[list[dict], str, str]:
+    """Parse the complete rows at the start of *text*, which follows a token *last* of the array from *source*.
 
     Returns:
         The rows, the unparsed rest of *text* (a partial row, to extend with the next chunk), and the last token.
@@ -167,7 +172,7 @@ def _parse_rows(text: str, last: str, file: Path) -> tuple[list[dict], str, str]
     while pos < len(text):
         char = text[pos]
         if char not in _MAY_FOLLOW.get(last, ""):
-            raise ValueError(f"{file} must be a JSON array of objects")
+            raise ValueError(f"{source} must be a JSON array of objects")
         if char == "{":
             try:
                 row, pos = json.JSONDecoder().raw_decode(text, pos)
@@ -178,8 +183,6 @@ def _parse_rows(text: str, last: str, file: Path) -> tuple[list[dict], str, str]
         else:
             pos += 1
             last = char
-        if last == "]":
-            break
         pos = _skip_whitespace(text, pos)
     return rows, text[pos:], last
 

@@ -70,6 +70,12 @@ def test_json_is_dropped_beside_jsonl_and_used_alone() -> None:
     assert select_split_files(["train.json"]) == (["train.json"], [])
 
 
+def test_json_never_displaces_the_top_level_jsonl_fallback() -> None:
+    assert select_split_files(["data.jsonl", "train_meta.json"]) == (["data.jsonl"], [])
+    assert select_split_files(["data.jsonl", "validation.json"]) == (["data.jsonl"], ["validation.json"])
+    assert select_split_files(["train.json", "validation.jsonl"]) == (["train.json"], ["validation.jsonl"])
+
+
 def test_suffixes_limit_the_data_files() -> None:
     assert select_split_files(["train.json", "rows.parquet"], (".jsonl",)) == ([], [])
 
@@ -81,8 +87,10 @@ def test_json_array_rows_stream_across_chunk_boundaries(tmp_path: Path, chunk_si
     path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
     assert list(_json_array_rows(path, chunk_size)) == rows
+    path.write_text(json.dumps(rows) + "\n \n", encoding="utf-8")
+    assert list(_json_array_rows(path, chunk_size)) == rows
 
-    for bad in ['{"a": 1}', "[1]", '[{"a": 1}', '[{"a": 1},]', '[{"a": ]']:
+    for bad in ['{"a": 1}', "[1]", '[{"a": 1}', '[{"a": 1},]', '[{"a": ]', '[{"a": 1}] x', '[{"a": 1}]]']:
         path.write_text(bad, encoding="utf-8")
         with pytest.raises(ValueError):
             list(_json_array_rows(path, chunk_size))
