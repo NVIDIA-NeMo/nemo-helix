@@ -3,7 +3,7 @@
 
 import pytest
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
-from nemo_evals.jobs.agent_evaluate import AgentEvalJob
+from nemo_evals.jobs.agent_evaluate import agent_eval_submission_runner
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
     FabricConfigSource,
@@ -40,4 +40,4 @@ def test_agent_eval_submission_runner_comes_from_the_canonical_spec(target: Targ
         trials=[] if target is None else None,
     )
 
-    assert AgentEvalJob.submission_runner(spec) == runner
+    assert agent_eval_submission_runner(spec) == runner
