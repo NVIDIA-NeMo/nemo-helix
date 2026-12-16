@@ -351,13 +351,13 @@ def test_harbor_agent_kwargs_cannot_carry_a_credential_into_the_run_bundle() -> 
         config=HarborRuntimeConfig(
             jobs_dir=Path("/jobs"),
             agent_import_path="pkg:Agent",
-            agent_kwargs={"fabric_adapter_id": "nvidia.fabric.codex", "fabric_environment_env": {"HOME": "/root"}},
+            agent_kwargs={"fabric_adapter_id": "nvidia.fabric.codex", "extra_env": {"HOME": "/root"}},
         )
     )
 
     recorded = runner.runner_info().config["agent_kwargs"]
 
-    assert recorded == {"fabric_adapter_id": "nvidia.fabric.codex", "fabric_environment_env": {"HOME": "/root"}}
+    assert recorded == {"fabric_adapter_id": "nvidia.fabric.codex", "extra_env": {"HOME": "/root"}}
 
 
 def test_harbor_records_env_secret_refs_not_values(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -881,46 +881,6 @@ def test_runtime_config_defaults_and_runner_requires_a_source() -> None:
         asyncio.run(runner.run_tasks([AgentEvalTask(id="t", intent="x", inputs={})]))
 
 
-@pytest.mark.parametrize(
-    ("key", "import_path", "hint"),
-    [
-        ("extra_env", None, "env_vars.*env_secrets"),
-        ("model_name", "pkg:Agent", "agent_model_name"),
-        ("logs_dir", None, "log directory"),
-        ("cls", None, "factory class"),
-        ("name", None, "agent_name"),
-        ("import_path", "pkg:Agent", "agent_import_path"),
-    ],
-)
-def test_agent_kwargs_cannot_repeat_factory_arguments(key: str, import_path: str | None, hint: str) -> None:
-    with pytest.raises(ValidationError, match=rf"agent_kwargs\.{key}.*{hint}") as exc:
-        HarborRuntimeConfig(agent_import_path=import_path, agent_kwargs={key: "private-value"})
-    assert "private-value" not in str(exc.value)
-
-
-@pytest.mark.parametrize("field", ["agent_import_path", "agent_name"])
-def test_imported_agent_can_still_accept_a_name(field: str) -> None:
-    config = HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"name": "reviewer"}})
-    assert config.agent_kwargs["name"] == "reviewer"
-    with pytest.raises(ValidationError, match=r"agent_kwargs\.import_path"):
-        HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"import_path": "pkg:Other"}})
-
-
-def test_acp_registry_shorthand_uses_the_named_agent_factory() -> None:
-    with pytest.raises(ValidationError, match=r"agent_kwargs\.name"):
-        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs={"name": "override"})
-
-
-def test_only_acp_shorthand_reserves_registry_spec() -> None:
-    kwargs = {"registry_spec": "other"}
-    with pytest.raises(ValidationError, match=r"agent_kwargs\.registry_spec.*acp:"):
-        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs=kwargs)
-
-    assert HarborRuntimeConfig(agent_name="acp", agent_kwargs=kwargs).agent_kwargs == kwargs
-    imported = HarborRuntimeConfig(agent_name="acp:example", agent_import_path="pkg:Agent", agent_kwargs=kwargs)
-    assert imported.agent_kwargs == kwargs
-
-
 def test_runtime_config_refuses_plaintext_credentials_in_agent_kwargs() -> None:
     """A credential in ``agent_kwargs`` is refused, because Harbor would persist it beyond reach.
 

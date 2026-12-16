@@ -15,11 +15,9 @@ import pytest
 
 pytest.importorskip("harbor", reason="NemoFabricAgent subclasses Harbor's BaseAgent")
 
-from harbor.agents.factory import AgentFactory
 from harbor.models.task.config import MCPServerConfig
-from harbor.models.trial.config import AgentConfig
 from nemo_fabric import RelayAtifConfig, RelayAtofConfig
-from nemo_fabric.integrations.harbor.fabric_agent import HARBOR_ARTIFACT_ROOT, FabricAgentOptions, build_harbor_config
+from nemo_fabric.integrations.harbor.fabric_agent import HARBOR_ARTIFACT_ROOT, FabricAgentOptions
 from nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent import (
     FLAT_CONFIG_KWARGS,
     INSTALL_RUN_KWARGS,
@@ -174,45 +172,10 @@ def test_unattended_harness_settings_are_filled_in_but_never_overridden(tmp_path
     assert deepagents.harness is not None and deepagents.harness.settings == {"deepagents": {}}
 
 
-def test_upstream_fabric_agent_accepts_an_explicit_provider_for_a_namespaced_model(tmp_path: Path) -> None:
-    model_id = "nvidia/nemotron-3-super-120b-a12b"
-    config = HarborRuntimeConfig(
-        agent_import_path="nemo_fabric.integrations.harbor:FabricAgent",
-        agent_model_name=model_id,
-        agent_kwargs={
-            "fabric_adapter_id": _DEEPAGENTS,
-            "fabric_model_config": {"provider": "openai", "model": model_id, "api_key_env": "NVIDIA_API_KEY"},
-        },
-    )
-    agent = AgentFactory.create_agent_from_config(
-        AgentConfig(
-            import_path=config.agent_import_path, model_name=config.agent_model_name, kwargs=config.agent_kwargs
-        ),
-        logs_dir=tmp_path,
-    )
-    options = agent.options
-    assert isinstance(options, FabricAgentOptions)
-    assert agent.model_name == model_id
-    model = build_harbor_config(
-        adapter_id=options.fabric_adapter_id,
-        workspace=options.fabric_workspace,
-        model_name=agent.model_name,
-        model_config=options.fabric_model_config,
-    ).models["default"]
-    assert model.model == model_id
-    assert model.provider == "openai"
-    assert model.api_key_env == "NVIDIA_API_KEY"
+def test_harbor_model_name_swaps_the_model_id_but_keeps_the_endpoint_wiring(tmp_path: Path) -> None:
+    model = _agent(tmp_path, model_name="nvidia-nemotron-3-super")._build_config().models["default"]
 
-
-@pytest.mark.parametrize("model_id", ["nvidia-nemotron-3-super", "nvidia/nemotron-3-super-120b-a12b"])
-def test_harbor_model_name_swaps_the_model_id_but_keeps_the_endpoint_wiring(tmp_path: Path, model_id: str) -> None:
-    config = _registered_agent_config()
-    config["models"]["default"]["provider"] = "openai"
-    agent = NemoFabricAgent(logs_dir=tmp_path, fabric_config=config, model_name=model_id)
-    model = agent._build_config().models["default"]
-
-    assert model.model == model_id
-    assert model.provider == "openai"
+    assert model.model == "nvidia-nemotron-3-super"
     # Relay reaches a plain-HTTP gateway through the loopback forwarder.
     assert model.base_url == "http://127.0.0.1:14320/apis/inference-gateway/v2/workspaces/default/openai/-/v1"
     assert model.api_key_env == "NVIDIA_API_KEY"

@@ -110,9 +110,10 @@ asyncio.run(main())
 
 ## Reconnect to an agent evaluation
 
-Save `job.name` after `evaluator.submit(tasks=...)`. In a new Python session, connect to the same
-deployment and workspace and replace `my-agent-job` with the saved name. Reconnecting reads the
-existing job without resubmitting the tasks.
+Save `job.name` after `evaluator.submit(tasks=...)`, as in the
+[Harbor submission example](/documentation/evaluate-models/agent-eval/harbor-runner#platform-plugin).
+In a new Python session, connect to the same deployment and workspace and replace `my-agent-job`
+with the saved name. Reconnecting reads the existing job without resubmitting the tasks.
 
 ```python
 from nemo_evals.sdk import Evaluator
