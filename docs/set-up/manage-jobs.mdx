@@ -407,6 +407,12 @@ jobs:
       ttl_seconds_waiting_for_capacity: 3600
 ```
 
+<Note>
+
+An explicit Volcano profile overrides `distributed_scheduler: kai`. If `jobs.executors` contains a `gpu_distributed`/`default` profile with `backend: volcano_job`, it replaces the KAI default, and multi-node jobs keep running on Volcano. Remove that profile, or change its `backend` to `kubernetes_job` and move its scheduler settings into `executor_defaults.kubernetes_job`.
+
+</Note>
+
 See the [KAI Scheduler documentation](https://github.com/kai-scheduler/KAI-Scheduler/tree/main/docs) for more information on how to configure jobs with KAI Scheduler.
 
 ### Volcano Jobs
