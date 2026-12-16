@@ -549,7 +549,8 @@ sequenceDiagram
    Each row records a digest of the request, so the same request submitted again returns the same
    rows and job, even another member's while their job exists, and a different request under the
    same `name` and `revision` is refused. Once every image is `ready`, the same request returns them
-   and creates no job, even if theirs is gone. Another member's images are returned only to a caller
+   and creates no job, even if theirs is gone; the response's `job` then names the job that built
+   them, which may no longer exist. Another member's images are returned only to a caller
    who may also read images in the workspace, which submitting doesn't need.
 2. **`fetch`** clears what an earlier run left behind, then copies each fileset, or just its
    `context_path`, onto the work volume, for both contexts and mounts. It calls Files as `service:builder`, acting for the

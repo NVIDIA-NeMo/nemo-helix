@@ -110,21 +110,29 @@ async def ensure_build(
 
     A pending revision whose job has ended, or has none, counts as failed: Builder leaves it pending for good.
     So does one Builder refuses as another request's: the same name can mean another platform once the
-    deployment's default changes.
+    deployment's default changes. A submit that loses the race for a revision reads it again, as
+    :func:`adopt_or_build` does.
     """
-    newest: ContainerImage | None = None
-    revision = 1
-    while (image := await builder.get_image(f"{name}-{revision}")) is not None:
-        newest = image
-        revision += 1
-    if newest is not None and not await _abandoned(builder, newest):
+    for attempt in range(_ADOPT_ATTEMPTS):
+        newest, revision = await _newest(builder, name)
+        if newest is not None and not await _abandoned(builder, newest):
+            try:
+                return await builder.submit(
+                    name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                )
+            except ConflictError:
+                logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
         try:
             return await builder.submit(
-                name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform
             )
         except ConflictError:
-            logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
-    return await builder.submit(name=name, revision=revision, source=source, dockerfile=dockerfile, platform=platform)
+            # Another request wrote this revision first, and Builder refuses this one until that request's job
+            # exists: read it again. With no revision written, Builder refused the request itself.
+            if attempt == _ADOPT_ATTEMPTS - 1 or await builder.get_image(f"{name}-{revision}") is None:
+                raise
+            logger.info("Another request submitted %s-%d first; reading it again", name, revision)
+    raise AssertionError("unreachable")
 
 
 #: Submits that may each lose a race for the next revision before :func:`adopt_or_build` gives up.

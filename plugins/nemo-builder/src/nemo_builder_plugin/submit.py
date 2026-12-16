@@ -293,9 +293,12 @@ async def submit_build_set(
             )
 
     if existing_job is not None:
-        # Its push step acts for its creator, so it can complete only that person's rows: as when another member
-        # resubmits a build that's done or under way. A job someone else created under this name can't.
-        if submitter is not None and any(image.created_by != existing_job.created_by for image in images):
+        # Its push step acts for its creator, so it can complete only that person's waiting rows, and skips ready
+        # ones: as when another member resubmits a build that's done or under way. A job someone else created under
+        # this name can't.
+        if submitter is not None and any(
+            _waiting(image) and image.created_by != existing_job.created_by for image in images
+        ):
             await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
             raise BuildConflict(_held_by_another(plan.job_name))
         # Never created here: if the job was deleted since, creating it again would skip the fileset check.
@@ -361,12 +364,17 @@ def _unbuildable(adopted: list[ContainerImage], submitter: str | None) -> str | 
             return f"{image.name} already failed. Submit a new revision."
         # The new job's push step acts for this submitter, and may complete only their waiting rows. A ready one
         # needs no completing, whoever submitted it.
-        if submitter is not None and image.status in ("queued", "pending") and image.created_by != submitter:
+        if submitter is not None and _waiting(image) and image.created_by != submitter:
             return (
                 f"{image.name} was submitted by {image.created_by}, and only a job they create can complete it. "
                 "Submit a new revision."
             )
     return None
+
+
+def _waiting(image: ContainerImage) -> bool:
+    """Still to be completed by a job's push step."""
+    return image.status in ("queued", "pending")
 
 
 def _held_by_another(job_name: str) -> str:

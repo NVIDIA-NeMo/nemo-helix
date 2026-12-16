@@ -60,11 +60,14 @@ class _Builder:
         *,
         job: str | None = "active",
         conflicting: frozenset[int] = frozenset(),
+        appearing: frozenset[int] = frozenset(),
     ) -> None:
         self.statuses = revisions
         self.job = job
         #: Revisions Builder holds for another request.
         self.conflicting = conflicting
+        #: Revisions another request writes just before this one's submit: a 409, and a pending row to read.
+        self.appearing = set(appearing)
         self.submitted: list[int] = []
 
     async def get_image(self, name: str) -> ContainerImage | None:
@@ -87,6 +90,10 @@ class _Builder:
         mounts: Sequence[BuildMount] = (),
     ) -> SubmitBuildResponse:
         self.submitted.append(revision)
+        if revision in self.appearing:
+            self.appearing.discard(revision)
+            self.statuses.append("pending")
+            raise ConflictError(httpx.Response(409, json={"detail": "submitted by alice"}))
         if revision in self.conflicting:
             raise ConflictError(httpx.Response(409, json={"detail": "a revision names one request"}))
         return _submitted(name, revision)
@@ -124,6 +131,25 @@ async def test_ensure_build_moves_past_a_revision_builder_holds_for_another_requ
 
     assert builder.submitted == [1, 2]
     assert submitted.job == "builder-harbor-env-0123456789ab-2"
+
+
+async def test_ensure_build_reads_again_after_losing_the_race_for_a_revision() -> None:
+    """Another member's submit wrote the row first, and Builder refuses this one until their job exists."""
+    builder = _Builder([], appearing=frozenset({1}))
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
+async def test_ensure_build_raises_builders_refusal_when_no_revision_appeared() -> None:
+    builder = _Builder([], conflicting=frozenset({1}))
+
+    with pytest.raises(ConflictError):
+        await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1]
 
 
 def test_builder_name_depends_on_the_contexts_contents_and_dockerfile() -> None:

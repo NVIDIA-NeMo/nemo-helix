@@ -593,6 +593,21 @@ class TestWhoseRowsAndJobs:
         assert not jobs.jobs
 
     @pytest.mark.asyncio
+    async def test_a_job_finishing_only_its_creators_rows_is_reused_beside_anothers_ready_row(self) -> None:
+        """Its push step skips ready rows, so only the waiting ones need be its creator's."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs)
+        del jobs.jobs["builder-demo-1"]
+        client.rows["demo-1.img0"].status = "ready"
+        client.rows["demo-1.img1"]._created_by = "bob"
+        await _submit(client, jobs, as_user="bob")  # Creates bob's job, for his waiting row.
+        again = await _submit(client, jobs, as_user="bob")
+        assert again.job == first.job
+        client.rows["demo-1.img1"].status = "ready"
+        assert (await _submit(client, jobs, as_user="bob")).job == first.job
+
+    @pytest.mark.asyncio
     async def test_a_build_only_partly_ready_still_gets_a_job(self) -> None:
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)
