@@ -281,3 +281,26 @@ async def test_closing_the_forwarder_ends_open_connections() -> None:
 
     assert connector.connections[0].closed
     client.close()
+
+
+async def test_a_connection_accepted_as_the_forwarder_closes_ends_at_once() -> None:
+    """A connection accepted just before aclose can start only after it, when nothing is left to cancel it.
+
+    It must end itself without opening a backend connection, or the server's wait_closed would wait on it forever.
+    """
+    connector = FakeConnector()
+    with _http_server() as port:
+        forwarder = PortForwarder(connector, REF, port)
+        await forwarder.start()
+        await forwarder.aclose()
+
+        # The late connection's handler, run as the server would once aclose has finished.
+        ours, theirs = socket.socketpair()
+        theirs.settimeout(5)
+        with theirs:
+            reader, writer = await asyncio.open_connection(sock=ours)
+            await asyncio.wait_for(forwarder._forward(reader, writer), timeout=5)
+            # The caller sees the connection end, and no backend connection was opened. Read on a thread: the
+            # close completes on the event loop.
+            assert await asyncio.to_thread(theirs.recv, 1) == b""
+    assert connector.connections == []

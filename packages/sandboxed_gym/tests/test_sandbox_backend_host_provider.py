@@ -24,7 +24,8 @@ import time
 from collections.abc import AsyncGenerator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
@@ -556,3 +557,56 @@ async def test_a_sandbox_that_refuses_port_connections_fails_readiness_at_once(
     async with _running_host(provider, _spec(tmp_path)) as handle:
         with pytest.raises(UnsupportedOperation, match="profile"):
             await asyncio.wait_for(provider.wait_ready(handle, timeout_s=60), timeout=20)
+
+
+def test_the_port_readiness_check_does_not_follow_a_redirect() -> None:
+    """A host that redirects /health elsewhere the job can reach gets its 302 back, not the other server's ready."""
+
+    class _Ready(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            body = b'{"status": "ready"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), _Ready)
+
+    class _Redirect(_Ready):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/health")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    host = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    for server in (elsewhere, host):
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        response = sandbox_backend._get(f"http://127.0.0.1:{host.server_address[1]}/health", 5)
+    finally:
+        for server in (elsewhere, host):
+            server.shutdown()
+            server.server_close()
+    assert response.status == 302
+
+
+async def test_the_port_readiness_status_read_stops_at_the_deadline(tmp_path: Path) -> None:
+    """A status command slower than the time left ends the check at the deadline, as the mailbox route's does."""
+
+    async def slow_status() -> None:
+        await asyncio.sleep(60)
+
+    # Nothing listens on the forwarder's address, so the check falls back to reading the host's status.
+    forwarder = SimpleNamespace(url=f"http://127.0.0.1:{_free_port()}", last_error=None)
+    host = SimpleNamespace(
+        ref=SandboxRef(backend="local-test", id="s", name="s"), mailbox=SimpleNamespace(host_exit=slow_status)
+    )
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await _provider(tmp_path)._not_ready_through_port(cast(Any, host), cast(Any, forwarder), timeout_s=0.5)
+    assert time.monotonic() - started < 5

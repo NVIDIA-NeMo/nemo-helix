@@ -104,6 +104,7 @@ from sandboxed_gym.host.models import (
     GymHostHandle,
     GymHostSpec,
     GymHostVolumeMount,
+    _RefuseRedirects,
     render_host_error,
 )
 from sandboxed_gym.host.port_forwarder import PortForwarder
@@ -516,6 +517,8 @@ class SandboxBackendGymHostProvider:
         since a host that died never opens its port either.
         """
         url = f"{forwarder.url}/health"
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
         try:
             # A blocking client on a thread, as the orchestrator's is; the forwarder serves it on this loop.
             response = await asyncio.to_thread(_get, url, min(timeout_s, _HEALTH_REQUEST_S))
@@ -527,9 +530,11 @@ class SandboxBackendGymHostProvider:
                 # Retrying won't help: this sandbox can't take port connections at all.
                 raise cause from None
 
-            # One status command, to tell a host that's still setting up from one that died.
+            # One status command, to tell a host that's still setting up from one that died. Bounded by the time
+            # left, as the mailbox route bounds its request: a slow command would otherwise run past the deadline.
+            # Running out raises TimeoutError, which ends the wait with the usual message.
             try:
-                exited = await host.mailbox.host_exit()
+                exited = await asyncio.wait_for(host.mailbox.host_exit(), timeout=max(0.0, deadline - loop.time()))
             except MailboxError as status_error:
                 return f"{cause or exc}; {status_error}"
 
@@ -725,13 +730,15 @@ def _port_connector(backend: SandboxBackend) -> PortConnector | None:
 def _get(url: str, timeout_s: float) -> MailboxResponse:
     """GET ``url`` on the job's loopback, returning any HTTP status as a response rather than raising it.
 
-    Proxies from the environment are ignored: the URL is this process's own forwarder.
+    Proxies from the environment are ignored: the URL is this process's own forwarder. A redirect is refused,
+    as ``open_host`` refuses it, and comes back as its 3xx response: the host runs untrusted code, and following
+    it would send this trusted process's request wherever the sandbox chose, and take that answer as ready.
 
     Raises:
         OSError: No answer, such as a connection the forwarder dropped because nothing listens yet.
         http.client.HTTPException: The connection closed before a whole response arrived.
     """
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects)
     try:
         with opener.open(url, timeout=timeout_s) as response:
             return MailboxResponse(status=response.status, headers=list(response.headers.items()), body=response.read())

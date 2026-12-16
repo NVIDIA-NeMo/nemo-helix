@@ -51,6 +51,9 @@ class PortForwarder:
         self._port = port
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task[None]] = set()
+        # Set first thing in aclose. A connection accepted just before it may only start after aclose has
+        # cancelled the others, so it checks this and ends itself, or wait_closed would wait for it forever.
+        self._closing = False
         #: Why the most recent connection couldn't be opened, or None if it opened. Shared by every connection,
         #: so it's only meaningful while one caller at a time connects, as readiness does before the host is used.
         self.last_error: Exception | None = None
@@ -69,6 +72,7 @@ class PortForwarder:
 
     async def aclose(self) -> None:
         """Stop listening and end every open connection, so none keeps a backend connection after the host goes."""
+        self._closing = True
         if self._server is not None:
             self._server.close()
 
@@ -82,6 +86,11 @@ class PortForwarder:
 
     async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Carry one local connection: open its port connection, then copy bytes until either side ends."""
+        # Accepted as the forwarder closes: end it at once rather than open a backend connection nobody will close.
+        if self._closing:
+            writer.close()
+            return
+
         # Tracked so aclose can end it.
         task = asyncio.current_task()
         if task is not None:
