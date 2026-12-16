@@ -1127,10 +1127,6 @@ def validate_single_kind(tasks: Sequence[ResolvedTask]) -> str:
     return next(iter(kinds))
 
 
-#: The result bundle's copy of the job's tasks file: the exact bytes ``frozen_tasks.digest`` covers.
-FROZEN_TASKS_BUNDLE_FILE = "frozen_tasks.json"
-
-
 class _AgentEvalSpecCommon(BaseModel):
     """Fields shared by the submitter input and canonical agent-eval specs (everything but ``tasks``)."""
 
@@ -1375,8 +1371,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. The job's result bundle keeps the same bytes as `frozen_tasks.json`, so its SHA-256 matches `digest`. "
-        "Helix deletes the file once the job succeeds, so its `ref` then returns 404.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")

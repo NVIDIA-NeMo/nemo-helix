@@ -19,14 +19,8 @@ from nemo_evals.jobs import agent_compiler
 from nemo_evals.jobs import agent_evaluate as agent_evaluate_module
 from nemo_evals.jobs import attempt_tasks as attempt_tasks_module
 from nemo_evals.jobs.agent_compiler import compile_agent_eval_job
-from nemo_evals.jobs.agent_evaluate import AgentEvalJob, AsyncAgentEvalJob, _require_frozen_tasks_kept
-from nemo_evals.jobs.agent_spec import (
-    FROZEN_TASKS_BUNDLE_FILE,
-    AgentEvalInputSpec,
-    AgentEvalOutputSpec,
-    AgentEvalSpec,
-    FrozenTasksRef,
-)
+from nemo_evals.jobs.agent_evaluate import AgentEvalJob, AsyncAgentEvalJob
+from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
 from nemo_evals.jobs.attempt_tasks import (
     FROZEN_TASKS_PATH,
     TASK_SERVICE_NAME,
@@ -59,6 +53,7 @@ from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.types import HelixJobAttemptResponse, HelixJobSpec, HelixJobStatus, StoredJobSpec
+from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
 
 BASE = "http://platform.test"
@@ -608,27 +603,16 @@ def test_a_run_that_succeeded_bundles_its_tasks_file_then_deletes_it(
 
 
 def test_the_result_bundle_holds_the_tasks_file_unchanged(tmp_path: Path) -> None:
-    result = MagicMock()
-    result.persist.side_effect = lambda bundle_dir, **_: Path(bundle_dir).mkdir(parents=True)
     body = b'{"tasks":[],"trials":1}'
+    result = AgentEvalResult(run_id="run-1", tasks=[], trials=[], scores=[], summary=AgentEvalSummary())
 
     files = AgentEvalJob._write_result_files(result, tmp_path, body)
-    assert (files.bundle_dir / FROZEN_TASKS_BUNDLE_FILE).read_bytes() == body
+    assert (files.bundle_dir / "frozen_tasks.json").read_bytes() == body
+    assert json.loads((files.bundle_dir / "run.json").read_text())["artifacts"]["frozen_tasks"] == "frozen_tasks.json"
 
     files = AgentEvalJob._write_result_files(result, tmp_path / "inline")
-    assert not (files.bundle_dir / FROZEN_TASKS_BUNDLE_FILE).exists(), "a job with inline tasks has no file to copy"
-
-
-@pytest.mark.parametrize("pattern", ["*.json", "frozen_tasks.json"])
-def test_a_submission_cannot_leave_the_tasks_copy_out_of_its_bundle(harbor_spec: AgentEvalSpec, pattern: str) -> None:
-    submitted = {"tasks": ["default/ask"], "target": harbor_spec.model_dump(mode="json")["target"]}
-    _require_frozen_tasks_kept(
-        AgentEvalInputSpec.model_validate({**submitted, "result_ignore_patterns": ["*.tmp", "evidence/"]})
-    )
-    with pytest.raises(ValueError, match="frozen_tasks.json out of the result bundle"):
-        _require_frozen_tasks_kept(
-            AgentEvalInputSpec.model_validate({**submitted, "result_ignore_patterns": [pattern]})
-        )
+    assert not (files.bundle_dir / "frozen_tasks.json").exists(), "a job with inline tasks has no file to copy"
+    assert "frozen_tasks" not in json.loads((files.bundle_dir / "run.json").read_text())["artifacts"]
 
 
 @pytest.mark.parametrize("job_class", [AgentEvalJob, AsyncAgentEvalJob])

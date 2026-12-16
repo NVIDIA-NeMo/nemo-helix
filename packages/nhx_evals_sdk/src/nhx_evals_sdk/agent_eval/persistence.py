@@ -17,6 +17,8 @@ from pydantic import BaseModel
 
 #: Filename of the rendered HTML dashboard inside a bundle.
 DASHBOARD_FILENAME = "report.html"
+#: Filename of the exact tasks file a job ran, when the caller passes one to persist.
+FROZEN_TASKS_FILENAME = "frozen_tasks.json"
 
 
 def persist_run(
@@ -24,6 +26,7 @@ def persist_run(
     output_dir: str | Path,
     *,
     write_html_dashboard: bool = True,
+    frozen_tasks: bytes | None = None,
 ) -> BundleLocation:
     """Write a completed run to a bundle at ``output_dir`` and report where it landed.
 
@@ -33,6 +36,9 @@ def persist_run(
 
     Set ``write_html_dashboard=False`` to skip rendering ``report.html`` — the dashboard is written
     here so the manifest can record it in a single pass.
+
+    ``frozen_tasks`` is written unchanged as ``frozen_tasks.json``, so it still hashes to the digest of the
+    tasks file it came from.
     """
     validated_trials = [AgentEvalTrial.model_validate(trial) for trial in result.trials]
     path = Path(output_dir)
@@ -46,13 +52,15 @@ def persist_run(
     _write_trials(path / "trials.jsonl", validated_trials, base=path)
     _write_jsonl(path / "scores.jsonl", result.scores)
     _write_json(path / "summary.json", result.summary)
+    if frozen_tasks is not None:
+        (path / FROZEN_TASKS_FILENAME).write_bytes(frozen_tasks)
 
     location = BundleLocation(output_dir=path, dashboard_path=dashboard_path)
-    _write_json(path / "run.json", _run_manifest(result, location))
+    _write_json(path / "run.json", _run_manifest(result, location, frozen_tasks=frozen_tasks is not None))
     return location
 
 
-def _run_manifest(result: AgentEvalResult, location: BundleLocation) -> dict[str, Any]:
+def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, frozen_tasks: bool) -> dict[str, Any]:
     return {
         "run_id": result.run_id,
         "output_dir": str(location.output_dir),
@@ -63,6 +71,7 @@ def _run_manifest(result: AgentEvalResult, location: BundleLocation) -> dict[str
             "trials": "trials.jsonl",
             "scores": "scores.jsonl",
             "summary": "summary.json",
+            **({"frozen_tasks": FROZEN_TASKS_FILENAME} if frozen_tasks else {}),
         },
     }
 

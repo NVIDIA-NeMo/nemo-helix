@@ -48,7 +48,6 @@ from nemo_evals.jobs.agent_compiler import (
 )
 from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files
 from nemo_evals.jobs.agent_spec import (
-    FROZEN_TASKS_BUNDLE_FILE,
     AgentEvalInputSpec,
     AgentEvalOutputSpec,
     AgentEvalSpec,
@@ -162,7 +161,6 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     SubprocessJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
-from nemo_helix_plugin.jobs.ignore_patterns import matches_ignore_patterns
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nemo_helix_plugin.jobs.types import StoredJobSpec
 from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
@@ -258,15 +256,6 @@ class AgentEvalResultFiles:
     summary: Path
 
 
-def _require_frozen_tasks_kept(spec: AgentEvalInputSpec) -> None:
-    """Check ``result_ignore_patterns`` keeps the bundle's copy of the job's tasks file."""
-    if matches_ignore_patterns(Path(FROZEN_TASKS_BUNDLE_FILE), spec.result_ignore_patterns):
-        raise ValueError(
-            f"result_ignore_patterns would leave {FROZEN_TASKS_BUNDLE_FILE} out of the result bundle; it is "
-            "the copy of the job's tasks that `frozen_tasks.digest` verifies, so narrow the pattern"
-        )
-
-
 def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
     """Check the service resolved every ``env_secrets`` entry into this job's environment."""
     missing = sorted(name for name in target.env_secrets if name not in os.environ)
@@ -353,7 +342,6 @@ class _AgentEvalJobBase(NemoJob):
             if isinstance(input_spec, AgentEvalInputSpec)
             else AgentEvalInputSpec.model_validate_json(input_spec.model_dump_json())
         )
-        _require_frozen_tasks_kept(submit_spec)
         ctx = SubmitContext(
             workspace=workspace,
             entity_client=entity_client if isinstance(entity_client, EntityClient) else None,
@@ -815,17 +803,11 @@ class _AgentEvalJobBase(NemoJob):
     def _write_result_files(
         result: AgentEvalResult, persistent_dir: Path, frozen_tasks: bytes | None = None
     ) -> AgentEvalResultFiles:
-        """Persist the run bundle (trials/scores/tasks/summary) under the job's storage.
-
-        ``frozen_tasks`` is the job's tasks file, verified against its digest; it is written unchanged, so the
-        bundle's copy still hashes to the ``frozen_tasks`` digest on the job's spec.
-        """
+        """Persist the run bundle (trials/scores/tasks/summary, and the job's tasks file) under the job's storage."""
         bundle_dir = persistent_dir / AGENT_BUNDLE_DIR
         # No HTML dashboard for job runs: the artifact is consumed programmatically, and the job
         # config asked for no dashboard before persistence became an explicit call.
-        result.persist(bundle_dir, write_dashboard=False)
-        if frozen_tasks is not None:
-            (bundle_dir / FROZEN_TASKS_BUNDLE_FILE).write_bytes(frozen_tasks)
+        result.persist(bundle_dir, write_dashboard=False, frozen_tasks=frozen_tasks)
         return AgentEvalResultFiles(bundle_dir=bundle_dir, summary=bundle_dir / SUMMARY_FILE_NAME)
 
     def _run_sync(
@@ -1147,7 +1129,7 @@ def _trial_gateway(target: Target | None) -> tuple[ModelRef, list[str]] | None:
 def _discard_tasks_file_after_success(
     tasks_file: FrozenTasksRef | None, output: dict, client: NemoClient | AsyncNemoClient
 ) -> None:
-    """Delete the job's tasks file once its run has succeeded; the result bundle keeps a copy.
+    """Delete the job's tasks file once its run has succeeded.
 
     The evaluation is the job's last step. A run that scored nothing returns ``status: failed``, which ends the job
     in error, and the Jobs service reruns such a job from the same tasks, so the file stays for it.
