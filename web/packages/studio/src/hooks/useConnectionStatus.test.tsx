@@ -83,6 +83,18 @@ describe('useConnectionStatus', () => {
     expect(result.current).toBe('unreachable');
   });
 
+  // A proxy or load balancer in front of a dead platform answers for it with 502/503/504.
+  it.each([502, 503, 504])(
+    'is unreachable when a %s gateway error cannot be probed through',
+    async (status) => {
+      probe.mockResolvedValue('unreachable');
+      const { result } = setup();
+      await failQuery('a', httpError(status));
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(result.current).toBe('unreachable');
+    }
+  );
+
   it.each([
     ['404', httpError(404)],
     ['500', httpError(500)],

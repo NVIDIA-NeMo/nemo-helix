@@ -22,8 +22,13 @@ export type ConnectionStatus = 'online' | 'offline' | 'unreachable';
 // Separate from ['platform-health']: PlatformGuard reads that key and would block the app.
 const PROBE_KEY = ['connection-probe'] as const;
 
+// A proxy or load balancer in front of a dead platform answers with these instead of failing
+// the connection. Probing is cheap and only flips to unreachable if the liveness check fails too.
+const GATEWAY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
 const isNetworkError = (error: unknown): boolean =>
-  axios.isAxiosError(error) && !error.response && error.code !== 'ERR_CANCELED';
+  axios.isAxiosError(error) &&
+  (error.response ? GATEWAY_STATUSES.has(error.response.status) : error.code !== 'ERR_CANCELED');
 
 const subscribeOnline = onlineManager.subscribe;
 const getOnline = () => onlineManager.isOnline();
