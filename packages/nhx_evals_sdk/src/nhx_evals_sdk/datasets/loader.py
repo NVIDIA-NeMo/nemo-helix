@@ -347,7 +347,11 @@ def _json_type_hints(inferred: pa.DataType, previous: pa.DataType) -> pa.DataTyp
 
 def _match_json_schema(prefix: io.BytesIO, table: pa.Table, previous_tables: Sequence[pa.Table]) -> pa.Table:
     """Reparse only the buffered prefix when it conflicts with previously loaded columns."""
-    previous = pa.unify_schemas([t.schema for t in previous_tables])
+    try:
+        previous = pa.unify_schemas([t.schema for t in previous_tables])
+    except pa.ArrowTypeError:
+        # Incompatible earlier files provide no common schema for this prefix.
+        return table
     hints = _json_type_hints(pa.struct(table.schema), pa.struct(previous))
     if hints is None:
         return table
@@ -371,7 +375,12 @@ def load_dataset(base_path: Path, pattern: str | None, *, max_size: int | None =
 
     Raises:
         DatasetLoadError: If no files are discovered or no data can be loaded.
+        pa.ArrowTypeError: If the files have incompatible column types.
     """
+    return _concat_tables(_load_tables(base_path, pattern, max_size))
+
+
+def _load_tables(base_path: Path, pattern: str | None, max_size: int | None) -> list[pa.Table]:
     if max_size is not None and max_size < 1:
         raise ValueError("max_size must be positive or None")
     files = discover_files(base_path, pattern)
@@ -390,9 +399,16 @@ def load_dataset(base_path: Path, pattern: str | None, *, max_size: int | None =
 
     if not tables:
         raise DatasetLoadError(f"No data could be loaded from {base_path} (pattern: {pattern})")
+    return tables
 
+
+def _concat_tables(tables: list[pa.Table]) -> pa.Table:
     if len(tables) == 1:
         return tables[0]
+    if not any(table.num_columns for table in tables):
+        # concat_tables drops the row count when every selected object is empty.
+        batches = [batch for table in tables for batch in table.to_batches()]
+        return pa.Table.from_batches(batches, schema=tables[0].schema)
     return pa.concat_tables(tables, promote_options="default")
 
 
@@ -411,8 +427,7 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
         List of row dictionaries ready for metric execution.
     """
     try:
-        table = load_dataset(base_path, pattern, max_size=max_size)
-        return table.to_pylist()
+        tables = _load_tables(base_path, pattern, max_size)
     except DatasetLoadError as e:
         rows = _load_json_from_fileset_path_as_dicts_fallback(Path(base_path), pattern, max_size)
         if rows:
@@ -422,6 +437,14 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
             )
             return rows
         raise
+
+    try:
+        table = _concat_tables(tables)
+    except pa.ArrowTypeError:
+        # Dictionaries can retain incompatible column types without rereading skipped files.
+        defaults = dict.fromkeys(name for table in tables for name in table.column_names)
+        return [defaults | row for table in tables for row in table.to_pylist()]
+    return table.to_pylist()
 
 
 # A string can contain brackets and escaped quotes, but never a literal newline.
@@ -479,11 +502,16 @@ def _read_json_prefix(path: Path, max_size: int | None, *, skip_non_objects: boo
     """Read the same logical records for full loads, samples and the Python fallback."""
     with gzip.open(path, "rb") if _is_compressed(path) else path.open("rb") as stream:
         if max_size is None and not skip_non_objects:
-            # Keep Arrow's bulk reader for full files when no top-level null is possible.
             content = stream.read().removeprefix(BOM_UTF8)
-            if content.lstrip().startswith(b"["):
+            stripped = content.lstrip()
+            if stripped.startswith(b"["):
                 return json.loads(content)
-            if b"null" not in content:
+            # Arrow's default JSON chunker starts blocks at the file start or after CR/LF.
+            if not (
+                stripped.startswith(b"null")
+                or re.search(rb"\n[ \t]*null", content)
+                or re.search(rb"\r[ \t]*null", content)
+            ):
                 return io.BytesIO(content)
             lines = io.BytesIO(content)
         else:

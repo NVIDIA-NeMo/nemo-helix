@@ -35,6 +35,15 @@ def test_limit_counts_first_jsonl_object_with_utf8_bom(tmp_path: Path) -> None:
     assert load_dataset_as_dicts(tmp_path, path.name, max_size=1) == [{"x": 1}]
 
 
+def test_full_jsonl_read_keeps_null_fields_on_arrow_bulk_path(tmp_path: Path, mocker: MockerFixture) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"note":"null","nullable":null}\n')
+    records = mocker.patch("nhx_evals_sdk.datasets.loader._json_records")
+
+    assert prepare_dataset_rows(path, None, None) == [{"note": "null", "nullable": None}]
+    records.assert_not_called()
+
+
 @pytest.mark.parametrize("suffix", [".jsonl", ".jsonl.gz"])
 def test_bom_prefixed_leading_null_never_reaches_arrow(tmp_path: Path, suffix: str, mocker: MockerFixture) -> None:
     path = tmp_path / f"data{suffix}"
@@ -225,11 +234,11 @@ def test_later_type_conflict_does_not_shift_null_row_in_fallback(tmp_path: Path)
 
 @pytest.mark.parametrize("limit", [None, 131_074])
 def test_null_at_arrow_block_boundary_is_normalized(tmp_path: Path, limit: int | None, mocker: MockerFixture) -> None:
-    # Removing the blank line puts null exactly at the start of Arrow's second 1 MiB block.
+    # Removing the blank line puts the null record at the start of Arrow's second 1 MiB block.
     # Inspect the bytes before calling native code to avoid a segfault if this regresses.
     path = tmp_path / "data.jsonl"
     block = b'{"x":1}\n' * 131_072
-    path.write_bytes(b"\n" + block + b'null\n{"x":2}\n')
+    path.write_bytes(b"\n" + block + b' \tnull\r\n{"x":2}\n')
     loader_json = mocker.patch("nhx_evals_sdk.datasets.loader.pa_json")
     loader_json.read_json.return_value = pa.table({"x": [1]})
 
@@ -289,6 +298,18 @@ def test_json_array_keeps_fields_first_seen_on_a_later_object(tmp_path: Path) ->
     assert prepare_dataset_rows(path, None, 2) == prepare_dataset_rows(path, None, None) == expected
 
 
+@pytest.mark.parametrize("limit", [None, 4, 5])
+def test_conflicting_optional_fields_preserve_selected_rows(tmp_path: Path, limit: int | None) -> None:
+    (tmp_path / "a.json").write_text('[{"x":1},{"x":2,"meta":"ok"}]')
+    (tmp_path / "b.json").write_text('[{"x":3},{"x":4,"meta":9}]')
+    (tmp_path / "c.jsonl").write_text('{"x":5}\n{"x":6}\n')
+    (tmp_path / "d.csv").write_text("x\n7\n")
+
+    rows = prepare_dataset_rows(tmp_path, None, limit)
+    assert [row["x"] for row in rows] == list(range(1, 8))[:limit]
+    assert [row["meta"] for row in rows] == [None, "ok", None, 9, None, None, None][:limit]
+
+
 def test_json_document_must_be_a_valid_array_even_with_a_limit(tmp_path: Path) -> None:
     path = tmp_path / "data.json"
     path.write_text('[{"x": 1}]\ninvalid')
@@ -336,11 +357,12 @@ def test_non_object_records_alone_do_not_make_a_dataset(tmp_path: Path) -> None:
         prepare_dataset_rows(path, None, 1)
 
 
-def test_empty_object_in_an_array_still_counts_as_a_row(tmp_path: Path) -> None:
-    path = tmp_path / "data.json"
-    path.write_text('[{}, {"x": 2}]')
+def test_empty_objects_still_count_as_rows_across_files(tmp_path: Path) -> None:
+    (tmp_path / "a.json").write_text("[{}]")
+    (tmp_path / "b.json").write_text('[{}, {"x": 3}]')
 
-    assert prepare_dataset_rows(path, None, 1) == [{}]
+    assert prepare_dataset_rows(tmp_path, "b.json", 1) == [{}]
+    assert prepare_dataset_rows(tmp_path, None, 2) == [{}, {}]
 
 
 @pytest.mark.parametrize(
