@@ -29,18 +29,26 @@ core Jobs service but do not appear in lists filtered by the new sources.
 
 ## Linking uploaded run logs to Intake
 
-After uploading a run's logs, pass the fileset name to
-[`publish_to_intake`](src/nemo_evals/intake/publish.py). For example,
-`logs_fileset="run-logs"` in workspace `demo` adds
-`"logs_fileset": "demo/run-logs#"` to each ATIF trajectory's `extra` object.
-The trailing `#` denotes the fileset root. You can also pass a qualified
-reference such as `demo/run-logs#run-42` to identify a directory within a fileset.
-Blank values and local paths such as `/tmp/run/logs` are rejected before publication.
+After uploading a run's logs, you can pass `logs_fileset` directly to
+[`publish_to_intake`](src/nemo_evals/intake/publish.py). The publisher records
+the reference in each ATIF trajectory's `extra.logs_fileset`. It does not upload
+or check files. The job publisher leaves this option unset because a saved
+result bundle alone does not confirm a log upload.
 
-This interim convention is available in `extra.logs_fileset` after decoding
-the root span's `raw_attributes` JSON in Intake's detailed span response.
-The publisher leaves OTLP traces unchanged. It does not upload or check files,
-and it omits the reference when you leave out `logs_fileset`.
+| Input in workspace `demo` | Stored reference |
+| --- | --- |
+| `run-logs` | `demo/run-logs` |
+| `archive/run-logs#` | `archive/run-logs` |
+| `fileset://archive/run-logs#run-42/agent.log` | `archive/run-logs#run-42/agent.log` |
+
+Use `[workspace/]fileset[#path]` with an optional `fileset://` prefix. Two names
+separated by `/` identify the workspace and fileset. Use `#` before a relative
+path inside the fileset. Local paths, whitespace and `.` or `..` segments are
+rejected before publication.
+
+To read this interim field, decode the root span's `raw_attributes` JSON in
+Intake's detailed span response. OTLP traces do not carry the link. If you
+supply `logs_fileset`, the publisher warns once per run when any trials use OTLP.
 
 ## Fileset cleanup
 

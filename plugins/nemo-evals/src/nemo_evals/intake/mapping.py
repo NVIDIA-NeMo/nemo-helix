@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -72,6 +72,19 @@ logger = logging.getLogger(__name__)
 
 #: ATIF schema version the adapter emits.
 ATIF_SCHEMA_VERSION: Literal["ATIF-v1.7"] = "ATIF-v1.7"
+
+# Intake uses these trajectory keys for status, usage, evaluation identity and verifier results.
+_RESERVED_ATIF_EXTRA_KEYS = {
+    "error",
+    USAGE_SUPERSEDED_ATTRIBUTE,
+    "evaluation_context",
+    "verifier_result",
+    "verifier",
+    "task_id",
+    "task_name",
+    "trial_name",
+    "trial_uri",
+}
 
 #: Default ``agent.version`` when the run target carries none. Neither Model nor
 #: Agent has a version field today, and ATIF requires one (design doc §3.9 #6).
@@ -680,7 +693,7 @@ def trial_to_atif_ingest(
     steps: RecordedSteps | None = None,
     usage_superseded: bool = False,
     input_text: str | None = None,
-    extra: dict[str, object] | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> AtifCreateParams:
     """Build the ATIF ingest params for a single Trial.
 
@@ -702,8 +715,14 @@ def trial_to_atif_ingest(
 
     ``usage_superseded`` marks the trajectory as one whose model calls the Inference Gateway recorded in the session
     (``USAGE_SUPERSEDED_ATTRIBUTE``). Caller-supplied ``extra`` adds trajectory metadata.
-    Only the trial and ``usage_superseded`` determine the error and gateway markers.
+    Keys that Intake interprets as status, usage, evaluation context or verifier data
+    raise ``ValueError``.
     """
+    trajectory_extra = dict(extra or {})
+    reserved = _RESERVED_ATIF_EXTRA_KEYS.intersection(trajectory_extra)
+    if reserved:
+        raise ValueError(f"ATIF extra contains reserved keys: {', '.join(sorted(reserved))}")
+
     output_text = trial.output.output_text if trial.output is not None else None
     if agent_version == DEFAULT_AGENT_VERSION and steps is not None and steps.agent_version:
         agent_version = steps.agent_version
@@ -742,9 +761,6 @@ def trial_to_atif_ingest(
         "agent": agent,
         "steps": step_payload,
         "evaluation_context": run_task_to_evaluation_context(trial, evaluation_name=evaluation_name),
-    }
-    trajectory_extra = {
-        key: value for key, value in (extra or {}).items() if key not in ("error", USAGE_SUPERSEDED_ATTRIBUTE)
     }
     if trial.error is not None:
         error: dict[str, object] = {"type": trial.error.type}

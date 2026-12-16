@@ -8,17 +8,17 @@ It is **not** a side effect of ``AgentEvaluator.run()`` and
 there is no feature flag — optionality is structural: you make the call or you
 don't, and the platform client is a required argument.
 
-It references an **existing** Experiment (created by the caller via the platform
-Experiments SDK) and never creates one. Per Trial it: POSTs the ATIF trajectory,
-resolves the trajectory's root span, then POSTs one evaluator-result per metric
-output. All request shapes come from :mod:`nemo_evals.intake.mapping`; the
-HTTP calls go through the typed Intake client.
+It references an **existing** Evaluation created by the caller via the platform
+Experiments SDK. For each trial it publishes the OTLP trace or ATIF trajectory
+and attaches one evaluator result per metric output to its root span. The typed
+Intake client sends requests built by :mod:`nemo_evals.intake.mapping`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -35,7 +35,7 @@ from nemo_helix_plugin.intake.types import (
     EvaluatorResultCreateRequest,
     TraceFilterParam,
 )
-from nemo_helix_plugin.refs import LocalDir, classify_output_target
+from nemo_helix_plugin.refs import ENTITY_REF_PATTERN, FILESET_REF_PATTERN
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, TrialMeasurements
@@ -143,6 +143,21 @@ def _evaluator_result_request_body(row: mapping.EvaluatorResultCreateParams) -> 
     return EvaluatorResultCreateRequest.model_validate({key: value for key, value in row.items() if key != "workspace"})
 
 
+def _logs_fileset_ref(value: str, *, workspace: str) -> str:
+    """Require an explicit # for paths so the legacy parser cannot reinterpret a local directory."""
+    location, _, path = value.removeprefix("fileset://").partition("#")
+    if not re.fullmatch(ENTITY_REF_PATTERN, location) or any(part in (".", "..") for part in location.split("/")):
+        raise ValueError(
+            "logs_fileset must have the form [workspace/]fileset[#path] with an optional fileset:// prefix"
+        )
+    ref = build_fileset_ref(value, workspace=workspace)
+    if path and (
+        not re.fullmatch(FILESET_REF_PATTERN, ref) or any(part in ("", ".", "..") for part in path.split("/"))
+    ):
+        raise ValueError("logs_fileset must use a relative path without whitespace or dot segments after '#'")
+    return ref
+
+
 async def publish_to_intake(
     result: AgentEvalResult,
     *,
@@ -166,8 +181,9 @@ async def publish_to_intake(
 
     If run logs have already been uploaded, pass their fileset name in the publish
     workspace or a qualified ``workspace/fileset[#path]`` reference as ``logs_fileset``.
-    Each ATIF trajectory carries ``extra.logs_fileset`` as ``workspace/fileset#path``
-    (empty path for the root). OTLP traces are unchanged.
+    Each ATIF trajectory carries ``extra.logs_fileset`` as ``workspace/fileset`` for the
+    root or ``workspace/fileset#path`` for a path. The publisher warns once per run
+    if any trials publish OTLP traces, which do not carry this ATIF metadata.
 
     An OTLP trace whose serialized request exceeds ``max_otlp_request_bytes`` is sent as
     several requests, in span order, one after another. Keep the budget within Intake's and
@@ -218,15 +234,11 @@ async def publish_to_intake(
     validated_trials = [AgentEvalTrial.model_validate(trial) for trial in result.trials]
     intake = client
     resolved_workspace = intake.require_workspace(workspace)
-    atif_extra: dict[str, object] | None = None
-    if logs_fileset is not None:
-        # The fileset parser accepts legacy paths and would turn /tmp/run/logs into tmp/run#logs.
-        location = logs_fileset.partition("#")[0]
-        if not location or any(c.isspace() for c in location) or classify_output_target(location) is LocalDir:
-            raise ValueError("logs_fileset must be a fileset name or reference to uploaded logs")
-        ref = build_fileset_ref(logs_fileset, workspace=resolved_workspace)
-        # The fileset helper drops the empty path. Keep it explicit in ATIF.
-        atif_extra = {"logs_fileset": ref if "#" in ref else f"{ref}#"}
+    atif_extra = (
+        {"logs_fileset": _logs_fileset_ref(logs_fileset, workspace=resolved_workspace)}
+        if logs_fileset is not None
+        else None
+    )
 
     # Required, not defaulted to "now": a fallback would silently reintroduce the
     # publish-time clock that makes re-ingest duplicate rows (see the ingest note on
@@ -260,6 +272,7 @@ async def publish_to_intake(
 
     semaphore = asyncio.Semaphore(max_concurrency)
     skipped: list[SkippedScore] = []
+    otlp_trial_count = 0
 
     async def _publish_otlp(trial: AgentEvalTrial, *, measurements: TrialMeasurements, session_id: str) -> str | None:
         """Publish the trial's OTLP trace and return its root span id, or ``None`` when it has none."""
@@ -356,12 +369,15 @@ async def publish_to_intake(
         return await _resolve_root_span_id(intake, workspace=resolved_workspace, session_id=session_id)
 
     async def _publish_trial(trial: AgentEvalTrial) -> PublishedTrial:
+        nonlocal otlp_trial_count
         async with semaphore:
             measurements = trial.measurements
             session_id = mapping.session_id_for(result.run_id, trial.id)
             span_id = await _publish_otlp(trial, measurements=measurements, session_id=session_id)
             if span_id is None:
                 span_id = await _publish_atif(trial, measurements=measurements, session_id=session_id)
+            else:
+                otlp_trial_count += 1
             return await _publish_scores(trial, session_id=session_id, span_id=span_id)
 
     async def _publish_scores(trial: AgentEvalTrial, *, session_id: str, span_id: str) -> PublishedTrial:
@@ -390,6 +406,13 @@ async def publish_to_intake(
         )
 
     outcomes = await asyncio.gather(*(_publish_trial(trial) for trial in validated_trials), return_exceptions=True)
+    if logs_fileset is not None and otlp_trial_count:
+        logger.warning(
+            "Run %s used OTLP for %d of %d trials. Only ATIF trajectories carry logs_fileset.",
+            result.run_id,
+            otlp_trial_count,
+            len(validated_trials),
+        )
 
     published: list[PublishedTrial] = []
     failures: list[tuple[str, BaseException]] = []

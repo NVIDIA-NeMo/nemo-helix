@@ -9,6 +9,7 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -213,10 +214,9 @@ def test_trial_to_atif_ingest_omits_absent_error_message() -> None:
     assert body["extra"] == {"error": {"type": "RuntimeError"}}
 
 
-def test_trial_metadata_wins_without_mutating_caller_extra() -> None:
+def test_trial_markers_are_merged_with_read_only_extra() -> None:
     trial = _trial(output_text=None).model_copy(update={"error": TrialError(type="RuntimeError")})
-    extra: dict[str, object] = {"tag": "run-1", "error": None, USAGE_SUPERSEDED_ATTRIBUTE: False}
-    original = extra.copy()
+    extra = MappingProxyType({"tag": "run-1"})
 
     body = trial_to_atif_ingest(
         trial,
@@ -229,20 +229,34 @@ def test_trial_metadata_wins_without_mutating_caller_extra() -> None:
     )
 
     assert body["extra"] == {"tag": "run-1", "error": {"type": "RuntimeError"}, USAGE_SUPERSEDED_ATTRIBUTE: True}
-    assert extra == original
+    assert extra == {"tag": "run-1"}
 
 
-def test_extra_cannot_mark_a_successful_trial_as_failed_or_suppress_its_usage() -> None:
-    body = trial_to_atif_ingest(
-        _trial(),
-        run_id="run-1",
-        evaluation_name="exp-1",
-        agent_name="a",
-        started_at=STARTED_AT,
-        extra={"error": {"type": "StaleError"}, USAGE_SUPERSEDED_ATTRIBUTE: True},
-    )
-
-    assert "extra" not in body
+@pytest.mark.parametrize(
+    "key",
+    [
+        "error",
+        USAGE_SUPERSEDED_ATTRIBUTE,
+        "evaluation_context",
+        "verifier_result",
+        "verifier",
+        "task_id",
+        "task_name",
+        "trial_name",
+        "trial_uri",
+    ],
+)
+def test_extra_rejects_keys_interpreted_by_intake(key: str) -> None:
+    with pytest.raises(ValueError, match="extra") as error:
+        trial_to_atif_ingest(
+            _trial(),
+            run_id="run-1",
+            evaluation_name="exp-1",
+            agent_name="a",
+            started_at=STARTED_AT,
+            extra={key: {}, "tag": "run-1"},
+        )
+    assert key in str(error.value)
 
 
 def test_trial_to_atif_ingest_includes_final_metrics_when_given() -> None:

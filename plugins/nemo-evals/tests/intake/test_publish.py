@@ -300,7 +300,7 @@ async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and
     assert root.output == "Paris"
     raw = Span.from_domain(root).raw_attributes
     assert raw is not None
-    assert json.loads(raw)["extra"]["logs_fileset"] == "default/run-logs#"
+    assert json.loads(raw)["extra"]["logs_fileset"] == "default/run-logs"
     assert [span.name for span in spans if span.kind == SpanKind.TOOL] == ["lookup"]
 
 
@@ -500,8 +500,10 @@ async def test_trial_without_scores_still_ingests_trajectory() -> None:
 @pytest.mark.parametrize(
     ("logs_fileset", "expected"),
     [
-        ("run-logs", "ws-2/run-logs#"),
-        ("archive/run-logs#", "archive/run-logs#"),
+        ("run-logs", "ws-2/run-logs"),
+        ("archive/run-logs", "archive/run-logs"),
+        ("archive/run-logs#", "archive/run-logs"),
+        ("run-logs#run-1/agent.log", "ws-2/run-logs#run-1/agent.log"),
         ("archive/logs#run-1", "archive/logs#run-1"),
         ("fileset://archive/logs#run-1", "archive/logs#run-1"),
     ],
@@ -525,7 +527,34 @@ async def test_each_atif_trial_links_to_the_run_logs(logs_fileset: str, expected
         )
 
 
-@pytest.mark.parametrize("value", ["", "   ", "archive/ #logs", "/tmp/run/logs", "./run-logs", r"C:\run\logs"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        "archive/ #logs",
+        "/tmp/run/logs",
+        "./run-logs",
+        r"C:\run\logs",
+        "tmp/run/logs",
+        "out/logs/run-1",
+        "fileset:///tmp/run/logs",
+        "~user/logs",
+        ".",
+        "..",
+        "archive/..",
+        "run:logs",
+        "a/b/c#d",
+        "run-logs/",
+        "ws//fs",
+        "s3://bucket/logs",
+        "fileset://",
+        "run-logs#\n",
+        "run-logs#../private",
+        "run-logs#/tmp/logs",
+        "run-logs#case#file",
+    ],
+)
 async def test_invalid_logs_fileset_fails_before_publication(value: str) -> None:
     intake = InMemoryIntakeService()
     with pytest.raises(ValueError, match="logs_fileset"):
@@ -713,7 +742,7 @@ async def test_a_rejected_trajectory_falls_back_instead_of_failing_the_trial(tmp
 
     # The rich attempt is refused, the single-step retry lands, and the trial still publishes.
     assert attempts == [2, 1]
-    assert intake.atif_requests[0]["extra"] == {"logs_fileset": "ws-1/run-logs#"}
+    assert intake.atif_requests[0]["extra"] == {"logs_fileset": "ws-1/run-logs"}
     assert report.trial_count == 1
 
 
@@ -799,6 +828,25 @@ async def test_a_trial_with_an_otlp_trace_publishes_otlp_and_skips_atif() -> Non
     assert b"run-logs" not in intake.otlp_requests[0]["body"]
     # The root span id comes off the payload, not from an Intake round trip.
     assert report.published_trials[0].span_id == _OTLP_SPAN_ID
+
+
+@pytest.mark.parametrize("logs_fileset", [None, "run-logs"])
+async def test_logs_fileset_warns_once_for_otlp_trials_in_a_mixed_run(
+    logs_fileset: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    intake = InMemoryIntakeService()
+    result = _result([_otlp_trial("one"), _trial("two"), _otlp_trial("three")], [])
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1", logs_fileset=logs_fileset)
+
+    warnings = [message for message in caplog.messages if "logs_fileset" in message]
+    (atif,) = intake.atif_requests
+    if logs_fileset is None:
+        assert not warnings
+        assert "extra" not in atif
+    else:
+        (warning,) = warnings
+        assert "run-1" in warning and "OTLP" in warning and "2 of 3" in warning
+        assert atif["extra"] == {"logs_fileset": "default/run-logs"}
 
 
 async def test_the_published_otlp_payload_carries_the_stamped_identity() -> None:
