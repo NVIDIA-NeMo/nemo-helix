@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getGetSessionQueryKey } from '@nemo/sdk/generated/platform/sessions';
+import {
+  getGetSessionDeletionPermissionQueryKey,
+  getGetSessionQueryKey,
+} from '@nemo/sdk/generated/platform/sessions';
 import { getGetSpanQueryKey, getListSpansQueryKey } from '@nemo/sdk/generated/platform/spans';
 import { getGetTraceQueryKey, getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
 import {
@@ -42,7 +45,35 @@ const renderSessionDetail = (sessionId = 'session-agent-run-001', search = '') =
   });
 
 describe('IntakeSessionDetailRoute', () => {
+  beforeEach(() => {
+    server.use(
+      http.get(
+        mockApiUrl(getGetSessionDeletionPermissionQueryKey, ':workspace', ':sessionId'),
+        () => HttpResponse.json({ allowed: false })
+      )
+    );
+  });
   afterEach(() => sessionStorage.clear());
+
+  it('does not offer deletion when session detail returns 404', async () => {
+    const permission = vi.fn(() => HttpResponse.json({ allowed: true }));
+    server.use(
+      http.get(
+        mockApiUrl(getGetSessionQueryKey, ':workspace', ':sessionId'),
+        () => new HttpResponse(null, { status: 404 })
+      ),
+      http.get(
+        mockApiUrl(getGetSessionDeletionPermissionQueryKey, ':workspace', ':sessionId'),
+        permission
+      )
+    );
+    renderSessionDetail();
+    expect(await screen.findByText('Session Not Found')).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Delete session telemetry' })
+    ).not.toBeInTheDocument();
+    expect(permission).not.toHaveBeenCalled();
+  });
 
   it('hydrates the session header and all trace trajectories with summary payloads', async () => {
     const sessionDetailRequests: string[] = [];
