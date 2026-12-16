@@ -1139,6 +1139,51 @@ def _refuse_raw_body(reason: str) -> NoReturn:
     )
 
 
+async def _vm_preflight(
+    request: Request,
+    workspace: str,
+    vm_name: str,
+    virtual_model: VirtualModel,
+    trailing_uri: str,
+    requested_model: str | None,
+    model_cache: "ModelCache",
+    registry: "MiddlewareRegistry",
+) -> str:
+    """Run the checks every VirtualModel request passes before routing, and return its request id.
+
+    A VM in :attr:`MiddlewareRegistry.broken_vms` (a referenced ``config_id`` was deleted, a plugin
+    failed validation, or a referenced plugin isn't loaded) gets a 503 instead of silently bypassing
+    its middleware. Recovery is automatic once the next IGW polling cycle re-resolves the VM.
+    """
+    refuse_router_keys(request.headers, model_cache.router_keys())
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    await execute_access_checks(
+        registry.plugins,
+        InferenceAccessRequest(
+            request_id=request_id,
+            workspace=workspace,
+            path=trailing_uri,
+            method=request.method,
+            headers=dict(request.headers),
+            virtual_model_id=f"{workspace}/{vm_name}",
+            requested_model=requested_model,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
+        ),
+    )
+    if (workspace, vm_name) in registry.broken_vms:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"Middleware configuration unavailable for VirtualModel "
+                f"'{workspace}/{vm_name}'. A referenced config may have been "
+                "deleted, or a plugin failed to validate it."
+            ),
+        )
+    return request_id
+
+
 async def virtual_model_raw_proxy(
     *,
     request: Request,
@@ -1160,33 +1205,17 @@ async def virtual_model_raw_proxy(
     before resolving *virtual_model*, so the checks see the configuration current at dispatch.
     The upstream response is streamed back unchanged, including its ``Content-Type``.
     """
-    refuse_router_keys(request.headers, model_cache.router_keys())
-    await execute_access_checks(
-        registry.plugins,
-        InferenceAccessRequest(
-            request_id=request.headers.get("x-request-id") or str(uuid.uuid4()),
-            workspace=workspace,
-            path=trailing_uri,
-            method=request.method,
-            headers=dict(request.headers),
-            virtual_model_id=f"{workspace}/{vm_name}",
-            requested_model=requested_model,
-            middleware_names=frozenset(
-                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
-            ),
-        ),
+    await _vm_preflight(
+        request, workspace, vm_name, virtual_model, trailing_uri, requested_model, model_cache, registry
     )
     key = (workspace, vm_name)
-    if key in registry.broken_vms:
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Middleware configuration unavailable for VirtualModel '{workspace}/{vm_name}'.",
+    if any(virtual_model.middleware_calls()) or any(
+        calls.get(key)
+        for calls in (
+            registry.request_middleware_calls,
+            registry.response_middleware_calls,
+            registry.post_response_middleware_calls,
         )
-    if (
-        any(virtual_model.middleware_calls())
-        or registry.request_middleware_calls.get(key)
-        or registry.response_middleware_calls.get(key)
-        or registry.post_response_middleware_calls.get(key)
     ):
         _refuse_raw_body(f"VirtualModel '{workspace}/{vm_name}' has inference middleware configured")
 
@@ -1274,39 +1303,19 @@ async def virtual_model_proxy(
     Pipeline: seed ``body["model"]`` → inline fileset images → build context → request middleware
     → resolve model entity → proxy with served model name → restore model entity → response
     middleware → :func:`stream_response_result` → post-response fire-and-forget (non-streaming only).
-
-    If the VirtualModel is in :attr:`MiddlewareRegistry.broken_vms` (because a
-    referenced ``config_id`` was deleted upstream, a plugin failed validation, or
-    a referenced plugin isn't loaded) the request short-circuits with a 503
-    instead of silently bypassing the middleware chain. Recovery is automatic
-    once the next IGW polling cycle re-resolves the VM cleanly.
+    A VM with broken middleware configuration gets a 503 (see :func:`_vm_preflight`).
     """
-    refuse_router_keys(request.headers, model_cache.router_keys())
-    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
-    await execute_access_checks(
-        registry.plugins,
-        InferenceAccessRequest(
-            request_id=request_id,
-            workspace=workspace,
-            path=trailing_uri,
-            method=request.method,
-            headers=dict(request.headers),
-            virtual_model_id=f"{workspace}/{vm_name}",
-            requested_model=json_body["model"] if isinstance(json_body.get("model"), str) else None,
-            middleware_names=frozenset(
-                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
-            ),
-        ),
+    body_model = json_body.get("model")
+    request_id = await _vm_preflight(
+        request,
+        workspace,
+        vm_name,
+        virtual_model,
+        trailing_uri,
+        body_model if isinstance(body_model, str) else None,
+        model_cache,
+        registry,
     )
-    if (workspace, vm_name) in registry.broken_vms:
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                f"Middleware configuration unavailable for VirtualModel "
-                f"'{workspace}/{vm_name}'. A referenced config may have been "
-                "deleted, or a plugin failed to validate it."
-            ),
-        )
 
     request_middleware_calls = registry.request_middleware_calls.get((workspace, vm_name), [])
     logger.debug(
@@ -1319,16 +1328,6 @@ async def virtual_model_proxy(
         len(request_middleware_calls),
     )
 
-    # Seed body["model"] if a default is set on the virtual model.
-    #
-    # For a LoRA adapter, the request model is a composite
-    # ``{base}&adapters/{adapter_ws}/{adapter_name}`` routed through the *base* model's
-    # VM (see resolve_vm_for_model). In that case, splice the VM's default_model_entity
-    # into ONLY the base segment and preserve the ``&adapters/...`` suffix, so the request
-    # inherits the base VM's middleware while still resolving to the adapter's served model
-    # entity. Example: body ``myvm-ws/myvm&adapters/a-ws/a-name`` + default ``base-ws/base``
-    # → ``base-ws/base&adapters/a-ws/a-name``. A non-composite body is replaced wholesale
-    # (the existing behavior); if default_model_entity is unset, body["model"] is left as-is.
     if virtual_model.default_model_entity:
         json_body["model"] = _seed_model(virtual_model, json_body.get("model"))
 

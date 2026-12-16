@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
 from typing import Annotated
 
@@ -118,11 +119,22 @@ async def model_entity_proxy(
     validate_model_entity_name(name, field_name="name")
     logger.info(f"Model entity proxy request: {workspace}/{name}/-/{trailing_uri}")
 
-    if request.method in ("POST", "PUT", "PATCH") and not is_json_media_type(request.headers.get("content-type")):
-        await request.body()
-        virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
-        if virtual_model is None or virtual_model.name is None:
-            raise_virtual_model_not_found(workspace, name)
+    raw_body = await request.body()
+    try:
+        json_body = json.loads(raw_body) if raw_body else {}
+    except ValueError:
+        json_body = None
+
+    # The model's rails may change while the request body is arriving.
+    virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
+    if virtual_model is None or virtual_model.name is None:
+        raise_virtual_model_not_found(workspace, name)
+
+    if (
+        request.method in ("POST", "PUT", "PATCH")
+        and not is_json_media_type(request.headers.get("content-type"))
+        and not isinstance(json_body, dict)
+    ):
         return await virtual_model_raw_proxy(
             request=request,
             workspace=workspace,
@@ -135,17 +147,8 @@ async def model_entity_proxy(
             registry=registry,
         )
 
-    # Parse body before handing off — bodyless requests (e.g. GET) get an
-    # empty dict; virtual_model_proxy handles the rest.
-    try:
-        json_body = await request.json()
-    except Exception:
+    if json_body is None:
         json_body = {}
-
-    # The model's rails may change while the request body is arriving.
-    virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
-    if virtual_model is None or virtual_model.name is None:
-        raise_virtual_model_not_found(workspace, name)
     if not isinstance(json_body, dict):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Request body must be a JSON object.")
 
