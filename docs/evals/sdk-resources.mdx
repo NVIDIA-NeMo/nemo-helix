@@ -137,6 +137,8 @@ status response, including the final poll.
 Counts appear when the runner reports them. A failed or cancelled job raises `RuntimeError`
 after the callback. A timeout raises `TimeoutError`. The default limits are 600 seconds pending
 and 3,600 seconds outside pending, configurable with `pending_timeout_seconds` and `job_timeout_seconds`.
+On each nonterminal poll, the SDK checks the timeout after `on_progress` returns. Time spent running
+or awaiting the callback counts toward the pending timeout for a pending status and the job timeout otherwise.
 If the callback raises, the exception stops the wait. The remote job can continue.
 
 Use a synchronous callback with `Evaluator`. Passing an async callback raises `TypeError`.

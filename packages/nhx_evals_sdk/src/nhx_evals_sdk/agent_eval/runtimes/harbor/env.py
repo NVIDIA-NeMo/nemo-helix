@@ -41,9 +41,8 @@ def validate_harbor_agent_kwargs(
 ) -> None:
     """Reject arguments Harbor already supplies to its agent factory, without printing values."""
     # Harbor also accepts module:Class in the name field, except for its acp: registry shorthand.
-    imported = agent_import_path is not None or (
-        agent_name is not None and ":" in agent_name and not agent_name.startswith("acp:")
-    )
+    acp_shorthand = agent_name is not None and agent_name.startswith("acp:")
+    imported = agent_import_path is not None or (agent_name is not None and ":" in agent_name and not acp_shorthand)
     reserved = {
         "extra_env": "Use env_vars for literal settings and env_secrets for credentials",
         "model_name": "Use agent_model_name or " + ("source.model_name" if imported else "source.model.name"),
@@ -54,6 +53,8 @@ def validate_harbor_agent_kwargs(
         reserved["import_path"] = "Use agent_import_path or source.import_path"
     else:
         reserved["name"] = "Use agent_name or source.name"
+        if acp_shorthand:
+            reserved["registry_spec"] = "Specify the registry entry after acp: in agent_name or source.name"
     for key, hint in reserved.items():
         if key in agent_kwargs:
             raise ValueError(f"agent_kwargs.{key} conflicts with an argument supplied by Harbor. {hint}.")

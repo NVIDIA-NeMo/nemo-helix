@@ -911,6 +911,16 @@ def test_acp_registry_shorthand_uses_the_named_agent_factory() -> None:
         HarborRuntimeConfig(agent_name="acp:example", agent_kwargs={"name": "override"})
 
 
+def test_only_acp_shorthand_reserves_registry_spec() -> None:
+    kwargs = {"registry_spec": "other"}
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.registry_spec.*acp:"):
+        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs=kwargs)
+
+    assert HarborRuntimeConfig(agent_name="acp", agent_kwargs=kwargs).agent_kwargs == kwargs
+    imported = HarborRuntimeConfig(agent_name="acp:example", agent_import_path="pkg:Agent", agent_kwargs=kwargs)
+    assert imported.agent_kwargs == kwargs
+
+
 def test_runtime_config_refuses_plaintext_credentials_in_agent_kwargs() -> None:
     """A credential in ``agent_kwargs`` is refused, because Harbor would persist it beyond reach.
 
