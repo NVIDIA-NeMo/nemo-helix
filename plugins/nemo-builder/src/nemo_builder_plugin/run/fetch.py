@@ -64,7 +64,9 @@ def _download_fileset(
         target = _safe_destination(destination, entry.path)
         target.parent.mkdir(parents=True, exist_ok=True)
         response = client.download_file(workspace=workspace, name=name, path=entry.path)
-        target.write_bytes(response.read())
+        with target.open("wb") as out, response.stream(_CHUNK) as chunks:
+            for chunk in chunks:
+                out.write(chunk)
         count += 1
     return count
 
