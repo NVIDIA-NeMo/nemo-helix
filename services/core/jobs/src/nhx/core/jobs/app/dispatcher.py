@@ -1651,12 +1651,24 @@ class JobDispatcher:
                 return
             job.status = attempt.status
             try:
-                job = await store.update(job)
-                emit_job_lifecycle_event(job, attempt)
+                await self._save_job_transition(store, job, attempt)
                 return
             except EntityConflictError:
                 if try_number > 0:
                     raise
+
+    @staticmethod
+    async def _save_job_transition(
+        store: EntityClient,
+        job: HelixJob,
+        attempt: HelixJobAttempt,
+        *,
+        previous_attribution: JobAttribution | None = None,
+    ) -> HelixJob:
+        """Persist a validated Job status or current-attempt change before emitting its event."""
+        saved_job = await store.update(job)
+        emit_job_lifecycle_event(saved_job, attempt, previous_attribution=previous_attribution)
+        return saved_job
 
     async def update_attempt_status_details(
         self,
@@ -1911,7 +1923,9 @@ class JobDispatcher:
             job_entity.current_attempt_id = next_attempt.id
             job_entity.status = next_attempt.status
             job_entity.with_auth_context(auth_context)
-            job_entity = await self.store.update(job_entity)
+            job_entity = await self._save_job_transition(
+                self.store, job_entity, next_attempt, previous_attribution=attempt.submission_attribution
+            )
         except Exception:
             # No Step exists yet. Terminalize the prepared Attempt even if the
             # Job write committed but its response was lost; never delete it blindly.
@@ -1925,7 +1939,6 @@ class JobDispatcher:
             except Exception:
                 logger.exception("Could not terminalize interrupted rerun", extra={"attempt": next_attempt.id})
             raise
-        emit_job_lifecycle_event(job_entity, next_attempt, previous_attribution=attempt.submission_attribution)
         job_entity.with_auth_context(auth_context)
         await self._start_attempt(job_entity, next_attempt)
         operations_counter.add(1, attributes={"operation": "rerun_job"})
@@ -2002,8 +2015,7 @@ class JobDispatcher:
             job.current_attempt_id = attempt.id
             job.status = attempt.status
             job.with_auth_context(auth_context)
-            job = await self.store.update(job)
-            emit_job_lifecycle_event(job, attempt)
+            job = await self._save_job_transition(self.store, job, attempt)
         if attempt.status == HelixJobStatus.CREATED and not await self.has_first_attempt_step(attempt):
             await self._start_attempt(job, attempt, resume=True)
 
