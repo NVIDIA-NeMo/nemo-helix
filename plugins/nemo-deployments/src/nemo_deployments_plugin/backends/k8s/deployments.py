@@ -128,7 +128,7 @@ def build_deployment_body(
         kind="Deployment",
         metadata=k8s.client.V1ObjectMeta(name=resource_name, labels=labels),
         spec=k8s.client.V1DeploymentSpec(
-            replicas=1,
+            replicas=k8s_config.replicas if k8s_config else 1,
             selector=k8s.client.V1LabelSelector(match_labels=selector_labels),
             template=k8s.client.V1PodTemplateSpec(
                 metadata=k8s.client.V1ObjectMeta(
@@ -554,6 +554,7 @@ async def create_deployment(
             expected_labels=identity_labels,
             endpoints=endpoints,
             pod=pod,
+            expected_replicas=k8s_config.replicas if k8s_config else 1,
         )
     except DeploymentConfigError as exc:
         return BackendStatusUpdate(status="FAILED", status_message=str(exc))
@@ -646,6 +647,7 @@ async def read_deployment_status(
             expected_labels=expected_labels,
             endpoints=endpoints,
             pod=pod,
+            expected_replicas=k8s_config.replicas if k8s_config else 1,
         )
     except ApiException as exc:
         if exc.status == 404:

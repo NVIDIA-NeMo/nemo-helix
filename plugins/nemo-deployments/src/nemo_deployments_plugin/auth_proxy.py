@@ -78,7 +78,11 @@ def _upstream_base_url(*, docker: bool) -> str:
 
 
 def build_auth_proxy_container(
-    config: DeploymentConfig, *, docker: bool = False, auth_context: AuthContext | None = None
+    config: DeploymentConfig,
+    *,
+    docker: bool = False,
+    kubernetes_api: bool = False,
+    auth_context: AuthContext | None = None,
 ) -> Container | None:
     """Return the auth-proxy sidecar Container for *config*, or None.
 
@@ -100,7 +104,7 @@ def build_auth_proxy_container(
     )
     if spec and spec.workload_kind and (component := CREDENTIALLESS_COMPONENTS.get(spec.workload_kind)):
         if (
-            not docker
+            not (docker or (kubernetes_api and component == "api"))
             or not auth_context
             or auth_context.principal_id != REGISTRY_PRINCIPAL
             or auth_context.principal_on_behalf_of
@@ -113,7 +117,7 @@ def build_auth_proxy_container(
             or (component == "task" and config.restart_policy != "Never")
             or config.init_containers
         ):
-            raise ValueError("Plugin mode requires a registry-owned Docker component without workload credentials")
+            raise ValueError("Plugin mode requires a registry-owned component without workload credentials")
         return None
     if registry_owned or (spec and spec.workload_kind == PLUGIN_WORKLOAD_KIND):
         raise ValueError("Legacy plugin sidecars require uninstall and reinstall")

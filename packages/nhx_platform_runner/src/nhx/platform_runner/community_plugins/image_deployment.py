@@ -27,7 +27,9 @@ from nemo_helix_plugin.deployments.types import (
     ContainerPort,
     CreateDeploymentConfigRequest,
     CreateDeploymentRequest,
+    DeploymentBackendConfig,
     HTTPGetAction,
+    K8sDeploymentConfig,
     Probe,
     RequestContainer,
     RequestEnvVar,
@@ -36,6 +38,12 @@ from nemo_helix_plugin.deployments.types import (
 )
 from nhx.common.auth.access_keys import ACCESS_KEY_JWKS_PATH, platform_token_issuer
 from nhx.common.config import get_auth_config, get_platform_config
+from pydantic import BaseModel, Field
+
+
+class KubernetesPlacement(BaseModel, frozen=True):
+    executor: str = Field(min_length=1)
+    namespace: str = Field(pattern=r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$", max_length=63)
 
 
 @dataclass(frozen=True)
@@ -45,12 +53,21 @@ class ApiDeploymentPlan:
     deployment: CreateDeploymentRequest
 
 
-def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID | None) -> None:
+def validate_api(
+    manifest: DeploymentManifest[EnvSetting], installation_id: UUID | None, placement: KubernetesPlacement | None = None
+) -> None:
     plugin = manifest.plugin
     api = plugin.components.api
     if not api:
         raise ValueError("Local plugin deployment requires an API component")
-    if api.replicas != 1:
+    if placement:
+        if installation_id is None:
+            raise ValueError("Kubernetes plugin APIs require an authenticated installation")
+        if plugin.components.controller or plugin.components.tasks:
+            raise ValueError("Kubernetes currently supports API-only plugin installs")
+        if api.replicas > 32:
+            raise ValueError("Kubernetes plugin APIs support at most 32 replicas")
+    elif api.replicas != 1:
         raise ValueError("Local plugin deployment supports exactly one API replica")
     controller = plugin.components.controller
     if controller and not isinstance(controller.source, ImageSource):
@@ -102,8 +119,9 @@ def plan_image_api(
     *,
     installation_id: UUID | None = None,
     resolved_image: ImageSource | None = None,
+    placement: KubernetesPlacement | None = None,
 ) -> ApiDeploymentPlan:
-    validate_api(manifest, installation_id)
+    validate_api(manifest, installation_id, placement)
     plugin = manifest.plugin
     api = plugin.components.api
     assert api is not None
@@ -117,7 +135,7 @@ def plan_image_api(
         for item in api.secrets
     )
     origin = urlsplit(get_platform_config().effective_advertised_base_url)
-    if origin.hostname in {"localhost", "127.0.0.1", "::1"}:
+    if not placement and origin.hostname in {"localhost", "127.0.0.1", "::1"}:
         authority = "host.docker.internal" + (f":{origin.port}" if origin.port else "")
         origin = origin._replace(netloc=authority)
     env.extend(
@@ -154,6 +172,11 @@ def plan_image_api(
         config=CreateDeploymentConfigRequest(
             name=name,
             containers=[container],
+            backendConfig=DeploymentBackendConfig(
+                k8s=K8sDeploymentConfig(namespace=placement.namespace, replicas=api.replicas)
+            )
+            if placement
+            else DeploymentBackendConfig(),
             restartPolicy="Always",
             workloadIdentity=WorkloadIdentitySpec(
                 enabled=False, workloadKind=INVOCATION_KIND, workloadId=str(installation_id)
@@ -162,5 +185,7 @@ def plan_image_api(
             else None,
             labels={"nhx.nvidia.com/plugin": plugin.name, "nhx.nvidia.com/plugin-component": "api"},
         ),
-        deployment=CreateDeploymentRequest(name=name, deployment_config=name, desired_state="READY"),
+        deployment=CreateDeploymentRequest(
+            name=name, deployment_config=name, desired_state="READY", executor=placement.executor if placement else None
+        ),
     )

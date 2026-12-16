@@ -25,6 +25,7 @@ from nhx.common.auth.token_resolver import resolve_bearer_token
 from nhx.common.config import AuthConfig
 from nhx.common.config.base import TokenSigningConfig
 from nhx.platform_runner.community_plugins import gateway, registration, runtime
+from nhx.platform_runner.community_plugins.image_deployment import KubernetesPlacement
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentObservation
 from nhx.platform_runner.community_plugins.registration import PluginInstallation
 
@@ -238,6 +239,48 @@ def test_management_view_does_not_expose_private_registration(installed: PluginI
     assert "MODE" in public and installed.consent_sha256 in public
     for private in ("private-literal", "installation_id", "approved_by", "dep-id"):
         assert private not in public
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        "{service}.phoenix-plugins.svc.cluster.local:8000",
+        "{service}.default.svc.cluster.local:8000",
+        "{service}.phoenix-plugins.svc.cluster.local:8080",
+        "other.phoenix-plugins.svc.cluster.local:8000",
+    ],
+)
+async def test_k8s_route_must_match_registered_service(
+    installed: PluginInstallation, authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name
+
+    placement = KubernetesPlacement(namespace="phoenix-plugins", executor="plugins-k8s")
+    installed.kubernetes = placement
+    monkeypatch.setattr(runtime, "check_executor", lambda executor: placement)
+    service = k8s_deployment_resource_name("system", "plugin-demo-api")
+    url = "http://" + authority.format(service=service)
+    dep = {
+        "id": "dep-id",
+        "workspace": "system",
+        "name": "plugin-demo-api",
+        "deployment_config": "plugin-demo-api",
+        "desired_state": "READY",
+        "status": "READY",
+        "executor": "plugins-k8s",
+        "endpoints": [{"name": "http", "url": url, "protocol": "http"}],
+    }
+    async with AsyncNemoClient(
+        base_url="http://platform",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=dep))),
+        owns_http_client=True,
+    ) as client:
+        deployments = AsyncDeploymentsClient.from_client(client)
+        if url == f"http://{service}.phoenix-plugins.svc.cluster.local:8000":
+            assert await runtime.live_base(installed, deployments) == url
+        else:
+            with pytest.raises(HTTPException, match="Unexpected Kubernetes plugin Service"):
+                await runtime.live_base(installed, deployments)
 
 
 @pytest.mark.parametrize(

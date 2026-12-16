@@ -190,6 +190,13 @@ class DockerDeploymentConfig(BaseModel):
 
 
 class K8sDeploymentConfig(BaseModel):
+    replicas: int = Field(
+        default=1,
+        ge=1,
+        le=32,
+        strict=True,
+        description="Desired replicas for a Kubernetes Deployment (not Job parallelism).",
+    )
     namespace: str | None = None
     service_account: str | None = Field(default=None, alias="serviceAccount")
     node_selector: dict[str, str] = Field(default_factory=dict, alias="nodeSelector")

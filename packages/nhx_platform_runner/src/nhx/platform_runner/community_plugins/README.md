@@ -13,7 +13,7 @@ using any language/runtime/host; registration neither deploys it nor invokes its
 Python entry points. The earlier wheel/virtualenv/subprocess prototype has been
 removed from this implementation.
 
-## Version 2: single local Docker API
+## Version 2: local Docker API
 
 `schema_version: 2` adds `plugin.components` and requested `permissions` (dotted
 Helix permission IDs, not OAuth scopes). Preview validates declarations only; it
@@ -45,7 +45,26 @@ This is an operator action, not a workspace-user job submission. Retrying a UUID
 while the run is retained. At most 32 runs are retained per installation; disable/uninstall cancels and removes
 all of them. After re-enabling, use a fresh UUID for new work.
 
-Standalone controller/task installs and multiple API replicas are not supported yet. Use v1 for external services.
+Docker supports one API replica. Standalone controller/task installs are not supported. Use v1 for external services.
+
+### Kubernetes API rollout
+
+For an authenticated API-only install, mount a platform config with `platform.runtime: kubernetes`.
+Select a named `k8s` executor under `deployments.default_executor` and explicitly set that executor's
+`config.default_namespace` to a dedicated workload namespace. `components.api.replicas` may be 1–32;
+the gateway waits for the requested count and uses the expected ClusterIP Service. Phoenix pods do not
+mount a Kubernetes service-account token. The advertised Helix HTTPS origin must be reachable and
+trusted from the pods. Controllers and one-shot tasks are still Docker-only.
+
+On a fresh authenticated cluster, verify that the chart's `platform-seed` Job completes **before preview**.
+Setting `auth.admin_email` identifies the recipient; it does not itself create a binding. If the Job logs
+`403` creating the `role_binding` in `system`, check the **workload** token scopes (not just the human
+admin's scopes). A read-only workload scope cannot perform the seed write. In the disposable Phoenix
+fixture the seed used `platform:read platform:write`, the HTTPS gateway as `NHX_BASE_URL`, and the
+fixture CA via `NHX_CLIENT_SSL_CERT_FILE`. Don't disable authorization or TLS verification to seed it.
+
+Multiple Phoenix pods do not imply multiple gateway workers: invocation capabilities are still local
+to the issuing gateway process. Keep one gateway worker for callback-enabled installs.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces where the gateway may broker the listed operations during a user invocation.

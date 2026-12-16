@@ -1251,6 +1251,13 @@ components:
       title: JsonValue
     K8sDeploymentConfig:
       properties:
+        replicas:
+          type: integer
+          maximum: 32.0
+          minimum: 1.0
+          title: Replicas
+          description: Desired replicas for a Kubernetes Deployment (not Job parallelism).
+          default: 1
         namespace:
           title: Namespace
           type: string

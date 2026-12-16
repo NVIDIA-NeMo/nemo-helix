@@ -52,6 +52,7 @@ from nemo_helix_plugin.auth.workload_identity import (
     get_workload_identity_token_audience,
     workload_identity_env,
 )
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.config import ImagePullSecret, get_platform_config
 
 CONFIG_FILES_VOLUME = "config-files"
@@ -252,6 +253,8 @@ def validate_workload_config(config: DeploymentConfig) -> None:
 
 
 def validate_config_for_job(config: DeploymentConfig) -> None:
+    if config.backend_config.k8s and config.backend_config.k8s.replicas != 1:
+        raise DeploymentConfigError("replicas applies to Kubernetes Deployments, not Jobs")
     config = resolve_deployment_auth_config(config)
     validate_workload_config(config)
     if config.restart_policy == "Always":
@@ -259,7 +262,7 @@ def validate_config_for_job(config: DeploymentConfig) -> None:
 
 
 def validate_config_for_deployment(config: DeploymentConfig) -> None:
-    config = resolve_deployment_auth_config(config)
+    config = resolve_deployment_auth_config(config, kubernetes_api=True)
     validate_workload_config(config)
     if config.restart_policy != "Always":
         raise DeploymentConfigError("restart_policy Always is required for Deployment + Service")
@@ -589,7 +592,7 @@ def compile_workload(
     non-empty, a single per-deployment ``Secret`` is compiled and mounted into
     every container via ``envFrom``.
     """
-    config = resolve_deployment_auth_config(config)
+    config = resolve_deployment_auth_config(config, kubernetes_api=pod_restart_policy == "Always")
     validate_workload_config(config)
     pvc_mounts = _collect_pvc_mounts(config)
     volumes = build_pod_volumes(workspace=workspace, mounts=pvc_mounts)
@@ -629,7 +632,9 @@ def compile_workload(
     # container. It receives workload identity when enabled because the proxy is
     # the component that forwards bearer-authenticated platform calls upstream,
     # but it deliberately does NOT receive the workload's secret envFrom.
-    auth_proxy = build_auth_proxy_container(config, auth_context=auth_context)
+    auth_proxy = build_auth_proxy_container(
+        config, kubernetes_api=pod_restart_policy == "Always", auth_context=auth_context
+    )
     if auth_proxy is not None:
         init_containers.append(
             build_container(
@@ -659,6 +664,9 @@ def compile_workload(
         "restart_policy": pod_restart_policy,
         "containers": main_containers,
     }
+    if config.workload_identity and config.workload_identity.workload_kind == INVOCATION_KIND:
+        # No Helix proof or ambient Kubernetes API credential belongs inside publisher code.
+        pod_spec_kwargs.update(automount_service_account_token=False, enable_service_links=False)
     if init_containers:
         pod_spec_kwargs["init_containers"] = init_containers
     if volumes:
