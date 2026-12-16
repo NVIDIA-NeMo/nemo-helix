@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
@@ -453,7 +453,10 @@ class TestFilesetsAreCheckedAsTheCaller:
 
     STATUS = {"ws-a/ctx": 200, "tools/fs-tools": 403, "ws-a/gone": 404}
 
-    def _post(self, monkeypatch: pytest.MonkeyPatch, submit) -> tuple[httpx.Response, list[httpx.Request]]:
+    def _post(
+        self, monkeypatch: pytest.MonkeyPatch, submit: Callable[..., Awaitable[SubmitResult]]
+    ) -> tuple[int, str, list[httpx.Request]]:
+        """The route's status and body, and the requests it sent the platform."""
         requests: list[httpx.Request] = []
 
         def platform(request: httpx.Request) -> httpx.Response:
@@ -491,7 +494,8 @@ class TestFilesetsAreCheckedAsTheCaller:
         app = _app(AsyncMock())
         app.dependency_overrides[get_nemo_client] = lambda: client
         body = {"name": "build", "revision": 1, "build_specs": [{"source": {"fileset": "ctx"}}]}
-        return TestClient(app).post("/v2/workspaces/ws-a/builds", json=body), requests
+        response = TestClient(app).post("/v2/workspaces/ws-a/builds", json=body)
+        return response.status_code, response.text, requests
 
     def test_a_fileset_is_readable_only_when_files_returns_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen: dict[str, bool] = {}
@@ -502,9 +506,9 @@ class TestFilesetsAreCheckedAsTheCaller:
                 seen[ref] = await fileset_readable(workspace, name)
             return SubmitResult(job="builder-build-1", images=[])
 
-        response, requests = self._post(monkeypatch, submit)
+        status, text, requests = self._post(monkeypatch, submit)
 
-        assert response.status_code == 201, response.text
+        assert status == 201, text
         assert seen == {"ws-a/ctx": True, "tools/fs-tools": False, "ws-a/gone": False}
         assert [r.url.path for r in requests if "/filesets/" in r.url.path] == [
             "/apis/files/v2/workspaces/ws-a/filesets/ctx",
@@ -518,7 +522,7 @@ class TestFilesetsAreCheckedAsTheCaller:
                 "the build reads filesets that don't exist, or that you can't read: tools/fs-tools"
             )
 
-        response, _ = self._post(monkeypatch, submit)
+        status, text, _ = self._post(monkeypatch, submit)
 
-        assert response.status_code == 409
-        assert "tools/fs-tools" in response.json()["detail"]
+        assert status == 409
+        assert "tools/fs-tools" in text

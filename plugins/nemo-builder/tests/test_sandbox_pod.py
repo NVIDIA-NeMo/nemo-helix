@@ -33,6 +33,7 @@ from nemo_builder_plugin.steps import (
     SandboxSpec,
     WorkLayout,
 )
+from urllib3 import HTTPConnectionPool
 from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 
@@ -558,7 +559,8 @@ class TestAwaitPod:
 
     def test_a_watch_that_goes_silent_is_opened_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
         phase, timeouts, _ = self._await(
-            monkeypatch, [ReadTimeoutError(None, "", "read timed out"), [self._event("Succeeded")]]
+            monkeypatch,
+            [ReadTimeoutError(HTTPConnectionPool("api.test"), "", "read timed out"), [self._event("Succeeded")]],
         )
         assert phase == "Succeeded"
         assert len(timeouts) == 2
