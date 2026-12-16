@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal, Self, Union
 from nemo_helix_plugin.deployment import DEPLOYMENT_CONFIG_DESCRIPTION, DeploymentParams
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.integrations import IntegrationsSpec
+from nemo_helix_plugin.jobs.image import PINNED_IMAGE_REF_PATTERN
 from nhx.customization_common.schema import (
     LearningRateDefault,
     NamespacedModel,
@@ -20,7 +21,7 @@ from nhx.customization_common.schemas.values import OutputNameType
 from nhx.customization_common.training.reporting import ProgressReportingConfig
 from nhx.rl.app.jobs.training.schemas import BatchingStrategy, OptimizerType, PolicyBackend
 from nhx.rl.entities.values import TrainingType
-from pydantic import ConfigDict, Discriminator, Field, model_validator
+from pydantic import ConfigDict, Discriminator, Field, field_validator, model_validator
 
 
 class RlSchema(NamespacedModel):
@@ -864,6 +865,48 @@ def trains_lora_adapter(training: TrainingMethod) -> bool:
     return isinstance(training, GRPOTraining) and training.finetuning_type == "lora"
 
 
+GYM_IMAGE_TREE = "/opt/nemo-rl/3rdparty/Gym-workspace/Gym"
+"""Where the Gym tree sits in nhx-gym-host-rl and the environment images built from it."""
+
+ENVIRONMENT_DESCRIPTION = "Environment fileset reference. A GRPO job sets this or environment_image, not both."
+
+
+class GymEnvironmentImage(RlSchema):
+    """A NeMo Gym environment built into a container image, which the job's Gym sandbox runs."""
+
+    image: str = Field(
+        pattern=PINNED_IMAGE_REF_PATTERN,
+        description=(
+            "Image pinned by digest (registry/repo@sha256:<64 hex>), built FROM the nhx-gym-host-rl image of "
+            f"this release with the environment's servers under {GYM_IMAGE_TREE} and their venvs prefetched. "
+            "The platform operator approves it in platformConfig.rl.gym_environment_images."
+        ),
+        examples=["nvcr.io/my-org/math-env@sha256:" + "0" * 64],
+    )
+    config_paths: list[str] = Field(
+        min_length=1,
+        description=(
+            f"Gym config YAMLs to load, relative to the image's Gym tree ({GYM_IMAGE_TREE}). Include the "
+            "policy model server's config, such as "
+            "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml."
+        ),
+        examples=[
+            [
+                "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml",
+                "resources_servers/math_with_judge/configs/math_with_judge.yaml",
+            ]
+        ],
+    )
+
+    @field_validator("config_paths")
+    @classmethod
+    def _relative_contained_paths(cls, paths: list[str]) -> list[str]:
+        for path in paths:
+            if not path or path.startswith(("/", "\\")) or ".." in path.split("/"):
+                raise ValueError(f"config_paths entry must be relative and contained: {path!r}")
+        return paths
+
+
 class RlJobOutput(RlSchema):
     """Canonical NeMo-RL job spec (output of the plugin transform)."""
 
@@ -873,7 +916,11 @@ class RlJobOutput(RlSchema):
     backend: Literal["rl"] = "rl"
     model: str = Field(description="Model entity reference ('name' or 'workspace/name').")
     dataset: str = Field(description="Dataset fileset reference ('name' or 'workspace/name').")
-    environment: str | None = Field(default=None)
+    environment: str | None = Field(default=None, description=ENVIRONMENT_DESCRIPTION)
+    environment_image: GymEnvironmentImage | None = Field(
+        default=None,
+        description="GRPO environment built into a container image, in place of an environment fileset.",
+    )
     training: TrainingMethod = Field(description="Training method and hyperparameters.")
     integrations: IntegrationsSpec | None = Field(default=None)
     output: OutputResponse = Field(description="Output artifact created by this job.")
@@ -915,9 +962,13 @@ class RlJobOutput(RlSchema):
                 f"batch_size ({gb}) must be divisible by micro_batch_size ({mb}) * "
                 f"data_parallel_size ({derived_dp}) = {divisor}."
             )
+        if self.environment_image is not None and not isinstance(training, GRPOTraining):
+            raise ValueError("environment_image applies only to GRPO jobs.")
         if isinstance(training, GRPOTraining):
-            if not self.environment:
-                raise ValueError("GRPO jobs require an environment fileset reference.")
+            if bool(self.environment) == (self.environment_image is not None):
+                raise ValueError(
+                    "GRPO jobs take exactly one of environment (a fileset reference) and environment_image."
+                )
             # NeMo-RL gates the Tables on `wandb_enabled AND the flag`, so without the
             # integration this is a silent no-op.
             if training.log_nemo_gym_full_result_tables and (

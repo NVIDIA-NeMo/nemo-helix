@@ -123,7 +123,7 @@ def _compile(root: Path, *, lora: bool, moe: bool = False) -> dict:
             sandbox_environment_path="/job/environment",
             sandbox_dataset_path="/job/dataset",
             sandboxed=True,
-            gym_runtime_image="nvcr.io/nvidia/nhx-rl-training:test",
+            gym_runtime_image="nvcr.io/nvidia/nhx-gym-host-rl:test",
         ),
         training=TrainingStepConfig.TrainingConfig(
             training_type=TrainingType.GRPO,

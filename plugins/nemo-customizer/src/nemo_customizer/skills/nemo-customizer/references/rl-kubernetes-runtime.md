@@ -108,7 +108,8 @@ job fails in a way that matches:
 | `rl.sandbox_rollout_max_in_flight` | NeMo-RL's 8 | In-flight rollouts are chunk × this. Raise in proportion when lowering the chunk, or step throughput falls with it |
 | `rl.sandbox_ttl_s` | NeMo-RL's 14400 (4h) | A run outliving the reap timer loses its sandbox mid-rollout and fails with a proxy 502. Must exceed the longest accepted run; capped by the server's `max_sandbox_timeout_seconds` |
 | `rl.sandbox_resources` | `cpu: "4"`, `memory: 8Gi` | Sandbox OOMKilled mid-rollout, surfacing as a proxy 502 rather than a memory error. The pod runs one Gym server process per config entry plus its own Ray. The OpenSandbox SDK default (1 CPU / 2Gi) is too small for that |
-| `rl.gym_runtime_image` | the `nhx-rl-training` image | Only if the sandbox must run a different image |
+| `rl.gym_runtime_image` | the release's `nhx-gym-host-rl` image | Only if FileSet environments must run in a different sandbox image. It must start the Gym host with its own `CMD` |
+| `rl.gym_environment_images` | empty (approves none) | A job naming `environment_image` fails at submit with "is not approved". Add the image, pinned by digest |
 
 Reference (local platform config): `docs/set-up/manage-jobs.mdx` (execution
 backends — `kubernetes_job`), `docs/set-up/config-reference.mdx`

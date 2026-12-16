@@ -62,11 +62,14 @@ async def transform_input_to_output(
     await check_dataset_access(platform, input_spec.dataset, workspace)
 
     if training_type == TrainingType.GRPO:
-        if not input_spec.environment:
-            raise ValueError("GRPO jobs require an environment fileset reference.")
-        await check_environment_access(platform, input_spec.environment, workspace)
-        await check_environment_package(platform, input_spec.environment, workspace)
+        if bool(input_spec.environment) == (input_spec.environment_image is not None):
+            raise ValueError("GRPO jobs take exactly one of environment (a fileset reference) and environment_image.")
+        if input_spec.environment:
+            await check_environment_access(platform, input_spec.environment, workspace)
+            await check_environment_package(platform, input_spec.environment, workspace)
         await check_gym_dataset_layout(platform, input_spec.dataset, workspace)
+    elif input_spec.environment_image is not None:
+        raise ValueError("environment_image applies only to GRPO jobs.")
 
     model_spec = model_entity.spec
     head_type = getattr(model_spec, "head_type", None) if model_spec else None
@@ -92,6 +95,7 @@ async def transform_input_to_output(
         model=input_spec.model,
         dataset=input_spec.dataset,
         environment=input_spec.environment,
+        environment_image=input_spec.environment_image,
         training=input_spec.training,
         integrations=input_spec.integrations,
         output=output,

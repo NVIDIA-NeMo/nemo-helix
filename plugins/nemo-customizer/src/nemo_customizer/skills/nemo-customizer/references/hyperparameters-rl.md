@@ -34,7 +34,7 @@ Discriminated by `training.type`: `"dpo"` or `"grpo"`. **`training.type` is requ
 
 ## GRPO job JSON layout (NeMo Gym)
 
-GRPO needs **two** FileSets beyond the model: an environment package (code + config that runs a rollout and returns a reward) and a dataset of Gym rollout rows. The **nemo-gym-environments** skill builds, converts, validates and uploads both. Then submit:
+GRPO needs **two** FileSets beyond the model: an environment package (code + config that runs a rollout and returns a reward) and a dataset of Gym rollout rows. The **nemo-gym-environments** skill builds, converts, validates and uploads both. Instead of the environment FileSet, a job can set `environment_image`: an image built `FROM` the release's `nhx-gym-host-rl` with the environment installed, pinned by digest and approved by the operator (`rl.gym_environment_images`), plus `config_paths` relative to the image's Gym tree. See `docs/customizer/grpo-training.mdx`, "Run an environment from a container image". Then submit:
 
 ```json
 {

@@ -23,6 +23,8 @@ Unlike SFT or DPO, GRPO takes **two** FileSets:
 
 Plus a registered model entity, exactly as for the other backends.
 
+Instead of an environment FileSet, a job can name a container image with the environment built in. See [Run an environment from a container image](#run-an-environment-from-a-container-image).
+
 <Note>
   Prompt JSONL must **not** live inside the environment package. Schema
   validation rejects any `.jsonl` in the environment FileSet, so keep the two
@@ -74,7 +76,7 @@ Rules that apply to every format:
 
 ## How dependencies are installed
 
-The format you choose does not change _what runs_ — all three start on the same Gym runtime. It changes where dependencies come from, and that is what usually decides whether a job starts at all.
+The format you choose does not change _what runs_ — all three start on the same Gym runtime, the `nhx-gym-host-rl` sandbox image, which carries the training image's `nemo-gym`, `ray` and `openai`. It changes where dependencies come from, and that is what usually decides whether a job starts at all.
 
 There are two installs at job start:
 
@@ -94,7 +96,7 @@ A `wheels-v1` job runs with no egress only when `wheels/` carries all of:
 - `ray[default]` and `openai` at the versions the image pins, which Gym appends to every install;
 - **`pip`** — `uv venv --seed` installs it into each new virtualenv _before_ any dependency install, resolving it like any other package.
 
-Servers the package does not ship, such as `simple_agent`, `vllm_model` and the `legacy_agent` relay, are built from the image's Gym checkout with `uv sync --locked` against **their own** `uv.lock`. Offline that reads only the uv cache and ignores `wheels/`, and the locks pin different versions than the training image (for example `virtualenv`). The packager therefore also writes `server-wheels/`: the exact versions those locks pin that `wheels/` lacks (source archives for pins with no wheel). It is a search pool only and may hold several versions of one project. When present, the Gym host names a package index, so Gym installs each locked server with `uv pip install --no-deps` from the pool instead.
+A server whose venv the sandbox image already holds is reused as is: `nhx-gym-host-rl` prebuilds the venvs of `vllm_model` and of the servers its built-in `math_with_judge` config starts. Other servers the package does not ship, such as the `legacy_agent` relay, are built from the image's Gym checkout with `uv sync --locked` against **their own** `uv.lock`. Offline that reads only the uv cache and ignores `wheels/`, and the locks pin different versions than the training image (for example `virtualenv`). The packager therefore also writes `server-wheels/`: the exact versions those locks pin that `wheels/` lacks (source archives for pins with no wheel). It is a search pool only and may hold several versions of one project. When present, the Gym host names a package index, so Gym installs each locked server with `uv pip install --no-deps` from the pool instead.
 
 The virtualenv is created empty, so nothing carries over from the image. Completeness of `wheels/` and `server-wheels/` is what makes an offline run work, not the format name. Full detail: [GRPO Environment Packages](/documentation/customizer-reference/tutorials/grpo-environment-packages#dependencies).
 
@@ -258,6 +260,49 @@ uv run --package nhx-rl pi-to-gym-conversion --validate-only ./my-env-pkg
 
 Despite the command's name this validates any of the three formats, not just converter output. It prints `{"valid": true, "format": "...", "name": "..."}` or exits non-zero with the specific violation. The same checks run at submit time, so validating locally catches the failure earlier and for free.
 
+## Run an environment from a container image
+
+An environment FileSet is installed into the Gym sandbox each time a job starts. Alternatively, build the environment into a container image once, pin it by digest, and name it in the job. The servers and their venvs are installed when you build the image, so the job runs offline and repeats exactly.
+
+Every GRPO job's Gym sandbox runs `nhx-gym-host-rl`, the Gym host built with the NeMo Gym, Ray and OpenAI versions the training image runs. An environment image extends it:
+
+1. Build `FROM nvcr.io/nvidia/nemo-helix/nhx-gym-host-rl:<image-tag>`, with the tag of your deployment's release.
+2. Put each server under the image's Gym tree, `/opt/nemo-rl/3rdparty/Gym-workspace/Gym`, as `<kind>/<name>/`, where `<kind>` is `resources_servers`, `responses_api_agents` or `responses_api_models`.
+3. Prefetch the venvs of every server your configs start, with `gym env prefetch`. The sandbox reuses a venv the image already holds; a missing one is built at job start, which needs sandbox egress.
+4. Push the image and record its digest.
+
+```dockerfile
+FROM nvcr.io/nvidia/nemo-helix/nhx-gym-host-rl:<image-tag>
+COPY my_server/ /opt/nemo-rl/3rdparty/Gym-workspace/Gym/resources_servers/my_server/
+RUN gym env prefetch \
+      "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml,resources_servers/my_server/configs/my_server.yaml]" \
+      "++policy_base_url=http://127.0.0.1:9/v1" "++policy_api_key=unused" "++policy_model_name=unused" \
+      "++uv_venv_dir=${NEMO_GYM_VENV_DIR}" "++uv_cache_dir=${UV_CACHE_DIR}"
+```
+
+The platform operator approves each image by digest in `rl.gym_environment_images` (see [Cluster prerequisites](#cluster-prerequisites)). A job naming an image that is not pinned by digest, or not on that list, fails at submit.
+
+Then set `environment_image` in place of `environment`:
+
+```json
+{
+  "model": "default/qwen3-0.6b",
+  "dataset": "default/math-dataset",
+  "environment_image": {
+    "image": "registry.example.com/team/my-env@sha256:<64 hex digits>",
+    "config_paths": [
+      "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml",
+      "resources_servers/my_server/configs/my_server.yaml"
+    ]
+  },
+  "training": { "type": "grpo", "num_generations_per_prompt": 8 }
+}
+```
+
+`config_paths` are relative to the image's Gym tree. Unlike a FileSet package, an image ships no `policy_model` server of its own, so include a policy model config such as Gym's `vllm_model_for_training.yaml`, as above. The image runs offline unless the operator enables `rl.sandbox_allow_internet`.
+
+`nhx-gym-host-rl` itself ships Gym's built-in `math_with_judge` environment with its venvs prefetched, so it also works as an environment image for that environment once approved.
+
 ## Prompt dataset format
 
 GRPO rows are **rollout rows**, not prompt/completion pairs and not preference triples. The prompt goes under `responses_create_params.input`, in OpenAI Responses API shape.
@@ -348,7 +393,7 @@ There is no `grpo` subcommand. GRPO submits through `nemo customization rl --job
 nemo customization rl --job-json ./job.json --workspace default
 ```
 
-`training.type` is required — it is the union discriminator, and omitting it fails with `union_tag_not_found` rather than defaulting to DPO. `model`, `dataset`, and `environment` are plain string references.
+`training.type` is required — it is the union discriminator, and omitting it fails with `union_tag_not_found` rather than defaulting to DPO. `model`, `dataset`, and `environment` are plain string references. A job sets `environment` or `environment_image`, not both.
 
 Read the `rl-<hex>` job id from the `name` field of the command's JSON output; `nemo customization rl` has no `--name` flag.
 
@@ -612,8 +657,10 @@ GRPO fails at submit, before any GPU is claimed, unless the platform operator ha
 | `rl.job_storage_pvc_claim`                                         | The claim the Gym sandbox mounts to read the environment and dataset. The Helm chart sets this to its job-storage PVC. Set it yourself only outside Helm, or when job storage uses a different claim                              |
 | `rl.sandbox_allow_internet`                                        | Needed whenever an environment's venv build has to reach a package index — every `native-v1` package and any wheels package whose closure is incomplete. Converter-built `adapter-wheels-v1` packages do not need it at job start |
 | `rl.sandbox_public_dns_allow`                                      | Extra hosts, consulted only when the above is on. The built-in allowance covers `*.com` and `*.org`, so a host on another TLD (for example `hub.primeintellect.ai`) must be named                                                  |
+| `rl.gym_environment_images`                                        | Environment images jobs may name in `environment_image`, each pinned by digest (`registry/repo@sha256:<64 hex>`). Empty, the default, approves none                                                                                 |
+| `rl.gym_runtime_image`                                             | The image the Gym sandbox runs for FileSet environments. Defaults to the release's `nhx-gym-host-rl`; a replacement must start the Gym host with its own `CMD`, as that image does                                                 |
 
-Each key can also be overridden with an environment variable. Submit errors use those names: `NHX_SANDBOX_CLUSTER_CAPABLE`, `NHX_RL_JOB_STORAGE_PVC_CLAIM`, `NHX_RL_SANDBOX_ALLOW_INTERNET`, and `NHX_RL_SANDBOX_PUBLIC_DNS_ALLOW`.
+Each key can also be overridden with an environment variable. Submit errors use those names: `NHX_SANDBOX_CLUSTER_CAPABLE`, `NHX_RL_JOB_STORAGE_PVC_CLAIM`, `NHX_RL_SANDBOX_ALLOW_INTERNET`, `NHX_RL_SANDBOX_PUBLIC_DNS_ALLOW`, `NHX_RL_GYM_ENVIRONMENT_IMAGES`, and `NHX_RL_GYM_RUNTIME_IMAGE`.
 
 If a submit fails on either of the first two, that is a platform configuration gap, not a problem with your package. Neither is settable per job.
 

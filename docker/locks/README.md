@@ -60,6 +60,10 @@ The Gym task and sandbox-host images use separate lock projects:
   evaluation.
 - `docker/gym-host/Dockerfile` uses `nhx-gym-host` for the Gym runtime that
   Evaluator provisions through OpenSandbox.
+- The same Dockerfile's `rl` flavor (`nhx-gym-host-rl`, GRPO's Gym sandbox) has no
+  lock project here. It installs the NeMo-RL fork's Gym at `NEMO_RL_REF`, constrained
+  to that fork's `uv.lock` for the `nemo_gym` extra, so it moves with the training
+  image's pin instead of a second lock.
 
 The locks are separate from the workspace because Gym and Ray are image-specific
 dependencies that are intentionally excluded from the shared CPU task
