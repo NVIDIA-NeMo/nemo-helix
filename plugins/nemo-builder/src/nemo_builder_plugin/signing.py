@@ -102,7 +102,11 @@ def attach_signature(
 
 
 def _stored_signature(layer: Mapping[str, object]) -> bytes:
-    """A signature layer's signature, or no bytes when it carries none this module could have written."""
+    """A signature layer's signature, or no bytes when it carries none this module could have written.
+
+    Ignoring an unreadable annotation is safe: no bytes never verify, so the layer is kept and a new signature is
+    added beside it. The worst case is one extra signature; an image is never left unsigned.
+    """
     annotations = layer.get("annotations")
     encoded = annotations.get(SIGNATURE_ANNOTATION) if isinstance(annotations, dict) else None
     if not isinstance(encoded, str):
