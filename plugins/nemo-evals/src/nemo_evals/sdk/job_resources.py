@@ -11,6 +11,7 @@ import logging
 import tarfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from inspect import isawaitable, iscoroutine
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -189,7 +190,11 @@ def _poll_until_terminal(
         log.info(json.dumps(log_payload, separators=(",", ":")))
         if on_progress is not None:
             # The callback must not be able to change the terminal result or its error details.
-            on_progress(status_response.model_copy(deep=True))
+            result = on_progress(status_response.model_copy(deep=True))
+            if isawaitable(result):
+                if iscoroutine(result):
+                    result.close()
+                raise TypeError("on_progress must be synchronous for this job. Use AsyncEvaluator for async callbacks.")
 
         if status in _TERMINAL_STATUSES:
             return status_response

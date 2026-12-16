@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from nemo_evals.sdk.job_resources import AgentEvaluatorJobResource, AsyncAgentEvaluatorJobResource
@@ -112,6 +114,14 @@ def test_agent_wait_propagates_callback_errors() -> None:
         job = Evaluator.from_client(client).get_agent_eval_job_resource("job-123")
         with pytest.raises(ValueError, match="job-123"):
             job.wait_until_done(on_progress=stop)
+
+
+def test_sync_wait_rejects_an_async_callback() -> None:
+    with httpx.Client(transport=_agent_transport("completed")) as http_client:
+        client = NemoClient(base_url="https://nhx.test", workspace="team", http_client=http_client)
+        job = Evaluator.from_client(client).get_agent_eval_job_resource("job-123")
+        with pytest.raises(TypeError, match="on_progress.*AsyncEvaluator"):
+            job.wait_until_done(on_progress=AsyncMock())
 
 
 async def test_agent_wait_propagates_status_read_errors_without_reporting_progress() -> None:

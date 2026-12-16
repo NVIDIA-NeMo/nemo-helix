@@ -13,7 +13,7 @@ from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
 from nemo_evals.sdk.resources import AsyncEvaluator
 from nemo_evals.service import EvaluatorPluginService
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
-from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
+from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.dependencies import get_nemo_client
@@ -83,21 +83,27 @@ async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(
 ) -> None:
     """Exercise the SDK and Evals handlers, stubbing only the underlying Jobs service."""
     metric = bundle_metric(
-        ExactMatchMetric(reference="{{item.expected}}", candidate="{{item.output}}"), CloudpickleMetricBundlePackager()
+        ExactMatchMetric(reference="{{item.expected}}", candidate="{{item.output}}"), InlineMetricBundlePackager()
     )
     row_spec = {"metrics": [metric.model_dump(mode="json")], "dataset": [{"expected": "a", "output": "a"}]}
+    jobs = {
+        "rows": (row_source, row_spec),
+        "agent": (agent_source, {"task_count": 2}),
+        # Before the collections had distinct sources, both used the plugin's name.
+        "early-agent": ("nemo-evaluator", {"tasks": [{"id": "task", "intent": "Reply DONE"}]}),
+    }
 
     def read_job(request: httpx.Request) -> httpx.Response:
         name = request.url.path.rsplit("/", 1)[-1]
-        assert name in {"agent", "rows"}
+        source, job_spec = jobs[name]
         return httpx.Response(
             200,
             json={
                 "id": f"id-{name}",
                 "name": name,
                 "workspace": "team",
-                "source": agent_source if name == "agent" else row_source,
-                "spec": {"task_count": 2} if name == "agent" else row_spec,
+                "source": source,
+                "spec": job_spec,
                 "platform_spec": {
                     "steps": [{"name": "step", "executor": {"provider": "cpu", "container": {"image": "x"}}}]
                 },
@@ -118,6 +124,8 @@ async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(
             async_evaluator = AsyncEvaluator(client)
             with pytest.raises(NotFoundError, match="agent.*Evaluate job collection"):
                 await async_evaluator.get_job_resource("agent")
+            with pytest.raises(NotFoundError, match="early-agent.*Evaluate job collection"):
+                await async_evaluator.get_job_resource("early-agent")
             with pytest.raises(NotFoundError, match="rows.*AgentEvaluate job collection"):
                 await async_evaluator.get_agent_eval_job_resource("rows")
             with pytest.raises(NotFoundError, match="agent.*RetrieveEval job collection"):

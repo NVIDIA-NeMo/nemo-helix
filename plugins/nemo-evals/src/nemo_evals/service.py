@@ -68,12 +68,14 @@ class EvaluatorPluginService(NemoService):
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
         # Named reads also accept compatible jobs stored before the evaluator-to-evals rename.
-        # Each collection still lists only its current source.
+        # The earliest agent jobs shared the row source, but only row jobs have a dataset.
         jobs_router = add_job_routes(
             EvaluateJob,
             service_name=EVALUATE_JOB_SOURCE,
             authz=scope,
-            get_job_sources=frozenset({EVALUATE_JOB_SOURCE, "nemo-evaluator"}),
+            get_job_filter=lambda job: (
+                job.source == EVALUATE_JOB_SOURCE or (job.source == "nemo-evaluator" and "dataset" in job.spec)
+            ),
         )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
@@ -84,13 +86,13 @@ class EvaluatorPluginService(NemoService):
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
-            get_job_sources=frozenset({AGENT_EVAL_JOB_SOURCE, "nemo-evaluator.agent-evaluate"}),
+            get_job_filter=lambda job: job.source in (AGENT_EVAL_JOB_SOURCE, "nemo-evaluator.agent-evaluate"),
         )
         retrieve_jobs_router = add_job_routes(
             RetrieveEvalJob,
             service_name=RETRIEVE_EVAL_JOB_SOURCE,
             authz=scope,
-            get_job_sources=frozenset({RETRIEVE_EVAL_JOB_SOURCE, "nemo-evaluator.retrieve-eval"}),
+            get_job_filter=lambda job: job.source in (RETRIEVE_EVAL_JOB_SOURCE, "nemo-evaluator.retrieve-eval"),
         )
 
         @router.get("/healthz")

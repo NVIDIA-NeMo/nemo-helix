@@ -656,6 +656,7 @@ type DeferWrite = Callable[[DeferredWrite], None]
 
 # Job name generator: called when user doesn't provide a name
 JobNameGenerator = Callable[[], str]
+NamedJobFilter = Callable[[HelixJob], bool]
 
 # The plugin's checks a ``DRY_RUN`` create runs after transform and compile, after the
 # execution-profile check every dry run makes.
@@ -1164,7 +1165,7 @@ def job_route_factory(
     store_spec: SpecStorer | None = None,
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
-    get_job_sources: frozenset[str] | None = None,
+    get_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1183,8 +1184,8 @@ def job_route_factory(
             and the resolved job_name for configuring outputs.
             job_name is None when no name was provided and no generator exists.
         route_options: Which routes to enable (defaults to CORE).
-        get_job_sources: If set, only render a named GET for these stored sources. This can include
-            earlier names of the same collection without changing list filters or mutation routes.
+        get_job_filter: Optional collection check before rendering a single job on GET. A false
+            result returns 404. List filters and mutation routes are unchanged.
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
             Removed from public specs and task configuration. Scopes every route.
@@ -1855,7 +1856,7 @@ def job_route_factory(
             job_resp = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
-            if get_job_sources is not None and job_resp.source not in get_job_sources:
+            if get_job_filter is not None and not get_job_filter(job_resp):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",

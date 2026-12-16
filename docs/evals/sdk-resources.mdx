@@ -139,7 +139,8 @@ after the callback. A timeout raises `TimeoutError`. The default limits are 600 
 and 3,600 seconds outside pending, configurable with `pending_timeout_seconds` and `job_timeout_seconds`.
 If the callback raises, the exception stops the wait. The remote job can continue.
 
-The async SDK accepts a regular callback or an async callback and awaits its result before polling again.
+Use a synchronous callback with `Evaluator`. Passing an async callback raises `TypeError`.
+`AsyncEvaluator` accepts either kind and awaits an async callback before polling again.
 
 ```python
 from nemo_evals.sdk import AsyncEvaluator
