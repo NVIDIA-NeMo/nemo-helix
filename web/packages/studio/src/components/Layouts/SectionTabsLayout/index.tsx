@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { Block, PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { SectionTabsLayoutProps } from '@studio/components/Layouts/SectionTabsLayout/types';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import type { FC } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 
 /** A section split into routed tabs, under one heading; a tab may swap in its own description. */
 export const SectionTabsLayout: FC<SectionTabsLayoutProps> = ({ heading, description, tabs }) => {

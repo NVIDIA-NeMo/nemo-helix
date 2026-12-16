@@ -60,6 +60,31 @@ describe('AgentEvaluationDetailRoute', () => {
     expect(await screen.findByText('Evaluation not found')).toBeInTheDocument();
   });
 
+  it('shows step links for the evaluation job ID and attempt, not its display name', async () => {
+    const jobsBase = `${PLATFORM_BASE_URL}/apis/jobs/v2/workspaces/${workspace}/jobs/job-id`;
+    const attempt = 'attempt-2';
+    const url = 'https://compute.example/runs/42';
+    server.use(
+      http.get(
+        `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/${workspace}/agent-evaluate/jobs/${JOB_NAME}`,
+        () => HttpResponse.json({ ...completedJob, id: 'job-id', attempt_id: attempt })
+      ),
+      http.get(`${jobsBase}/attempts`, () => HttpResponse.json({ data: [{ id: attempt }] })),
+      http.get(`${jobsBase}/attempts/${attempt}/steps`, () =>
+        HttpResponse.json({
+          data: [
+            { id: 'step-id', name: 'score', status_details: { links: [{ label: 'Run', url }] } },
+          ],
+          pagination: { total_pages: 1 },
+        })
+      )
+    );
+    renderDetail();
+    expect(
+      await screen.findByRole('link', { name: /Run: score \(compute\.example\)/ })
+    ).toHaveAttribute('href', url);
+  });
+
   describe('cost', () => {
     const publishedJob = {
       ...completedJob,

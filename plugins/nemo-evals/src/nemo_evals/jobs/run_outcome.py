@@ -82,13 +82,25 @@ class RunOutcome(BaseModel):
 
 
 def agent_eval_outcome(result: AgentEvalResult, *, external_scoring: bool = False) -> RunOutcome:
-    """Trials count as errored when they failed to produce or carry a producer error.
+    """Count producer errors and trials where a judge exhausted its budget.
 
     Captures count only when ``external_scoring`` says this job ran an externally graded Gym target:
     reused trials keep their capture marker, and a job that scores them must still produce scores.
     """
+    # Several judges can run out of tokens on the same trial. Count it once.
+    # Read the serialized exception name without loading the OpenAI client at plugin startup.
+    budget_failures = {
+        (score.task_id, score.trial_id)
+        for score in result.scores
+        if score.status is AgentEvalScoreStatus.FAILED
+        and any(d.details.get("exception_type") == "TokenBudgetExhaustedError" for d in score.diagnostics)
+    }
     errored = sum(
-        1 for trial in result.trials if trial.status is AgentEvalTrialStatus.FAILED or trial.error is not None
+        1
+        for trial in result.trials
+        if trial.status is AgentEvalTrialStatus.FAILED
+        or trial.error is not None
+        or (trial.task_id, trial.id) in budget_failures
     )
     # Trial ids may repeat (Gym derives them from a rollout index), and a score names only the id,
     # so a usable score cannot be pinned to one duplicate. Cap scored trials per id at the number of
@@ -115,7 +127,14 @@ def row_eval_outcome(result: EvaluationResult | BenchmarkEvaluationResult) -> Ru
     """Rows count as errored when inference or any metric recorded an error for them."""
     rows = result.row_scores
     errored = sum(1 for row in rows if row_status(row) == "error" or "inference_error" in row.sample)
-    scored = sum(1 for row in rows if any(_has_usable_value(outputs) for outputs in row.metrics.values()))
+    # A failed cascade may still carry decision confidence or an escalation flag.
+    scored = sum(
+        1
+        for row in rows
+        if any(
+            key not in (row.metric_errors or {}) and _has_usable_value(outputs) for key, outputs in row.metrics.items()
+        )
+    )
     return RunOutcome(unit="rows", total=len(rows), errored=errored, scored=scored)
 
 

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import datetime
 import json
 import logging
@@ -63,6 +62,7 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     start_log_capture,
     task_access_token_refresh_interval,
 )
+from nhx.core.jobs.controllers.backends.workload_tokens import step_service_attributes
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
@@ -227,7 +227,7 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             )
 
         # One copy of the step's grant for the first mint and every refresh.
-        service_attributes = _service_attributes(step)
+        service_attributes = step_service_attributes(step)
         env, task_id, work_dir, log_path, persistent_dir = self._prepare_runtime(step, service_attributes)
         command = self._build_command(executor_config, env.get("VIRTUAL_ENV"))
         log_extra = {
@@ -860,8 +860,3 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if len(text) <= max_chars:
             return text
         return text[-max_chars:]
-
-
-def _service_attributes(step: HelixJobStepWithContext) -> ServiceAttributes:
-    """The step's grant, from the auth context the controller built the step with."""
-    return copy.deepcopy(step.auth_context.service_attributes) if step.auth_context is not None else {}

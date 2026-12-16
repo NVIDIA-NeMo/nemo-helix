@@ -75,8 +75,9 @@ The component automatically detects file type and renders appropriately:
 - **Markdown** (`.md`, `.markdown`): Rendered with MarkdownContent
 - **CSV** (`.csv`): Rendered with a virtualized table
 - **Images**: Displayed through an authenticated download for supported image extensions
-- **Videos** (`.mp4`, `.webm`, case-insensitive): Studio automatically loads videos with a reported size of 16 MiB or less. For larger videos or an unknown size, select **Load video preview** to download the full file. Playback uses native controls and depends on browser codec support.
-- **Other known binary files**, including AVI, MKV and MOV: No text preview; Download remains available
+- **Audio** (`.mp3`, `.wav`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.opus`, `.flac`, `.weba`, case-insensitive): Same as videos: auto-loads at 16 MiB or less, otherwise select **Load audio preview**. If playback fails, Studio offers a download.
+- **Videos** (`.mp4`, `.m4v`, `.webm`, `.ogv`, `.mov`, case-insensitive): Studio automatically loads videos with a reported size of 16 MiB or less. For larger videos or an unknown size, select **Load video preview** to download the full file. Playback uses native controls and depends on browser codec support. If playback fails, Studio offers a download.
+- **Other known binary files**, including AVI, MKV, WMV and FLV: No text preview; Download remains available
 - **Other files**: Rendered as plain text in the CodeEditor
 
 ## Props

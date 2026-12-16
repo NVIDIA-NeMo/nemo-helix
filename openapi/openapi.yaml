@@ -6755,6 +6755,96 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Sessions
+      summary: Delete Session
+      description: 'Soft-delete a session''s current spans and traces, preserving
+        evaluator results and annotations.
+
+
+        An evaluation association found before the deletion writes blocks the request.
+
+        Ingestion can continue during deletion. Concurrent telemetry may be deleted,
+
+        and later uploads can recreate the session. Evaluation records are preserved.
+
+        Conflicting ownership of a root span''s trace-index key prevents deletion
+        of the entire session.'
+      operationId: delete_session_apis_intake_v2_workspaces__workspace__sessions__id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '403':
+          description: Insufficient permission or write scope
+        '404':
+          description: Session not found
+        '409':
+          description: Session is associated with an evaluation or root ownership
+            conflicts
+        '503':
+          description: Telemetry storage is unavailable or session deletion was incomplete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
   /apis/intake/v2/workspaces/{workspace}/spans:
     get:
       tags:
@@ -19235,6 +19325,10 @@ components:
       title: HelixJobLogPage
     HelixJobResponse:
       properties:
+        created_by:
+          title: Created By
+          description: Authenticated principal that created the job
+          type: string
         id:
           type: string
           title: Id
@@ -19710,6 +19804,26 @@ components:
           title: Gateway Read Filesets
           description: Input filesets readable by a provider-bearing sandbox; authorized
             at job creation.
+        secret_refs:
+          items:
+            type: string
+          type: array
+          title: Secret Refs
+          description: Secrets, as `name` or `workspace/name`, whose values the step
+            reads through the Secrets API while it runs. Authorized at job creation.
+            A step's workload can read the value of only these Secrets and its `from_secret`
+            ones.
+        secret_ids:
+          additionalProperties:
+            oneOf:
+            - type: string
+            - type: 'null'
+          type: object
+          title: Secret Ids
+          description: 'Set by the Jobs service when it authorizes the job: the ID
+            of each Secret the step declares, keyed by `workspace/name`. The step''s
+            workload can read a Secret''s value only while the name still refers to
+            that Secret. A submitted value is replaced.'
         lifecycle:
           allOf:
           - $ref: '#/components/schemas/StepLifecycle'
@@ -20046,6 +20160,12 @@ components:
       additionalProperties: false
       description: Filter options for listing platform jobs.
       properties:
+        created_by:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Authenticated principal that created the job.
+          title: Created By
         workspace:
           description: Workspace of the job.
           title: Workspace
@@ -20156,6 +20276,14 @@ components:
       description: Request body for creating a new platform secret.
     HelixSecretResponse:
       properties:
+        id:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Id
+          description: The secret's ID. A secret deleted and created again under the
+            same name gets a new ID. Null for the platform's default NGC API key,
+            which is read from the environment.
         name:
           type: string
           title: Name
@@ -21124,6 +21252,27 @@ components:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
           description: Kubernetes workload identity configuration.
+        queue:
+          title: Queue
+          description: Name of the KAI Scheduler queue the job runs in. It is set
+            as the `kai.scheduler/queue` label on the Job and its pods. Unset adds
+            no label. The Helm chart sets it from `scheduling.kai.queue`.
+          type: string
+        ttl_seconds_waiting_for_capacity:
+          title: Ttl Seconds Waiting For Capacity
+          description: Seconds a step may stay pending once its pods exist, for example
+            while a node autoscaler adds nodes. Replaces `ttl_seconds_before_active`
+            when longer. Unset keeps `ttl_seconds_before_active`.
+          type: integer
+          minimum: 1.0
+        enable_multi_node_networking:
+          type: boolean
+          title: Enable Multi Node Networking
+          description: Annotate multi-node job pods so the Kyverno policies from the
+            Helm chart inject the multi-node networking resources, such as EFA or
+            RDMA devices. Needs the `multinodeNetworking` policies installed; see
+            the Multinode Networking page of the Helm setup docs.
+          default: false
       type: object
       title: KubernetesJobExecutionProfileConfig
       description: Configuration for Kubernetes execution environment.

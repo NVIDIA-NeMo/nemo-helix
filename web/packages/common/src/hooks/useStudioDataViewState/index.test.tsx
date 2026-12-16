@@ -198,7 +198,6 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(urlParams.has('page')).toBe(false);
     expect(urlParams.get('keep')).toBe('me');
     expect(result.current.searchBar.state).toBe('llama');
-    expect(result.current.debouncedSearchBar).toBe('llama');
     expect(result.current.apiFilter).toEqual({ searchText: 'llama' });
     expect(result.current.rowSelection.state).toEqual({});
 
@@ -231,7 +230,7 @@ describe('useStudioDataViewState (URL-owned)', () => {
       { id: 'storage_type', value: 's3' },
       { id: 'customization_type', value: { lora: true } },
     ]);
-    expect(result.current.debouncedColumnFilters).toBe(result.current.columnFiltering.state);
+
     expect(urlParams.has('page')).toBe(false);
     expect(result.current.rowSelection.state).toEqual({});
 

@@ -74,6 +74,13 @@ def test_job_groups_routes_use_workspace_permissions() -> None:
         )
         assert finance_group.status_code == 201, finance_group.text
         wildcard_path = "/apis/jobs/v2/workspaces/-/job-groups"
+        # Direct callers need the list permission in "system": with the wildcard Viewer revoked they are denied.
+        assert clients.test_client.get(wildcard_path, headers=denied).status_code == 403
+        workspaces.create_workspace_member(
+            workspace=SYSTEM_WORKSPACE,
+            body=CreateWorkspaceMemberRequest(principal="*", roles=["Viewer"]),
+            query_params={"wait_role_propagation": True},
+        )
         empty = clients.test_client.get(wildcard_path, headers=denied)
         assert empty.status_code == 200, empty.text
         assert empty.json()["pagination"]["total_results"] == 0

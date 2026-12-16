@@ -623,7 +623,10 @@ class TestOIDCTokenProvider:
         assert result == "opaque-access-token"
         assert provider.tokens.refresh_token == "rotated-refresh"
 
-    def test_direct_id_token_refresh_preserves_rotation_without_an_id_token(self):
+    @pytest.mark.parametrize("returns_expired_id_token", [False, True])
+    def test_direct_id_token_refresh_preserves_rotation_without_a_usable_id_token(
+        self, returns_expired_id_token: bool
+    ) -> None:
         original = TokenSet(access_token="expired-id-token", refresh_token="old-refresh", expires_at=1)
         persisted: list[TokenSet] = []
         provider = OIDCTokenProvider(
@@ -635,9 +638,14 @@ class TestOIDCTokenProvider:
         )
 
         with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as mock_grant:
-            mock_grant.return_value = {"access_token": "idp-access", "refresh_token": "new-refresh"}
+            response = {"access_token": "idp-access", "refresh_token": "new-refresh"}
+            error = "did not include the configured id_token"
+            if returns_expired_id_token:
+                response["id_token"] = _make_jwt(exp=time.time() - 100)
+                error = "did not return a usable ID token"
+            mock_grant.return_value = response
 
-            with pytest.raises(RuntimeError, match="did not include the configured id_token"):
+            with pytest.raises(RuntimeError, match=error):
                 provider.force_refresh()
 
             mock_grant.return_value = {"id_token": _make_jwt(exp=time.time() + 3600)}

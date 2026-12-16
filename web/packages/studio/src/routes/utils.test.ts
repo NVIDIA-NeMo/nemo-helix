@@ -158,7 +158,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
   it('preserves provided query params on model detail paths', () => {
     const searchParams = new URLSearchParams({
       s: 'llama',
-      filters: JSON.stringify([{ id: 'customizable', value: { fine_tunable: true } }]),
+      tab: 'fine-tunable',
       sort: '-created_at',
     });
 

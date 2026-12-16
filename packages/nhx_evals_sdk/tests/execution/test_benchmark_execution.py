@@ -154,6 +154,206 @@ def online_params() -> RunConfigOnlineModel:
 class TestEvaluateBenchmarkOnline:
     """Coverage for online benchmark execution across multiple metrics."""
 
+    @pytest.mark.parametrize("scenario", ["success", "mixed", "strict"])
+    @pytest.mark.asyncio
+    async def test_parallel_budget_handling_drains_workers(self, scenario: str):
+        parallelism = 8
+        rows = [{"prompt": str(i)} for i in range(128)]
+        started = asyncio.Barrier(parallelism)
+        cancelled = set()
+        before = asyncio.all_tasks()
+
+        async def generate(model, request, *args, **kwargs):
+            index = int(request["prompt"])
+            if index < parallelism:
+                await started.wait()
+            if scenario == "strict" and index:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.add(index)
+            if scenario != "success" and index % 5 == 0:
+                return {"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]}
+            return {"choices": [{"message": {"content": str(index)}}]}
+
+        def score(item, sample):
+            index = int(sample["output_text"])
+            if scenario == "mixed" and index % 7 == 0:
+                raise inference.TokenBudgetExhaustedError("increase judge max_tokens")
+            return index
+
+        metric = _ScriptedMetric("judge", score)
+        run = evaluate_benchmark(
+            metrics=[("judge", metric)],
+            rows=rows,
+            target=_make_model(),
+            inference_fn=generate,
+            params=RunConfigOnlineModel(parallelism=parallelism, ignore_request_failure=scenario == "mixed"),
+            prompt_template="{{item.prompt}}",
+        )
+        async with asyncio.timeout(5):
+            if scenario == "strict":
+                with pytest.raises(EvaluationError, match="sample generation") as error:
+                    await run
+                assert error.value.index == 0
+                assert cancelled == set(range(1, parallelism))
+                assert not metric.calls
+            else:
+                result = await run
+                assert len(result.row_scores) == len(rows)
+                for index, row in enumerate(result.row_scores):
+                    assert row.row_index == index
+                    value = row.metrics["judge"][0].value
+                    if scenario == "mixed" and (index % 5 == 0 or index % 7 == 0):
+                        assert row.metric_errors and math.isnan(value)
+                    else:
+                        assert not row.metric_errors and value == index
+                assert sorted(int(item["prompt"]) for item, _ in metric.calls) == [
+                    i for i in range(len(rows)) if scenario == "success" or i % 5
+                ]
+        assert not (asyncio.all_tasks() - before)
+
+    @pytest.mark.parametrize("cause_on_group", [False, True])
+    @pytest.mark.asyncio
+    async def test_wrapped_budget_error_keeps_safe_cause_in_strict_mode(
+        self, mocker: MockerFixture, cause_on_group: bool
+    ):
+        budget = inference.TokenBudgetExhaustedError("reasoning exhausted max_tokens")
+        wrapper = RuntimeError("PRIVATE wrapper details")
+        group = ExceptionGroup("metrics", [ValueError("unrelated"), wrapper])
+        if cause_on_group:
+            group.__cause__ = budget
+        else:
+            wrapper.__cause__ = budget
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_benchmark(
+                metrics=[("nested", _RaisingMetric("nested", group))],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=mocker.AsyncMock(return_value={"choices": [{"message": {"content": "answer"}}]}),
+                params=RunConfigOnlineModel(),
+                prompt_template="{{item.prompt}}",
+            )
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.METRIC_SCORING
+        assert error.metric_key == "nested"
+        assert error.__cause__ is budget
+        assert error.message == str(budget)
+        assert "PRIVATE" not in str(error)
+
+    @pytest.mark.asyncio
+    async def test_ignored_budget_errors_preserve_rows_and_sibling_scores(self, mocker: MockerFixture):
+        good = _ScriptedMetric("good", lambda item, sample: 1.0)
+        wrapped = RuntimeError("PRIVATE wrapper")
+        wrapped.__cause__ = inference.TokenBudgetExhaustedError("increase judge max_tokens")
+        request = mocker.AsyncMock(
+            side_effect=[
+                {"choices": [{"message": {"content": "answer"}}]},
+                {"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]},
+                {"choices": [{"message": {"content": "next"}}]},
+            ]
+        )
+        progress = mocker.Mock()
+        result = await evaluate_benchmark(
+            metrics=[("good", good), ("judge", _RaisingMetric("judge", wrapped))],
+            rows=[{"prompt": str(i)} for i in range(3)],
+            target=_make_model(),
+            inference_fn=request,
+            params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=True),
+            prompt_template="{{item.prompt}}",
+            progress=progress,
+        )
+        assert [item["prompt"] for item, _ in good.calls] == ["0", "2"]
+        assert progress.increment_work.call_count == 6
+        first, skipped, last = result.row_scores
+        assert "config.inference.max_tokens" in skipped.sample["inference_error"]
+        assert "PRIVATE" not in skipped.sample["inference_error"]
+        assert all(math.isnan(outputs[0].value) for outputs in skipped.metrics.values())
+        for row in (first, last):
+            assert row.metrics["good"][0].value == 1
+            assert math.isnan(row.metrics["judge"][0].value)
+            assert row.metric_errors == {"judge": "increase judge max_tokens"}
+        assert "error=3" in result.format_summary()
+        assert "error=1" in result.per_metric["good"].format_summary()
+        assert result.per_metric["good"].aggregate_scores.scores[0].nan_count == 1
+
+    @pytest.mark.asyncio
+    async def test_target_budget_error_cancels_blocked_scorer_with_full_queue(self):
+        # Row 0 blocks the scorer, rows 1 and 2 fill its queue, then row 3 fails generation.
+        blocked = asyncio.get_running_loop().create_future()
+
+        class SlowMetric(_ScriptedMetric):
+            async def compute_scores(self, input: MetricInput) -> MetricResult:
+                await blocked
+                return await super().compute_scores(input)
+
+        async def generate(model: Model, request: dict, *args, **kwargs):
+            if request["prompt"] == "3":
+                return {"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]}
+            return {"choices": [{"message": {"content": "answer"}}]}
+
+        deadline = asyncio.timeout(3)
+        with pytest.raises(EvaluationError) as exc_info:
+            async with deadline:
+                await evaluate_benchmark(
+                    metrics=[("slow", SlowMetric("slow", lambda item, sample: 1.0))],
+                    rows=[{"prompt": str(i)} for i in range(4)],
+                    target=_make_model(),
+                    inference_fn=generate,
+                    params=RunConfigOnlineModel(parallelism=1),
+                    prompt_template="{{item.prompt}}",
+                )
+        assert not deadline.expired()
+        assert blocked.cancelled()
+        assert exc_info.value.index == 3
+        assert exc_info.value.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert isinstance(exc_info.value.__cause__, inference.TokenBudgetExhaustedError)
+
+    @pytest.mark.asyncio
+    async def test_close_error_surfaces_after_successful_run(self, mocker: MockerFixture):
+        client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+        client.close = mocker.AsyncMock(side_effect=OSError("close failed"))
+        with pytest.raises(OSError, match="close failed"):
+            await evaluate_benchmark(
+                metrics=[("first", _ScriptedMetric("first", lambda item, sample: 1.0))],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=mocker.AsyncMock(return_value={"choices": [{"message": {"content": "answer"}}]}),
+                params=RunConfigOnlineModel(),
+                prompt_template="{{item.prompt}}",
+            )
+        client.close.assert_awaited_once()
+
+    @pytest.mark.parametrize("close_fails", [False, True])
+    @pytest.mark.asyncio
+    async def test_reasoning_only_target_never_reaches_metric_queues(self, mocker: MockerFixture, close_fails: bool):
+        first = _ScriptedMetric("first", lambda item, sample: 1.0)
+        second = _ScriptedMetric("second", lambda item, sample: 1.0)
+        client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+        client.close = mocker.AsyncMock(side_effect=OSError("PRIVATE close error") if close_fails else None)
+        request = mocker.AsyncMock(
+            return_value={"choices": [{"message": {"content": None, "reasoning_content": "PRIVATE"}}]}
+        )
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_benchmark(
+                metrics=[("first", first), ("second", second)],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=request,
+                params=RunConfigOnlineModel(parallelism=1),
+                prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
+            )
+
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert error.index == 0
+        assert error.metric_key is None
+        assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
+        assert "PRIVATE" not in str(error)
+        request.assert_awaited_once()
+        client.close.assert_awaited_once()
+        assert first.calls == second.calls == []
+
     @pytest.mark.asyncio
     async def test_generates_each_sample_once_across_metrics(
         self, mocker: MockerFixture, online_params: RunConfigOnlineModel

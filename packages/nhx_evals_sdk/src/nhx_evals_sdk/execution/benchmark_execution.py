@@ -35,6 +35,8 @@ from nhx_evals_sdk.execution.pipeline import run_pipeline_workers, wait_for_work
 from nhx_evals_sdk.execution.samples import build_metric_input, build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
     corpus_output_spec,
+    find_token_budget_error,
+    ignored_budget_error,
     nan_metric_result,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -42,6 +44,7 @@ from nhx_evals_sdk.inference import (
     InferenceFn,
     PostprocessResponse,
     PreprocessRequest,
+    closing_inference_client,
     make_inference_request,
     new_inference_client,
     requests_log_var,
@@ -112,6 +115,7 @@ class _SampleEvent:
     item: MappingProxyType
     sample: MappingProxyType
     requests: list[dict]
+    budget_error: str | None = None
 
 
 @dataclass
@@ -240,9 +244,8 @@ async def _finalize_benchmark_metric_result(
     else:
         aggregated = aggregate_metrics(metric_results, output_spec)
     if isinstance(metric, CorpusMetric):
-        # Ignored sample-generation failures intentionally keep metric_errors
-        # empty to match the previous service benchmark row artifacts, so
-        # exclude their placeholder samples from corpus scoring explicitly.
+        # Ordinary generation failures may only set inference_error. Exclude
+        # their placeholder samples as well as rows with metric errors.
         corpus_rows = [
             row_score
             for row_score in row_scores
@@ -294,6 +297,7 @@ async def _run_producer_workers(
                 return
 
             item = items[idx]
+            budget_error = None
             requests_log: list[dict] = []
             requests_log_var.set(requests_log)
             try:
@@ -340,6 +344,8 @@ async def _run_producer_workers(
                         # offline postprocess hooks after reconciling service
                         # progress tracking so sample hooks do not double count.
             except Exception as e:
+                budget_error = find_token_budget_error(e)
+                e = budget_error or e
                 if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                     raise EvaluationError(
                         index=idx,
@@ -350,9 +356,7 @@ async def _run_producer_workers(
                     "Online sample generation failed, marking row as NaN-eligible",
                     extra={"item_index": idx, "error": str(e)},
                 )
-                # TODO: Consider short-circuiting metric workers for ignored
-                # sample-generation failures instead of forwarding the
-                # inference_error placeholder sample to each metric.
+                # Ordinary ignored failures retain their existing placeholder scoring behavior.
                 sample = {"output_text": None, "response": {}, "inference_error": str(e)}
             finally:
                 index_queue.task_done()
@@ -366,6 +370,7 @@ async def _run_producer_workers(
                 item=MappingProxyType(item),
                 sample=MappingProxyType(sample),
                 requests=requests_log,
+                budget_error=str(budget_error) if budget_error else None,
             )
             for pipeline in pipelines:
                 await pipeline.queue.put(event)
@@ -394,14 +399,21 @@ async def _metric_worker(
             raise ValueError(f"Expected _SampleEvent, got: {type(queued_event).__name__}")
 
         event = queued_event
+        error_message = event.budget_error
         requests_log: list[dict] = []
         requests_log_var.set(requests_log)
         try:
-            metric_input = build_metric_input(dict(event.item), dict(event.sample), event.row_index)
-            metric_result = _normalize_metric_result(
-                await pipeline.metric.compute_scores(metric_input), pipeline.output_spec
-            )
+            if error_message is not None:
+                # No final answer to score. Still fill the result slot and advance progress.
+                metric_result = nan_metric_result(pipeline.output_spec)
+            else:
+                metric_input = build_metric_input(dict(event.item), dict(event.sample), event.row_index)
+                metric_result = _normalize_metric_result(
+                    await pipeline.metric.compute_scores(metric_input), pipeline.output_spec
+                )
+                error_message = ignored_budget_error(metric_result)
         except Exception as e:
+            e = find_token_budget_error(e) or e
             if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                 raise EvaluationError(
                     index=event.row_index,
@@ -415,17 +427,15 @@ async def _metric_worker(
                 extra={"metric_ref": pipeline.metric_ref, "item_index": event.row_index, "error": error_message},
             )
             metric_result = nan_metric_result(pipeline.output_spec)
-            # Record the swallowed metric exception on the row while keeping
-            # the NaN score result. Example: if the "judge" metric raises
-            # "bad output", the row gets metric_errors={"judge": "bad output"}.
-            metric_errors = row_scores[event.row_index].metric_errors or {}
-            metric_errors[pipeline.metric_ref] = error_message
-            row_scores[event.row_index].metric_errors = metric_errors
         finally:
             row_metric_requests[event.row_index][pipeline.metric_ref] = list(requests_log)
             pipeline.queue.task_done()
 
         pipeline.results[event.row_index] = metric_result
+        if error_message is not None:
+            metric_errors = row_scores[event.row_index].metric_errors or {}
+            metric_errors[pipeline.metric_ref] = error_message
+            row_scores[event.row_index].metric_errors = metric_errors
         row_scores[event.row_index].metrics[pipeline.metric_ref] = metric_result.outputs
         if metric_result.diagnostics:
             row_diagnostics = row_scores[event.row_index].metric_diagnostics or {}
@@ -521,9 +531,9 @@ async def evaluate_benchmark(
 
     Each dataset row runs inference exactly once regardless of how many metrics
     are configured; each sample is fanned out to every metric worker through a
-    bounded per-metric queue. Row-level failures (inference *or* metric scoring)
-    are mapped to NaN only when ``params`` is an online params object with
-    ``ignore_request_failure=True``; otherwise row failures abort the run.
+    bounded per-metric queue. Online runs with ``ignore_request_failure=True``
+    skip scoring a target that exhausted its token budget and preserve
+    sibling scores if a judge exhausts its budget.
 
     Args:
         metrics: Ordered ``(metric_ref, metric)`` tuples. ``metric_ref`` is the
@@ -559,8 +569,7 @@ async def evaluate_benchmark(
 
     Raises:
         ValueError: If ``metrics`` is empty.
-        EvaluationError: If a row fails during strict benchmark
-            execution (``fail_fast=True``).
+        EvaluationError: On a failure in strict mode or scheduler shutdown.
         RuntimeError: If any metric result slot is missing after pipeline
             completion (an internal invariant check).
     """
@@ -584,7 +593,7 @@ async def evaluate_benchmark(
         client = new_agent_inference_client()
         client_close_fn = client.aclose
 
-    async with begin_evaluation_session(params):
+    async with begin_evaluation_session(params), closing_inference_client(client_close_fn):
         try:
             workers = _run_streaming_pipeline(
                 items=rows,
@@ -611,10 +620,6 @@ async def evaluate_benchmark(
                 # the original row-level failure as its cause.
                 raise benchmark_error from benchmark_error.__cause__
             raise
-
-        finally:
-            if client_close_fn:
-                await client_close_fn()
 
     row_generation_requests = [list(row.requests) for row in row_scores]
 

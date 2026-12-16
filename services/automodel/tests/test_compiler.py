@@ -27,6 +27,7 @@ from nhx.automodel.api.v2.jobs.schemas import (
     OutputResponse,
     RetrievalParams,
     SFTTraining,
+    ValidationError,
 )
 from nhx.automodel.app.jobs.compiler import _build_file_download_config
 from nhx.automodel.compile import platform_job_config_compiler
@@ -505,6 +506,36 @@ def test_compile_training_step_allows_unregistered_text_moe_without_expert_paral
 
     assert cfg["model"]["num_experts"] == 8
     assert cfg["parallelism"]["expert_parallel_size"] is None
+
+
+@pytest.mark.parametrize(
+    ("dispatcher", "num_gpus_per_node", "expert_parallel_size", "rejected"),
+    [("deepep", 4, 8, True), ("deepep", 8, 16, False), ("deepep", 4, 4, False), ("hybridep", 4, 8, False)],
+    ids=["deepep-across-partial-nodes", "deepep-across-full-nodes", "deepep-within-node", "hybridep-across-nodes"],
+)
+def test_validate_for_training_rejects_deepep_across_partial_nodes(
+    dispatcher: str, num_gpus_per_node: int, expert_parallel_size: int, rejected: bool
+) -> None:
+    """DeepEP takes every 8 consecutive ranks as one NVLink domain; HybridEP detects the domain size."""
+    job = CustomizationJobOutput(
+        model="default/test-target",
+        dataset="default/my-dataset",
+        training=SFTTraining(
+            recipe="sft",
+            parallelism={
+                "num_nodes": 2,
+                "num_gpus_per_node": num_gpus_per_node,
+                "expert_parallel_size": expert_parallel_size,
+            },
+            backend={"dispatcher": dispatcher},
+        ),
+        output=_output(output_type=OutputNameType.MODEL),
+    )
+    if not rejected:
+        job.validate_for_training()
+        return
+    with pytest.raises(ValidationError, match="dispatcher 'deepep' cannot split an expert group"):
+        job.validate_for_training()
 
 
 def test_compile_training_step_rejects_registered_text_moe_without_expert_parallel() -> None:

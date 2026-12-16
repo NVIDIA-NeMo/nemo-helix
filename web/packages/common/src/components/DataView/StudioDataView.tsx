@@ -198,7 +198,12 @@ export const StudioDataView = <DataType,>({
     >
       <Stack className="relative flex-1 min-h-0 min-w-0 overflow-y-hidden" gap="density-xl">
         {dataViewTabs && (
-          <DataView.Tabs tabs={dataViewTabs} value={dataViewState.tab.state} kind="secondary" />
+          <DataView.Tabs
+            tabs={dataViewTabs}
+            value={dataViewState.tab.state}
+            kind="secondary"
+            className="shrink-0"
+          />
         )}
         <StudioDataViewToolbar<DataType>
           searchField={searchField}

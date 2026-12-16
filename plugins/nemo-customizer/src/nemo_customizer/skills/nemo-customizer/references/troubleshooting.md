@@ -265,6 +265,9 @@ To fix the error, check the reason in the message. Usually the API image cannot 
 | Evaluator says the reference must be a string | The label template resolved to a list | Use `{{ item.messages[-1].content }}` |
 | GRPO vision package starts the wrong Gym | The package was built from a different Gym than the RL image pins | Rebuild with `--nemo-rl-root` pointed at the image's checkout |
 | `expert_parallel_size` or `vllm_expert_parallel_size` rejected | The value does not divide the GPU count, or it spans nodes | Keep expert parallel within one node, and make it divide the world size. Leave `PYTORCH_CUDA_ALLOC_CONF` unset |
+| `dispatcher 'deepep' cannot split an expert group across nodes` | `deepep` with `expert_parallel_size` larger than `num_gpus_per_node` on nodes with fewer than 8 GPUs, or an expert group that is not a multiple of 8 | Use `hybridep`, keep `expert_parallel_size` within one node, or use 8 GPUs per node with `expert_parallel_size` a multiple of 8 |
+| `deepep` or `hybridep` fails at step 0 with `named symbol not found` or `cudaErrorNoKernelImageForDevice` | GPU older than Hopper (SM 8.x) | Use `dispatcher: torch`, or run on Hopper or Blackwell |
+| `hybridep` across nodes aborts with `internode_doca.cu ... get_gpu_handler ... Assertion` | The NVIDIA driver is not loaded with `PeerMappingOverride=1`, which GPU-initiated RDMA needs | Ask the cluster admin to set it, keep the expert group within one node, or use `torch` |
 
 ## Runtime failures
 

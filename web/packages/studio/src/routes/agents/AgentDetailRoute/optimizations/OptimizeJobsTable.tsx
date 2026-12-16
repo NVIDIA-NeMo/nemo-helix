@@ -74,7 +74,7 @@ export const OptimizeJobsTable: FC<OptimizeJobsTableProps> = ({ agentName, onOpt
     defaultSort: [{ id: 'created_at', desc: true }],
   });
 
-  const searchText = dataViewState.debouncedSearchBar.trim();
+  const searchText = dataViewState.searchBar.state.trim();
   const { pageIndex, pageSize } = dataViewState.pagination.state;
 
   const { data, isPending, error } = useAgentOptimizationListRunStrategyJobs(

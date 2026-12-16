@@ -48,6 +48,7 @@ _COLUMNS = [
     Column("name", "NAME"),
     Column("default", "DEFAULT"),
     Column("access", "ACCESS"),
+    Column("runs_on", "RUNS ON"),
     # Its own short column, ahead of the hosts: the table clips a long NETWORK cell.
     Column("egress_check", "EGRESS CHECK"),
     Column("network", "NETWORK"),
@@ -60,7 +61,13 @@ _TABLE_FORMATS = frozenset({"table", "markdown", "csv"})
 
 
 def network_cell(profile: HarborSandboxProfile) -> str:
-    """The NETWORK cell: the profile's configured ``egress_allow`` hosts, the rule for public tasks, or ``none``."""
+    """The NETWORK cell: the hosts a public task may reach, ``none``, or ``platform rules``.
+
+    A profile on its platform's network rules has no hosts of its own to show, so it says whose rules apply.
+    """
+    if profile.platform_egress:
+        return "platform rules"
+
     return ", ".join(profile.egress_allow) or "none"
 
 
@@ -92,7 +99,8 @@ def table_rows(profiles: Sequence[HarborSandboxProfile]) -> list[dict[str, str]]
             "name": profile.name,
             "default": "yes" if profile.is_default else "no",
             "access": access_cell(profile),
-            "egress_check": profile.egress_verification,
+            "runs_on": profile.backend or "opensandbox",
+            "egress_check": profile.egress_verification or "-",
             "network": network_cell(profile),
             "max_cpus": "-" if profile.max_cpus is None else str(profile.max_cpus),
             "max_memory": _megabytes(profile.max_memory_mb),
@@ -240,10 +248,15 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         in this workspace, "restricted (no access)" means a submit with it is refused with 403
         restricted_sandbox_profile. Ask a workspace admin for the EvalsRestrictedSandbox role.
 
+        RUNS ON is where the profile's sandboxes run: opensandbox, the platform's OpenSandbox server, or
+        the name of a sandbox backend. A backend runs single-container tasks only.
+
         NETWORK is the profile's configured rule for tasks with public network access: the hosts their
         sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
         reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
         task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+        A profile shows "platform rules" when its sandboxes run under their platform's own network rules:
+        only tasks with public network access run on it.
         A task's own network policy can narrow a profile's rules, never widen them.
 
         EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
@@ -251,7 +264,8 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         strict also fails a trial if a requested rule is missing or the sandbox allows a host that
         wasn't requested; extra deny rules are accepted. default_action only logs those. off: the
         rules are still sent to the sandbox, but its policy is never read back, so nothing confirms
-        the sandbox enforces them. Treat such a profile's rules as unenforced.
+        the sandbox enforces them. Treat such a profile's rules as unenforced. A backend profile shows -:
+        its backend applies the rules itself, and nothing reads them back.
 
         MAX STORAGE is the most a run may request with --storage-mb. A ceiling shown as - is not set.
         MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;

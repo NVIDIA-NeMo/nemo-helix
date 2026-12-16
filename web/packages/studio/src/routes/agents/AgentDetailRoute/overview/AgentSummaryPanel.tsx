@@ -3,13 +3,13 @@
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import { MiddleTruncatedText } from '@nemo/common/src/components/MiddleTruncatedText';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { Anchor, Stack } from '@nvidia/foundations-react-core';
 import { DetailPanel } from '@studio/components/DetailPanel';
 import { useAgentModelRoutes } from '@studio/routes/agents/AgentDetailRoute/overview/useAgentModelRoutes';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 interface AgentSummaryPanelProps {
   workspace: string;

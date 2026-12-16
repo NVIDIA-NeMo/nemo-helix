@@ -121,6 +121,14 @@ export const JobsDataView = () => {
       id: 'name',
       header: 'Name',
     }),
+    accessor((original) => original.created_by ?? 'Unknown', {
+      id: 'created_by',
+      header: 'Created by',
+      enableSorting: false,
+      meta: {
+        filter: { type: 'text', label: 'Created by', placeholder: 'Filter by creator' },
+      },
+    }),
     accessor((original) => original?.source || '', {
       id: 'source',
       header: 'Source',
