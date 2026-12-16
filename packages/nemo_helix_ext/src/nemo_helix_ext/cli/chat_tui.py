@@ -354,8 +354,6 @@ def _stream_delta_content(delta: dict[str, Any]) -> str:
 
 
 class _StepLog:
-    """The agent's latest model and tool steps, named by their model or tool."""
-
     def __init__(self) -> None:
         self._lines: dict[str, str] = {}
 
@@ -371,11 +369,10 @@ class _StepLog:
         duration_ms = step.get("duration_ms")
         if isinstance(duration_ms, int):
             line += f" · {_format_progress_duration(duration_ms)}"
-        error_type, http_status = step.get("error_type"), step.get("http_status")
-        reason = [escape(error_type) if isinstance(error_type, str) else None]
-        reason.append(f"HTTP {http_status}" if isinstance(http_status, int) else None)
-        if status == "failed" and any(reason):
-            line += f" · {', '.join(part for part in reason if part)}"
+        reason = [escape(e) for e in [step.get("error_type")] if isinstance(e, str)]
+        reason += [f"HTTP {h}" for h in [step.get("http_status")] if isinstance(h, int)]
+        if status == "failed" and reason:
+            line += f" · {', '.join(reason)}"
         self._lines[step["id"]] = f"{line}[/dim]"
         return True
 
@@ -542,7 +539,8 @@ def _stream_response(response: StreamingResponse) -> tuple[str, str]:
             reasoning_delta = chunk_delta.get("reasoning_content")
             reasoning += reasoning_delta if isinstance(reasoning_delta, str) else ""
             progressed = steps.update(chunk_delta.get("nemo_step"))
-            content = _stream_delta_content(delta)
+            content = chunk_delta.get("content")
+            content = content if isinstance(content, str) else ""
             if not content and not progressed and not reasoning_delta:
                 continue
 
