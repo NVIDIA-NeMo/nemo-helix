@@ -298,6 +298,16 @@ def test_json_array_keeps_fields_first_seen_on_a_later_object(tmp_path: Path) ->
     assert prepare_dataset_rows(path, None, 2) == prepare_dataset_rows(path, None, None) == expected
 
 
+@pytest.mark.parametrize("limit", [None, 1, 2, 3])
+def test_conflicting_optional_field_in_one_array_keeps_its_rows(tmp_path: Path, limit: int | None) -> None:
+    (tmp_path / "a.json").write_text('[{"x":1},{"x":2,"meta":"ok"},{"x":3,"meta":9}]')
+    (tmp_path / "b.csv").write_text("x\n4\n")
+
+    rows = prepare_dataset_rows(tmp_path, None, limit)
+    assert [row["x"] for row in rows] == [1, 2, 3, 4][:limit]
+    assert [row.get("meta") for row in rows] == [None, "ok", 9, None][:limit]
+
+
 @pytest.mark.parametrize("limit", [None, 4, 5])
 def test_conflicting_optional_fields_preserve_selected_rows(tmp_path: Path, limit: int | None) -> None:
     (tmp_path / "a.json").write_text('[{"x":1},{"x":2,"meta":"ok"}]')

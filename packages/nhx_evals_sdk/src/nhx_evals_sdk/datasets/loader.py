@@ -274,22 +274,34 @@ def load_file(path: Path, *, max_size: int | None = None) -> pa.Table | None:
     Returns:
         Parsed table, or ``None`` when format is unsupported or parsing fails.
     """
-    return _load_file(path, max_size=max_size)
+    table, _ = _load_file(path, max_size=max_size)
+    return table
 
 
-def _load_file(path: Path, *, max_size: int | None = None, previous_tables: Sequence[pa.Table] = ()) -> pa.Table | None:
+def _load_file(
+    path: Path, *, max_size: int | None = None, previous_tables: Sequence[pa.Table] = ()
+) -> tuple[pa.Table | None, list[dict] | None]:
     if max_size is not None and max_size < 1:
         raise ValueError("max_size must be positive or None")
     file_format = _get_file_format(path)
     if file_format is None:
         _log.debug("Skipping unsupported file format", extra={"path": str(path)})
-        return None
+        return None, None
 
+    raw_rows = None
     try:
         if file_format in {".json", ".jsonl"}:
             prefix = _read_json_prefix(path, max_size)
             if isinstance(prefix, list):
-                table = _json_array_table(prefix, max_size)
+                try:
+                    table = _json_array_table(prefix, max_size)
+                except (pa.ArrowInvalid, pa.ArrowTypeError, OverflowError):
+                    # Preserve files accepted by the original first-row schema. Keep
+                    # later fields with incompatible types for dictionary callers.
+                    table = pa.Table.from_pylist(prefix)
+                    if not table.num_columns:
+                        table = pa.Table.from_struct_array(pa.nulls(len(prefix), pa.struct([])))
+                    raw_rows = prefix if max_size is None else prefix[:max_size]
             else:
                 table = pa_json.read_json(prefix)
                 table.validate(full=True)  # Reject invalid UTF-8 before merging files.
@@ -302,11 +314,11 @@ def _load_file(path: Path, *, max_size: int | None = None, previous_tables: Sequ
         else:
             table = _load_content(path, file_format)
         if max_size is not None and table.num_rows > max_size:
-            return table.slice(0, max_size)
-        return table
+            table = table.slice(0, max_size)
+        return table, raw_rows
     except Exception as e:  # pragma: no cover - defensive logging path
         _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
-        return None
+        return None, None
 
 
 def _json_array_table(rows: list, max_size: int | None) -> pa.Table:
@@ -377,21 +389,27 @@ def load_dataset(base_path: Path, pattern: str | None, *, max_size: int | None =
         DatasetLoadError: If no files are discovered or no data can be loaded.
         pa.ArrowTypeError: If the files have incompatible column types.
     """
-    return _concat_tables(_load_tables(base_path, pattern, max_size))
+    tables, _ = _load_tables(base_path, pattern, max_size)
+    return _concat_tables(tables)
 
 
-def _load_tables(base_path: Path, pattern: str | None, max_size: int | None) -> list[pa.Table]:
+def _load_tables(
+    base_path: Path, pattern: str | None, max_size: int | None
+) -> tuple[list[pa.Table], dict[int, list[dict]]]:
     if max_size is not None and max_size < 1:
         raise ValueError("max_size must be positive or None")
     files = discover_files(base_path, pattern)
 
     tables: list[pa.Table] = []
+    raw_arrays: dict[int, list[dict]] = {}
     remaining = max_size
     for file_path in files:
         if remaining == 0:
             break
-        table = _load_file(file_path, max_size=remaining, previous_tables=tables)
+        table, raw_rows = _load_file(file_path, max_size=remaining, previous_tables=tables)
         if table is not None:
+            if raw_rows is not None:
+                raw_arrays[len(tables)] = raw_rows
             tables.append(table)
             if remaining is not None:
                 remaining -= table.num_rows
@@ -399,7 +417,7 @@ def _load_tables(base_path: Path, pattern: str | None, max_size: int | None) -> 
 
     if not tables:
         raise DatasetLoadError(f"No data could be loaded from {base_path} (pattern: {pattern})")
-    return tables
+    return tables, raw_arrays
 
 
 def _concat_tables(tables: list[pa.Table]) -> pa.Table:
@@ -427,7 +445,7 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
         List of row dictionaries ready for metric execution.
     """
     try:
-        tables = _load_tables(base_path, pattern, max_size)
+        tables, raw_arrays = _load_tables(base_path, pattern, max_size)
     except DatasetLoadError as e:
         rows = _load_json_from_fileset_path_as_dicts_fallback(Path(base_path), pattern, max_size)
         if rows:
@@ -438,13 +456,15 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
             return rows
         raise
 
-    try:
-        table = _concat_tables(tables)
-    except pa.ArrowTypeError:
-        # Dictionaries can retain incompatible column types without rereading skipped files.
-        defaults = dict.fromkeys(name for table in tables for name in table.column_names)
-        return [defaults | row for table in tables for row in table.to_pylist()]
-    return table.to_pylist()
+    if not raw_arrays:
+        try:
+            return _concat_tables(tables).to_pylist()
+        except pa.ArrowTypeError:
+            pass  # Dictionaries can retain incompatible column types across files.
+
+    defaults = dict.fromkeys(name for table in tables for name in table.column_names)
+    defaults.update(dict.fromkeys(key for array in raw_arrays.values() for row in array for key in row))
+    return [defaults | row for i, table in enumerate(tables) for row in (raw_arrays.get(i) or table.to_pylist())]
 
 
 # A string can contain brackets and escaped quotes, but never a literal newline.
