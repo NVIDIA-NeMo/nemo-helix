@@ -6777,6 +6777,12 @@ components:
           description: Harbor agent-phase timeout multiplier, applied to every trial.
           type: number
           exclusiveMinimum: 0.0
+        verifier_timeout_multiplier:
+          title: Verifier Timeout Multiplier
+          description: Harbor verifier-phase timeout multiplier, applied to every
+            trial.
+          type: number
+          exclusiveMinimum: 0.0
       additionalProperties: false
       type: object
       title: HarborRunnerTarget
