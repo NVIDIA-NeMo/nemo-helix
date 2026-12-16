@@ -42,9 +42,10 @@ result bundle alone does not confirm a log upload.
 | `fileset://archive/run-logs#run-42/agent.log` | `archive/run-logs#run-42/agent.log` |
 
 Use `[workspace/]fileset[#path]` with an optional `fileset://` prefix. Two names
-separated by `/` identify the workspace and fileset. Use `#` before a relative
-path inside the fileset. Local paths, whitespace and `.` or `..` segments are
-rejected before publication.
+separated by `/` always identify the workspace and fileset. Use `#` before a
+relative path inside the fileset. Each name and path segment can contain
+letters, digits, dots, underscores and hyphens. Empty segments, `.` and `..`
+are rejected before publication.
 
 To read this interim field, decode the root span's `raw_attributes` JSON in
 Intake's detailed span response. OTLP traces do not carry the link. If you

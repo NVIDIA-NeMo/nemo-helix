@@ -566,6 +566,20 @@ async def test_invalid_logs_fileset_fails_before_publication(value: str) -> None
     assert intake.atif_requests == []
 
 
+@pytest.mark.parametrize("workspace", ["org/team", "..", "two words"])
+async def test_bare_log_fileset_validates_the_inherited_workspace(workspace: str) -> None:
+    intake = InMemoryIntakeService()
+    with pytest.raises(ValueError, match="logs_fileset"):
+        await publish_to_intake(
+            _result([_trial("t-1")], []),
+            client=intake.client(workspace=workspace),
+            evaluation_name="exp-1",
+            logs_fileset="run-logs",
+        )
+
+    assert intake.evaluation_lookups == []
+
+
 async def test_explicit_workspace_overrides_client_default() -> None:
     result = _result(trials=[_trial("t-1")], scores=[])
     intake = InMemoryIntakeService()

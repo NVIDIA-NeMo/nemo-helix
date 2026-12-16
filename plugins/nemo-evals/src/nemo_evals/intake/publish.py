@@ -146,9 +146,12 @@ def _evaluator_result_request_body(row: mapping.EvaluatorResultCreateParams) -> 
 def _logs_fileset_ref(value: str, *, workspace: str) -> str:
     """Require an explicit # for paths so the legacy parser cannot reinterpret a local directory."""
     location, _, path = value.removeprefix("fileset://").partition("#")
+    if "/" not in location:
+        location = f"{workspace}/{location}"
     if not re.fullmatch(ENTITY_REF_PATTERN, location) or any(part in (".", "..") for part in location.split("/")):
         raise ValueError(
-            "logs_fileset must have the form [workspace/]fileset[#path] with an optional fileset:// prefix"
+            "logs_fileset must have the form [workspace/]fileset[#path] with an optional fileset:// prefix. "
+            "Use letters, digits, dots, underscores or hyphens in workspace and fileset names."
         )
     ref = build_fileset_ref(value, workspace=workspace)
     if path and (
