@@ -83,6 +83,14 @@ inputs:
     description: NGC API key (can be a placeholder for CPU-only)
     required: false
     default: not-used
+  dockerhub-username:
+    description: Optional Docker Hub username for authenticated pulls
+    required: false
+    default: ""
+  dockerhub-token:
+    description: Optional Docker Hub access token for authenticated pulls
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -151,6 +159,13 @@ runs:
         python-version: "3.13"
         enable-cache: true
         cache-dependency-glob: uv.lock
+
+    - name: Log in to Docker Hub
+      if: inputs['dockerhub-username'] != '' && inputs['dockerhub-token'] != ''
+      uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+      with:
+        username: ${{ inputs['dockerhub-username'] }}
+        password: ${{ inputs['dockerhub-token'] }}
 
     - name: Start kind cluster
       shell: bash

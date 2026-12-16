@@ -185,6 +185,8 @@ jobs:
       source_sha: ${{ needs.plan.outputs.source_sha }}
       checkout_ref: ${{ needs.plan.outputs.source_sha }}
       publish: true
+    secrets:
+      AIRE_DOCKERHUB_ACCESS_TOKEN: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
   kind-taskset-runs-e2e:
     name: Kind taskset runs e2e (auth-${{ matrix.auth }}, exchange-${{ matrix.workload_token_exchange }}, ${{ matrix.copy }})
@@ -242,6 +244,8 @@ jobs:
           image-tag: ${{ env.NHX_E2E_IMAGE_TAG }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Install OpenSandbox
         if: ${{ !matrix.workload_token_exchange }}
