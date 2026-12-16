@@ -166,6 +166,25 @@ async def test_prepare_retries_of_a_legacy_member_keep_the_first_binding(
     assert "replaced" in response.json()["detail"]["message"]
 
 
+async def test_prepare_retries_of_a_legacy_member_keep_a_binding_never_published(
+    operations_client, mock_dispatcher, mock_secrets_client, sample_platform_job_request, mock_store
+):
+    """An Attempt cancelled before it was published still recorded the IDs a legacy member had none of."""
+    client, _ = operations_client
+    member = await _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request)
+    member.platform_spec.steps[0].secret_ids = {}
+    member = await mock_store.update(member)
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-first")
+    first = (await client.put(f"{BASE}/{member.id}/attempts/first")).json()["id"]
+    assert (await client.post(f"{BASE}/{member.id}/attempts/{first}/cancel")).status_code == 200
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-replacement")
+
+    response = await client.put(f"{BASE}/{member.id}/attempts/retry")
+
+    assert response.status_code == 409
+    assert "replaced" in response.json()["detail"]["message"]
+
+
 @pytest.mark.parametrize("method", ["prepare_group_attempt", "publish_group_attempt", "cancel_prepared_group_attempt"])
 @pytest.mark.parametrize(
     "error,code",

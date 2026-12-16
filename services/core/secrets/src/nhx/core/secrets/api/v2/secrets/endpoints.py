@@ -343,7 +343,7 @@ async def access_secret(
             )
         if not secret.id:
             # A null ID is reserved for the env-backed NGC key: a stored row without one must not pass as it.
-            logger.error("Stored Secret %s/%s has no ID", workspace, name)
+            logger.error("Stored Secret %s/%s has no ID", secret.workspace, secret.name)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected error retrieving secret"
             )

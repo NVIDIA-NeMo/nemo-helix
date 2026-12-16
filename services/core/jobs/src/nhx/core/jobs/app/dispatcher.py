@@ -184,6 +184,11 @@ async def authorize_job_secrets(
         step.secret_ids = secret_ids
 
 
+def _attempt_order(attempt: HelixJobAttempt) -> tuple[int, float]:
+    """Order a Job's Attempts oldest first; unpublished ones can share a ``seq``."""
+    return attempt.seq, attempt.created_at.timestamp() if attempt.created_at is not None else 0.0
+
+
 def refuse_replaced_secrets(job_spec: HelixJobSpec, recorded: list[dict[str, str | None]]) -> None:
     """Refuse a Secret whose ID differs from the one recorded when the user submitted the job group.
 
@@ -1914,8 +1919,8 @@ class JobDispatcher:
             raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
         # The controller prepares this Attempt without the user acting, so it keeps the Secrets the member was
         # authorized with. An explicit rerun or spec update is the user's choice to bind what a name holds now. A
-        # member stored before IDs were recorded keeps the ones its first Attempt recorded.
-        earlier = {step.name: step.secret_ids for step in prior.platform_spec.steps} if prior is not None else {}
+        # member stored before IDs were recorded keeps the ones its first Attempt recorded, published or not.
+        earlier = await self._recorded_secret_ids(job)
         recorded = [earlier.get(step.name, {}) | step.secret_ids for step in request.platform_spec.steps]
         await self.validate_job_secrets(request.platform_spec, job.workspace)
         refuse_replaced_secrets(request.platform_spec, recorded)
@@ -1936,6 +1941,18 @@ class JobDispatcher:
                 status_details=rerun_status_details(prior.status_details) if prior is not None else {},
             )
         )
+
+    async def _recorded_secret_ids(self, job: HelixJob) -> dict[str, dict[str, str | None]]:
+        """Return, per step name, the Secret IDs the member's Attempts recorded, cancelled and unpublished ones too.
+
+        A newer Attempt's ID wins; older Attempts fill in the refs it has none for.
+        """
+        attempts = await self._list_all_entities(HelixJobAttempt, filter_obj={"job": job.id}, workspace=job.workspace)
+        recorded: dict[str, dict[str, str | None]] = {}
+        for attempt in sorted(attempts, key=_attempt_order):
+            for step in attempt.platform_spec.steps:
+                recorded[step.name] = recorded.get(step.name, {}) | step.secret_ids
+        return recorded
 
     async def _group_retry_predecessor(self, job: HelixJob) -> HelixJobAttempt | None:
         prior = await self._current_attempt_for_job(job)
