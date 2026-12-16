@@ -16,6 +16,7 @@ from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.types import (
+    AuthContext,
     CreateHelixJobRequest,
     HelixJobStatus,
     HelixJobStatusUpdateRequest,
@@ -152,20 +153,38 @@ def test_service_grant_is_stored_under_the_callers_name_until_a_definition_updat
     service = JobsClient.from_client(_on_behalf_of(client, user))
     reader = JobsClient.from_client(as_user(client, SERVICE_PRINCIPAL))
 
-    def stored_grant() -> dict:
+    def execution_context() -> AuthContext:
         steps = list(reader.list_steps(name=name, workspace=workspace).items())
         assert len(steps) == 1
         assert steps[0].auth_context is not None
-        return steps[0].auth_context.service_attributes
+        return steps[0].auth_context
 
     service.create_job(workspace=workspace, body=_job(name).model_copy(update={"service_attributes": grant}))
-    assert stored_grant() == {"integration-test": grant}
+    original = execution_context()
+    assert original.service_attributes == {"integration-test": grant}
+    assert original.principal_on_behalf_of == email
 
     service.update_job_control(name=name, workspace=workspace, body=JobControl(pause_ttl_seconds=600))
-    assert stored_grant() == {"integration-test": grant}
+    assert execution_context() == original
 
-    service.update_job(name=name, workspace=workspace, body=UpdateHelixJobRequest(description="changed"))
-    assert stored_grant() == {}
+    # An editor who cannot read the creator's auth context must not replace it by editing metadata.
+    editor_email = unique_email("editor")
+    editor = JobsClient.from_client(as_user(client, editor_email, groups=[group]))
+    edited = editor.update_job(name=name, workspace=workspace, body=UpdateHelixJobRequest(description="changed")).data()
+    assert edited.description == "changed"
+    assert execution_context() == original
+
+    editor.update_job(
+        name=name,
+        workspace=workspace,
+        body=UpdateHelixJobRequest(
+            description="new definition", spec={"revision": 2}, platform_spec=_job(name).platform_spec
+        ),
+    )
+    replaced = execution_context()
+    assert replaced.principal_id == editor_email
+    assert replaced.principal_on_behalf_of is None
+    assert replaced.service_attributes == {}
 
 
 def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:

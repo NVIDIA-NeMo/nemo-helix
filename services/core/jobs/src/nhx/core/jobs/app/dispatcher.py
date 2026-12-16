@@ -591,18 +591,21 @@ class JobDispatcher:
         resolved = await self.resolve_job(identifier, workspace)
         if resolved is None:
             return None
+        fields = update.model_fields_set
         async with _get_job_mutation_lock(resolved.name, workspace):
+            # The caller's reads can hide the execution identity and grants. Read them with the
+            # definition for a description edit, then persist the change as the caller.
+            reader = self.store if "spec" in fields else self.store.as_service("jobs", internal=True)
             try:
-                job = await self.store.get_by_id(HelixJob, resolved.id)
+                job = await reader.get_by_id(HelixJob, resolved.id)
             except EntityNotFoundError:
                 return None
-            if job.id != resolved.id:
+            if job.id != resolved.id or job.workspace != workspace:
                 return None
 
             if job.parent is not None:
                 raise JobOperationConflictError("Group member definitions and metadata are managed by the JobGroup.")
             self._require_published(job)
-            fields = update.model_fields_set
             if "spec" in fields:
                 assert update.platform_spec is not None
                 reject_inline_job_secrets(update.platform_spec)
@@ -617,12 +620,9 @@ class JobDispatcher:
                 assert update.platform_spec is not None
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
-
-            if auth_context is not None:
+                # A replacement definition runs as its author, without the original service's grants.
                 job.with_auth_context(auth_context)
             job = await self.store.update(job)
-            if auth_context is not None:
-                job.with_auth_context(auth_context)
             operations_counter.add(1, attributes={"operation": "update_job"})
             return create_platform_job_response(job, attempt)
 

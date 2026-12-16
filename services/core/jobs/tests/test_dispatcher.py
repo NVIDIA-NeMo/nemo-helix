@@ -3969,10 +3969,8 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
     created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
     resolved = await mock_store.get(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
 
-    with (
-        patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)),
-        patch.object(mock_store, "get_by_id", new=AsyncMock(side_effect=EntityNotFoundError("deleted"))),
-    ):
+    await mock_store.delete(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
+    with patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)):
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
@@ -3983,7 +3981,7 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
 
 
 @pytest.mark.asyncio
-async def test_update_job_restores_callers_auth_context_before_persisting(
+async def test_replacing_the_spec_saves_the_callers_auth_context(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
@@ -4002,7 +4000,7 @@ async def test_update_job_restores_callers_auth_context_before_persisting(
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
-            UpdateHelixJobRequest(description="updated description"),
+            UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=TestConstants.PLATFORM_SPEC),
             auth_context=auth_context,
         )
 
