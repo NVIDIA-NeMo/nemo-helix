@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Convert local Codex and Claude Code text transcripts to Intake spans."""
+"""Project local transcripts into turn traces and observed child spans."""
 
 import json
-from datetime import datetime
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -12,112 +14,319 @@ from nemo_helix_plugin.intake.types import DirectSpanInput
 from pydantic import JsonValue
 
 LocalHistorySource = Literal["codex", "claude"]
+Record = dict[str, JsonValue]
+
+# Older Codex rollouts serialize harness context as user-role response items.
+_CODEX_CONTEXT_PREFIXES = (
+    "<environment_context>",
+    "<guardian_context_omission",
+    "<external_codex_apps_",
+    "# AGENTS.md instructions for ",
+)
 
 
-def _message_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            block["text"]
-            for block in content
-            if isinstance(block, dict)
-            and block.get("type") in ("text", "input_text", "output_text")
-            and isinstance(block.get("text"), str)
+def _object(value: JsonValue) -> Record:
+    return value if isinstance(value, dict) else {}
+
+
+def _blocks(value: JsonValue) -> Iterator[Record]:
+    if isinstance(value, list):
+        yield from (block for block in value if isinstance(block, dict))
+
+
+def _text(value: JsonValue, *, skip_codex_context: bool = False) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    return "\n".join(
+        text
+        for block in _blocks(value)
+        if block.get("type") in ("text", "Text", "input_text", "output_text")
+        and isinstance(text := block.get("text"), str)
+        and not (skip_codex_context and text.lstrip().startswith(_CODEX_CONTEXT_PREFIXES))
+    ).strip()
+
+
+def _string(value: JsonValue) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _timestamp(value: JsonValue) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("record is missing its timestamp")
+    time = datetime.fromisoformat(value)
+    if time.tzinfo is None:
+        raise ValueError("record timestamp must include a UTC offset")
+    return time
+
+
+def _item_time(value: JsonValue, fallback: datetime) -> datetime:
+    return datetime.fromtimestamp(value / 1000, tz=timezone.utc) if isinstance(value, int) else fallback
+
+
+@dataclass
+class _Turn:
+    trace_id: str
+    session_id: str
+    source: LocalHistorySource
+    cwd: str | None
+    started_at: datetime
+    ended_at: datetime | None = None
+    prompt: str = ""
+    reply: str = ""
+    model: str | None = None
+    status: str = "unknown"
+    children: dict[str, DirectSpanInput] = field(default_factory=dict)
+
+    def attributes(self) -> Record:
+        attributes: Record = {"gen_ai.agent.name": self.source}
+        if self.cwd:
+            attributes["project"] = self.cwd
+        return attributes
+
+    def child(self, key: str, name: str, kind: str, started_at: datetime) -> DirectSpanInput:
+        if key not in self.children:
+            self.children[key] = DirectSpanInput(
+                span_id=f"{self.trace_id}:{key}",
+                trace_id=self.trace_id,
+                session_id=self.session_id,
+                parent_span_id=self.trace_id,
+                name=name,
+                kind=kind,
+                started_at=started_at,
+                attributes=self.attributes(),
+            )
+        return self.children[key]
+
+    def spans(self) -> list[DirectSpanInput]:
+        if not self.prompt and not self.reply and not self.children:
+            return []
+        attributes = self.attributes()
+        if self.model:
+            attributes["gen_ai.request.model"] = self.model
+        root = DirectSpanInput(
+            span_id=self.trace_id,
+            trace_id=self.trace_id,
+            session_id=self.session_id,
+            name="codex-task" if self.source == "codex" else "claude-code-turn",
+            kind="AGENT",
+            status=self.status,
+            started_at=self.started_at,
+            ended_at=self.ended_at,
+            input=self.prompt or None,
+            output=self.reply or None,
+            attributes=attributes,
         )
-    return ""
+        return [root, *self.children.values()]
+
+
+def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> None:
+    item_id = _string(item.get("id"))
+    if not item_id:
+        return
+    match item.get("type"):
+        case "CommandExecution":
+            name = "exec_command"
+            tool_input: JsonValue = {"command": item.get("command"), "cwd": item.get("cwd")}
+            tool_output: JsonValue = item.get("aggregated_output")
+        case "McpToolCall":
+            name = _string(item.get("tool")) or "mcp"
+            tool_input = item.get("arguments")
+            tool_output = item.get("result")
+        case "FileChange":
+            name = "apply_patch"
+            tool_input = item.get("changes")
+            tool_output = {"stdout": item.get("stdout"), "stderr": item.get("stderr")}
+        case _:
+            return
+    start = _item_time(event.get("started_at_ms"), now)
+    span = turn.child(f"tool:{item_id}", name, "TOOL", start)
+    span.ended_at = max(start, _item_time(event.get("completed_at_ms"), now))
+    span.input, span.output = tool_input, tool_output
+    span.attributes["gen_ai.tool.name"] = name
+    if item.get("status") in ("failed", "declined") or _object(tool_output).get("isError") is True:
+        span.status = "error"
+    elif item.get("status") in ("completed", "success"):
+        span.status = "success"
+
+
+def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Iterator[_Turn]:
+    turn: _Turn | None = None
+    has_native_prompt = False
+    explicit_turn = False
+    for index, record in enumerate(records, 1):
+        payload = _object(record.get("payload"))
+        kind = payload.get("type")
+        record_type = record.get("type")
+        if record_type == "event_msg" and kind in ("task_started", "turn_started"):
+            if turn is not None:
+                yield turn
+            turn_id = _string(payload.get("turn_id")) or str(index)
+            turn = _Turn(
+                f"codex:{session_id}:turn:{turn_id}", session_id, "codex", cwd, _timestamp(record.get("timestamp"))
+            )
+            has_native_prompt = False
+            explicit_turn = True
+            continue
+        raw_user_message = record_type == "response_item" and kind == "message" and payload.get("role") == "user"
+        if raw_user_message and (turn is None or (not explicit_turn and turn.reply)):
+            # Legacy rollouts may only have raw messages.
+            prompt = _text(payload.get("content"), skip_codex_context=True)
+            if not prompt:
+                continue
+            if turn is not None:
+                yield turn
+            turn_id = _string(payload.get("id")) or str(index)
+            turn = _Turn(
+                f"codex:{session_id}:turn:{turn_id}", session_id, "codex", cwd, _timestamp(record.get("timestamp"))
+            )
+            turn.prompt = prompt
+            has_native_prompt = explicit_turn = False
+        if turn is None:
+            continue
+        if record_type == "turn_context":
+            turn.model = _string(payload.get("model")) or turn.model
+        elif record_type == "event_msg":
+            if kind in ("task_complete", "turn_complete", "turn_aborted"):
+                turn.reply = _text(payload.get("last_agent_message")) or turn.reply
+                turn.ended_at = max(turn.started_at, _timestamp(record.get("timestamp")))
+                turn.status = "cancelled" if kind == "turn_aborted" else "success"
+                yield turn
+                turn = None
+            elif kind == "user_message":
+                turn.prompt = _text(payload.get("message"))
+                has_native_prompt = True
+            elif kind == "item_completed":
+                item = _object(payload.get("item"))
+                if item.get("type") == "UserMessage":
+                    turn.prompt = _text(item.get("content"))
+                    has_native_prompt = True
+                elif item.get("type") == "AgentMessage":
+                    if item.get("phase") != "commentary":
+                        turn.reply = _text(item.get("content")) or turn.reply
+                elif item.get("type") in ("CommandExecution", "McpToolCall", "FileChange"):
+                    _codex_tool(turn, item, payload, _timestamp(record.get("timestamp")))
+        elif record_type == "response_item" and kind == "message":
+            if payload.get("role") == "user" and not has_native_prompt and not turn.prompt:
+                turn.prompt = _text(payload.get("content"), skip_codex_context=True)
+            elif payload.get("role") == "assistant" and payload.get("phase") != "commentary":
+                turn.reply = _text(payload.get("content")) or turn.reply
+    if turn is not None:
+        yield turn
+
+
+_CLAUDE_USAGE = {
+    "input_tokens": "gen_ai.usage.input_tokens",
+    "output_tokens": "gen_ai.usage.output_tokens",
+    "cache_read_input_tokens": "gen_ai.usage.cache_read.input_tokens",
+    "cache_creation_input_tokens": "gen_ai.usage.cache_write.input_tokens",
+}
+
+
+def _claude_turns(records: list[Record], session_id: str, cwd: str | None) -> Iterator[_Turn]:
+    turn: _Turn | None = None
+    seen_prompts: set[str] = set()
+    model_text: dict[str, list[str]] = {}
+    for index, record in enumerate(records, 1):
+        role = record.get("type")
+        if role not in ("user", "assistant") or record.get("isSidechain") or record.get("isMeta"):
+            continue
+        message = _object(record.get("message"))
+        content = message.get("content")
+        message_id = _string(record.get("uuid")) or str(index)
+        if role == "user":
+            results = [block for block in _blocks(content) if block.get("type") == "tool_result"]
+            if results:
+                if turn is not None:
+                    for block in results:
+                        tool_id = _string(block.get("tool_use_id"))
+                        if tool_id and (tool := turn.children.get(f"tool:{tool_id}")) is not None:
+                            result = block.get("content")
+                            tool.output = _text(result) or result
+                            tool.ended_at = max(tool.started_at, _timestamp(record.get("timestamp")))
+                            tool.status = "error" if block.get("is_error") is True else "success"
+                continue
+            prompt = _text(content)
+            if not prompt or message_id in seen_prompts or record.get("isCompactSummary"):
+                continue
+            seen_prompts.add(message_id)
+            if turn is not None:
+                yield turn
+            now = _timestamp(record.get("timestamp"))
+            turn = _Turn(
+                f"claude:{session_id}:turn:{message_id}",
+                session_id,
+                "claude",
+                _string(record.get("cwd")) or cwd,
+                now,
+                prompt=prompt,
+            )
+            model_text = {}
+            continue
+        if turn is None:
+            continue
+        now = _timestamp(record.get("timestamp"))
+        model_id = _string(message.get("id")) or message_id
+        response = turn.child(f"response:{model_id}", "chat", "LLM", now)
+        if now > response.started_at:
+            response.ended_at = now
+        model = _string(message.get("model"))
+        if model:
+            response.attributes["gen_ai.request.model"] = model
+        for key, value in _object(message.get("usage")).items():
+            if key in _CLAUDE_USAGE and isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                response.attributes[_CLAUDE_USAGE[key]] = value
+        texts = model_text.setdefault(model_id, [])
+        text = _text(content)
+        if text and text not in texts:
+            texts.append(text)
+        if texts:
+            response.output = [{"role": "assistant", "content": "\n".join(texts)}]
+        for block in _blocks(content):
+            if block.get("type") != "tool_use" or not (tool_id := _string(block.get("id"))):
+                continue
+            name = _string(block.get("name")) or "tool"
+            tool = turn.child(f"tool:{tool_id}", name, "TOOL", now)
+            tool.input = block.get("input")
+            tool.attributes["gen_ai.tool.name"] = name
+        stop_reason = message.get("stop_reason")
+        if isinstance(stop_reason, str):
+            response.status = "success"
+        if stop_reason in ("end_turn", "stop_sequence") or (
+            stop_reason is None and text and not any(b.get("type") == "tool_use" for b in _blocks(content))
+        ):
+            turn.reply = "\n".join(texts)
+            turn.ended_at = max(turn.started_at, now)
+            turn.status = "success"
+    if turn is not None:
+        yield turn
 
 
 def read_session(path: Path, source: LocalHistorySource, *, project_path: Path | None = None) -> list[DirectSpanInput]:
-    """Read top-level messages and group them under one root span per session."""
-    session_id = path.stem
-    cwd = None
-    spans: dict[str, DirectSpanInput] = {}
+    """Recover prompt/reply turns and observed child operations from one transcript."""
+    records: list[Record] = []
     line_number = 0
     try:
         with path.open(encoding="utf-8") as stream:
-            for line_number, line in enumerate(stream, start=1):
-                if not line.strip():
-                    continue
-                record = json.loads(line)
-                if not isinstance(record, dict):
-                    raise ValueError("expected a JSON object")
-                if source == "codex":
-                    message = record.get("payload")
-                    if not isinstance(message, dict):
-                        continue
-                    if record.get("type") == "session_meta":
-                        session_id = message.get("id") or session_id
-                        cwd = message.get("cwd")
-                        if project_path is not None and (
-                            not isinstance(cwd, str) or not Path(cwd).is_relative_to(project_path)
-                        ):
-                            return []
-                    if record.get("type") != "response_item" or message.get("type") != "message":
-                        continue
-                    role = message.get("role")
-                    message_id = str(line_number)
-                else:
-                    role = record.get("type")
-                    message = record.get("message")
-                    if not isinstance(message, dict) or record.get("isSidechain") or record.get("isMeta"):
-                        continue
-                    session_id = record.get("sessionId") or session_id
-                    cwd = record.get("cwd") or cwd
-                    message_id = record.get("uuid") or str(line_number)
-                if role not in ("user", "assistant"):
-                    continue
-                if project_path is not None and not isinstance(cwd, str):
-                    continue
-                message_text = _message_text(message.get("content"))
-                if not message_text.strip():
-                    continue
-                timestamp = record.get("timestamp")
-                if not isinstance(timestamp, str):
-                    raise ValueError("message is missing its timestamp")
-                started_at = datetime.fromisoformat(timestamp)
-                if started_at.tzinfo is None:
-                    raise ValueError("message timestamp must include a UTC offset")
-                trace_id = f"{source}:{session_id}"
-                span_id = f"{trace_id}:message:{message_id}"
-                attributes: dict[str, JsonValue] = {"gen_ai.agent.name": source, "nemo.step_id": line_number}
-                if isinstance(cwd, str):
-                    attributes["project"] = cwd
-                if isinstance(message.get("model"), str):
-                    attributes["gen_ai.request.model"] = message["model"]
-                spans[span_id] = DirectSpanInput(
-                    span_id=span_id,
-                    trace_id=trace_id,
-                    session_id=session_id,
-                    parent_span_id=trace_id,
-                    name=role,
-                    kind="LLM" if role == "assistant" else "CHAIN",
-                    started_at=started_at,
-                    input=message_text if role == "user" else None,
-                    output=message_text if role == "assistant" else None,
-                    attributes=attributes,
-                )
+            for line_number, line in enumerate(stream, 1):
+                if line.strip():
+                    record = json.loads(line)
+                    if not isinstance(record, dict):
+                        raise ValueError("expected a JSON object")
+                    records.append(record)
     except (ValueError, OSError) as exc:
         raise ValueError(f"{path}:{line_number}: {exc}") from exc
-    if not spans:
-        return []
-    messages = list(spans.values())
-    root_attributes: dict[str, JsonValue] = {"gen_ai.agent.name": source}
-    if isinstance(cwd, str):
-        root_attributes["project"] = cwd
-    trace_id = messages[0].trace_id
-    return [
-        DirectSpanInput(
-            span_id=trace_id,
-            trace_id=trace_id,
-            session_id=messages[0].session_id,
-            name=f"{source} session",
-            kind="AGENT",
-            started_at=min(span.started_at for span in messages),
-            ended_at=max(span.started_at for span in messages),
-            input=next((span.input for span in messages if span.input is not None), None),
-            output=next((span.output for span in reversed(messages) if span.output is not None), None),
-            attributes=root_attributes,
-        ),
-        *messages,
-    ]
+    if source == "codex":
+        meta = next((_object(r.get("payload")) for r in records if r.get("type") == "session_meta"), {})
+        session_id = _string(meta.get("id")) or path.stem
+        cwd = _string(meta.get("cwd"))
+        if project_path is not None and (cwd is None or not Path(cwd).is_relative_to(project_path)):
+            return []
+        turns = _codex_turns(records, session_id, cwd)
+    else:
+        first = next((r for r in records if r.get("sessionId")), {})
+        session_id = _string(first.get("sessionId")) or path.stem
+        turns = _claude_turns(records, session_id, _string(first.get("cwd")))
+    try:
+        return [span for turn in turns for span in turn.spans()]
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc

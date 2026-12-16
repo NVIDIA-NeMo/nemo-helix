@@ -1590,7 +1590,7 @@ def create_codex(
         Path | None, typer.Option("--project", help="Only import sessions whose working directory is under this path.")
     ] = None,
 ) -> None:
-    """Import user and assistant text from Codex sessions.
+    """Import turn traces and recorded tools from Codex sessions.
 
     Example: nemo intake ingest codex create --workspace my-workspace --project ~/code/my-project
     """
@@ -1609,7 +1609,7 @@ def create_claude(
         Path, typer.Option("--directory", help="Directory containing the Claude Code project directories.")
     ] = Path("~/.claude/projects"),
 ) -> None:
-    """Import user and assistant text from a Claude Code project.
+    """Import turn traces, model replies, and tools from a Claude Code project.
 
     Use --project=NAME when the encoded directory name starts with a hyphen.
 

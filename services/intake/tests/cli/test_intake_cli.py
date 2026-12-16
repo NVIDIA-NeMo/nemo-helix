@@ -1106,19 +1106,68 @@ def test_evaluator_results_get(intake_cli) -> None:
 def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
     timestamp = "2026-12-16T00:00:00Z"
     project = "-code-example"
-    codex_records = [{"type": "session_meta", "payload": {"id": "session", "cwd": str(tmp_path)}}]
-    claude_records = []
-    for role, text in [("user", "question"), ("assistant", "answer")]:
-        codex_records.append(
-            {
-                "type": "response_item",
-                "timestamp": timestamp,
-                "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]},
-            }
-        )
-        claude_records.append(
-            {"type": role, "timestamp": timestamp, "sessionId": "session", "uuid": role, "message": {"content": text}}
-        )
+
+    def codex_record(record_type, **payload):
+        return {"type": record_type, "timestamp": timestamp, "payload": payload}
+
+    def claude_record(role, message_id, content, **message):
+        return {
+            "type": role,
+            "timestamp": timestamp,
+            "sessionId": "session",
+            "uuid": message_id,
+            "message": {"content": content, **message},
+        }
+
+    codex_records = [
+        codex_record("session_meta", id="session", cwd=str(tmp_path)),
+        codex_record("event_msg", type="task_started", turn_id="turn-1"),
+        codex_record(
+            "response_item",
+            type="message",
+            role="user",
+            content=[{"type": "input_text", "text": "<environment_context>internal</environment_context>"}],
+        ),
+        codex_record(
+            "event_msg",
+            type="item_completed",
+            item={"type": "UserMessage", "content": [{"type": "text", "text": "question"}]},
+        ),
+        codex_record(
+            "event_msg",
+            type="item_completed",
+            item={
+                "type": "CommandExecution",
+                "id": "call-1",
+                "command": "pwd",
+                "aggregated_output": "/tmp",
+                "status": "completed",
+            },
+        ),
+        codex_record("event_msg", type="task_complete", last_agent_message="answer"),
+        codex_record("event_msg", type="task_started", turn_id="turn-2"),
+        codex_record("event_msg", type="user_message", message="follow-up"),
+        codex_record("event_msg", type="task_complete", last_agent_message="second answer"),
+    ]
+    claude_records = [
+        claude_record("user", "turn-1", "question"),
+        claude_record(
+            "assistant",
+            "tool-request",
+            [{"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": "pwd"}}],
+            id="message-1",
+            stop_reason="tool_use",
+        ),
+        claude_record("user", "tool-result", [{"type": "tool_result", "tool_use_id": "call-1", "content": "/tmp"}]),
+        claude_record(
+            "assistant", "answer-1", [{"type": "text", "text": "answer"}], id="message-2", model="claude-test"
+        ),
+        claude_record(
+            "assistant", "answer-usage", [], id="message-2", stop_reason="end_turn", usage={"output_tokens": 42}
+        ),
+        claude_record("user", "turn-2", "follow-up"),
+        claude_record("assistant", "answer-2", "second answer", id="message-3", stop_reason="end_turn"),
+    ]
     if source == "codex":
         path = tmp_path / "2026" / "rollout-session.jsonl"
         args = ["--project", str(tmp_path)]
@@ -1141,12 +1190,22 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
     assert recorder.last.url.path == "/apis/intake/v2/workspaces/history/ingest/spans"
     body = json.loads(recorder.last.content)
     assert body["source"] == source
-    root, prompt, reply = body["spans"]
-    assert root["session_id"] == "session"
-    assert prompt["parent_span_id"] == reply["parent_span_id"] == root["span_id"]
-    assert prompt["input"] == "question"
-    assert reply["output"] == "answer"
-    assert prompt["started_at"] == reply["started_at"] == timestamp
+    spans = body["spans"]
+    first, second = [span for span in spans if span["kind"] == "AGENT"]
+    assert first["session_id"] == second["session_id"] == "session"
+    assert first["trace_id"] != second["trace_id"]
+    assert first["input"] == "question"
+    assert first["output"] == "answer"
+    assert second["input"] == "follow-up"
+    assert second["output"] == "second answer"
+    (tool,) = [span for span in spans if span["kind"] == "TOOL"]
+    assert tool["parent_span_id"] == first["span_id"]
+    assert tool["output"] == "/tmp"
+    if source == "claude":
+        replies = [span for span in spans if span["kind"] == "LLM" and span.get("output")]
+        assert len(replies) == 2
+        assert replies[0]["output"] == [{"role": "assistant", "content": "answer"}]
+        assert replies[0]["attributes"]["gen_ai.usage.output_tokens"] == 42
 
 
 def test_ingest_atif_create_from_flags(intake_cli) -> None:
