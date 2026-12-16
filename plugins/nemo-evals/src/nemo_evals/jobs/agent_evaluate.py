@@ -68,7 +68,12 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_config,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
+from nemo_evals.jobs.attempt_tasks import (
+    authorize_frozen_tasks_write,
+    discard_frozen_tasks_file,
+    freeze_tasks_in_file,
+    load_attempt_tasks,
+)
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
@@ -334,6 +339,7 @@ class _AgentEvalJobBase(NemoJob):
         is_local: bool,
         authorize: SourceReadAuthorizer | None = None,
         defer: DeferWrite | None = None,
+        for_taskset_run: bool = False,
     ) -> BaseModel:
         """Resolve each task's metric references into inline metrics for the canonical spec.
 
@@ -342,9 +348,9 @@ class _AgentEvalJobBase(NemoJob):
         agent's Ethos files, or a built-in Harbor agent's skills), then a FileSet source's snapshot
         publication. The job route runs them only once compilation has also passed, and a dry run never
         does. Without it they run here, after every check. Either way, the caller's permission for them
-        is checked with every other check.
+        is checked with every other check. Only a standalone remote job stores a separate tasks file.
+        With ``for_taskset_run``, the run service checks storage of the plan that holds the tasks.
         """
-        del is_local
         submit_spec = (
             input_spec.model_copy(deep=True)
             if isinstance(input_spec, AgentEvalInputSpec)
@@ -442,6 +448,9 @@ class _AgentEvalJobBase(NemoJob):
                     return canonical.model_copy(update={"tasks": pinned})
 
                 writes.append(publish)
+            if not is_local and not for_taskset_run:
+                # Check store_spec's writes with the caller's scopes before any snapshot, even on a dry run.
+                await authorize_frozen_tasks_write(authorize, workspace=workspace)
             if defer is not None:
                 for write in writes:
                     defer(write)

@@ -603,7 +603,7 @@ def _writes(files_service) -> list[tuple[str, str, str]]:
 
 
 async def test_a_dry_run_checks_like_a_submission_and_accepts_nothing(
-    run_client, published, request_body, entity_store, files_service, fake_evaluations
+    run_client, published, request_body, entity_store, files_service, fake_evaluations, authorizer
 ):
     body = request_body | {"publication": {"intake": {"experiment": "swe-agent-tuning"}}}
     _, revision = published
@@ -614,6 +614,10 @@ async def test_a_dry_run_checks_like_a_submission_and_accepts_nothing(
     assert response.json() == {"taskset": f"default/suite#{revision.content_hash}", "task_count": 1, "warnings": []}
     assert not (await entity_store.list(TasksetRunEntity, workspace="default")).data
     assert not _writes(files_service)  # no plan
+    # A taskset run keeps its tasks in its plan. Only a standalone job uploads tasks.json.
+    checked = [call.args for call in authorizer.await_args_list]
+    [upload] = [path for method, path in checked if method == "PUT" and "/filesets/" in path]
+    assert upload.endswith("/-/plan.json")
     assert not fake_evaluations.created
     assert (await run_client.post(PATH, json=body)).status_code == 201
 

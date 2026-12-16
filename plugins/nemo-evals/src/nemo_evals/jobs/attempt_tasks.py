@@ -33,10 +33,12 @@ import logging
 import secrets
 from functools import partial
 from typing import Any, Final, NamedTuple
+from urllib.parse import quote
 
 from filesets import parse_fileset_ref
 from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
 from nemo_evals.jobs.utils import run_with_isolated_async_client
+from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_evals.taskset_runs.plan_storage import (
     PlanDigestMismatchError,
     delete_fileset_ref,
@@ -115,6 +117,16 @@ def frozen_tasks_digest(spec: dict) -> str:
     ``digest`` is that SHA-256.
     """
     return _DIGEST_PREFIX + hashlib.sha256(frozen_tasks_bytes(spec)).hexdigest()
+
+
+async def authorize_frozen_tasks_write(authorize: SourceReadAuthorizer | None, *, workspace: str) -> None:
+    """Check the caller's token for the tasks file, even when the job has an existing output fileset."""
+    if authorize is None:
+        return
+    filesets = f"/apis/files/v2/workspaces/{quote(workspace, safe='')}/filesets"
+    await authorize("POST", filesets)
+    # Files authorizes writes per workspace collection. The actual random suffix is chosen at storage time.
+    await authorize("PUT", f"{filesets}/{FROZEN_TASKS_FILESET_PREFIX}0000000000000000/-/{FROZEN_TASKS_PATH}")
 
 
 async def freeze_tasks_in_file(
@@ -314,6 +326,7 @@ __all__ = [
     "AttemptTasksError",
     "FrozenTasks",
     "StoredAttemptSpec",
+    "authorize_frozen_tasks_write",
     "discard_frozen_tasks_file",
     "frozen_tasks_bytes",
     "freeze_tasks_in_file",
