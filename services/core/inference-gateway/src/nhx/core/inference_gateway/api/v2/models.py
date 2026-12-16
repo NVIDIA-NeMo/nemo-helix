@@ -122,8 +122,9 @@ async def model_entity_proxy(
     raw_body = await request.body()
     try:
         json_body = json.loads(raw_body) if raw_body else {}
+        is_json_object = isinstance(json_body, dict)
     except ValueError:
-        json_body = None
+        json_body, is_json_object = {}, False
 
     # The model's rails may change while the request body is arriving.
     virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
@@ -133,7 +134,7 @@ async def model_entity_proxy(
     if (
         request.method in ("POST", "PUT", "PATCH")
         and not is_json_media_type(request.headers.get("content-type"))
-        and not isinstance(json_body, dict)
+        and not is_json_object
     ):
         return await virtual_model_raw_proxy(
             request=request,
@@ -147,8 +148,6 @@ async def model_entity_proxy(
             registry=registry,
         )
 
-    if json_body is None:
-        json_body = {}
     if not isinstance(json_body, dict):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Request body must be a JSON object.")
 
