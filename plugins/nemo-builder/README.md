@@ -395,10 +395,23 @@ status is `queued` and the rows stay `pending`.
 | `400` | Two specs would publish the same `repository:tag`, or the workspace name can't be a repository path component. Or an image to copy doesn't resolve to a public image for its platform. |
 | `401` | Platform auth is on and the request names no one. |
 | `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. |
-| `409` | An image to copy is on a registry the deployment doesn't allow. Or the deployment can't build: `registry` is unset, or the build's [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree. Or the push step's secrets don't exist in the workspace, or you can't read them. Or this `name` and `revision` were already submitted with a different request, or the job's name is held by a job this request didn't create, or their images are still waiting to be published under a `registry` or `repository_prefix` the deployment has since changed and the job this request created no longer exists; the request's rows are then failed. |
+| `409` | The deployment can't take the request, or it conflicts with an earlier submit: see [the list below](#why-a-submit-gets-409). |
 | `422` | The body failed validation: for example a path outside the context or fileset, a set or spec name that doesn't fit, more than 100 specs, duplicate spec names, a `revision` below 1, a repository or tag that isn't valid or is reserved, or an unknown field such as `output.registry`. |
 | `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and fail five minutes on. Or the registry of an image to copy couldn't be reached. |
 | `500` | Anything else. |
+
+#### Why a submit gets `409`
+
+- An image to copy is on a registry the deployment doesn't allow.
+- The deployment can't build: `registry` is unset, or the build's
+  [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree.
+- The push step's secrets don't exist in the workspace, or you can't read them.
+- This `name` and `revision` were already submitted with a different request.
+- The job's name is held by a job this request didn't create.
+- The request's images are still waiting to be published under a `registry` or `repository_prefix` the
+  deployment has since changed, and the job this request created no longer exists.
+
+In the last three cases, the request's waiting rows are failed.
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
 
