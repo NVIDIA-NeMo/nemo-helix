@@ -65,6 +65,7 @@ const renderPalette = ({ workspaceNav = true } = {}) => {
       value={{
         plugins: [examplePlugin],
         installedNames: new Set(['example']),
+        failed: [],
         isLoaded: true,
         isError: false,
       }}

@@ -411,7 +411,15 @@ def test_jwks_advertises_only_the_public_platform_key_in_auth_disabled_demo(
     config = AuthConfig(
         enabled=False,
         token_signing=TokenSigningConfig(key_id="demo", private_key_file=str(pem) if configured else None),
-        oidc=OIDCConfig(enabled=True, audience="test", workload=OIDCWorkloadConfig(client_id="workload")),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test",
+            workload=OIDCWorkloadConfig(
+                client_id="workload",
+                token_key_id="workload-only",
+                token_private_key_file=str(tmp_path / "must-not-be-read.pem"),
+            ),
+        ),
     )
     response = _jwks_test_client(config, exchange_service).get("/jwks")
     assert response.status_code == 200

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from html import escape
 from pathlib import Path
@@ -449,6 +450,8 @@ class StudioService(Service[StudioConfig]):
 
         @app.get("/plugin-ui/{plugin_name}/{revision}/{filename}", include_in_schema=False)
         async def serve_community_asset(plugin_name: str, revision: str, filename: str, request: Request) -> Response:
+            if not re.fullmatch(r"[0-9a-f]{64}", revision) or filename not in {"index.js", "plugin.manifest.json"}:
+                raise HTTPException(404, "Community plugin asset is not installed")
             # This public, content-addressed route is intentionally under the
             # existing static bundle auth bypass: browser import() cannot add a
             # platform bearer. Only consented installed bytes are ever served.

@@ -372,6 +372,10 @@ class SPAStaticFiles(StaticFiles):
         3. If still not found, serve index.html for client-side routing
         4. index.html is served with the runtime config written in
         """
+        # SPA navigation fallback must not turn a rejected POST into a successful page response.
+        if scope["method"] not in ("GET", "HEAD"):
+            return await super().get_response(path, scope)
+
         # Normalize path for cache lookup
         rel_path = path.lstrip("/")
 

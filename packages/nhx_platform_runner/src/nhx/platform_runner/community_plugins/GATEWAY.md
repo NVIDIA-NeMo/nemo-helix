@@ -65,7 +65,7 @@ bearer `credential` on a plugin with component routes.
 | `iat`, `exp`, `jti` | Integer issue and expiration times 60 seconds apart; unique ID per forwarded request |
 
 The gateway and Auth service need the same `auth.token_signing.private_key_file`
-and key ID. `GET /apis/auth/jwks` publishes **only public keys**. With no key
+and key ID. `GET /apis/auth/jwks` publishes **only public keys**. With auth disabled it is empty unless `NEMO_PLUGINS_LOCAL_ADMIN=true` and a platform signer is configured. That exception publishes only the platform verification key; workload token exchange stays disabled. With no key
 configured an otherwise empty JWKS stays empty; an image install or managed API
 request fails (503), not an unsigned fallback. No OIDC provider or user bearer
 is necessary for the trusted local demo. See the [Christmas demo](../../../../../../plugins/is-it-christmas/README.md)
