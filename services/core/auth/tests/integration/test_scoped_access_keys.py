@@ -20,7 +20,7 @@ from nhx.core.auth.config import AuthServiceConfig
 from nhx.testing.client import create_test_client
 
 # Keep this test in its own xdist group while embedded PDP uses process-wide
-# wasmtime state. This limits cross-test scheduling noise under --dist loadgroup.
+# embedded policy state. This limits cross-test scheduling noise under --dist loadgroup.
 pytestmark = pytest.mark.xdist_group("auth_scoped_access_keys")
 
 ACCESS_KEYS_PATH = "/apis/auth/v2/access-keys"
@@ -92,7 +92,7 @@ def _auth_configs(private_key_file: str) -> tuple[HelixConfig, AuthConfig, AuthS
     service_config = AuthServiceConfig(
         **shared_config.model_dump(),
         policy_data_refresh_interval=0.2,
-        bundle_cache_seconds=0.1,
+        policy_data_refresh_on_request=False,
         admin_email="admin@example.com",
         allowed_service_principals=["integration-test"],
     )

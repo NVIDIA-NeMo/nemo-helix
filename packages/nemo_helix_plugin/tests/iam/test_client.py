@@ -88,29 +88,29 @@ def test_role_binding_pagination_dtos_and_filter_encoding() -> None:
     assert mock_http.request.call_args.kwargs["params"] == {"filter[principal][$like]": "user"}
 
 
-def test_binary_bundle_read_preserves_headers_and_304() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.headers.get("If-None-Match") == '"etag-1"':
-            return httpx.Response(304, headers={"ETag": '"etag-1"'}, request=request)
-        return httpx.Response(
-            200,
-            content=b"bundle-bytes",
-            headers={"Content-Type": "application/gzip", "ETag": '"etag-1"'},
-            request=request,
-        )
+def test_workspace_grant_boundary_typed_read():
+    def handler(request):
+        assert (request.method, request.url.path) == ("GET", "/apis/auth/v2/iam/workspace-grant-boundaries/team")
+        return httpx.Response(200, json={"workspace": "team", "only_service_or_platform_admin_grantees": False})
 
-    http_client = httpx.Client(transport=httpx.MockTransport(handler))
-    client = IAMClient(base_url=BASE, http_client=http_client)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = IAMClient(base_url=BASE, http_client=http_client)
+        boundary = client.get_workspace_grant_boundary(name="team").data()
+        assert boundary.workspace == "team"
+        assert boundary.only_service_or_platform_admin_grantees is False
 
-    response = client.get_opa_bundle()
-    assert response.read() == b"bundle-bytes"
-    assert response.http_response.status_code == 200
-    assert response.http_response.headers["ETag"] == '"etag-1"'
 
-    not_modified = client.with_headers({"If-None-Match": '"etag-1"'}).get_opa_bundle()
-    assert not_modified.read() == b""
-    assert not_modified.http_response.status_code == 304
-    assert not_modified.http_response.headers["ETag"] == '"etag-1"'
+@pytest.mark.asyncio
+async def test_async_workspace_grant_boundary_typed_read():
+    def handler(request):
+        assert (request.method, request.url.path) == ("GET", "/apis/auth/v2/iam/workspace-grant-boundaries/team")
+        return httpx.Response(200, json={"workspace": "team", "only_service_or_platform_admin_grantees": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        client = AsyncIAMClient(base_url=BASE, http_client=http_client)
+        boundary = (await client.get_workspace_grant_boundary(name="team")).data()
+        assert boundary.workspace == "team"
+        assert boundary.only_service_or_platform_admin_grantees is True
 
 
 @pytest.mark.parametrize("status_code", [304, 400, 500])
@@ -190,32 +190,6 @@ async def test_async_iam_request_dispatch_parity() -> None:
     assert json.loads(calls[1].kwargs["content"]) == body.model_dump()
     assert calls[2].kwargs["params"] is None
     assert json.loads(calls[3].kwargs["content"]) == {"input": {"principal_id": "user@example.com"}}
-
-
-@pytest.mark.asyncio
-async def test_async_binary_bundle_read_preserves_headers_and_304() -> None:
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.headers.get("If-None-Match") == '"etag-1"':
-            return httpx.Response(304, headers={"ETag": '"etag-1"'}, request=request)
-        return httpx.Response(
-            200,
-            content=b"bundle-bytes",
-            headers={"Content-Type": "application/gzip", "ETag": '"etag-1"'},
-            request=request,
-        )
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
-        client = AsyncIAMClient(base_url=BASE, http_client=http_client)
-
-        response = await client.get_opa_bundle()
-        assert await response.read() == b"bundle-bytes"
-        assert response.http_response.status_code == 200
-        assert response.http_response.headers["ETag"] == '"etag-1"'
-
-        not_modified = await client.with_headers({"If-None-Match": '"etag-1"'}).get_opa_bundle()
-        assert await not_modified.read() == b""
-        assert not_modified.http_response.status_code == 304
-        assert not_modified.http_response.headers["ETag"] == '"etag-1"'
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,7 @@ platformConfig:
     enabled: true
     policy_decision_point_provider: embedded
     policy_data_refresh_interval: 2
-    bundle_cache_seconds: 2
+    policy_data_refresh_on_request: false
     # Admin principal the nemo-helix e2e harness sends.
     admin_email: "admin@example.com"
     allowed_service_principals:

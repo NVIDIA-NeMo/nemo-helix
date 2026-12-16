@@ -29,7 +29,7 @@ or `scp` match the deployment configuration.
 | `401 Unauthorized` on API calls | [Using Authentication](/documentation/access-control/authentication/using-authentication) for login, token inspection, SDK, and curl usage |
 | `403 Forbidden` after login | [Managing Access](/documentation/access-control/authorization/managing-access) for workspace roles, and [API Scopes](/documentation/access-control/authorization/api-scopes) for token scope restrictions |
 | Workspace deletion fails with a conflict | [Managing Access - Deleting Workspaces](/documentation/access-control/authorization/managing-access#deleting-workspaces) |
-| Role changes do not take effect immediately | [Authorization Concepts - Role Propagation Delay](/documentation/access-control/concepts#role-propagation-delay) and [Policy Engine - Bundle Caching](/documentation/access-control/authorization/policy-engine#bundle-caching-and-propagation-delay) |
+| Role changes do not take effect immediately | [Authorization Concepts - Role Propagation Delay](/documentation/access-control/concepts#role-propagation-delay) and [Policy Engine - Refresh and propagation](/documentation/access-control/authorization/policy-engine#refresh-and-propagation) |
 | Gateway bearer-auth callout, trusted headers, or header stripping is not working | [Gateway Integration](/documentation/access-control/deployment/gateway-integration) |
 | HelixAdmin does not have expected access | [Auth Configuration - Bootstrap Admin](/documentation/access-control/deployment#bootstrap-admin) and [Security Model](/documentation/access-control/security-model) |
 | Production hardening or secret handling questions | [Production Hardening](/documentation/access-control/deployment/production-hardening) |
@@ -37,7 +37,7 @@ or `scp` match the deployment configuration.
 
 ## If You Are Still Stuck
 
-- Check auth service, gateway, and PDP logs for the exact failed decision.
+- Check auth service and gateway logs for authentication, policy refresh, or evaluation errors. The PDP does not log every decision.
 - Confirm the request is reaching the expected gateway or service URL.
 - Compare token issuer, audience, email, groups, and scopes with the platform
   `auth` configuration.

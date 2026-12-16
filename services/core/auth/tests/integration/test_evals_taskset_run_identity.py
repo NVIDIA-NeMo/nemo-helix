@@ -93,7 +93,6 @@ def test_run_reads_preserve_email_group_and_account_grants(tmp_path: Path, monke
         # Any non-zero cache stops the PDP rebuilding policy on every request, which took this
         # test past its timeout on CI. Grants are pushed explicitly below, and the refresh loop
         # stays idle so it cannot land an older snapshot after a push.
-        auth_bundle_cache_seconds=3600,
         auth_policy_data_refresh_interval=3600,
         access_log=True,
         service_configs={

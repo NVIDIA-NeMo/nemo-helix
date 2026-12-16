@@ -207,9 +207,9 @@ Type checking runs automatically in CI via the `lint:uv` job.
 **SDK Validation:**
 - Update SDK: `make update-sdk`
 
-**OPA Policy:**
-- Check policy WASM is up-to-date: `make check-policy`
-- Build policy WASM: `make build-policy`
+**Authorization policies:**
+- Run the Cedar authorization contract and runtime tests: `make test-policy`
+- The embedded PDP loads packaged Cedar policies; no policy build step is required.
 
 Python, toolchain, and Studio checks run in `.github/workflows/ci.yaml`. End-to-end suites run in `.github/workflows/e2e.yaml`.
 

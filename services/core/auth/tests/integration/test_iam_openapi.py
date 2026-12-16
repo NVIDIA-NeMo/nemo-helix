@@ -33,6 +33,18 @@ class TestIAMOpenAPI:
         assert "get" in paths["/apis/auth/v2/iam/role-bindings/{name}"]
         assert "delete" in paths["/apis/auth/v2/iam/role-bindings/{name}"]
 
+    def test_policy_archive_is_neither_mounted_nor_documented(self, http_client: TestClient):
+        headers = {"X-NHX-Principal-Id": SERVICE_PRINCIPAL}
+        path = "/apis/auth/v2/iam/opa-bundle.tar.gz"
+        spec = http_client.get("/openapi.json", headers=headers)
+        assert spec.status_code == 200
+        paths = spec.json()["paths"]
+        assert path not in paths
+        assert "/apis/auth/v2/iam/workspace-grant-boundaries/{name}" in paths
+        schema = spec.json()["components"]["schemas"]["WorkspaceGrantBoundary"]
+        assert set(schema["properties"]) == {"workspace", "only_service_or_platform_admin_grantees"}
+        assert http_client.get(path, headers=headers).status_code == 404
+
     def test_iam_schemas_in_openapi(self, http_client: TestClient):
         """Test that IAM schemas are in OpenAPI spec."""
         headers = {"X-NHX-Principal-Id": SERVICE_PRINCIPAL}

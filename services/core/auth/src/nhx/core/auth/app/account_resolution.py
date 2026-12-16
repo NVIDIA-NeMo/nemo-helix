@@ -68,7 +68,7 @@ class ServicePrincipalNotAllowedError(AccountResolutionError):
 
 @dataclass(frozen=True)
 class ResolvedAccountContext:
-    """Account context copied into Rego input and the authz response."""
+    """Account context copied into the authorization request and response."""
 
     actor_account_id: str | None = None
     actor_aliases: list[str] = field(default_factory=list)

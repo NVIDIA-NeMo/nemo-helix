@@ -675,8 +675,8 @@ def _stamp_e2e_docker_deployment_scope(config_data: dict[str, Any], resource_sco
 # fixture plugins (named ``harness-*``) into the shared venv to exercise the authz
 # fail-modes. Their ``nemo.services`` entry points persist for the rest of the pytest
 # session, so a pool platform spawned afterward would otherwise discover them too — and
-# with the ``on_invalid_plugin=hard_fail`` default an unruled fixture aborts the whole OPA
-# bundle ("Policy data not loaded — refusing to evaluate"), 502-ing every request and
+# with the ``on_invalid_plugin=hard_fail`` default an unruled fixture aborts loading
+# authorization data ("Policy data not loaded — refusing to evaluate"), 502-ing every request and
 # wedging unrelated auth job integration tests. Pool platforms therefore pin the
 # service-plugin allowlist to the real installed plugins, fencing the fixtures out.
 # (authz_oidc spawns its own platforms with their own env, opting into the fixtures with

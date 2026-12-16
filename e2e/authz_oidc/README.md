@@ -7,14 +7,14 @@ Black-box verification that plugin HTTP authorization restricts access as
 intended — exercised against a **real running platform** with identity supplied
 exclusively as **RS256-signed JWTs from a real-HTTP test OIDC issuer**. This
 covers the signed-JWT path end to end: `JWTValidator`'s discovery / JWKS /
-signature / expiry / audience checks run over the network, which `opa test` and
+signature / expiry / audience checks run over the network, which the policy unit tests and
 the in-process integration tests (header principals, mocked `validate_token`)
 do not exercise.
 
 ## One command
 
 ```sh
-make build-policy   # once per rego change — policy.wasm is gitignored
+make test-policy    # validate the embedded Cedar policy
 uv run pytest e2e/authz_oidc -v --run-e2e
 ```
 
@@ -41,7 +41,7 @@ Not part of CI: everything is marked `e2e` and skipped without `--run-e2e`.
    `auth.enabled=true`, `oidc.enabled=true` → issuer, **`allow_unsigned_jwt=false`**
    (both local configs default it to *true*; with it on, the signed-JWT proof
    would be hollow), audience pinned, `NHX_SEED_ON_STARTUP=true`,
-   `bundle_cache_seconds=0` for instant role-binding propagation.
+   background policy refresh every two seconds, and settle probes for role-binding propagation.
 4. **Provisions via signed service JWT** (`sub=service:e2e-harness` — the IAM
    role-binding API is service-principal-only at the handler, and a Bearer
    token whose `sub` starts with `service:` is a service principal end-to-end):

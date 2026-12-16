@@ -16,7 +16,7 @@ from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
-from nhx.core.auth.app.bundle import (
+from nhx.core.auth.app.authorization_data import (
     build_authorization_data as _real_build_authorization_data,
 )
 from nhx.core.auth.entities import RoleBindingEntity
@@ -59,7 +59,7 @@ async def _build_authorization_data_without_secrets_read(
 def patched_authz_data(build_fn):
     """Patch authz data builders used by embedded PDP."""
     with (
-        patch("nhx.core.auth.app.bundle.build_authorization_data", side_effect=build_fn),
+        patch("nhx.core.auth.app.authorization_data.build_authorization_data", side_effect=build_fn),
         patch(
             "nhx.core.auth.app.embedded_pdp.data.build_authorization_data",
             side_effect=build_fn,

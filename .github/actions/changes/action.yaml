@@ -163,7 +163,6 @@ runs:
             - '.miserc.toml'
             - 'script/uv'
             - '.github/actions/setup-mise/**'
-            - '.github/actions/build-policy-wasm/**'
           agents-harnesses:
             - 'script/dev-install-hermes.sh'
             - 'plugins/nemo-agents/**'
@@ -305,7 +304,6 @@ runs:
             - 'Makefile'
           docker-scripts:
             - 'script/install_duckdb_extensions.sh'
-            - 'script/build_policy_wasm.sh'
           cpu-shared:
             - 'docker-bake.hcl'
             - '.dockerignore'
@@ -326,7 +324,6 @@ runs:
             - 'plugins/*/web/**'
             - 'script/build-plugin-web.sh'
             - 'docker/base/Dockerfile.nhx-jobs-launcher'
-            - 'docker/base/Dockerfile.policy-wasm'
             - 'docker/fastembed-cache-empty/**'
             - 'skills/**'
             - 'README.md'

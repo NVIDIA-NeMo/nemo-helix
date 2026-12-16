@@ -769,7 +769,7 @@ class AuthClient(BaseModel):
         """Temporarily impersonate a service principal for internal operations.
 
         This context manager temporarily changes the principal ID to a service principal
-        (prefixed with "service:") which has unrestricted access in the OPA policy.
+        (prefixed with "service:") whose access is governed by the configured service role grants.
 
         Example:
             ```python

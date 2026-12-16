@@ -59,7 +59,7 @@ class TestValidatePermissionStrings:
         validate_permission_strings(["secrets.read", "models.create"], context="test")
 
     def test_accepts_role_wildcard_star(self) -> None:
-        """ServiceSystem / OPA uses '*' alone to mean all permissions (see static-authz.yaml)."""
+        """ServiceSystem uses '*' alone to mean all permissions (see static-authz.yaml)."""
         validate_permission_strings(["*"], context="test")
         validate_permission_strings(["secrets.read", "*"], context="test")
         assert is_wildcard_permission("*")

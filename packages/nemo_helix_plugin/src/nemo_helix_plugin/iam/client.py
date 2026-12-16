@@ -14,12 +14,12 @@ class _IAMMethods:
     get_role_binding = method(endpoints.get_role_binding)
     revoke_role_binding = method(endpoints.revoke_role_binding)
     evaluate_authorization = method(endpoints.evaluate_authorization)
-    get_opa_bundle = method(endpoints.get_opa_bundle)
+    get_workspace_grant_boundary = method(endpoints.get_workspace_grant_boundary)
 
 
 class IAMClient(_IAMMethods, NemoClient):
-    """Sync client for IAM role bindings, authorization, and OPA bundles."""
+    """Sync client for IAM role bindings, authorization, and workspace grant boundaries."""
 
 
 class AsyncIAMClient(_IAMMethods, AsyncNemoClient):
-    """Async client for IAM role bindings, authorization, and OPA bundles."""
+    """Async client for IAM role bindings, authorization, and workspace grant boundaries."""

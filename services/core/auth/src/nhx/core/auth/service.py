@@ -16,11 +16,10 @@ from nhx.common.auth.access_keys import get_platform_signing_key
 from nhx.common.config import get_service_config
 from nhx.common.service import RouterConfig, Service
 from nhx.core.auth.api.v2 import workload_token_exchange
-from nhx.core.auth.api.v2.bundle import endpoints as bundle
 from nhx.core.auth.api.v2.discovery import endpoints as discovery
 from nhx.core.auth.api.v2.iam import endpoints as iam
 from nhx.core.auth.app.embedded_pdp.data import apply_embedded_policy_document
-from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
+from nhx.core.auth.app.embedded_pdp.engine import get_policy
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker import routes as oidc_broker
 from nhx.core.entities.app.repository import dispose_async_engine
@@ -50,7 +49,6 @@ class AuthService(Service[AuthServiceConfig]):
         config = get_service_config(AuthServiceConfig)
         routers = [
             RouterConfig(iam.router, tag="IAM", description="Identity and Access Management endpoints"),
-            RouterConfig(bundle.router, tag="Bundle", description="OPA bundle endpoints"),
             RouterConfig(discovery.router, tag="Discovery", description="Platform configuration discovery endpoints"),
             RouterConfig(
                 authenticate.router, tag="Authentication", description="Bearer token authentication endpoints"
@@ -68,8 +66,7 @@ class AuthService(Service[AuthServiceConfig]):
             ),
         ]
 
-        # Only register authz routes when auth is enabled and using embedded policy engine
-        if config.enabled and config.policy_decision_point_provider == "embedded":
+        if config.enabled:
             from nhx.core.auth.api.v2.authz import endpoints as authz
 
             routers.append(RouterConfig(authz.router, tag="Authorization", description="Policy evaluation endpoints"))
@@ -97,8 +94,7 @@ class AuthService(Service[AuthServiceConfig]):
             await self._workload_token_exchange.initialize_kubernetes_subject_issuer(config)
         except InvalidTokenError as exc:
             logger.warning("Kubernetes workload issuer discovery failed at startup: %s", exc)
-        if config.policy_decision_point_provider == "embedded":
-            ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
+        get_policy()  # Parse and verify the embedded Cedar policies before serving requests.
 
     async def _start_refresh_loop(self) -> asyncio.Task:
         """Start background task to periodically refresh policy data."""
@@ -142,13 +138,8 @@ class AuthService(Service[AuthServiceConfig]):
         """Background startup task - load policy after entities is ready. Role bindings are seeded by platform-seed."""
         config = get_service_config(AuthServiceConfig)
 
-        # Skip if auth is disabled or not using embedded provider
         if not config.enabled:
             logger.info("Auth not enabled, skipping initialization")
-            return
-
-        if config.policy_decision_point_provider != "embedded":
-            logger.info("Not using embedded auth policy engine, skipping initialization")
             return
 
         self._refresh_task = await self._start_refresh_loop()
@@ -156,14 +147,14 @@ class AuthService(Service[AuthServiceConfig]):
     async def is_ready(self) -> bool:
         """Return True if healthy. When auth and embedded PDP are enabled, depends on policy refresh success."""
         config = get_service_config(AuthServiceConfig)
-        if not config.enabled or config.policy_decision_point_provider != "embedded":
+        if not config.enabled:
             return True
         return self._policy_refresh_healthy
 
     async def on_shutdown(self) -> None:
         """Cleanup on service shutdown."""
         config = get_service_config(AuthServiceConfig)
-        if config.enabled and config.policy_decision_point_provider == "embedded":
+        if config.enabled:
             if self._refresh_task and not self._refresh_task.done():
                 # Let an in-flight refresh finish: cancelling it mid-request cancels the entity
                 # store query it is waiting on, and SQLAlchemy cannot reliably return a connection

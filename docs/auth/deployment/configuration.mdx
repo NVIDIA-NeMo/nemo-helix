@@ -5,7 +5,7 @@
 title: "Configuration Reference"
 description: ""
 ---
-Complete reference for enabling and configuring platform authorization: the `auth` section in config, Helm values, environment variables, and the choice between embedded and external OPA.
+Configure authorization in the `auth` section of the platform config, through Helm values, or with environment variables. The auth service evaluates policies with its embedded Cedar engine.
 
 For quickstart setup, see [Authentication and Authorization](/documentation/access-control). For OIDC settings, see [OIDC Setup](/documentation/access-control/authentication/oidc-setup).
 
@@ -28,7 +28,7 @@ platformConfig:
   enabled: true
 ```
 
-When `auth.enabled` is `false` (the default), all API requests are allowed without checks. When `true`, every request is evaluated by the Policy Decision Point (PDP). In Helm deployments, this setting is controlled via `platformConfig.auth.enabled`.
+When `auth.enabled` is `false` (the default), middleware does not enforce platform RBAC. Operations that require a verified identity, such as the workspace grant boundary check, may still reject the request. When enabled, middleware sends protected requests to the Policy Decision Point (PDP). In Helm deployments, this setting is controlled via `platformConfig.auth.enabled`.
 
 ### Bootstrap Admin
 
@@ -66,7 +66,7 @@ Grant `workspaces.members.create` and `workspaces.members.update` only to worksp
 
 If Auth quarantines a plugin, it omits configured grants for permissions discarded with that plugin's contribution. Auth restores those grants when the plugin contributes the permissions again. An unknown permission outside the discarded contribution still prevents policy publication.
 
-Apply the updated Helm values and restart the API deployment that runs Auth. Role overrides take effect without an image rebuild. Check representative allowed and denied requests against the deployed policy before relying on the change. If you use external OPA, verify that each evaluator has activated the new bundle revision.
+Apply the updated Helm values and restart the API deployment that runs Auth. Role overrides take effect without an image rebuild. Check representative allowed and denied requests against the deployed policy before relying on the change.
 
 ### Retire or reuse a role name
 
@@ -78,41 +78,30 @@ Use a new role name when changing who should receive access. If you reuse a name
 
 For the release defaults, use the [Permissions Reference](/documentation/access-control/authorization/permissions-reference) to see which permissions each bundled role grants and the [role hierarchy](/documentation/access-control/authorization/roles-and-permissions#role-hierarchy) to see which roles it inherits.
 
-For a running deployment, use its Auth policy bundle. It includes role overrides and grants from installed plugins. Download it through the Auth operations endpoint `GET /apis/auth/v2/iam/opa-bundle.tar.gz` using an identity with `iam.bundle.read` in the `system` workspace. To inspect a role such as Admin in the downloaded bundle, run:
+From an installed source checkout, print the configured Viewer, Editor, and Admin definitions as Helm values:
 
 ```bash
-tar -xOzf opa-bundle.tar.gz data.json | jq '.authz.roles.Admin'
+uv run python services/core/auth/scripts/auth-tools.py generate-helm-roles --configured > workspace-roles.yaml
 ```
 
-From a matching source checkout, export the deployed Viewer, Editor, and Admin definitions as Helm values:
-
-```bash
-uv run python services/core/auth/scripts/auth-tools.py generate-helm-roles \
-  --bundle /path/to/opa-bundle.tar.gz > workspace-roles.yaml
-```
+This reads the **local** auth configuration and installed plugins. Use the same versions, plugins, and role overrides as the deployment you are reviewing. It does not contact a cluster, export principals or bindings, or establish which role definitions a running replica has loaded. The former `--bundle` input is no longer supported.
 
 Copy the definitions you intend to manage into your own values file. The `permissions` list contains direct grants. Follow `includes` for inherited grants and keep the entries whose grants should continue to apply. If an included role was added by your deployment, keep that role's definition in your config as well. Review overrides when upgrading because they replace the core definitions of the same names. To remove a direct plugin grant, remove it from the list and set `preserve_plugin_grants: false`.
 
-## Authorization Engine: Embedded vs External OPA
+## Authorization engine
 
-The PDP can run in two modes. For technical details, see [Policy Engine](/documentation/access-control/authorization/policy-engine).
+The auth service runs Cedar. Set `policy_decision_point_base_url` to the NeMo Helix base URL that serves `/apis/auth/v2/authz/`; do not include the entrypoint path in the base URL. The legacy `policy_decision_point_provider` field may be omitted. Its only accepted value is `embedded`; `opa` is rejected. There is no external policy provider or raw policy download.
 
-### Embedded (default)
+| Setting under `auth` | Behavior |
+|---|---|
+| `policy_data_refresh_interval` | Seconds between periodic policy-data refreshes on each auth replica (default `30`). |
+| `policy_data_refresh_on_request` | When `true`, require a fresh authoritative read before each PDP evaluation. A failed read returns `503` without authorizing from the previous snapshot. Default `false`. |
+| `deny_refresh_enabled` | When `true` (default), a workspace-scoped denial can trigger a binding refresh and retry. This does not refresh an already allowed request. |
+| `deny_refresh_min_interval_seconds` | Minimum seconds between deny-triggered reloads for the same workspace on one replica (default `1`). |
 
-- **Provider**: `policy_decision_point_provider: "embedded"`.
-- The auth service runs a built-in WASM policy engine. No OPA sidecar is required.
-- Policy data (role bindings, scopes, etc.) is loaded from the entity store and refreshed on an interval (`policy_data_refresh_interval`).
+**Upgrading an existing deployment:** Remove `bundle_cache_seconds` from platform config, Helm values, and the environment (`NHX_AUTH_BUNDLE_CACHE_SECONDS`); it is rejected rather than ignored. If you used `0` to require fresh grants on each request, set `policy_data_refresh_on_request: true`. For a former positive value, leave that flag `false` and choose the periodic refresh interval you need. Also remove `embedded_pdp_auto_build_wasm`, `embedded_pdp_cpu_limit`, and `embedded_pdp_memory_limit_mb` and their environment equivalents. Those settings are rejected. There are no native per-evaluation fuel or linear-memory quotas; use service/container CPU and memory limits and, if required, process isolation.
 
-Use embedded for new deployments and when you do not already have an OPA fleet.
-
-### External OPA
-
-- **Provider**: `policy_decision_point_provider: "opa"`.
-- An external OPA sidecar (or server) fetches policy bundles from the auth service and evaluates requests.
-- Set `policy_decision_point_base_url` to the OPA service URL (e.g., `http://opa:8181`).
-- `bundle_cache_seconds` controls how long OPA caches the bundle.
-
-Use external OPA when you already use OPA for other services or need a single policy engine at the edge.
+See [Policy Engine](/documentation/access-control/authorization/policy-engine) for the decision and refresh behavior.
 
 ## Environment Variables
 
@@ -123,9 +112,8 @@ Examples:
 ```bash
 NHX_AUTH_ENABLED=true
 NHX_AUTH_POLICY_DECISION_POINT_BASE_URL=http://auth:8000
-NHX_AUTH_POLICY_DECISION_POINT_PROVIDER=embedded
+NHX_AUTH_POLICY_DATA_REFRESH_ON_REQUEST=false
 NHX_AUTH_ADMIN_EMAIL=admin@example.com
-NHX_AUTH_EMBEDDED_PDP_AUTO_BUILD_WASM=true
 NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE=/etc/nhx/workload-token/private-key.pem
 ```
 
@@ -407,32 +395,11 @@ auth:
 ```yaml
 auth:
  enabled: true
- policy_decision_point_provider: embedded
  policy_decision_point_base_url: "http://localhost:8080"
- embedded_pdp_auto_build_wasm: true
  admin_email: "admin@example.com"
 ```
 
-When running from a source checkout, embedded PDP startup can automatically build
-a missing `policy.wasm` with the pinned OPA version used by `make build-policy`.
-Packaged deployments should include `policy.wasm` at image or wheel build time;
-set `embedded_pdp_auto_build_wasm: false` to fail fast if that artifact is missing.
-After changing policy source files, run `make build-policy` to refresh the
-artifact.
-
-In offline development environments, provide the pinned OPA binary explicitly:
-
-```bash
-OPA_BIN=/path/to/opa_linux_amd64_static uv run nemo services run --host 127.0.0.1 --port 8080
-```
-
-Or seed the local cache used by `script/build_policy_wasm.sh`:
-
-```bash
-mkdir -p .cache/opa/v1.8.0
-cp /path/to/opa_linux_amd64_static .cache/opa/v1.8.0/opa_linux_amd64_static
-chmod +x .cache/opa/v1.8.0/opa_linux_amd64_static
-```
+Normal installation supplies the native `cedarpy` dependency. There is no separate policy binary to build or download.
 
 ### Production with embedded PDP
 
@@ -440,8 +407,6 @@ chmod +x .cache/opa/v1.8.0/opa_linux_amd64_static
 auth:
  enabled: true
  policy_decision_point_base_url: "http://auth:8000"
- policy_decision_point_provider: embedded
- embedded_pdp_auto_build_wasm: false
  policy_data_refresh_interval: 30
  admin_email: "platform-admin@company.com"
  oidc:
@@ -450,16 +415,6 @@ auth:
    audience: "<token-audience>"
    public_client:
      client_id: "<client-id>"
-```
-
-### Production with external OPA
-
-```yaml
-auth:
- enabled: true
- policy_decision_point_base_url: "http://opa:8181"
- policy_decision_point_provider: opa
- bundle_cache_seconds: 5
 ```
 
 ## Related

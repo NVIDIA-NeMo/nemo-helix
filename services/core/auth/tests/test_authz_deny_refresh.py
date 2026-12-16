@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from nemo_helix_plugin.config import Configuration
 from nhx.common.config.base import DatabaseConfig
 from nhx.core.auth.api.v2.authz.endpoints import _denied_workspace, router
-from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import data as policy_data
 from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing, set_policy_data
 from nhx.core.auth.config import AuthServiceConfig
@@ -47,7 +47,7 @@ async def policy_store(tmp_path, monkeypatch):
             [DBWorkspace(id="workspace-default", name="default"), DBWorkspace(id="workspace-new", name="new")]
         )
         await session.commit()
-    monkeypatch.setattr("nhx.core.auth.app.bundle.merge_plugin_authz_contributions", lambda data: data)
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data.merge_plugin_authz_contributions", lambda data: data)
     configure(deny_refresh_min_interval_seconds=0)
     _reset_policy_state_for_testing()
     try:
@@ -170,13 +170,13 @@ async def test_concurrent_denials_share_one_read(policy_store, client, workspace
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("overrides", [{"deny_refresh_enabled": False}, {"bundle_cache_seconds": 0}])
+@pytest.mark.parametrize("overrides", [{"deny_refresh_enabled": False}, {"policy_data_refresh_on_request": True}])
 async def test_refresh_skipped_when_disabled_or_zero_cache(policy_store, client, workspace_reads, overrides):
     configure(deny_refresh_min_interval_seconds=0, **overrides)
     await policy_data.apply_embedded_policy_document()
     await add_binding(policy_store, name="creator")
 
-    expected = overrides.get("bundle_cache_seconds") == 0  # Zero cache reloads everything per request.
+    expected = overrides.get("policy_data_refresh_on_request", False)  # Zero cache reloads everything per request.
     assert await allowed(client) is expected
     assert workspace_reads == []
 

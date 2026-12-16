@@ -5,7 +5,7 @@
 
 These guard the regression where the service exposed runs/manifests but never mounted the job
 collection, so ``POST /jobs`` (the Studio "Run war-game" path) 404'd, and the derivation gate that
-every route carries a ``@path_rule`` (the OPA bundle fails closed otherwise).
+every route carries a ``@path_rule`` (the authorization data builder fails closed otherwise).
 """
 
 from __future__ import annotations

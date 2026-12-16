@@ -54,7 +54,7 @@ def looks_like_mistaken_scope_for_permission(value: str) -> bool:
 
 
 def is_wildcard_permission(value: str) -> bool:
-    """True for the role-level ``*`` entry meaning *all* API permissions in OPA (see ``common.rego``)."""
+    """True for the role-level ``*`` entry meaning all API permissions in the authorization policy."""
     return value == "*"
 
 

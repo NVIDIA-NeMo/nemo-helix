@@ -781,7 +781,6 @@ target "nhx-api-docker" {
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
     nhx-plugin-ui             = "target:nhx-plugin-ui"
-    policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
   }
@@ -810,7 +809,6 @@ target "nhx-agents-deepagents-e2e-docker" {
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
     nhx-plugin-ui             = "target:nhx-plugin-ui"
-    policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
   }
@@ -837,7 +835,6 @@ target "nhx-core-docker" {
     nhx-python-base           = "target:nhx-python-base"
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
-    policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
   }
   args = {
@@ -1357,28 +1354,6 @@ target "root-golang-artifacts" {
   target     = "root-golang-artifacts"
   context    = "."
   dockerfile = "docker/Dockerfile.bake"
-  platforms  = get_platforms()
-}
-
-# Seconds for the policy WASM build's OPA download, per attempt and with retries; empty keeps the script's 30 and 45.
-# Raise them on a slow link: OPA_DOWNLOAD_MAX_TIME=180 OPA_DOWNLOAD_RETRY_MAX_TIME=240 make docker-load ...
-variable "OPA_DOWNLOAD_MAX_TIME" {
-  default = ""
-}
-
-variable "OPA_DOWNLOAD_RETRY_MAX_TIME" {
-  default = ""
-}
-
-# Auth policy WASM bundle (built from Rego during container build; multi-arch).
-target "root-policy-wasm-artifacts" {
-  target     = "root-policy-wasm-artifacts"
-  context    = "."
-  dockerfile = "docker/base/Dockerfile.policy-wasm"
-  args = {
-    OPA_DOWNLOAD_MAX_TIME       = OPA_DOWNLOAD_MAX_TIME
-    OPA_DOWNLOAD_RETRY_MAX_TIME = OPA_DOWNLOAD_RETRY_MAX_TIME
-  }
   platforms  = get_platforms()
 }
 

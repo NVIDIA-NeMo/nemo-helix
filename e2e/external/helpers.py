@@ -20,9 +20,9 @@ def _wait_for_workspace_ready(
     timeout: float = 60.0,
     min_successes: int = 3,
 ) -> None:
-    """Poll until the workspace role binding has propagated to all OPA instances.
+    """Poll until the workspace role binding has propagated to all auth workers.
 
-    Auth is embedded in each service pod via OPA WASM that refreshes every ~30s.
+    Auth uses the embedded Cedar PDP; policy data refreshes every ~30s.
     workspaces.create() already waits for one replica to be ready, but other
     replicas refresh independently.
 

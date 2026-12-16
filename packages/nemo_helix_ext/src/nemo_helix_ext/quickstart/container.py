@@ -345,7 +345,7 @@ class ContainerManager:
             env["NHX_AUTH_POLICY_DECISION_POINT_BASE_URL"] = "http://localhost:8080"
             env["NHX_AUTH_POLICY_DECISION_POINT_PROVIDER"] = "embedded"
             # Faster auth propagation for quickstart (~2s max propagation)
-            env["NHX_AUTH_BUNDLE_CACHE_SECONDS"] = "1"
+            env["NHX_AUTH_POLICY_DATA_REFRESH_ON_REQUEST"] = "false"
             env["NHX_AUTH_POLICY_DATA_REFRESH_INTERVAL"] = "2"
 
             if self.config.admin_email:

@@ -118,9 +118,9 @@ This structured summary allows Claude to immediately understand test results wit
 
 #### Make Targets
 - `make_target(target)` - Run allowlisted make targets:
-  - Testing: test-unit, test-integration, test-all, test-policy
+  - Testing: test-unit, test-integration, test-all
   - SDK/API: refresh-openapi, update-sdk
-  - Policy: build-policy, check-policy
+  - Authorization: test-policy (Cedar contract and runtime tests)
   - Licenses: update-licenses, check-licenses
 
 ## Key Features

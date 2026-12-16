@@ -38,7 +38,7 @@ from nhx.common.config.base import (
 )
 from nhx.common.http_clients import shared_async_http_client
 from nhx.core.auth.app.account_resolution import get_account_session_maker
-from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data
 from nhx.core.auth.app.scope_families import scope_family
 from nhx.core.auth.oidc_broker.crypto import (
     client_secret_basic_header,

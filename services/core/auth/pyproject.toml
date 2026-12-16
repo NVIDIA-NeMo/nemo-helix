@@ -4,7 +4,7 @@
 [project]
 name = "nhx-auth"
 description = "Authentication and Authorization service for NeMo Helix"
-requires-python = ">=3.11,<3.15"
+requires-python = ">=3.12,<3.15"
 
 dependencies = [
     # API server dependencies (for nhx-api/nhx-core containers)
@@ -16,7 +16,7 @@ dependencies = [
     "pyyaml>=6.0.0",
     "nhx-common",
     "nhx-entities",
-    "wasmtime>=51.0.0",
+    "cedarpy==4.12.2",
 ]
 version = "0.0.0"
 

@@ -5,15 +5,15 @@
 title: "Plugin Authorization"
 description: ""
 ---
-Plugin authorization is derived *entirely from your routes*. You attach an authorization rule to each HTTP route handler — referencing typed permissions and declaring the route's OAuth scope — and the platform reads those rules back to build the permission catalog, the per-endpoint bindings, and the plugin's namespace when it compiles the OPA bundle. There is no separate permission list to keep in sync with your routes.
+Plugin authorization is derived *entirely from your routes*. You attach an authorization rule to each HTTP route handler — referencing typed permissions and declaring the route's OAuth scope — and the platform reads those rules back to build the permission catalog, the per-endpoint bindings, and the plugin's namespace when it assembles authorization data for Cedar. There is no separate permission list to keep in sync with your routes.
 
 This page is for plugin authors. For the platform-wide RBAC model see [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions); for how decisions are evaluated see [Policy Engine](/documentation/access-control/authorization/policy-engine); for token-level scopes see [API Scopes](/documentation/access-control/authorization/api-scopes).
 
 ## How Plugin Authz Is Derived
 
-Every plugin HTTP route **must** carry an authorization rule — a `@path_rule` (attached directly, or via a route factory's `authz=`). A route with no rule is a validation error. Under the default fail-mode the auth service refuses to build the OPA bundle rather than silently fencing (or exposing) the route, so a missing rule fails the whole platform closed at startup instead of leaking at request time.
+Every plugin HTTP route **must** carry an authorization rule — a `@path_rule` (attached directly, or via a route factory's `authz=`). A route with no rule is a validation error. Under the default fail-mode the auth service refuses to publish incomplete authorization data. On cold startup the auth service cannot authorize requests until it has a valid snapshot.
 
-The rule references `Permission` objects; the platform derives the normalized policy from the routes when the bundle is built:
+The rule references `Permission` objects; the platform derives explicit authorization contracts from the routes during policy-data assembly:
 
 - the **permission catalog** (each permission's id and description),
 - the **per-endpoint bindings** (method + path → permissions, scope, caller kinds),
@@ -75,7 +75,7 @@ scope.child("deployments").permission("create", description="Create a deployment
 
 ### Caller kinds — PRINCIPAL and SERVICE_PRINCIPAL
 
-`CallerKind` is a subject attribute enforced in Rego, not a permission. A route is intended for a normal authenticated user (`CallerKind.PRINCIPAL`) or a caller whose id is prefixed `service:` — e.g. a controller writing observed status (`CallerKind.SERVICE_PRINCIPAL`). There is intentionally no anonymous kind; the only genuinely public routes are core infrastructure, hardcoded as a bypass in the enforcement point.
+`CallerKind` is a subject attribute enforced by the PDP, not a permission. A route is intended for a normal authenticated user (`CallerKind.PRINCIPAL`) or a caller whose id is prefixed `service:` — e.g. a controller writing observed status (`CallerKind.SERVICE_PRINCIPAL`). There is intentionally no anonymous kind; the only genuinely public routes are core infrastructure, hardcoded as a bypass in the enforcement point.
 
 ## Declaring Authz on a Route
 
@@ -138,7 +138,7 @@ async def upload_blob(name: str, request: Request) -> BlobUploadResponse: ...
 
 ## Job and Function Routes
 
-Jobs and functions are mounted through route factories rather than hand-written handlers. You **must** pass `authz=` — the kwarg defaults to `None`, and a factory called without it leaves its routes unruled, which fails closed at bundle time.
+Jobs and functions are mounted through route factories rather than hand-written handlers. You **must** pass `authz=` — the kwarg defaults to `None`, and a factory called without it leaves its routes unruled, which fails validation.
 
 {/* @nemo-docs: skip-python-type-check */}
 ```python
@@ -205,7 +205,7 @@ An unruled route, or a rule referencing an undeclared or out-of-namespace permis
 
 | `NHX_AUTH_ON_INVALID_PLUGIN` | Behavior |
 |------------------------------|----------|
-| `hard_fail` (default) | Refuse to build the OPA bundle — fail closed at the platform level. |
+| `hard_fail` (default) | Reject the new authorization data; do not publish a partial snapshot. |
 | `quarantine` | Deny the whole offending plugin, but keep the platform up. |
 | `deny_route` | Deny only the plugin's bad routes. |
 
@@ -224,17 +224,13 @@ uv run python services/core/auth/scripts/auth-tools.py sync-plugins --dry-run
 # -> reports 0 degraded plugins when every route is ruled
 ```
 
-Then rebuild and test the compiled policy:
+Then run the embedded authorization contract tests:
 
 ```bash
-make build-policy && make test-policy
+make test-policy
 ```
 
-<Note>
-
-The compiled `policy.wasm` in the auth service is a gitignored build artifact. Run `make build-policy` after pulling authz or Rego changes — otherwise the embedded-PDP tests run against a stale copy and fail with misleading errors.
-
-</Note>
+The auth service loads the packaged Cedar policies and schema directly. There is no separate compiled policy artifact to refresh.
 
 ## Related
 

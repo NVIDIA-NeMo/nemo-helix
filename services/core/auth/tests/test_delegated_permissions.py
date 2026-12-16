@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Actor grants cannot satisfy represented-user permissions in the shipped WASM."""
+"""Actor grants cannot satisfy represented-user permissions in the shipped embedded policy."""
 
 import json
 from collections.abc import AsyncIterator
@@ -19,8 +19,7 @@ from nemo_helix_plugin.authz_merge import merge_authz_contributions
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.config import AuthConfig
-from nhx.core.auth.app.embedded_pdp import OPAPolicy
-from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
+from nhx.core.auth.app.embedded_pdp import CedarPolicy
 from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.entities.api.v2.entity_access import (
     get_control_entity_list_workspaces,
@@ -34,7 +33,7 @@ ASSETS = Path(__file__).parents[1] / "src/nhx/core/auth/assets"
 
 @pytest.fixture
 def policy_data() -> dict[str, Any]:
-    # OPA policy documents are extensible JSON data at the evaluator boundary.
+    # The evaluator accepts the platform's extensible authorization dataset.
     data = yaml.safe_load((ASSETS / "static-authz.yaml").read_text())
     data["authz"]["principals"] = {
         "viewer": {"workspaces": {"private": ["Viewer"]}},
@@ -53,15 +52,9 @@ def policy_data() -> dict[str, Any]:
     return with_scope_families(data)
 
 
-@pytest.fixture(scope="session")
-def policy_wasm(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Build current policy sources once, independent of checkout artifacts."""
-    return ensure_embedded_policy_wasm(wasm_path=tmp_path_factory.mktemp("delegated-policy") / "policy.wasm")
-
-
 @pytest.fixture
-def policy(policy_data: dict[str, Any], policy_wasm: Path) -> OPAPolicy:
-    policy = OPAPolicy(str(policy_wasm))
+def policy(policy_data: dict[str, Any]) -> CedarPolicy:
+    policy = CedarPolicy()
     policy.set_data(policy_data)
     return policy
 
@@ -72,7 +65,7 @@ def pdp_calls() -> list[dict[str, Any]]:
 
 
 @pytest_asyncio.fixture
-async def pdp_client(policy: OPAPolicy, pdp_calls: list[dict[str, Any]]) -> AsyncIterator[httpx.AsyncClient]:
+async def pdp_client(policy: CedarPolicy, pdp_calls: list[dict[str, Any]]) -> AsyncIterator[httpx.AsyncClient]:
     def evaluate(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)["input"]
         pdp_calls.append(body)
@@ -95,7 +88,9 @@ def auth_client(pdp_client: httpx.AsyncClient, actor: str, subject: str | None =
 @pytest.mark.parametrize("actor", ["service:intake", "service:admin", "service:platform-admin", "workload:powerful"])
 @pytest.mark.parametrize("subject", ["viewer", "non-member"])
 @pytest.mark.parametrize("permission", ["iam.list", "workspaces.members.create"])
-def test_delegated_query_cannot_use_actor_grants(policy: OPAPolicy, actor: str, subject: str, permission: str) -> None:
+def test_delegated_query_cannot_use_actor_grants(
+    policy: CedarPolicy, actor: str, subject: str, permission: str
+) -> None:
     result = policy.evaluate(
         {
             "principal_id": actor,
@@ -119,7 +114,7 @@ def test_delegated_query_cannot_use_actor_grants(policy: OPAPolicy, actor: str, 
     ],
 )
 def test_delegated_route_cannot_use_actor_grants(
-    policy: OPAPolicy, actor: str, subject: str, method: str, path: str
+    policy: CedarPolicy, actor: str, subject: str, method: str, path: str
 ) -> None:
     result = policy.evaluate(
         {"principal_id": actor, "on_behalf_of_principal_id": subject, "method": method, "path": path},
@@ -130,7 +125,7 @@ def test_delegated_route_cannot_use_actor_grants(
 
 @pytest.mark.parametrize("suffix", ["", "/files", "/-/agent.yaml"])
 def test_agent_source_reads_follow_current_requester_grant(policy_data: dict[str, Any], suffix: str) -> None:
-    policy = OPAPolicy(str(ensure_embedded_policy_wasm()))
+    policy = CedarPolicy()
     policy.set_data(policy_data)
     request = {
         "principal_id": "service:agents",
@@ -145,7 +140,7 @@ def test_agent_source_reads_follow_current_requester_grant(policy_data: dict[str
 
 
 @pytest.mark.parametrize("actor", ["service:intake", "service:platform-admin"])
-def test_delegated_private_workspace_read_needs_subject_membership(policy: OPAPolicy, actor: str) -> None:
+def test_delegated_private_workspace_read_needs_subject_membership(policy: CedarPolicy, actor: str) -> None:
     for subject, expected in [("viewer", True), ("non-member", False)]:
         result = policy.evaluate(
             {
@@ -160,7 +155,7 @@ def test_delegated_private_workspace_read_needs_subject_membership(policy: OPAPo
 
 
 @pytest.mark.parametrize("source", ["id", "email", "group", "account", "alias"])
-def test_authorized_subject_identity_grants(policy: OPAPolicy, policy_data: dict[str, Any], source: str) -> None:
+def test_authorized_subject_identity_grants(policy: CedarPolicy, policy_data: dict[str, Any], source: str) -> None:
     policy_data["authz"]["principals"]["grant"] = {"workspaces": {"private": ["Admin"]}}
     policy.set_data(policy_data)
     body = {
@@ -257,7 +252,7 @@ async def test_empty_subject_and_direct_actor_queries(pdp_client: httpx.AsyncCli
 
 @pytest.mark.asyncio
 async def test_actor_claims_do_not_leak_into_subject_grants(
-    pdp_client: httpx.AsyncClient, policy: OPAPolicy, policy_data: dict[str, Any], pdp_calls: list[dict[str, Any]]
+    pdp_client: httpx.AsyncClient, policy: CedarPolicy, policy_data: dict[str, Any], pdp_calls: list[dict[str, Any]]
 ) -> None:
     policy_data["authz"]["principals"]["actor-admin-group"] = {"workspaces": {"private": ["Admin"]}}
     policy.set_data(policy_data)
@@ -281,7 +276,7 @@ async def test_actor_claims_do_not_leak_into_subject_grants(
     ],
 )
 def test_secret_route_requires_both_distinct_permissions(
-    policy: OPAPolicy, actor: str, subject: str, expected: bool
+    policy: CedarPolicy, actor: str, subject: str, expected: bool
 ) -> None:
     result = policy.evaluate(
         {
@@ -296,7 +291,7 @@ def test_secret_route_requires_both_distinct_permissions(
 
 
 @pytest.mark.parametrize("scopes", [["models:read"], ["entities:read"]])
-def test_actor_admin_does_not_bypass_route_scopes(policy: OPAPolicy, scopes: list[str]) -> None:
+def test_actor_admin_does_not_bypass_route_scopes(policy: CedarPolicy, scopes: list[str]) -> None:
     result = policy.evaluate(
         {
             "principal_id": "service:platform-admin",
@@ -310,7 +305,7 @@ def test_actor_admin_does_not_bypass_route_scopes(policy: OPAPolicy, scopes: lis
     assert result[0]["result"]["allowed"] is False
 
 
-def test_unknown_delegated_route_cannot_use_service_fallback(policy: OPAPolicy) -> None:
+def test_unknown_delegated_route_cannot_use_service_fallback(policy: CedarPolicy) -> None:
     result = policy.evaluate(
         {"principal_id": "service:intake", "on_behalf_of_principal_id": "viewer", "method": "GET", "path": "/unknown"},
         entrypoint=0,
@@ -348,7 +343,7 @@ async def test_pdp_failure_never_retries_with_actor_authority(status: int) -> No
 
 
 def test_runtime_log_upload_uses_actor_grant_without_user_log_permission(
-    policy: OPAPolicy, policy_data: dict[str, Any]
+    policy: CedarPolicy, policy_data: dict[str, Any]
 ) -> None:
     policy_data["authz"]["principals"]["runner"] = {"workspaces": {"private": ["JobRunner"]}}
     policy.set_data(policy_data)
@@ -372,7 +367,7 @@ def test_runtime_log_upload_uses_actor_grant_without_user_log_permission(
 
 @pytest.mark.parametrize("grant", ["actor", "subject", "other-workspace", "none"])
 def test_docker_job_logs_require_explicit_actor_workspace_grant(
-    policy: OPAPolicy, policy_data: dict[str, Any], grant: str
+    policy: CedarPolicy, policy_data: dict[str, Any], grant: str
 ) -> None:
     group = "nhx:docker:jobs:private"
     if grant == "actor":
@@ -396,7 +391,7 @@ def test_docker_job_logs_require_explicit_actor_workspace_grant(
 
 
 def test_missing_actor_requirement_is_rejected_before_evaluation(
-    policy: OPAPolicy, policy_data: dict[str, Any]
+    policy: CedarPolicy, policy_data: dict[str, Any]
 ) -> None:
     path = "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
     del policy_data["authz"]["endpoints"][path]["get"]["delegated"]["actor_perms"]
@@ -406,7 +401,7 @@ def test_missing_actor_requirement_is_rejected_before_evaluation(
 
 @pytest.mark.parametrize("source", ["id", "account", "alias", "email", "group"])
 def test_actor_identity_grants_do_not_supply_subject_permission(
-    policy: OPAPolicy, policy_data: dict[str, Any], source: str
+    policy: CedarPolicy, policy_data: dict[str, Any], source: str
 ) -> None:
     policy_data["authz"]["principals"]["actor-grant"] = {"workspaces": {"system": ["HelixAdmin"]}}
     policy.set_data(policy_data)
@@ -435,7 +430,7 @@ def test_actor_identity_grants_do_not_supply_subject_permission(
 
 @pytest.mark.parametrize("missing", ["direct", "delegated"])
 def test_missing_call_type_branch_denies_without_fallback(
-    policy: OPAPolicy, policy_data: dict[str, Any], missing: str
+    policy: CedarPolicy, policy_data: dict[str, Any], missing: str
 ) -> None:
     path = "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
     del policy_data["authz"]["endpoints"][path]["get"][missing]
@@ -451,7 +446,7 @@ def test_missing_call_type_branch_denies_without_fallback(
 
 
 def test_declared_actor_only_delegated_branch_needs_no_subject_grant(
-    policy: OPAPolicy, policy_data: dict[str, Any]
+    policy: CedarPolicy, policy_data: dict[str, Any]
 ) -> None:
     path = "/apis/entities/v2/workspaces/{workspace}/entities/{entity_type}"
     del policy_data["authz"]["endpoints"][path]["get"]["delegated"]["subject_perms"]
@@ -470,7 +465,7 @@ def test_declared_actor_only_delegated_branch_needs_no_subject_grant(
 
 @pytest.mark.parametrize("delegated", [False, True])
 def test_malformed_selected_branch_is_rejected_before_evaluation(
-    policy: OPAPolicy, policy_data: dict[str, Any], delegated: bool
+    policy: CedarPolicy, policy_data: dict[str, Any], delegated: bool
 ) -> None:
     path = "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
     branch = "delegated" if delegated else "direct"
@@ -482,7 +477,9 @@ def test_malformed_selected_branch_is_rejected_before_evaluation(
 @pytest.mark.parametrize("actor", ["service:platform-admin", "service:admin", "platform-admin", "administrator"])
 @pytest.mark.parametrize("method", ["OPTIONS", "PATCH", "DELETE"])
 @pytest.mark.parametrize("query", ["", "?download=true"])
-def test_undeclared_method_has_no_branch_even_for_admin(policy: OPAPolicy, actor: str, method: str, query: str) -> None:
+def test_undeclared_method_has_no_branch_even_for_admin(
+    policy: CedarPolicy, actor: str, method: str, query: str
+) -> None:
     result = policy.evaluate(
         {
             "principal_id": actor,
@@ -496,7 +493,7 @@ def test_undeclared_method_has_no_branch_even_for_admin(policy: OPAPolicy, actor
 
 @pytest.mark.parametrize("delegated", [False, True])
 def test_workspace_comes_from_the_selected_most_specific_contract(
-    policy: OPAPolicy, policy_data: dict[str, Any], delegated: bool
+    policy: CedarPolicy, policy_data: dict[str, Any], delegated: bool
 ) -> None:
     for path in (
         "/apis/example/v2/workspaces/{workspace}/items",
@@ -524,7 +521,7 @@ def test_workspace_comes_from_the_selected_most_specific_contract(
 
 @pytest.mark.parametrize("claim", ["email", "groups"])
 def test_envoy_actor_claims_cannot_supply_subject_permissions(
-    policy: OPAPolicy, policy_data: dict[str, Any], claim: str
+    policy: CedarPolicy, policy_data: dict[str, Any], claim: str
 ) -> None:
     grant = "actor-admin@example.com" if claim == "email" else "actor-admins"
     policy_data["authz"]["principals"][grant] = {"workspaces": {"private": ["Admin"]}}
@@ -552,7 +549,7 @@ def test_envoy_actor_claims_cannot_supply_subject_permissions(
 
 @pytest.mark.parametrize("claim", ["email", "groups"])
 def test_envoy_subject_claims_supply_only_subject_permissions(
-    policy: OPAPolicy, policy_data: dict[str, Any], claim: str
+    policy: CedarPolicy, policy_data: dict[str, Any], claim: str
 ) -> None:
     grant = "subject-admin@example.com" if claim == "email" else "subject-admins"
     policy_data["authz"]["principals"][grant] = {"workspaces": {"private": ["Admin"]}}
@@ -579,7 +576,9 @@ def test_envoy_subject_claims_supply_only_subject_permissions(
 
 
 @pytest.mark.parametrize("claim", ["email", "groups"])
-def test_envoy_dual_secret_checks_keep_actor_claims(policy: OPAPolicy, policy_data: dict[str, Any], claim: str) -> None:
+def test_envoy_dual_secret_checks_keep_actor_claims(
+    policy: CedarPolicy, policy_data: dict[str, Any], claim: str
+) -> None:
     grant = "actor-access@example.com" if claim == "email" else "actor-accessors"
     policy_data["authz"]["roles"]["SecretAccessor"] = {"permissions": ["secrets.access"]}
     policy_data["authz"]["principals"][grant] = {"workspaces": {"private": ["SecretAccessor"]}}
@@ -606,7 +605,7 @@ def test_envoy_dual_secret_checks_keep_actor_claims(policy: OPAPolicy, policy_da
 
 
 @pytest.mark.parametrize("claim", ["email", "groups"])
-def test_envoy_direct_caller_keeps_own_claims(policy: OPAPolicy, policy_data: dict[str, Any], claim: str) -> None:
+def test_envoy_direct_caller_keeps_own_claims(policy: CedarPolicy, policy_data: dict[str, Any], claim: str) -> None:
     grant = "direct-admin@example.com" if claim == "email" else "direct-admins"
     policy_data["authz"]["principals"][grant] = {"workspaces": {"private": ["Admin"]}}
     policy.set_data(policy_data)
@@ -636,7 +635,7 @@ def test_envoy_direct_caller_keeps_own_claims(policy: OPAPolicy, policy_data: di
     ],
 )
 def test_delegated_wildcard_reads_preserve_existing_admission(
-    policy: OPAPolicy, subject: str, method: str, path: str
+    policy: CedarPolicy, subject: str, method: str, path: str
 ) -> None:
     result = policy.evaluate(
         {
@@ -653,7 +652,7 @@ def test_delegated_wildcard_reads_preserve_existing_admission(
 @pytest.mark.parametrize("actor_allowed", [True, False])
 @pytest.mark.parametrize("subject", ["non-member", "platform-admin"])
 def test_delegated_cross_workspace_reads_keep_actor_requirements(
-    policy: OPAPolicy, policy_data: dict[str, Any], actor_allowed: bool, subject: str
+    policy: CedarPolicy, policy_data: dict[str, Any], actor_allowed: bool, subject: str
 ) -> None:
     declaration = policy_data["authz"]["endpoints"]["/apis/models/v2/workspaces/{workspace}/models"]["get"]
     declaration["delegated"] = {"actor_perms": ["entities.read"], "subject_perms": ["models.read"]}
@@ -678,7 +677,7 @@ def test_delegated_cross_workspace_reads_keep_actor_requirements(
     [("POST", "models"), ("PUT", "prompts/example"), ("PATCH", "models/example"), ("DELETE", "models/example")],
 )
 def test_delegated_cross_workspace_mutations_cannot_use_actor_admin(
-    policy: OPAPolicy, method: str, resource: str
+    policy: CedarPolicy, method: str, resource: str
 ) -> None:
     result = policy.evaluate(
         {
@@ -694,7 +693,7 @@ def test_delegated_cross_workspace_mutations_cannot_use_actor_admin(
 
 @pytest.mark.parametrize("restriction", ["scope", "missing-branch", "explicit-deny", "quarantine"])
 def test_delegated_cross_workspace_read_keeps_mandatory_denials(
-    policy: OPAPolicy, policy_data: dict[str, Any], restriction: str
+    policy: CedarPolicy, policy_data: dict[str, Any], restriction: str
 ) -> None:
     declaration = policy_data["authz"]["endpoints"]["/apis/models/v2/workspaces/{workspace}/models"]["get"]
     body = {
@@ -717,7 +716,7 @@ def test_delegated_cross_workspace_read_keeps_mandatory_denials(
     assert policy.evaluate(body, entrypoint=0)[0]["result"]["allowed"] is False
 
 
-def test_embedded_loader_rejects_shorthand_without_mutating_it(policy: OPAPolicy) -> None:
+def test_embedded_loader_rejects_shorthand_without_mutating_it(policy: CedarPolicy) -> None:
     declaration = {"permissions": ["models.read"]}
     with pytest.raises(ValueError, match="shorthand"):
         policy.set_data({"authz": {"endpoints": {"/api/x": {"get": declaration}}}})
@@ -726,8 +725,8 @@ def test_embedded_loader_rejects_shorthand_without_mutating_it(policy: OPAPolicy
 
 @pytest.mark.parametrize("service_only", [True, False])
 @pytest.mark.parametrize("delegated", [True, False])
-def test_contributed_contract_reaches_wasm_without_loader_conversion(
-    policy: OPAPolicy, policy_data: dict[str, Any], service_only: bool, delegated: bool
+def test_contributed_contract_reaches_pdp_without_loader_conversion(
+    policy: CedarPolicy, policy_data: dict[str, Any], service_only: bool, delegated: bool
 ) -> None:
     path = "/apis/example/v2/workspaces/{workspace}/items"
     contribution = AuthzContribution(
@@ -753,7 +752,7 @@ def test_contributed_contract_reaches_wasm_without_loader_conversion(
     [("-", "viewer", True), ("-", "non-member", True), ("private", "viewer", True), ("private", "non-member", False)],
 )
 def test_delegated_projects_list_preserves_wildcard_admission_and_named_workspace_checks(
-    policy: OPAPolicy, actor: str, workspace: str, subject: str, allowed: bool
+    policy: CedarPolicy, actor: str, workspace: str, subject: str, allowed: bool
 ) -> None:
     """Check route admission only; project-result filtering is separate enforcement."""
     result = policy.evaluate(
@@ -773,7 +772,7 @@ def test_delegated_projects_list_preserves_wildcard_admission_and_named_workspac
 @pytest.mark.parametrize("entity_type", ["role_binding", "access_key"])
 @pytest.mark.parametrize("subject_role", ["Admin", "Viewer"])
 async def test_control_list_uses_subject_iam_in_real_workspaces(
-    policy: OPAPolicy,
+    policy: CedarPolicy,
     policy_data: dict[str, Any],
     pdp_client: httpx.AsyncClient,
     pdp_calls: list[dict[str, Any]],
@@ -799,7 +798,7 @@ async def test_control_list_uses_subject_iam_in_real_workspaces(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delegated", [False, True])
 async def test_workspace_batch_matches_scalar_permission_decisions(
-    policy: OPAPolicy,
+    policy: CedarPolicy,
     policy_data: dict[str, Any],
     pdp_client: httpx.AsyncClient,
     pdp_calls: list[dict[str, Any]],
@@ -819,7 +818,7 @@ async def test_workspace_batch_matches_scalar_permission_decisions(
 
 
 @pytest.mark.asyncio
-async def test_large_workspace_batch_uses_one_pdp_request_with_current_wasm(
+async def test_large_workspace_batch_uses_one_pdp_request_with_current_policy(
     pdp_client: httpx.AsyncClient,
     pdp_calls: list[dict[str, Any]],
 ) -> None:
@@ -831,7 +830,7 @@ async def test_large_workspace_batch_uses_one_pdp_request_with_current_wasm(
 
 @pytest.mark.asyncio
 async def test_workspace_batch_preserves_service_workspace_overrides(
-    policy: OPAPolicy,
+    policy: CedarPolicy,
     policy_data: dict[str, Any],
     pdp_client: httpx.AsyncClient,
     pdp_calls: list[dict[str, Any]],
@@ -854,7 +853,7 @@ async def test_workspace_batch_preserves_service_workspace_overrides(
     ],
 )
 def test_by_id_entity_mutations_require_actor_storage_grants(
-    policy: OPAPolicy, method: str, actor: str, subject: str | None, expected: bool
+    policy: CedarPolicy, method: str, actor: str, subject: str | None, expected: bool
 ) -> None:
     """By-ID storage mutations require the service grant even when a user is represented."""
     result = policy.evaluate(
@@ -883,7 +882,7 @@ def test_by_id_entity_mutations_require_actor_storage_grants(
     ],
 )
 def test_by_id_filesets_use_subject_grants_for_delegated_requests(
-    policy: OPAPolicy, method: str, actor: str, subject: str | None, expected: bool
+    policy: CedarPolicy, method: str, actor: str, subject: str | None, expected: bool
 ) -> None:
     """A privileged actor cannot supply a represented user's fileset permissions."""
     result = policy.evaluate(

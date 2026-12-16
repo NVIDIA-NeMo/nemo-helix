@@ -56,7 +56,7 @@ from nhx.common.config.base import OIDCPublicClientConfig, OIDCWorkloadConfig
 from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.account_resolution import get_account_session_maker
-from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data
 from nhx.core.auth.app.scope_families import scope_family
 from nhx.core.entities.app.repository import (
     AccountIdentityConflictError,

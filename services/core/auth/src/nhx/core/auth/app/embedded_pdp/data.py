@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authoritative policy data loading for the embedded WASM policy engine."""
+"""Authoritative policy data loading for the embedded Cedar policy engine."""
 
 import asyncio
 import logging
@@ -18,8 +18,8 @@ from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from ..bundle import build_authorization_data
-from .engine import get_published_policy_data, set_policy_data, set_policy_data_if_version
+from ..authorization_data import build_authorization_data
+from .engine import classify_workspace_grants, get_published_policy_data, set_policy_data, set_policy_data_if_version
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,9 @@ _MAX_TRACKED_WORKSPACE_REFRESHES = 1024
 # and wait for the next periodic refresh.
 _MAX_PENDING_WORKSPACE_REFRESHES = 32
 _MAX_PATCH_ATTEMPTS = 3
+# The boundary inspection must either classify every applicable binding or fail;
+# never silently truncate the result to this limit.
+_MAX_BOUNDARY_ROWS = 65_536
 
 
 # Each service worker has one serving event loop, as do its database sessions.
@@ -45,13 +48,16 @@ class _RefreshState:
 _refresh_states: WeakKeyDictionary[asyncio.AbstractEventLoop, _RefreshState] = WeakKeyDictionary()
 
 
-def _parse_role_binding_rows(rows: Sequence[DBEntity]) -> list[RoleBindingEntity]:
+def _parse_role_binding_rows(rows: Sequence[DBEntity], *, strict: bool = False) -> list[RoleBindingEntity]:
     bindings = []
     for row in rows:
         # Only the stored workspace determines where a binding grants access.
         try:
             binding = RoleBindingEntity.model_validate({**row.data, "workspace": row.workspace, "name": row.name})
         except (ValidationError, TypeError):
+            if strict:
+                # Dropping even an ordinary grant could falsely classify a workspace as private.
+                raise ValueError(f"Invalid role binding {row.workspace}/{row.name}") from None
             principal = row.data.get("principal") if isinstance(row.data, dict) else None
             # Omitting an ordinary grant cannot add permissions. But omitting a
             # service restriction restores ServiceSystem, so never skip a row
@@ -77,6 +83,25 @@ async def _read_role_bindings() -> list[RoleBindingEntity]:
     async with session_maker() as session:
         rows = (await session.scalars(select(DBEntity).where(DBEntity.entity_type == "role_binding"))).all()
         return _parse_role_binding_rows(rows)
+
+
+async def inspect_workspace_grant_boundary(workspace: str, caller: str) -> bool:
+    """Inspect direct grants from a fresh, scoped DB read; never publish this partial view."""
+    session_maker = await get_account_session_maker()
+    async with session_maker() as session:
+        statement = (
+            select(DBEntity)
+            .where(DBEntity.entity_type == "role_binding", DBEntity.workspace.in_({workspace, "system"}))
+            .limit(_MAX_BOUNDARY_ROWS + 1)
+        )
+        rows = (await session.scalars(statement)).all()
+        if len(rows) > _MAX_BOUNDARY_ROWS:
+            raise ValueError("Workspace boundary inspection exceeds the role binding limit")
+        if any(row.workspace not in (workspace, "system") for row in rows):
+            raise ValueError("Unexpected workspace in grant boundary inspection")
+        bindings = _parse_role_binding_rows(rows, strict=True)
+    document = await build_authorization_data(role_bindings=bindings)
+    return classify_workspace_grants(document, workspace, caller)
 
 
 async def _read_workspace_role_bindings(workspace: str) -> list[RoleBindingEntity]:

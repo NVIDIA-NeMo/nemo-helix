@@ -8,7 +8,7 @@ referencing :class:`~nemo_helix_plugin.authz.Permission` constants. This module
 instantiates each discovered ``NemoService``, walks its mounted routes — computing the
 same ``/apis/<name>/<prefix>`` paths the platform mounts at runtime — reads the
 function-attached :class:`~nemo_helix_plugin.authz.PathRule`\\ s, and builds the
-wire-format :class:`~nemo_helix_plugin.authz.AuthzContribution` consumed by the OPA
+wire-format :class:`~nemo_helix_plugin.authz.AuthzContribution` consumed by the authorization
 bundle builder and ``auth-tools sync-plugins``.
 
 The permission catalog (ids + descriptions) and the service namespace are derived
@@ -92,7 +92,7 @@ def _wire_callers(rules: list[PathRule]) -> list[str] | None:
     """Union the caller kinds across an endpoint's (OR'd) rules into the wire list.
 
     Returns ``None`` when no rule declares callers (the route falls back to the PRINCIPAL
-    default and the Rego layer adds no caller-kind restriction).
+    default and the policy adds no caller-kind restriction).
     """
     kinds = {c.value if isinstance(c, CallerKind) else str(c) for rule in rules for c in rule.callers}
     return sorted(kinds) if kinds else None
@@ -105,7 +105,7 @@ def _collapse_rules(
 
     v1 supports OR across rules only in the **caller** dimension: caller kinds are unioned,
     but ``permissions`` must agree across rules. The single-slot wire format (one AND'd
-    ``permissions`` list per method) and the Rego permission check cannot represent an OR of
+    ``permissions`` list per method) and the authorization wire format cannot represent an OR of
     *distinct* permission sets, so that case is rejected loudly rather than silently
     mis-authorized.
 

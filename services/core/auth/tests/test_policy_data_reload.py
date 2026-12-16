@@ -43,8 +43,10 @@ async def policy_store(tmp_path, monkeypatch):
         session.add(DBWorkspace(id="workspace-default", name="default"))
         await session.commit()
     # Installed third-party plugins are not part of this core-policy regression.
-    monkeypatch.setattr("nhx.core.auth.app.bundle._merge_plugin_authz_contributions", lambda data: (data, set()))
-    Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=0))
+    monkeypatch.setattr(
+        "nhx.core.auth.app.authorization_data._merge_plugin_authz_contributions", lambda data: (data, set())
+    )
+    Configuration.set_override(AuthServiceConfig(enabled=True, policy_data_refresh_on_request=True))
     _reset_policy_state_for_testing()
     try:
         yield session_maker
@@ -54,14 +56,16 @@ async def policy_store(tmp_path, monkeypatch):
         await dispose_async_engine()
 
 
-async def add_binding(session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", **data):
+async def add_binding(
+    session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", stored_workspace="default", **data
+):
     now = datetime.now(timezone.utc).isoformat()
     async with session_maker() as session:
         session.add(
             DBEntity(
                 id=name,
                 name=name,
-                workspace="default",
+                workspace=stored_workspace,
                 entity_type="role_binding",
                 data={"principal": principal, "role": role, "granted_by": "admin", "granted_at": now, **data},
             )
@@ -78,7 +82,7 @@ async def test_zero_cache_over_independent_http_contexts(policy_store):
     """TCP request tasks must not inherit the calling task's reload-depth context.
 
     Use the real endpoint, database reader, account resolver, static policy builder,
-    and WASM evaluator. No Entities HTTP route is provided: a recursive policy fetch
+    and embedded evaluator. No Entities HTTP route is provided: a recursive policy fetch
     must fail rather than accidentally succeeding via an inherited ContextVar.
     """
     await add_binding(policy_store)
@@ -308,3 +312,46 @@ async def test_authoritative_reader_is_complete_and_fixed_scope(policy_store):
     document = await policy_data.apply_embedded_policy_document()
     assert len(document["authz"]["principals"]) == 1001
     assert document["authz"]["principals"]["user-1000"]["workspaces"] == {"other": ["Viewer"]}
+
+
+@pytest.mark.asyncio
+async def test_boundary_reads_fresh_grants_and_system_admins_without_publication(policy_store, monkeypatch):
+    async with policy_store() as session:
+        session.add_all([DBWorkspace(id="sys", name="system"), DBWorkspace(id="other", name="other")])
+        await session.commit()
+
+    def with_static_grant(data):
+        data["authz"]["principals"] = {"alice": {"workspaces": {"default": ["Viewer"]}}}
+        return data, set()
+
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data._merge_plugin_authz_contributions", with_static_grant)
+    await add_binding(policy_store, name="unrelated", stored_workspace="other", granted_at="invalid")
+    assert not await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    await add_binding(policy_store, name="root", principal="alice", stored_workspace="system", role="HelixAdmin")
+    assert await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    await add_binding(policy_store, name="revoked", principal="bob", revoked_at=datetime.now(timezone.utc).isoformat())
+    assert await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    await add_binding(policy_store, name="live", principal="bob")
+    assert not await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    monkeypatch.setattr(policy_data, "_MAX_BOUNDARY_ROWS", 1)
+    with pytest.raises(ValueError, match="limit"):
+        await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    assert policy_data.get_published_policy_data() is None
+
+
+@pytest.mark.asyncio
+async def test_boundary_refuses_invalid_ordinary_grants_and_unavailable_store(policy_store, monkeypatch):
+    # A previously-published safe snapshot is not evidence for this operation.
+    await policy_data.apply_embedded_policy_document()
+    before = policy_data.get_published_policy_data()
+    await add_binding(policy_store, granted_at="invalid")
+    with pytest.raises(ValueError, match="Invalid role binding"):
+        await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+
+    async def unavailable():
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(policy_data, "get_account_session_maker", unavailable)
+    with pytest.raises(ConnectionError, match="unavailable"):
+        await policy_data.inspect_workspace_grant_boundary("default", "service:probe")
+    assert policy_data.get_published_policy_data() == before

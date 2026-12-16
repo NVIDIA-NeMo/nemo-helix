@@ -131,7 +131,7 @@ These run the same code as production:
 - **Multi-worker cache consistency** — caches are process-local globals.
 - **Production-typical timings** — cache cold-start, background refresh races.
 - **Real upstream error shapes** — real NIMs return varying error envelopes; the mock returns controlled shapes.
-- **OPA / authz** — disabled by default; no integration test exercises it.
+- **Authorization** — disabled by default in this harness; its integration tests do not exercise it.
 - **Rate limiting, retries, circuit breaking** — none of these layers exist in the harness.
 
 ## API reference

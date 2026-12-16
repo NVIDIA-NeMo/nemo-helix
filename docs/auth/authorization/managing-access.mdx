@@ -61,7 +61,7 @@ three roles:
 
 **Role Propagation**
 
-When you add or change a member, the CLI and SDK wait for the change to propagate to the authorization engine before returning (up to 30 seconds). The member can use their new permissions immediately after the command completes.
+When you add or change a member, the API normally waits for the authorization engine to observe the change. With multiple replicas, a successful check on one replica is not a guarantee that all replicas have refreshed. See [Refresh and propagation](/documentation/access-control/authorization/policy-engine#refresh-and-propagation).
 
 </Note>
 ### Add a Member

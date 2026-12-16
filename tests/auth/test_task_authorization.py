@@ -71,7 +71,7 @@ def test_task_input_permissions_and_artifact_round_trip(
             projects=[],
             workspace="allowed",
             auth_enabled=auth_enabled,
-            auth_bundle_cache_seconds=0,
+            auth_policy_data_refresh_on_request=True,
             auth_policy_data_refresh_interval=60,
         ) as platform,
     ):
@@ -144,7 +144,7 @@ def test_task_input_permissions_and_artifact_round_trip(
                 update={
                     "oidc": oidc,
                     "token_signing": signing,
-                    "bundle_cache_seconds": 0,
+                    "policy_data_refresh_on_request": True,
                 }
             )
             Configuration.set_override(exchange_auth)

@@ -2132,9 +2132,8 @@ async def test_access_key_workspace_lookup_failure_denies_dispatch(
     call_next.assert_not_awaited()
 
 
-@pytest.mark.parametrize("provider", ["embedded", "opa"])
-async def test_workspace_limited_bearer_dispatch_never_crosses_sibling_key_boundary(auth_config_enabled, provider):
-    Configuration.set_override(auth_config_enabled.model_copy(update={"policy_decision_point_provider": provider}))
+async def test_workspace_limited_bearer_dispatch_never_crosses_sibling_key_boundary(auth_config_enabled):
+    Configuration.set_override(auth_config_enabled)
     app = FastAPI()
     dispatched = []
 
@@ -2174,8 +2173,7 @@ async def test_workspace_limited_bearer_dispatch_never_crosses_sibling_key_bound
         return {"workspace": workspace}
 
     def pdp(request):
-        expected = "/v1/data/authz/allow" if provider == "opa" else "/apis/auth/v2/authz/allow"
-        assert request.url.path == expected
+        assert request.url.path == "/apis/auth/v2/authz/allow"
         return httpx.Response(200, json={"result": {"allowed": True}})
 
     async def authenticate(_self, token):
@@ -2202,7 +2200,6 @@ async def test_workspace_limited_bearer_dispatch_never_crosses_sibling_key_bound
     config = auth_config_enabled.model_copy(
         update={
             "access_keys": auth_config_enabled.access_keys.model_copy(update={"enabled": True}),
-            "policy_decision_point_provider": provider,
         }
     )
     Configuration.set_override(config)

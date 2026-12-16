@@ -10,6 +10,7 @@ dependencies (sqlalchemy, etc.) or internal platform logic.
 
 from __future__ import annotations
 
+import os
 import warnings
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, Self
@@ -620,16 +621,12 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
 
     policy_decision_point_base_url: str = Field(
         default="http://localhost:8080",
-        description="Base URL for the Policy Decision Point (auth service or external OPA).",
+        description="Base URL for the NeMo Helix authorization service.",
     )
 
-    policy_decision_point_provider: Literal["embedded", "opa"] = Field(
+    policy_decision_point_provider: Literal["embedded"] = Field(
         default="embedded",
-        description=(
-            "Policy Decision Point provider: "
-            "'embedded' for auth service's built-in WASM engine, "
-            "'opa' for external OPA sidecar."
-        ),
+        description="Compatibility setting for the auth service's Cedar engine. External policy providers are not supported.",
     )
 
     policy_decision_point_request_timeout_seconds: int = Field(
@@ -656,15 +653,6 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         ),
     )
 
-    embedded_pdp_auto_build_wasm: bool = Field(
-        default=True,
-        description=(
-            "When auth is enabled with the embedded PDP and policy.wasm is missing, "
-            "build it automatically from a local NeMo Helix source checkout. Packaged deployments "
-            "should include policy.wasm at build time and can disable this for fail-fast startup."
-        ),
-    )
-
     oidc: OIDCConfig = Field(
         default_factory=OIDCConfig,
         description="OIDC configuration for native token validation.",
@@ -679,6 +667,40 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         default_factory=AccessKeyConfig,
         description="Scoped Access Key configuration.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_wasm_settings(cls, value: object) -> object:
+        """Never silently discard an operator's former WASM resource limits."""
+        removed = {
+            "embedded_pdp_auto_build_wasm",
+            "embedded_pdp_cpu_limit",
+            "embedded_pdp_memory_limit_mb",
+        }
+        prefix = get_service_config_prefix("auth")
+        # Dotenv extras retain the (case-folded) service prefix after the field
+        # is removed. Accept neither those names nor the former bare keys.
+        keys = (
+            {key.lower().removeprefix(prefix.lower()) for key in value if isinstance(key, str)}
+            if isinstance(value, dict)
+            else set()
+        )
+        configured = removed.intersection(keys)
+        environment = {name.upper() for name in os.environ}
+        configured.update(name for name in removed if f"{prefix}{name.upper()}" in environment)
+        if "bundle_cache_seconds" in keys or f"{prefix}BUNDLE_CACHE_SECONDS" in environment:
+            raise ValueError(
+                "auth.bundle_cache_seconds was removed with external OPA support. "
+                "Remove it; to preserve the former zero-cache mode, set "
+                "auth.policy_data_refresh_on_request=true."
+            )
+        if configured:
+            raise ValueError(
+                f"Removed WASM authorization settings: {', '.join(sorted(configured))}. "
+                "The embedded PDP uses Cedar and does not provide WASM fuel or linear-memory limits. "
+                "Remove these settings and use service/container CPU and memory limits."
+            )
+        return value
 
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:
@@ -725,8 +747,6 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         from nhx.common.platform_endpoint import parse_platform_endpoint
 
         endpoint = parse_platform_endpoint(self.policy_decision_point_base_url)
-        if self.policy_decision_point_provider == "opa":
-            return f"{endpoint.connect_base_url}/v1/data/authz/{entrypoint}"
         return f"{endpoint.connect_base_url}/apis/auth/v2/authz/{entrypoint}"
 
     @property

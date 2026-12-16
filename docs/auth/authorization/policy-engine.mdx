@@ -3,174 +3,42 @@
 # SPDX-License-Identifier: Apache-2.0
 
 title: "Policy Engine"
-description: ""
+description: "How the auth service evaluates requests with Cedar and refreshes authorization data."
 ---
-The Policy Decision Point (PDP) evaluates every authorization request in NeMo Helix. It checks role bindings and scopes against the operation's requirements and returns allow or deny. This page covers the PDP internals, configuration, and operational details.
+When authorization is enabled, the NeMo Helix auth service is the Policy Decision Point (PDP). Services send authorization requests to it over HTTP. The auth service evaluates them in-process with Cedar; there is no separate policy server or downloadable policy snapshot.
 
-For the conceptual overview, see [Authorization Concepts](/documentation/access-control/concepts). For configuration, see [Auth Configuration](/documentation/access-control/deployment).
+## How the PDP works
 
-## How the PDP Works
+At startup the auth service validates its packaged Cedar policies against their schema. To prepare for requests, it combines core role and endpoint definitions, installed plugin declarations, deployment role overrides, and active role bindings from the entity store. A successful refresh publishes a complete snapshot. Each decision uses one snapshot, so an in-flight request never mixes old and new grants.
 
-For each request, the authorization middleware:
+For an API request, middleware supplies the authenticated identity, method, path, and credential scopes. The PDP selects the matching endpoint and its direct or delegated requirements. Cedar checks the applicable grants and scope restrictions; a matching scope is not itself a permission grant. Actor and represented-user permissions are checked separately. An explicit deny overrides a permit. If policy execution fails, the service must not treat the error as an allow.
 
-1. Extracts the principal (from JWT or headers), workspace (from URL), method, and path.
-2. Sends this context to the PDP.
-3. The PDP evaluates the Rego policy:
- - Looks up the principal's role bindings in the workspace
- - Checks if the role includes the permissions required by the operation
- - Checks if the token has the required scopes
-4. Returns allow or deny.
+## Policy entrypoints
 
-## Embedded PDP (Default)
+The HTTP contract is unchanged: `POST /apis/auth/v2/authz/{entrypoint}` on the auth service, with an `input` object in the request and a `result` object in the response.
 
-The embedded PDP uses a WASM-compiled Rego policy engine built into the auth service. No external OPA sidecar is required.
+| Entrypoint | Use |
+|---|---|
+| `allow` | Authorize a method and path for the caller. The result includes `allowed` and the authorization header. |
+| `has_permissions` | Check **all** requested permissions for an identity in a workspace. A batch request with `workspaces` returns the ordered `allowed_workspaces` list. |
+| `has_role` | Check for a specific role in a workspace. Inheriting permissions from another role does not itself confer membership in that role. |
 
-### How It Works
+Workspace batches can share identical inputs within one request. The PDP does not cache authorization decisions across requests. See [Authorization Concepts](/documentation/access-control/concepts) and [API Scopes](/documentation/access-control/authorization/api-scopes) for the distinction between a role grant and a credential limit.
 
-- Rego policy files are compiled into the `policy.wasm` artifact loaded by the auth service
-- Policy data (role bindings, workspace visibility, endpoint permissions) is served by the auth service
-- Data is refreshed on a configurable interval (default: 30 seconds)
-- When a workspace-scoped check is denied, the auth service reloads that workspace's role bindings from the database and evaluates once more, so a grant written by another auth replica takes effect before the next refresh. Reloads per workspace are limited by `deny_refresh_min_interval_seconds` (default: 1 second); set `deny_refresh_enabled: false` to turn this off
+## Refresh and propagation
 
-### Configuration
+By default, each auth replica refreshes policy data periodically (`auth.policy_data_refresh_interval`, default 30 seconds). A failed refresh does not replace a valid snapshot with incomplete data. Before the first successful publication, the replica cannot authorize from an empty policy. By default, a denied workspace-scoped check can trigger a fresh read of that workspace's bindings and a retry. `deny_refresh_min_interval_seconds` limits those reads (default 1 second); `deny_refresh_enabled: false` disables them. A retry on **denial** is not a revocation check on an already **allowed** request.
 
-```yaml
-auth:
- enabled: true
- policy_decision_point_provider: "embedded"
- policy_decision_point_base_url: "http://auth:8000"
- embedded_pdp_auto_build_wasm: true
- policy_data_refresh_interval: 30 # seconds
-```
+Set `auth.policy_data_refresh_on_request: true` if every evaluation needs fresh role bindings. This increases database work. If the required refresh fails, the evaluation returns HTTP `503` instead of using the last successful snapshot. See [Auth Configuration](/documentation/access-control/deployment/configuration#authorization-engine) for settings and migration guidance.
 
-### PDP URL Format
+## Workspace grant boundary
 
-```text
-{policy_decision_point_base_url}/apis/auth/v2/authz/{entrypoint}
-```
+OpenShell checks its credential storage workspace through `GET /apis/auth/v2/iam/workspace-grant-boundaries/{name}`. This is a narrow IAM read, **not** a fourth PDP entrypoint or an export of the underlying policy. It requires `iam.read` in `system` and a verified **direct internal service workload access token**. A human administrator, trusted identity headers, a Scoped Access Key, or a service acting on behalf of a user cannot substitute for that token.
 
-### When to Use
+The response contains only `workspace` and `only_service_or_platform_admin_grantees`. The boolean is `true` if every direct grantee is a service principal or has an explicit `HelixAdmin` binding in `system`. A wildcard (`*`) grant makes it `false`. The check includes static grants and a fresh read of active bindings in the named workspace and `system`; it does not expose grantee identities. If auth is disabled or the service cannot obtain trustworthy facts, it returns `503`, not a positive result.
 
-Use embedded PDP for:
+An empty workspace can satisfy the boundary. The result neither proves the workspace exists nor guarantees it will remain private. That is why the credential driver checks before and after preparing the workspace, then checks its own secret permissions separately.
 
-- New deployments
-- Deployments that don't already have an OPA fleet
-- Simpler operations (no external OPA sidecar to manage)
+## Resource limits
 
-This is the default in both Helm and quickstart deployments.
-
-### Rejected service identities
-
-When the embedded PDP rejects an unknown or malformed service identity during an
-`allow` evaluation, it returns a normal negative decision. The protected API
-returns HTTP 403 to the caller. The Auth service logs the rejection reason; the
-public response does not disclose the rejected identity.
-
-Failures to contact or execute the PDP produce authorization-service errors.
-
-## External OPA
-
-An external Open Policy Agent sidecar (or server) fetches policy bundles from the auth service and evaluates requests independently.
-
-### How It Works
-
-- OPA polls the auth service at `/internal/iam/opa-bundle.tar.gz` for the latest bundle
-- The bundle contains Rego policy files + data (role bindings, visibility, endpoint permissions)
-- OPA caches the bundle locally; uses E-Tag for conditional requests
-- Services call OPA for authorization decisions instead of the embedded PDP
-
-### Configuration
-
-```yaml
-auth:
- enabled: true
- policy_decision_point_provider: "opa"
- policy_decision_point_base_url: "http://opa:8181"
- bundle_cache_seconds: 5 # seconds
-```
-
-### PDP URL Format
-
-```text
-{policy_decision_point_base_url}/v1/data/authz/{entrypoint}
-```
-
-### When to Use
-
-Use external OPA when you:
-
-- Already run OPA for other services and want a single policy engine
-- Want to add custom policy rules alongside NeMo Helix authorization
-- Prefer to manage OPA's lifecycle separately
-
-### Bundle Caching and Propagation Delay
-
-The worst-case propagation delay for authorization changes is approximately **2× the cache time**:
-
-1. Auth service caches the bundle server-side for `bundle_cache_seconds`
-2. OPA caches the bundle client-side for the same duration
-3. If OPA fetches just before server cache expires, it holds the old version
-
-| `bundle_cache_seconds` | Max propagation delay |
-|------------------------|----------------------|
-| 5 (default) | ~10 seconds |
-| 30 | ~60 seconds |
-| 60 | ~120 seconds |
-
-## Policy Entrypoints
-
-The PDP exposes three entrypoints:
-
-| Entrypoint | Purpose | Used By |
-|------------|---------|---------|
-| `allow` | Authorize a request (method + path + principal + workspace) | Middleware (every request) |
-| `has_permissions` | Check if a principal has specific permissions in a workspace | Services (programmatic checks) |
-| `has_role` | Check if a principal has a specific role in a workspace | Services (role checks) |
-
-### `allow` — Request Authorization
-
-The primary entrypoint. Evaluates whether the request should be allowed based on:
-
-- Principal identity and role bindings
-- Required permissions for the operation (endpoint + method)
-- Token scopes
-- Workspace visibility (public workspaces grant Viewer to all)
-
-### `has_permissions` — Programmatic Permission Checks
-
-Services use this for fine-grained authorization beyond the middleware.
-
-{/* @nemo-docs: skip-python-type-check */}
-```python
-if await auth_client.has_permissions(workspace_id, ["models.create"]):
-    # Allow model creation
-    pass
-```
-
-### `has_role` — Role Checks
-
-Check if a principal has a specific role in a workspace. Used less frequently than `has_permissions`.
-
-## Policy Data
-
-The PDP operates on two types of data:
-
-### Static Data
-
-Defined in `static-authz.yaml` in the auth service:
-
-- **Role definitions**: Which permissions each role includes (Viewer, Editor, Admin, HelixAdmin)
-- **Endpoint mappings**: Which permissions and scopes each endpoint + method requires
-
-### Dynamic Data (runtime)
-
-Loaded from the entity store:
-
-- **Role bindings**: Which principals have which roles in which workspaces
-
-## Related
-
-- [Auth Configuration](/documentation/access-control/deployment) — PDP provider settings and environment variables.
-- [Authorization Concepts](/documentation/access-control/concepts) — RBAC model and role propagation.
-- [API Scopes](/documentation/access-control/authorization/api-scopes) — Scope checking in the PDP.
-- [Security Model](/documentation/access-control/security-model) — Architecture and trust boundaries.
+The native `cedarpy` dependency runs inside the auth process. Request-size and authorization fan-out guards are **not** native CPU or memory quotas. Set CPU and memory limits on the service or container; if you require a hard per-evaluation resource boundary, plan for process isolation. The engine does not provide a dedicated per-decision audit log.

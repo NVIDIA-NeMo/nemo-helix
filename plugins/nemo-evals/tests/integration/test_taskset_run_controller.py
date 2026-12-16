@@ -125,7 +125,7 @@ async def _new_workspace(base_url: str, prefix: str) -> str:
     """A workspace with no service bindings, like one a user owns.
 
     Its creator is bound ``Admin``, and any explicit binding replaces a service principal's default
-    ``ServiceSystem`` role there (``common.rego`` ``effective_roles``): left in place, ``service:platform``
+    default ``ServiceSystem`` role there: left in place, ``service:platform``
     (Jobs' own internal caller) would be refused in it. So a user takes over as Admin. Auth off binds no one.
     """
     name = f"{prefix}-{uuid.uuid4().hex[:8]}"

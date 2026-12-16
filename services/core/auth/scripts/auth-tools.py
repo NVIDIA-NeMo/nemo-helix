@@ -9,9 +9,8 @@ This tool helps ensure that all endpoints defined in the OpenAPI specification
 have corresponding entries in the static authorization configuration.
 """
 
-import json
+import asyncio
 import sys
-import tarfile
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -33,7 +32,7 @@ yaml.width = 4096  # Prevent line wrapping
 app = typer.Typer(help="Authentication and authorization configuration management tool")
 console = Console()
 
-# OPA treats this as "all permissions" for roles such as ServiceSystem; it is not a registry key
+# The PDP treats this as "all permissions" for roles such as ServiceSystem; it is not a registry key
 # and does not appear on endpoints as a literal permission string.
 WILDCARD_PERMISSION = "*"
 
@@ -488,21 +487,19 @@ def _with_helm_role_reference(values: str, roles: dict[str, Any]) -> str:
 
 @app.command("generate-helm-roles")
 def generate_helm_roles(
-    bundle_path: Path | None = typer.Option(
-        None, "--bundle", exists=True, dir_okay=False, help="Print Helm overrides from a downloaded Auth bundle."
+    configured: bool = typer.Option(
+        False, "--configured", help="Print Helm overrides from local auth configuration and installed plugin grants."
     ),
 ) -> None:
     """Generate the Helm reference for Viewer, Editor, and Admin."""
-    if bundle_path is not None:
+    if configured:
+        from nhx.core.auth.app.authorization_data import build_authorization_data
+
         try:
-            with tarfile.open(bundle_path, "r:gz") as archive:
-                data_file = archive.extractfile("data.json")
-                if data_file is None:
-                    raise ValueError("data.json must be a file")
-                definitions = json.load(data_file)["authz"]["roles"]
+            definitions = asyncio.run(build_authorization_data())["authz"]["roles"]
             sys.stdout.write(_render_helm_roles(definitions))
-        except (KeyError, ValueError, tarfile.TarError) as error:
-            raise typer.BadParameter(f"Could not read workspace roles from Auth bundle: {error}") from error
+        except (KeyError, ValueError) as error:
+            raise typer.BadParameter(f"Could not read locally configured workspace roles: {error}") from error
         return
 
     project_root = get_project_root()
@@ -1453,7 +1450,7 @@ def sync_plugins(
     """Merge derived plugin authz (``@path_rule``-decorated routes) into static-authz.yaml.
 
     Run from the repo root with workspace plugins installed (``uv sync``). This
-    materializes runtime plugin policy into the committed bundle for CI and
+    materializes runtime plugin declarations into committed authorization data for CI and
     environments that only load ``static-authz.yaml``.
     """
     project_root = get_project_root()
@@ -1474,7 +1471,7 @@ def sync_plugins(
         auth_path = project_root / auth_path
 
     try:
-        from nhx.core.auth.app.bundle import get_degraded_plugins, merge_plugin_authz_contributions
+        from nhx.core.auth.app.authorization_data import get_degraded_plugins, merge_plugin_authz_contributions
     except ImportError as exc:
         console.print(f"[red]Cannot import plugin authz merge: {exc}[/red]")
         console.print("[yellow]Run from repo root with workspace packages installed (uv sync).[/yellow]")

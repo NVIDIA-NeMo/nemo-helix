@@ -3,7 +3,7 @@
 
 """Testing utilities for mocking Policy Decision Point (PDP) in tests.
 
-This module provides a clean interface for mocking PDP (e.g., OPA) API calls in tests using respx.
+This module provides a clean interface for mocking the authorization service in tests using respx.
 
 Key Features:
 - Request matching: Mock specific PDP calls based on request content (partial matching supported)
@@ -104,7 +104,7 @@ class PDPMock:
         response: Optional[Dict[str, Any]] = None,
         allowed: bool = True,
     ):
-        """Mock the OPA allow endpoint.
+        """Mock the authorization service's allow endpoint.
 
         Args:
             method: HTTP method (e.g., "GET", "POST") - used to build request
@@ -165,7 +165,7 @@ class PDPMock:
 
         # Register or update the route (using relative path since respx.mock has base_url)
         if self._allow_route is None:
-            self._allow_route = self.respx_mock.post("/v1/data/authz/allow")
+            self._allow_route = self.respx_mock.post("/apis/auth/v2/authz/allow")
         self._allow_route.mock(side_effect=self._allow_side_effects)
 
     def mock_has_permissions(
@@ -238,7 +238,7 @@ class PDPMock:
 
         # Register or update the route (using relative path since respx.mock has base_url)
         if self._has_permissions_route is None:
-            self._has_permissions_route = self.respx_mock.post("/v1/data/authz/has_permissions")
+            self._has_permissions_route = self.respx_mock.post("/apis/auth/v2/authz/has_permissions")
         self._has_permissions_route.mock(side_effect=self._has_permissions_side_effects)
 
     @staticmethod
@@ -265,7 +265,7 @@ class PDPMock:
 
 
 @contextmanager
-def pdp_mock(base_url: str = "http://opa:8181", assert_all_called: bool = True):
+def pdp_mock(base_url: str = "http://localhost:8080", assert_all_called: bool = True):
     """Context manager that provides a friendlier interface for mocking PDP calls.
 
     Usage:
@@ -301,15 +301,10 @@ def pdp_mock(base_url: str = "http://opa:8181", assert_all_called: bool = True):
     Only the provided keys/values need to be present in the request body.
 
     Args:
-        base_url: Base URL for PDP service (e.g., OPA). Default is "http://opa:8181".
+        base_url: Base URL for the authorization service. Default is "http://localhost:8080".
                  All HTTP calls to this base URL must be mocked.
         assert_all_called: If True (default), assert that all mocked routes were called.
                           This helps catch missing or extra API calls in tests.
     """
     with respx.mock(base_url=base_url, assert_all_called=assert_all_called) as respx_mock:
         yield PDPMock(respx_mock)
-
-
-# Backward compatibility aliases
-OPAMock = PDPMock
-opa_mock = pdp_mock

@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+entity Identity { restricted?: Binding };
+entity Binding { roles: Set<String>, ordinary: Set<String>, service: Set<String>, all: Set<String> };
+entity Role { systemMembers: Set<Identity> };
+entity Workspace;
+
+action "inspectWorkspaceGrantBoundary" appliesTo { principal: Identity, resource: Workspace, context: {
+    nonServiceGrantees: Set<Identity>
+} };
+entity Config { scopeFamilies: Set<String>, deniedPrefixes: Set<String> } tags Identity;
+
+action "role" appliesTo { principal: Identity, resource: Binding, context: { role: String, serviceId: Bool } };
+action "permission" appliesTo { principal: Identity, resource: Binding, context: {
+    serviceId: Bool, actor: Identity, callerKind: String, actorSide: Bool, delegated: Bool,
+    wellFormed: Bool, qualified: Bool, permission: String, public: Binding
+} };
+action "covers" appliesTo { principal: Identity, resource: Binding, context: { granted: Set<String>, required: Set<String> } };
+action "membership" appliesTo { principal: Identity, resource: Binding, context: { witnesses: Set<String> } };
+action "query" appliesTo { principal: Identity, resource: Binding, context: {
+    explicit: Bool, actors: Set<String>, checkActor: Bool, checkSubject: Bool,
+    actorWitnesses: Set<String>, subjectWitnesses: Set<String>
+} };
+
+action "secretDelegation" appliesTo { principal: Identity, resource: Binding, context: {
+    verified: Bool, delegated: Bool, serviceId: Bool, methodLower: String, pattern: String,
+    actorCount: Long, subjectCount: Long, actorPerms: Set<String>, subjectPerms: Set<String>
+} };
+action "contractGrant" appliesTo { principal: Identity, resource: Binding, context: {
+    verified: Bool, delegated: Bool, serviceId: Bool, methodLower: String, pattern: String,
+    actorCount: Long, subjectCount: Long, actorPerms: Set<String>, subjectPerms: Set<String>,
+    actorWitnesses: Set<String>, subjectWitnesses: Set<String>, checkSubject: Bool,
+    secretDelegation: Bool, workspace: String, workloadWorkspace: String, imageBuildJob: Bool,
+    serviceAccount: Bool, actorBinding: Binding, method: String, entityPath: String, buildWitnesses: Set<String>
+} };
+action "route" appliesTo { principal: Identity, resource: Binding, context: {
+    verified: Bool, delegated: Bool, serviceId: Bool, methodLower: String, pattern: String,
+    actorCount: Long, subjectCount: Long, actorPerms: Set<String>, subjectPerms: Set<String>,
+    actorWitnesses: Set<String>, subjectWitnesses: Set<String>, checkSubject: Bool,
+    secretDelegation: Bool, workspace: String, workloadWorkspace: String, imageBuildJob: Bool,
+    serviceAccount: Bool, actorBinding: Binding, method: String, entityPath: String, buildWitnesses: Set<String>,
+    contractGrant: Bool, path: String, callerKind: String, actors: Set<Identity>, subjects: Set<Identity>,
+    actorServices: Set<String>, subjectServices: Set<String>, hasBranch: Bool, hasEndpoints: Bool, deny: Bool,
+    restrictedOnly: Bool, allowedServices: Set<Identity>, requiredScopes: Set<String>, scopes: Set<String>,
+    families: Set<String>, requireScope: Bool, callers: Set<String>, targetService: String, targetType: String,
+    pathPrefixes: Set<String>, entitiesNamespace: Bool,
+    entityRoute: String, entityWorkspace: String, subresource: String, secretValuePath: Bool
+} };

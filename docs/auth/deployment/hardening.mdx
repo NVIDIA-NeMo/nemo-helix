@@ -34,9 +34,9 @@ For the security architecture, see [Security Model](/documentation/access-contro
 
 ## Policy Engine
 
-- [ ] **Choose the right PDP provider**: Use embedded (default) for new deployments. Use external OPA if you already run OPA for other services. See [Policy Engine](/documentation/access-control/authorization/policy-engine).
-- [ ] **Set appropriate refresh interval**: `policy_data_refresh_interval` (embedded) or `bundle_cache_seconds` (external OPA) controls how quickly role changes take effect. Lower values = faster propagation but more load on the entity store.
-- [ ] **Monitor PDP health**: Ensure the auth service (embedded) or OPA sidecar (external) is healthy. If the PDP is unreachable, the middleware fails closed (returns 503).
+- [ ] **Point services at the auth service**: Verify that the configured PDP base URL reaches the embedded [Cedar policy engine](/documentation/access-control/authorization/policy-engine). Set CPU and memory limits on the auth service or container; the engine has no native per-decision quotas.
+- [ ] **Choose a role refresh policy**: Set `policy_data_refresh_interval` for periodic refreshes. If revocations must be checked on every request, set `policy_data_refresh_on_request: true` and account for the added database load and dependency on successful reads.
+- [ ] **Monitor auth readiness and refresh failures**: An unreachable PDP does not grant access. A failed periodic refresh leaves the previous snapshot in place; a required per-request refresh that fails returns `503`.
 
 ## Secrets and Credentials
 

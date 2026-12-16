@@ -6,7 +6,7 @@
 from typing import get_origin
 
 import pytest
-from nemo_helix_plugin.client.types import BinaryContent, Paginated
+from nemo_helix_plugin.client.types import Paginated
 from nemo_helix_plugin.iam import endpoints
 from nemo_helix_plugin.iam.types import (
     AuthzErrorResponse,
@@ -55,17 +55,13 @@ def test_role_binding_endpoints_send_only_supplied_query_params() -> None:
     }
 
 
-def test_authz_and_bundle_endpoint_contracts() -> None:
+def test_authz_endpoint_contract() -> None:
     request = AuthzRequest(input={"principal_id": "user@example.com"})
     authz = endpoints.evaluate_authorization(entrypoint="allow", body=request)
-    bundle = endpoints.get_opa_bundle()
 
     assert authz.path_template == "/apis/auth/v2/authz/{entrypoint}"
     assert authz.path_params == {"entrypoint": "allow"}
     assert authz.response_type is AuthzResponse
-    assert bundle.path_template == "/apis/auth/v2/iam/opa-bundle.tar.gz"
-    assert bundle.response_type is BinaryContent
-    assert bundle.additional_success_status_codes == (304,)
 
 
 def test_authz_error_models_fastapi_detail_envelope() -> None:

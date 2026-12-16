@@ -47,6 +47,12 @@ def test_supported_file_includes_missing_osrb_file_types(tmp_path: Path) -> None
         assert copyright_fixer._is_supported_file(str(path))
 
 
+def test_cedar_policy_and_schema_use_slash_comments() -> None:
+    for name in ("routes.cedar", "authz.cedarschema"):
+        assert copyright_fixer._is_supported_file(name)
+        assert copyright_fixer._get_header_for_file(name, "").startswith("// SPDX-FileCopyrightText:")
+
+
 def test_supported_file_does_not_treat_shebang_as_universal_override(tmp_path: Path) -> None:
     patch_file = tmp_path / "tarfile.py.fix"
     patch_file.write_text("#!/usr/bin/env python3\n", encoding="utf-8")

@@ -45,7 +45,7 @@ from nhx.core.auth.api.v2.authenticate import (
 from nhx.core.auth.api.v2.authenticate import (
     router as authenticate_router,
 )
-from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
 from nhx.core.auth.oidc_broker import routes
 from nhx.core.auth.oidc_broker.crypto import client_secret_basic_header, pkce_challenge

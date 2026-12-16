@@ -14,16 +14,16 @@ reusable actions, and supporting docs.
   handling, and releases.
 
 - `actions/`
-  Local composite actions shared across workflows: change detection, policy
-  WASM builds, disk cleanup, and self-hosted runner metadata.
+  Local composite actions shared across workflows: change detection, disk
+  cleanup, and self-hosted runner metadata.
 
 ## Workflow Overview
 
 ### CI Check Workflows
 
 - `ci.yaml`
-  Main source validation workflow. It runs linting, OPA policy WASM build,
-  Python unit tests, Python integration tests, OPA policy tests, Studio web
+  Main source validation workflow. It runs linting, Python unit tests (including
+  embedded Cedar authorization contracts), Python integration tests, Studio web
   checks for relevant web changes, and PR coverage comments. It runs on pushes
   to `main`, pull requests to `main` or `release/*`, merge queue checks, and
   manual dispatch.
@@ -57,7 +57,7 @@ reusable actions, and supporting docs.
 
 - `e2e.yaml`
   Independent Kind, Python, auth-IDP runtime, and Studio E2E suites with their
-  CPU image build and policy prerequisites. Runs on `main` pushes, labeled
+  CPU image build prerequisites. Runs on `main` pushes, labeled
   same-repository PRs, or manual dispatch; not part of the required CI gate.
 
 - `security.yaml`
@@ -104,13 +104,11 @@ web jobs that provision their tools with existing setup actions retain
 | Helm lint | Helm, helm-docs, kubeconform |
 | general lint | helm-docs, OSV Scanner, yq |
 | Go modules | Go |
-| policy WASM build and tests | OPA |
 
 Interactive entry and file-watcher hooks run with shell activation.
 `mise exec` in CI does not invoke those hooks. Tool installation is explicit
-and uses `--locked`. The shared OPA action supplies the policy build and
-test jobs, including the unit-test matrix's policy cache-miss path.
-That cache key includes `mise.lock` and `.miserc.toml`.
+and uses `--locked`. The Python test matrix exercises the packaged Cedar
+policies directly; run `make test-policy` for a focused local check.
 
 To reproduce the actionlint job locally:
 
@@ -127,8 +125,8 @@ Studio, Helm, and Go path filters include the relevant Mise configuration
 inputs.
 
 Before treating the migration as CI-verified, check a cold install for each
-tool subset, a policy-cache miss and hit, Python matrix interpreter selection,
-the required `CI status` gate, and the E2E policy artifact. Local container
+tool subset, Python matrix interpreter selection, the required `CI status`
+gate, and the E2E image prerequisites. Local container
 checks establish tool compatibility on Linux. Live workflow runs additionally
 verify runner setup, caches, permissions, and organization allowlist handling.
 
@@ -149,8 +147,8 @@ Unlabeling or converting to draft does not cancel an existing run. No
 The label enables CPU image publication, all Kind suites (including builder
 with auth off and on), Authentik/ZITADEL runtime tests and their static
 prerequisites, both Python e2e jobs, and Studio
-UI E2E tests. Policy-WASM is built within the E2E workflow, and successful
-published image prerequisites remain enforced. E2E jobs no longer participate
+UI E2E tests. Successful published image prerequisites remain enforced;
+embedded authorization loads its packaged Cedar policies. E2E jobs no longer participate
 in the required `CI status` aggregate; auth-IDP static tests remain in CI too.
 
 CI builds the API, task, tooling, and Gym host image families independently

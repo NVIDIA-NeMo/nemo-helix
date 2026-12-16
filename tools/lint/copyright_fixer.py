@@ -25,6 +25,8 @@ _CURRENT_YEAR = datetime.now().year
 _EXTENSIONS = frozenset(
     {
         ".bash",
+        ".cedar",
+        ".cedarschema",
         ".css",
         ".env",
         ".go",
@@ -42,7 +44,6 @@ _EXTENSIONS = frozenset(
         ".mjs",
         ".cjs",
         ".py",
-        ".rego",
         ".sh",
         ".toml",
         ".tpl",
@@ -499,7 +500,7 @@ def _collect_files_from_dir(root: str, include: list[str] | None = None, repo_ro
     return target_files
 
 
-_SLASH_EXTENSIONS = frozenset({".go", ".http", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_SLASH_EXTENSIONS = frozenset({".cedar", ".cedarschema", ".go", ".http", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 
 
 def _has_frontmatter(content: str) -> bool:
@@ -541,8 +542,6 @@ def _get_header_for_ext(ext: str) -> str:
         return _MDX_HEADER + "\n"
     if ext in {".html", ".md"}:
         return _HTML_HEADER + "\n"
-    if ext in {".bash", ".env", ".hcl", ".mako", ".py", ".rego", ".sh", ".toml", ".yaml", ".yml"}:
-        return _HASH_HEADER + "\n"
     return _HASH_HEADER + "\n"
 
 

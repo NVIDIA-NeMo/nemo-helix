@@ -769,32 +769,6 @@ jobs:
             web/packages/sdk/generated/
             diff.txt
 
-  policy-wasm:
-    name: OPA policy build and tests
-    runs-on: ubuntu-latest
-    outputs:
-      # Preserve the raw outcome: continue-on-error makes the conclusion success.
-      policy-test-outcome: ${{ steps.policy-test.outcome }}
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/build-policy-wasm
-        id: build
-      - name: Upload policy WASM
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: policy-wasm
-          retention-days: 1
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-      - name: Test OPA policy
-        id: policy-test
-        # Test failures must fail CI status, not block consumers of a valid WASM.
-        continue-on-error: true
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: mise exec -- make test-policy
-
   python-unit-test-tools:
     name: Python unit tests (tools)
     needs: [changes]
@@ -864,26 +838,6 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      # Each leg gets its own WASM instead of waiting for the policy-wasm job's artifact.
-      # The key covers every input of build_policy_wasm.sh (Rego sources, the script that pins
-      # OPA_VERSION, the locked toolchain), and there are no restore-keys, so a hit is always a WASM
-      # built from this commit's policies.
-      - name: Restore policy WASM
-        id: policy-wasm-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
-      - name: Build policy WASM
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/build-policy-wasm
-      - name: Save policy WASM
-        # One leg saves; the others would only race it for the same key.
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true' && strategy.job-index == 0
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1216,18 +1170,6 @@ jobs:
         with:
           # Peak disk use is about 6 GiB (measured in PR #4352) plus 20 GiB; a runner starts with about 86 free.
           min_free_gb: "26"
-      # Restore the WASM like the unit-test legs instead of waiting for the policy-wasm job: same
-      # key and no restore-keys, so a hit is always a WASM built from this commit's policies. The
-      # unit legs save it; a miss here builds it.
-      - name: Restore policy WASM
-        id: policy-wasm-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
-      - name: Build policy WASM
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1321,26 +1263,6 @@ jobs:
           # All three suites together peak at about 6 GiB (measured in PR #4352) plus
           # 20 GiB. A runner starts with about 86 free.
           min_free_gb: "26"
-      # The platforms' auth service loads the policy WASM. Each job restores or builds its own,
-      # as the unit-test legs do, instead of waiting for the policy-wasm job's artifact. The key covers
-      # every input of build_policy_wasm.sh and there are no restore-keys, so a hit is always a WASM
-      # built from this commit's policies.
-      - name: Restore policy WASM
-        id: policy-wasm-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
-      - name: Build policy WASM
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/build-policy-wasm
-      - name: Save policy WASM
-        # Only this job saves; the other two evaluator jobs would only race it for the same key.
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: ${{ steps.policy-wasm-cache.outputs.cache-primary-key }}
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1392,16 +1314,6 @@ jobs:
         with:
           # Same bound as evaluator-integration-test, whose peak covered all three suites.
           min_free_gb: "26"
-      # Restored or built as in evaluator-integration-test; keep the key in step with it.
-      - name: Restore policy WASM
-        id: policy-wasm-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
-      - name: Build policy WASM
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1460,16 +1372,6 @@ jobs:
         with:
           # Same bound as evaluator-integration-test, whose peak covered all three suites.
           min_free_gb: "26"
-      # Restored or built as in evaluator-integration-test; keep the key in step with it.
-      - name: Restore policy WASM
-        id: policy-wasm-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
-      - name: Build policy WASM
-        if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/build-policy-wasm
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1572,7 +1474,6 @@ jobs:
 
   wheel-build:
     name: Wheel build and install tests (py${{ matrix.python-version }})
-    needs: [policy-wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1586,11 +1487,6 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Download policy WASM
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: policy-wasm
-          path: services/core/auth/src/nhx/core/auth/assets
       - name: Build nemo-helix wheel
         id: helix
         uses: ./.github/actions/build-nemo-helix-wheel
@@ -1656,7 +1552,6 @@ jobs:
     name: Post-merge image status
     needs:
       - changes
-      - policy-wasm
       - python-auth-idp-static-test
       - build-api-images
       - build-task-images
@@ -2380,7 +2275,6 @@ jobs:
       - ngc-metadata-test
       - nightly-taskset-runs-report-test
       - test-gates
-      - policy-wasm
       - python-unit-test-tools
       - python-unit-test
       - python-unit-test-nhx-sandbox-ext
@@ -2444,12 +2338,3 @@ jobs:
             ($tools != "true" or ."build-tooling-images".result == "success") and
             ($gym != "true" or ."build-gym-host-image".result == "success")
           ' <<< "$NEEDS_JSON"
-
-      - name: Check OPA policy test outcome
-        if: always()
-        shell: bash
-        env:
-          POLICY_TEST_OUTCOME: ${{ needs.policy-wasm.outputs.policy-test-outcome }}
-        run: |
-          printf 'OPA policy tests: %s\n' "${POLICY_TEST_OUTCOME:-missing}"
-          test "${POLICY_TEST_OUTCOME}" = success

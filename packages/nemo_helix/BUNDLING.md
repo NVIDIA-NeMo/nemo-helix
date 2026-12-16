@@ -9,6 +9,8 @@ Wrapper distribution for NeMo Helix. When users run `pip install nemo-helix[all]
 
 The wheel bundles the CLI (`nemo_helix_ext`), the typed clients (`nemo_helix_plugin`), shared runtime packages, default first-party plugins, and services directly from source via hatch force-include. As sub-packages are published independently to PyPI, they are removed from the bundle, listed under `[tool.bundle-package-published]`, and added as normal dependencies instead.
 
+The auth-service extra depends on the platform-specific `cedarpy` wheel. The wrapper bundles Cedar policy/schema text and Python adapters, not the native extension. Installing `nemo-helix[auth-service]` (or a containing service extra) resolves that dependency normally; `nemo-helix-plugin` does not depend on the authorization engine. No compiled policy artifact is required.
+
 ## How bundling works
 
 All source bundling is configured in `pyproject.toml` via `[tool.bundle-package]`. Each entry declares a package source tree to include in the wheel:

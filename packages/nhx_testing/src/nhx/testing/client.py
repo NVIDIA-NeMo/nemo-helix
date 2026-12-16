@@ -429,7 +429,7 @@ def _post_after_auth_warmup(
 
     A 403 is retried at least ``_AUTH_WARMUP_MIN_ATTEMPTS`` times even after the
     deadline. On a loaded CI runner, a single request (which reloads policy data
-    when ``bundle_cache_seconds=0``) can take longer than the deadline. Without a
+    when ``policy_data_refresh_on_request`` is enabled) can take longer than the deadline. Without a
     minimum, the first denial would be raised with no retry.
     """
     deadline = time.monotonic() + _AUTH_WARMUP_DEADLINE_SECONDS
@@ -465,7 +465,7 @@ def create_test_client(
     workspace: str | None = None,
     projects: list[str] | None = None,
     auth_enabled: bool = False,
-    auth_bundle_cache_seconds: float = 0.1,
+    auth_policy_data_refresh_on_request: bool = False,
     auth_policy_data_refresh_interval: float = 0.1,
     access_log: bool = False,
     igw_mock_provider_mode: bool = True,
@@ -495,18 +495,13 @@ def create_test_client(
                      - Configures AuthConfig and AuthServiceConfig with auth enabled
                      - Creates workspaces/projects using TEST_USER_EMAIL as principal
                      Default: False.
-        auth_bundle_cache_seconds: When ``auth_enabled`` is True, sets
-                     ``AuthServiceConfig.bundle_cache_seconds``. Values ``> 0`` avoid reloading
-                     policy from entities on every PDP evaluation (much faster integration
-                     tests). Use ``0`` only when a test needs instant propagation of role
-                     bindings to the embedded PDP without waiting for the background refresh
-                     loop (see ``auth_policy_data_refresh_interval``). Ignored if you pass
-                     your own ``AuthServiceConfig`` in ``service_configs``.
-                     Default: 2.
+        auth_policy_data_refresh_on_request: Set True to reload role bindings on every
+                     authorization decision rather than wait for background refresh. Defaults
+                     to False. Ignored if you pass an explicit ``AuthServiceConfig``.
         auth_policy_data_refresh_interval: When ``auth_enabled`` is True, sets
                      ``AuthServiceConfig.policy_data_refresh_interval`` (seconds between
                      background policy data refreshes). Should be short when
-                     ``auth_bundle_cache_seconds`` is non-zero so binding changes propagate
+                     ``auth_policy_data_refresh_on_request`` is False so binding changes propagate
                      quickly. Ignored if you pass your own ``AuthServiceConfig`` in
                      ``service_configs``. Default: 2.
         access_log: Enable request capture for test verification. When True, all
@@ -609,7 +604,7 @@ def create_test_client(
                     policy_decision_point_provider="embedded",
                     policy_decision_point_base_url=pdp_base,
                     policy_data_refresh_interval=auth_policy_data_refresh_interval,
-                    bundle_cache_seconds=auth_bundle_cache_seconds,
+                    policy_data_refresh_on_request=auth_policy_data_refresh_on_request,
                     admin_email=TEST_ADMIN_EMAIL,
                     allowed_service_principals=["integration-test"],
                 )
@@ -795,8 +790,8 @@ def create_test_client(
                         success = await run_seeding(seeding_entity_client)
                         if not success:
                             raise RuntimeError("Auth role binding seeding failed in test setup")
-                        # With bundle_cache_seconds > 0, PDP eval does not reload policy each time.
-                        # Push seeded role bindings into WASM immediately so tests see admin/etc.
+                        # By default, evaluations use the most recently published policy data.
+                        # Publish seeded role bindings immediately so tests see admin/etc.
                         await load_policy_data()
 
                     asyncio.run(_run())

@@ -74,7 +74,6 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
         workspaces=["own", *victim_bindings],
         projects=[],
         client_type=ClientContext,
-        auth_bundle_cache_seconds=3600,
         auth_policy_data_refresh_interval=3600,
         dependency_overrides={get_entity_client: service.dependency_provider.get_entity_client},
     ) as ctx:

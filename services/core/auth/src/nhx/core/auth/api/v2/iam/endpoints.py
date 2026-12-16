@@ -5,17 +5,23 @@
 
 import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN
+from nemo_helix_plugin.iam.types import WorkspaceGrantBoundary
 from nhx.common.api.common import DeleteResponse, ErrorResponse, Page
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, get_auth_client
+from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.common.entities import ALL_WORKSPACES, EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.service.dependencies import get_entity_client
+from nhx.core.auth.app.embedded_pdp.cedar_request import SERVICE_ID
+from nhx.core.auth.app.embedded_pdp.data import inspect_workspace_grant_boundary
 from nhx.core.auth.entities import RoleBindingEntity
 
 from .schemas import (
@@ -35,6 +41,50 @@ def require_service_principal_for_iam_role_bindings(auth_client: AuthClient) -> 
     if auth_client.principal.caller_kind == "service_principal":
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+
+@router.get(
+    "/v2/iam/workspace-grant-boundaries/{name}",
+    response_model=WorkspaceGrantBoundary,
+    summary="Inspect one workspace's direct grant boundary",
+    description="Checks static and active dynamic role bindings, including concrete system HelixAdmin bindings. "
+    "An empty workspace satisfies the boundary; this does not establish that the workspace exists or guarantee "
+    "that its grants will not change. Requires a direct internal service workload access token and system iam.read.",
+    responses={
+        403: {"description": "Direct service workload required"},
+        503: {"description": "Grant facts unavailable"},
+    },
+)
+async def get_workspace_grant_boundary(
+    response: Response,
+    name: str = Path(min_length=2, max_length=NAME_MAX_LENGTH),
+    auth_client: AuthClient = Depends(get_auth_client),
+) -> WorkspaceGrantBoundary:
+    principal = auth_client.principal
+    token = auth_client.resolved_bearer_token
+    # This sensitive read must not accept trusted headers, a human admin bypass,
+    # scoped access keys or delegated service identities, even on a service-only route.
+    if not auth_client.auth_enabled:
+        raise HTTPException(status_code=503, detail="Authorization is not enabled")
+    if (
+        token is None
+        or token.token_kind != ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
+        or token.claims.actor is not None
+        or token.claims.subject != principal.id
+        or principal.on_behalf_of is not None
+        or principal.email not in (None, principal.id)
+        or SERVICE_ID.fullmatch(principal.id) is None
+    ):
+        raise HTTPException(status_code=403, detail="Direct service workload required")
+    if re.fullmatch(NAME_PATTERN, name) is None:
+        raise HTTPException(status_code=422, detail="Invalid workspace name")
+    try:
+        limited = await inspect_workspace_grant_boundary(name, principal.id)
+    except Exception:
+        logger.exception("Could not inspect the grant boundary for workspace %r", name)
+        raise HTTPException(status_code=503, detail="Workspace grant facts unavailable") from None
+    response.headers["Cache-Control"] = "no-store"
+    return WorkspaceGrantBoundary(workspace=name, only_service_or_platform_admin_grantees=limited)
 
 
 def _generate_binding_name(principal: str, workspace: str, role: str) -> str:

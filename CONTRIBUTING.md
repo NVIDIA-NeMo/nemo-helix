@@ -243,7 +243,7 @@ Then start the platform from the repository root:
 # From a source checkout
 script/uv run --frozen nemo services run
 
-# Or run everything with quickstart config (builds OPA policy first)
+# Or run everything with the quickstart config
 make run
 
 # Or run specific services
@@ -267,7 +267,7 @@ The Helm, Studio, and toolchain checks require Mise and their pinned tools.
 To start a server in development mode:
 
 ```bash
-# Recommended: builds OPA policy and runs with quickstart config
+# Recommended: run with the quickstart config
 make run
 
 # Or run directly with the nemo CLI (from an activated venv)
@@ -393,7 +393,7 @@ For source development, prefer running Python processes directly in your local e
 
 ##### Usage
 
-The simplest way to run locally is with `make run`, which builds the OPA policy and starts all services with the quickstart config:
+The simplest way to run locally is with `make run`, which starts all services with the quickstart config:
 
 ```bash
 make run

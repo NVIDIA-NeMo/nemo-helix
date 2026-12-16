@@ -1,20 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the precomputed ``data.authz.scope_families`` lookup consumed by scopes.rego."""
+"""Tests for the precomputed ``data.authz.scope_families`` lookup consumed by the embedded PDP."""
 
 from pathlib import Path
 
 import pytest
 import yaml
-from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
 from nhx.core.auth.app.scope_families import derive_scope_families, scope_family, with_scope_families
 
 STATIC_AUTHZ = Path(__file__).parent.parent / "src/nhx/core/auth/assets/static-authz.yaml"
 
 
-def test_scope_family_matches_rego_rules():
+def test_scope_family_syntax():
     assert scope_family("platform:read") == "platform"
     for scope in ("openid", "a:b:c", ":read", "platform:", "urn:x:y"):
         assert scope_family(scope) is None
@@ -72,7 +72,7 @@ def test_static_authz_includes_platform_family():
 
 @pytest.mark.asyncio
 async def test_built_authorization_data_carries_scope_families():
-    """Fail-open guard: scopes.rego ignores scopes when ``scope_families`` is missing, so the built document must have it."""
+    """Fail-open guard: the PDP ignores optional scopes when ``scope_families`` is missing, so the built document must have it."""
     data = await build_authorization_data(None)
     families = data["authz"]["scope_families"]
     assert families.get("platform") is True

@@ -1,15 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Derive ``data.authz.scope_families`` so scopes.rego can check a scope family with one lookup
-instead of scanning ``data.authz.endpoints`` on every evaluation."""
+"""Derive the index of recognized API scope families from configured endpoint scopes."""
 
 import copy
 from typing import Any
 
 
 def scope_family(scope: Any) -> str | None:
-    """The ``area`` of an ``area:action`` scope, else None. Mirrors ``scope_family`` in scopes.rego."""
+    """Return the area of a single nonempty ``area:action`` pair, otherwise None."""
     if not isinstance(scope, str):
         return None
     parts = scope.split(":")
