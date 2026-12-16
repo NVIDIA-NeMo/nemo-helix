@@ -84,6 +84,7 @@ def add_job_routes(
     acting_service: str | None = None,
     get_job_filter: NamedJobFilter | None = None,
     attribute_submissions: bool = False,
+    submission_runner: Callable[[BaseModel], str | None] | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -128,6 +129,8 @@ def add_job_routes(
             acting for the submitter, and the Jobs service stores the attributes under its name.
         attribute_submissions: Include lifecycle attribution with creates. Requires an acting service.
             The route uses the delegated service client when caller-scoped authorization is available.
+        submission_runner: Optional callback for attributed submissions. Return a bounded runner label
+            from the validated canonical spec, or return ``None`` to omit the label.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -156,7 +159,8 @@ def add_job_routes(
     input_to_output = _adapt_to_spec(job_cls) if job_cls.input_spec_schema is not None else None
 
     def submission_metadata(spec: BaseModel) -> JobSubmissionMetadata:
-        return JobSubmissionMetadata(job_type=job_cls.name, runner=job_cls.submission_runner(spec))
+        runner = submission_runner(spec) if submission_runner is not None else None
+        return JobSubmissionMetadata(job_type=job_cls.name, runner=runner)
 
     router = job_route_factory(
         service_name=resolved_service_name,

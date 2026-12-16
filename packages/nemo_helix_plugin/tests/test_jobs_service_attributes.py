@@ -81,10 +81,10 @@ class _WidgetJob(NemoJob):
         assert isinstance(spec, _Spec)
         return _compile("", spec, spec)
 
-    @classmethod
-    def submission_runner(cls, spec: BaseModel) -> str | None:
-        assert isinstance(spec, _Spec)
-        return "gym" if spec.label == "x" else "harbor"
+
+def _widget_runner(spec: BaseModel) -> str:
+    assert isinstance(spec, _Spec)
+    return "gym" if spec.label == "x" else "harbor"
 
 
 class _Submission:
@@ -128,6 +128,7 @@ def _post(
     submission_metadata: Callable[[BaseModel], JobSubmissionMetadata] | None = None,
     generated_route: bool = False,
     attribute_submissions: bool = True,
+    submission_runner: Callable[[BaseModel], str | None] | None = None,
     authorize_available: bool = True,
     custom_fields: dict[str, Any] | None = None,
 ) -> _Submission:
@@ -170,6 +171,7 @@ def _post(
             service_name="widgets-source",
             acting_service="widgets",
             attribute_submissions=attribute_submissions,
+            submission_runner=submission_runner,
         )
     app = FastAPI()
     app.include_router(router, prefix="/apis/widgets/v2/workspaces/{workspace:path}")
@@ -404,18 +406,30 @@ def test_a_hook_needs_the_service_that_creates_its_jobs() -> None:
         )
 
 
-def test_generated_job_route_attaches_its_job_type_and_runner_on_the_delegated_create() -> None:
+@pytest.mark.parametrize(
+    ("submission_runner", "expected_attribution"),
+    [
+        (None, {"job_type": "widget"}),
+        (_widget_runner, {"job_type": "widget", "runner": "gym"}),
+    ],
+    ids=["omits runner by default", "includes runner from callback"],
+)
+def test_generated_job_route_attaches_attribution_on_the_delegated_create(
+    submission_runner: Callable[[BaseModel], str | None] | None,
+    expected_attribution: dict[str, str],
+) -> None:
     submission = _post(
         None,
         caller=_caller(),
         generated_route=True,
-        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed"}, "team": "example"},
+        submission_runner=submission_runner,
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "runner": "harbor"}, "team": "example"},
     )
 
     assert submission.sender is submission.service_client
     assert submission.service_clients == [{"as_service": "widgets", "internal": True, "on_behalf_of": "user-principal"}]
     assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
-    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == {"job_type": "widget", "runner": "gym"}
+    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == expected_attribution
     assert submission.sent.custom_fields["team"] == "example"
     assert submission.sent.service_attributes is None
 
