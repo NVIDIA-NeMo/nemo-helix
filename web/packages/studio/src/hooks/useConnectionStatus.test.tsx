@@ -35,7 +35,8 @@ const wrapper: FC<PropsWithChildren> = ({ children }) => (
 );
 
 const setup = () => renderHook(() => useConnectionStatus(), { wrapper });
-const settle = () => act(() => vi.advanceTimersByTimeAsync(0));
+// useQuery hands results to React on a deferred batch, so flush slightly past 0.
+const settle = () => act(() => vi.advanceTimersByTimeAsync(10));
 const failQuery = async (key: string, error: Error) => {
   await client
     .fetchQuery({ queryKey: [key], queryFn: () => Promise.reject(error), retry: false })
