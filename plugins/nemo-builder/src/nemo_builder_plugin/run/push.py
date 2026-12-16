@@ -362,6 +362,15 @@ def _push_one(
     )
 
 
+def _no_output(layout: Path) -> bool:
+    """Whether a build left nothing at ``layout``: no directory, or only the one the kubelet made for its output.
+
+    Either way the build failed; a pull that failed for a copy removes its slot. Anything else is the sandbox's
+    output, which :func:`validate_layout` checks.
+    """
+    return not layout.is_symlink() and (not layout.exists() or (layout.is_dir() and not any(layout.iterdir())))
+
+
 def _publish_all(config: PushStepConfig, *, builder: _Builder, sign: Sign | None) -> int:
     work = WorkLayout(PurePosixPath(work_mount()))
     published = 0
@@ -385,10 +394,8 @@ def _publish_all(config: PushStepConfig, *, builder: _Builder, sign: Sign | None
             continue
         layout = Path(work.output(image.image))
         try:
-            # Nothing there, or only the directory the kubelet made for the sandbox's output: the build failed. A
-            # pull that failed for a copy removes its slot. Anything else is the sandbox's output, which
-            # validate_layout checks. Inside the handler, so a directory that can't be listed fails only its image.
-            if not layout.is_symlink() and (not layout.exists() or (layout.is_dir() and not any(layout.iterdir()))):
+            # Inside the handler, so a directory that can't be listed fails only its image.
+            if _no_output(layout):
                 logger.warning("no layout for %s; skipping (its build failed)", sanitize_for_log(image.image))
                 failures += 1
                 continue

@@ -323,6 +323,33 @@ class TestResubmission:
         assert client.events == ["conflict:demo-1.img0", "get:demo-1.img0"]
 
     @pytest.mark.asyncio
+    async def test_rows_waiting_at_a_destination_the_builder_no_longer_publishes_to_are_refused(self) -> None:
+        """The push step would refuse them, so submit does, before creating a job, while the caller can choose."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        del jobs.jobs["builder-demo-1"]  # The first job was never created: its rows wait on a retry.
+        client.events.clear()
+
+        with pytest.raises(BuildConflict, match=r"now publishes to new\.example\.com/.*new revision"):
+            await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert "create_job" not in client.events and not jobs.jobs
+        assert all(row.status == "pending" and row.registry == "reg.example.com" for row in client.rows.values())
+
+    @pytest.mark.asyncio
+    async def test_rows_already_settled_are_adopted_wherever_they_are(self) -> None:
+        """The push step skips a row that isn't waiting, so where it was published doesn't matter."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        for row in client.rows.values():
+            row.status = "ready"
+        del jobs.jobs["builder-demo-1"]
+
+        result = await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert {row.registry for row in result.images} == {"reg.example.com"}
+
+    @pytest.mark.asyncio
     async def test_rows_written_before_a_collision_are_failed(self, case: Case) -> None:
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)

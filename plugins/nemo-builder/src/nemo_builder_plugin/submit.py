@@ -212,12 +212,8 @@ async def submit_build_set(
         except EntityConflictError:
             try:
                 images.append(await _adopt(entity_client, row, digest, build_set, workspace))
-            except BuildConflict:
-                await fail_rows(
-                    entity_client,
-                    created,
-                    f"not built: {build_set.name} revision {build_set.revision} belongs to a different request",
-                )
+            except BuildConflict as exc:
+                await fail_rows(entity_client, created, f"not built: {exc}")
                 raise
 
     request = CreateHelixJobRequest(
@@ -287,6 +283,14 @@ async def _adopt(
     existing = await entity_client.get(ContainerImage, name=row.name, workspace=workspace)
     if existing.provenance.request_digest != digest:
         raise _different_request(build_set)
+    # A row still waiting would be pushed where this submit compiled, which the push step refuses unless the
+    # deployment's registry and repository prefix are what they were when the row was written.
+    was, now = f"{existing.registry}/{existing.repository}", f"{row.registry}/{row.repository}"
+    if existing.status in ("queued", "pending") and was != now:
+        raise BuildConflict(
+            f"{existing.name} is waiting to be published to {was}, but the builder now publishes to {now}. "
+            "Submit a new revision."
+        )
     return existing
 
 

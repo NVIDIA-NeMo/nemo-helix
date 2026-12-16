@@ -437,14 +437,14 @@ class TestPublishAll:
     ) -> None:
         digest = self._work(tmp_path, monkeypatch, "demo-1-0", "demo-1-1")
         unreadable = tmp_path / "out" / "demo-1-0"
-        real_iterdir = Path.iterdir
+        real_no_output = push_module._no_output
 
-        def iterdir(self: Path):
-            if self == unreadable:
-                raise PermissionError(13, "Permission denied", str(self))
-            return real_iterdir(self)
+        def no_output(layout: Path) -> bool:
+            if layout == unreadable:
+                raise PermissionError(13, "Permission denied", str(layout))
+            return real_no_output(layout)
 
-        monkeypatch.setattr(Path, "iterdir", iterdir)
+        monkeypatch.setattr(push_module, "_no_output", no_output)
         code = _publish_all(
             self._config("demo-1-0", "demo-1-1"), builder=FakeBuilder(digest, events), sign=_sign(events)
         )
