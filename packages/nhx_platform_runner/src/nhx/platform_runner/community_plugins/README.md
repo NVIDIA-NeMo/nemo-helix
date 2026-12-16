@@ -63,8 +63,9 @@ admin's scopes). A read-only workload scope cannot perform the seed write. In th
 fixture the seed used `platform:read platform:write`, the HTTPS gateway as `NHX_BASE_URL`, and the
 fixture CA via `NHX_CLIENT_SSL_CERT_FILE`. Don't disable authorization or TLS verification to seed it.
 
-Multiple Phoenix pods do not imply multiple gateway workers: invocation capabilities are still local
-to the issuing gateway process. Keep one gateway worker for callback-enabled installs.
+Phoenix pods and gateway workers scale independently. A single gateway needs no extra setup. For multiple
+workers, configure [callback owner routing](GATEWAY.md#multiple-gateway-workers) so a callback that lands on
+another worker can reach its live invocation without sharing the user's bearer.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces where the gateway may broker the listed operations during a user invocation.

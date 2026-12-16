@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -10,8 +11,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
 from nemo_helix_plugin.community_plugins.invocation import is_invocation_callback
+from nemo_helix_plugin.config import PluginCallbackRouting
 from nhx.common.platform_endpoint import HelixEndpoint, parse_platform_endpoint
-from nhx.platform_runner.community_plugins import invocations
+from nhx.platform_runner.community_plugins import callback_relay, invocations
+from nhx.platform_runner.community_plugins.callback_relay import CallbackRelay
 from nhx.platform_runner.community_plugins.invocations import Invocation, InvocationBroker, callback_router
 from nhx.platform_runner.community_plugins.registration import PluginInstallation
 
@@ -110,6 +113,83 @@ def test_ticket_expiry_and_request_quota(harness, monkeypatch: pytest.MonkeyPatc
         assert len(seen) == 32
         monkeypatch.setattr(invocations, "monotonic", lambda: 160)
         assert client.get(BASE + "/spans", headers=headers).status_code == 401
+
+
+async def test_peer_only_relays_live_owner_bound_capabilities(
+    harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, user, _, runtime, owner_client, downstream = harness
+    key = tmp_path / "relay.key"
+    key.write_bytes(b"x" * 32)
+    peers = {"a": "https://peer-a.test", "b": "https://peer-b.test"}
+    now = 1800000000
+    monkeypatch.setattr(callback_relay, "time", lambda: now)
+    sent = []
+    broken = False
+
+    def hop(outgoing: httpx.Request) -> httpx.Response:
+        assert outgoing.url.host == "peer-a.test"
+        assert outgoing.headers["x-nhx-plugin-relayed"] == "1"
+        assert not {"cookie", "x-nhx-principal-id", "x-forwarded-host"}.intersection(outgoing.headers)
+        assert user.bearer not in str(outgoing.headers.raw)
+        sent.append(outgoing.url.path)
+        if broken:
+            raise httpx.ConnectError("peer down")
+        response = owner_client.request(
+            outgoing.method, outgoing.url.raw_path.decode(), headers=dict(outgoing.headers), content=outgoing.content
+        )
+        return httpx.Response(response.status_code, content=response.content)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hop)) as transport:
+        owner.relay = CallbackRelay(PluginCallbackRouting(worker_id="a", peers=peers, key_file=key), transport)
+        peer = InvocationBroker(
+            CallbackRelay(PluginCallbackRouting(worker_id="b", peers=peers, key_file=key), transport)
+        )
+        app = FastAPI()
+        app.include_router(callback_router(peer, runtime), prefix="/apis/plugins")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://peer-b.test") as client:
+            with owner.open(user) as ticket:
+                h = {
+                    "authorization": "Bearer " + ticket,
+                    "x-forwarded-host": "elsewhere.invalid",
+                    "x-nhx-principal-id": "spoof",
+                    "cookie": "untrusted=x",
+                }
+                assert (
+                    await client.get(
+                        BASE + "/spans", headers={"authorization": "Bearer " + ticket.replace(".a.", ".b.")}
+                    )
+                ).status_code == 401
+                assert (await client.get(BASE.replace("/default", "/other") + "/spans", headers=h)).status_code == 401
+                assert (await client.post(BASE + "/ingest/spans", headers=h)).status_code == 403
+                assert (await client.get(BASE + "/spans", headers=h | {"x-nhx-plugin-relayed": "1"})).status_code == 503
+                assert not sent
+                broken = True
+                assert (await client.get(BASE + "/spans", headers=h)).status_code == 503
+                broken = False
+                for _ in range(32):
+                    # Intake's denial for the original user is not replaced with the relay's identity.
+                    response = await client.get(BASE + "/spans?page=1", headers=h)
+                    assert response.status_code == 403 and "private downstream detail" not in response.text
+                assert len(downstream) == 32
+                assert (await client.get(BASE + "/spans", headers=h)).status_code == 429
+            # The tag is still authentic but the owner dropped the invocation at response headers.
+            assert (await client.get(BASE + "/spans", headers=h)).status_code == 401
+            before = len(sent)
+            now += 61
+            assert (await client.get(BASE + "/spans", headers=h)).status_code == 401
+            assert len(sent) == before
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["http://peer-b.test", "https://operator@peer-b.test", "https://peer-b.test/path", "https://peer-a.test:443"],
+)
+def test_invalid_or_ambiguous_peer_origins_rejected(other: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        PluginCallbackRouting(
+            worker_id="a", peers={"a": "https://peer-a.test", "b": other}, key_file=tmp_path / "routing.key"
+        )
 
 
 @pytest.mark.parametrize(

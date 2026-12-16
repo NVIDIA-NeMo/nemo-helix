@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from nemo_helix_plugin.authz import AuthzScope, CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.client.tls import client_verify_from_env
 from nemo_helix_plugin.community_plugins.assets import AssetStore
 from nemo_helix_plugin.community_plugins.deployable import ComponentMapping
 from nemo_helix_plugin.community_plugins.invocation import CAPABILITY_HEADER
@@ -34,6 +35,8 @@ from nemo_helix_plugin.service import NemoService, RouterSpec
 from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.auth.plugin_tokens import mint_plugin_token
 from nhx.common.auth.token_resolver import ResolvedTokenKind
+from nhx.common.config import get_platform_config
+from nhx.platform_runner.community_plugins.callback_relay import CallbackRelay
 from nhx.platform_runner.community_plugins.installation import build_installation_router, fetch_artifact
 from nhx.platform_runner.community_plugins.invocations import Invocation, InvocationBroker, callback_router
 from nhx.platform_runner.community_plugins.runtime import CommunityRuntime, public_registration
@@ -87,6 +90,14 @@ class ExternalPluginsService(NemoService):
         )
 
         if self.runtime is not None:
+            routing = get_platform_config().plugin_callback_routing
+            if routing is not None:
+                self.broker.relay = CallbackRelay(
+                    routing,
+                    httpx.AsyncClient(
+                        verify=client_verify_from_env(), trust_env=False, follow_redirects=False, timeout=15
+                    ),
+                )
             self.worker = asyncio.create_task(self.runtime.run())
 
     async def on_shutdown(self) -> None:
@@ -94,6 +105,9 @@ class ExternalPluginsService(NemoService):
             self.worker.cancel()
             with suppress(asyncio.CancelledError):
                 await self.worker
+        if self.broker.relay is not None:
+            await self.broker.relay.client.aclose()
+            self.broker.relay = None
         if self.http_client is not None:
             await self.http_client.aclose()
             self.http_client = None

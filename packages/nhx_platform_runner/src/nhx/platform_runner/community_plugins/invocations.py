@@ -24,6 +24,7 @@ from nemo_helix_plugin.community_plugins.token_contract import PLUGIN_TOKEN_TTL
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import DirectSpansIngestRequest, ListSpanGroupsQueryParams, ListSpansQueryParams
 from nhx.common.platform_endpoint import require_authorization_header_endpoint, resolve_platform_endpoint
+from nhx.platform_runner.community_plugins.callback_relay import CallbackRelay, capability
 from nhx.platform_runner.community_plugins.runtime import CommunityRuntime
 from pydantic import ValidationError
 from starlette.responses import Response
@@ -54,14 +55,20 @@ class _Ticket:
 
 
 class InvocationBroker:
-    def __init__(self) -> None:
+    def __init__(self, relay: CallbackRelay | None = None) -> None:
+        self.relay = relay
         self._active: dict[bytes, _Ticket] = {}
 
     @contextmanager
     def open(self, invocation: Invocation) -> Generator[str]:
         if len(self._active) >= 1024:
             raise HTTPException(503, "Too many active plugin invocations")
-        token = CAPABILITY_PREFIX + secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        token = (
+            self.relay.mint(nonce, invocation.plugin, invocation.workspace, invocation.access)
+            if self.relay
+            else CAPABILITY_PREFIX + nonce
+        )
         key = hashlib.sha256(token.encode()).digest()
         self._active[key] = _Ticket(invocation, monotonic() + PLUGIN_TOKEN_TTL)
         try:
@@ -70,13 +77,7 @@ class InvocationBroker:
             self._active.pop(key, None)
 
     def resolve(self, request: Request, name: str, workspace: str, *, consume: bool = False) -> Invocation:
-        headers = request.headers.getlist("authorization")
-        token = headers[0].removeprefix("Bearer ") if len(headers) == 1 and headers[0].startswith("Bearer ") else ""
-        entry = (
-            self._active.get(hashlib.sha256(token.encode()).digest())
-            if token.startswith(CAPABILITY_PREFIX) and len(token) == len(CAPABILITY_PREFIX) + 43
-            else None
-        )
+        entry = self._active.get(hashlib.sha256(capability(request).encode()).digest())
         if entry is None or monotonic() >= entry.expires:
             raise HTTPException(401, "A live plugin invocation is required")
         invocation = entry.context
@@ -100,6 +101,11 @@ class InvocationBroker:
         workspace: str,
         operation: Literal["list", "groups", "ingest"],
     ) -> Response:
+        if self.relay is not None:
+            token = capability(request)
+            owner = self.relay.owner(token, name, workspace, request.method)
+            if owner != self.relay.config.worker_id:
+                return await self.relay.forward(request, owner, token, name, workspace, operation)
         invocation = self.resolve(request, name, workspace, consume=True)
         ingest = None
         if operation == "ingest":
