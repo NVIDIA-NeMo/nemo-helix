@@ -43,6 +43,13 @@ jobs:
           remove_swift: "true"
           prune_docker: "true"
 
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
         with:
@@ -107,6 +114,13 @@ jobs:
           remove_ruby: "true"
           remove_swift: "true"
           prune_docker: "true"
+
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
