@@ -42,6 +42,8 @@ CreateJob = Callable[[CreateHelixJobRequest], Awaitable[object]]
 #: Whether the caller can read the platform secret ``(workspace, name)``.
 SecretReadable = Callable[[str, str], Awaitable[bool]]
 FilesetReadable = Callable[[str, str], Awaitable[bool]]
+#: Whether the caller may read the named image in the request's workspace.
+ImageReadable = Callable[[str], Awaitable[bool]]
 
 #: The manifest digest an image reference names for a platform. Raises :class:`UpstreamNotFound` or
 #: :class:`UpstreamError`.
@@ -90,6 +92,10 @@ class JobsRefused(Exception):
 
 class UnreadableFilesets(Exception):
     """The request names filesets that don't exist, or that the caller can't read (409)."""
+
+
+class UnreadableImages(Exception):
+    """The request's images were submitted by someone else, and the caller may not read images (403)."""
 
 
 def referenced_filesets(plan: BuildPlan) -> list[tuple[str, str]]:
@@ -213,6 +219,7 @@ async def submit_build_set(
     submitter: str | None,
     secret_readable: SecretReadable,
     fileset_readable: FilesetReadable,
+    image_readable: ImageReadable,
     resolve_upstream: ResolveUpstream,
     default_platform: str,
 ) -> SubmitResult:
@@ -276,6 +283,15 @@ async def submit_build_set(
             if (reason := _moved(images[-1], row)) is not None:
                 moved.append(reason)
 
+    # Another member's rows reach the caller only here, so check, as the caller, that they may read images: they
+    # may submit builds without that. Their own rows were returned to them when first submitted.
+    if submitter is not None and (theirs := [image for image in adopted if image.created_by != submitter]):
+        if not await image_readable(theirs[0].name):
+            await fail_rows(entity_client, created, "not built: the caller may not read this request's images")
+            raise UnreadableImages(
+                "this request's images were submitted by someone else, and you may not read images here"
+            )
+
     if existing_job is not None:
         # Its push step acts for its creator, so it can complete only that person's rows: as when another member
         # resubmits a build that's done or under way. A job someone else created under this name can't.
@@ -284,6 +300,10 @@ async def submit_build_set(
             raise BuildConflict(_held_by_another(plan.job_name))
         # Never created here: if the job was deleted since, creating it again would skip the fileset check.
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
+        return SubmitResult(job=plan.job_name, images=images)
+    # Built already: a new job would only rebuild them, and its push step can complete only the caller's rows.
+    if not created and all(image.status == "ready" for image in images):
+        logger.info("build set %s is already built; creating no job", sanitize_for_log(build_set.name))
         return SubmitResult(job=plan.job_name, images=images)
     # A job is created below. Refuse, while the caller can choose, rows it couldn't build: one waiting at a
     # destination the builder no longer publishes to would be refused at push, and some can't be built at all.

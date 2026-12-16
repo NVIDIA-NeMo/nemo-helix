@@ -29,6 +29,7 @@ from nemo_builder_plugin.submit import (
     MissingSecrets,
     SubmitResult,
     UnreadableFilesets,
+    UnreadableImages,
     UpstreamUnavailable,
     request_digest,
     submit_build_set,
@@ -210,6 +211,8 @@ async def _submit(
     as_user: str | None = "alice",
     upstream: Mapping[str, str | Exception] | None = None,
     backend: Backend | None = None,
+    images_readable: bool = True,
+    images_checked: list[str] | None = None,
 ) -> SubmitResult:
     """Submit to ``backend``: unless a test names one, a deployment that builds in this cluster, as ``config``
     has it. The default platform is ``config``'s either way, so a named backend's own configuration has to agree
@@ -225,6 +228,11 @@ async def _submit(
         if filesets_checked is not None:
             filesets_checked.append(f"{workspace}/{name}")
         return f"{workspace}/{name}" not in unreadable_filesets
+
+    async def image_readable(name: str) -> bool:
+        if images_checked is not None:
+            images_checked.append(name)
+        return images_readable
 
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         entity_client.events.append(f"resolve:{reference}:{platform}")
@@ -243,6 +251,7 @@ async def _submit(
         submitter=as_user,
         secret_readable=secret_readable,
         fileset_readable=fileset_readable,
+        image_readable=image_readable,
         resolve_upstream=resolve_upstream,
         default_platform=(config or _config()).default_platform,
     )
@@ -568,6 +577,85 @@ class TestWhoseRowsAndJobs:
         again = await _submit(client, jobs, as_user="bob")
         assert [image.name for image in again.images] == [image.name for image in first.images]
         assert {image.status for image in again.images} == {"ready"}
+        assert not jobs.jobs, "a job would rebuild them, and its push step can't complete alice's rows"
+
+    @pytest.mark.asyncio
+    async def test_a_build_that_is_all_ready_is_returned_without_a_new_job(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs)
+        del jobs.jobs["builder-demo-1"]
+        for row in client.rows.values():
+            row.status = "ready"
+        again = await _submit(client, jobs)
+        assert again.job == first.job
+        assert {image.status for image in again.images} == {"ready"}
+        assert not jobs.jobs
+
+    @pytest.mark.asyncio
+    async def test_a_build_only_partly_ready_still_gets_a_job(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, _set(n=2))
+        del jobs.jobs["builder-demo-1"]
+        client.rows["demo-1.img0"].status = "ready"
+        await _submit(client, jobs, _set(n=2))
+        assert list(jobs.jobs) == ["builder-demo-1"]
+
+
+class TestReturningAnotherMembersImages:
+    """Submit returns rows another member submitted. Reading them needs the image read permission and scope,
+    which a caller may lack while still able to submit builds, so submit checks it as the caller."""
+
+    @pytest.mark.asyncio
+    async def test_a_caller_who_cannot_read_images_does_not_get_another_members_build(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        with pytest.raises(UnreadableImages, match="submitted by someone else"):
+            await _submit(client, jobs, as_user="bob", images_readable=False)
+        assert list(jobs.jobs) == ["builder-demo-1"]
+        assert all(row.status == "pending" for row in client.rows.values())
+
+    @pytest.mark.asyncio
+    async def test_nor_another_members_ready_build(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        del jobs.jobs["builder-demo-1"]
+        for row in client.rows.values():
+            row.status = "ready"
+        with pytest.raises(UnreadableImages):
+            await _submit(client, jobs, as_user="bob", images_readable=False)
+
+    @pytest.mark.asyncio
+    async def test_a_caller_who_can_read_images_is_checked_once(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs, _set(n=2))
+        checked: list[str] = []
+        again = await _submit(client, jobs, _set(n=2), as_user="bob", images_checked=checked)
+        assert [image.name for image in again.images] == [image.name for image in first.images]
+        assert checked == ["demo-1.img0"]
+
+    @pytest.mark.asyncio
+    async def test_the_callers_own_rows_are_returned_without_a_check(self) -> None:
+        """They were returned to the caller when first submitted."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        checked: list[str] = []
+        await _submit(client, jobs, images_readable=False, images_checked=checked)
+        assert checked == []
+
+    @pytest.mark.asyncio
+    async def test_with_platform_auth_off_nothing_is_checked(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, as_user=None)
+        checked: list[str] = []
+        await _submit(client, jobs, as_user=None, images_readable=False, images_checked=checked)
+        assert checked == []
 
 
 class TestRefusals:

@@ -15,6 +15,7 @@ from nemo_builder_plugin._perms import BuildPerms, ContainerImagePerms
 from nemo_builder_plugin.authz import scope
 from nemo_builder_plugin.backend import BackendRejectedError
 from nemo_builder_plugin.backends import load_backend
+from nemo_builder_plugin.client import AsyncBuilderClient
 from nemo_builder_plugin.completion import (
     Caller,
     CompleteRequest,
@@ -37,6 +38,7 @@ from nemo_builder_plugin.submit import (
     JobsRefused,
     MissingSecrets,
     UnreadableFilesets,
+    UnreadableImages,
     UpstreamUnavailable,
     submit_build_set,
 )
@@ -162,6 +164,16 @@ def _build_router() -> APIRouter:
                 return False
             return True
 
+        builder_client = AsyncBuilderClient.from_client(client)
+
+        async def image_readable(name: str) -> bool:
+            # Through the platform, as the caller: its policy checks the read permission and the token's scope.
+            try:
+                (await builder_client.get_container_image(workspace=workspace, name=name)).data()
+            except PermissionDeniedError:
+                return False
+            return True
+
         async def resolve_upstream(reference: ImageReference, platform: str) -> str:
             registry = UpstreamRegistry()
             try:
@@ -184,6 +196,7 @@ def _build_router() -> APIRouter:
                 submitter=(caller.submitter or caller.actor) if caller.auth else None,
                 secret_readable=secret_readable,
                 fileset_readable=fileset_readable,
+                image_readable=image_readable,
                 resolve_upstream=resolve_upstream,
                 default_platform=config.default_platform,
             )
@@ -191,6 +204,8 @@ def _build_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (BackendRejectedError, BuildConflict, MissingSecrets, UnreadableFilesets) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except UnreadableImages as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except JobsRefused as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except UpstreamUnavailable as exc:
