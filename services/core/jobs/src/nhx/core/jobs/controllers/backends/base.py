@@ -167,7 +167,7 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             NHX_PRINCIPAL_ENVVAR,
             # Platform launcher logs
             JOB_LOGS_ENDPOINT_ENVVAR,
-            # Platform shared envvars; their platform URLs are in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES.
+            # Platform shared envvars (to_shared_envvars with NHX_ prefix)
             NHX_CONFIG_WARNINGS_DISABLED_ENV_VAR,
         }
     )
