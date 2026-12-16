@@ -43,3 +43,31 @@ def test_a_secret_access_response_may_carry_a_null_id(secret_id: str | None) -> 
         "HelixSecretAccessResponse",
         {"id": secret_id, "name": "ngc-api-key", "workspace": "system", "value": "value"},
     )
+
+
+@pytest.mark.parametrize(
+    ("component", "body"),
+    [
+        ("HelixSecretResponse", {"id": 5, "name": "ngc-api-key", "workspace": "system"}),
+        ("HelixSecretAccessResponse", {"id": 5, "name": "ngc-api-key", "workspace": "system", "value": "value"}),
+        (
+            "HelixJobStepSpec",
+            {
+                "name": "step",
+                "executor": {"provider": "subprocess", "command": ["true"]},
+                "secret_ids": {"system/ngc-api-key": 5},
+            },
+        ),
+    ],
+    ids=["secret", "access", "step-secret-ids"],
+)
+def test_the_spec_declares_the_secret_id_as_a_string_or_null(component: str, body: object) -> None:
+    """A spec that leaves ``id`` undeclared would accept any value, so the null cases above would prove nothing."""
+    with pytest.raises(jsonschema.ValidationError):
+        _validate(component, body)
+
+
+def test_the_spec_requires_the_access_response_id() -> None:
+    """Job launchers refuse an access response without an ID, so the spec must not call one valid."""
+    with pytest.raises(jsonschema.ValidationError, match="'id' is a required property"):
+        _validate("HelixSecretAccessResponse", {"name": "ngc-api-key", "workspace": "system", "value": "value"})

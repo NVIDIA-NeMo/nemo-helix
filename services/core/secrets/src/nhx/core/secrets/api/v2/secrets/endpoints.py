@@ -341,6 +341,12 @@ async def access_secret(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Secret {workspace}/{name} not found",
             )
+        if not secret.id:
+            # A null ID is reserved for the env-backed NGC key: a stored row without one must not pass as it.
+            logger.error("Stored Secret %s/%s has no ID", workspace, name)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected error retrieving secret"
+            )
         _require_granted(grant, secret)
 
         try:
@@ -361,7 +367,7 @@ async def access_secret(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected error retrieving secret"
             )
         return schemas.HelixSecretAccessResponse(
-            id=secret.id or None,
+            id=secret.id,
             name=secret.name,
             workspace=secret.workspace,
             value=secret_data,

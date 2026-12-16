@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from nemo_helix_plugin.secrets.grants import ReadableSecretsGrant
 from nhx.common.config import HelixConfig
 from nhx.common.entities import EntityConflictError, EntityNotFoundError
 from nhx.core.secrets.api.v2.secrets import endpoints as secrets_endpoints
@@ -63,6 +64,34 @@ async def test_access_returns_the_id_of_the_secret_it_read(test_client):
 
     assert access["id"] == created["id"]
     assert access["value"] == "v1"
+
+
+@pytest.mark.parametrize("workload", [True, False])
+async def test_access_refuses_a_stored_secret_without_an_id(workload: bool) -> None:
+    """Only the env-backed NGC key reads as a null ID; a stored row without one must not match a null binding."""
+    stored = HelixSecret(name="no-id", workspace="default")
+    stored._id = ""
+    store = AsyncMock()
+    store.get.return_value = stored
+    auth_client = MagicMock()
+    auth_client.principal.on_behalf_of = None
+    auth_client.principal.verified_workload_delegation = workload
+    auth_client.principal.caller_kind = "principal"
+    auth_client.workload_service_attributes.return_value = ReadableSecretsGrant(
+        readable={"default/no-id": None}
+    ).service_attributes()
+
+    with pytest.raises(HTTPException) as caught:
+        await secrets_endpoints.access_secret(
+            name="no-id",
+            workspace="default",
+            entity_store=store,
+            auth_client=auth_client,
+            platform_config=HelixConfig(),
+        )
+
+    assert caught.value.status_code == 500
+    assert caught.value.detail == "Unexpected error retrieving secret"
 
 
 async def test_create_and_list_secrets(test_client):

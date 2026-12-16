@@ -14,17 +14,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"unicode/utf8"
 )
 
 type HelixSecretAccessResponse struct {
-	// ID is the Secret's ID; empty for the platform's environment-backed default NGC API key.
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	WorkspaceID string `json:"workspace_id"`
-	Value       string `json:"value"`
+	// ID is the Secret's ID; nil for the platform's environment-backed default NGC API key, which reports null.
+	ID          *string `json:"id"`
+	Name        string  `json:"name"`
+	WorkspaceID string  `json:"workspace_id"`
+	Value       string  `json:"value"`
 }
 
 // Principal holds the authentication context captured from the job creator.
@@ -120,18 +122,96 @@ func (c *secretClient) GetSecret(ctx context.Context, workspaceID, secretName st
 		return nil, fmt.Errorf("failed to get secret: status code %d", resp.StatusCode)
 	}
 
-	var secretData HelixSecretAccessResponse
-
-	if err := json.NewDecoder(resp.Body).Decode(&secretData); err != nil {
-		return nil, fmt.Errorf("failed to decode secret response: %w", err)
+	// Decode by exact key: struct decoding would also take "ID" or "Value", which the Python runtime ignores. For a
+	// repeated key both keep the last occurrence.
+	// Exactly one JSON value in valid UTF-8, as Python's json.loads(body.decode("utf-8")) requires: a streaming decoder
+	// would ignore trailing data and substitute U+FFFD for invalid bytes.
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		// Not wrapped: a body read error can quote what the server sent, such as a malformed chunked trailer.
+		return nil, fmt.Errorf("failed to read secret response")
+	}
+	if !utf8.Valid(body) {
+		return nil, fmt.Errorf("failed to decode secret response: not valid UTF-8")
+	}
+	var fields map[string]json.RawMessage
+	// Not wrapped: a JSON syntax error quotes a byte of the body, which can be credential material.
+	if json.Unmarshal(body, &fields) != nil {
+		return nil, fmt.Errorf("failed to decode secret response: malformed JSON")
+	}
+	// A missing ID is a malformed response, not the null of the env-backed default NGC key.
+	rawID, ok := fields["id"]
+	if !ok {
+		return nil, fmt.Errorf("secret response has no id")
+	}
+	var id *string
+	if err := json.Unmarshal(rawID, &id); err != nil {
+		return nil, fmt.Errorf("secret response id is not a string or null")
+	}
+	// Unmarshalling null into a string leaves it empty without an error, so decode through a pointer.
+	var value *string
+	rawValue, ok := fields["value"]
+	if !ok || json.Unmarshal(rawValue, &value) != nil || value == nil {
+		return nil, fmt.Errorf("secret response has no string value")
+	}
+	// Go decodes a lone UTF-16 surrogate escape to U+FFFD, where Python keeps a byte no UTF-8 encoder produces.
+	// Refuse it in both, so the two runtimes never inject different bytes.
+	if hasLoneSurrogateEscape(rawID) || hasLoneSurrogateEscape(rawValue) {
+		return nil, fmt.Errorf("failed to decode secret response: lone UTF-16 surrogate escape")
 	}
 
 	return &HelixSecretAccessResponse{
-		ID:          secretData.ID,
+		ID:          id,
 		Name:        secretName,
 		WorkspaceID: workspaceID,
-		Value:       secretData.Value,
+		Value:       *value,
 	}, nil
+}
+
+// hasLoneSurrogateEscape reports whether a JSON token that json.Unmarshal accepted escapes a UTF-16 surrogate
+// that is not half of a high-low pair.
+func hasLoneSurrogateEscape(token []byte) bool {
+	for i := 0; i < len(token); i++ {
+		if token[i] != '\\' {
+			continue
+		}
+		i++
+		if token[i] != 'u' {
+			continue
+		}
+		r := escapedCodeUnit(token[i+1 : i+5])
+		i += 4
+		switch {
+		case r >= 0xDC00 && r <= 0xDFFF:
+			return true
+		case r >= 0xD800 && r <= 0xDBFF:
+			if i+6 >= len(token) || token[i+1] != '\\' || token[i+2] != 'u' {
+				return true
+			}
+			if low := escapedCodeUnit(token[i+3 : i+7]); low < 0xDC00 || low > 0xDFFF {
+				return true
+			}
+			i += 6
+		}
+	}
+	return false
+}
+
+// escapedCodeUnit decodes the four hex digits of a \u escape that json.Unmarshal has already validated.
+func escapedCodeUnit(hex []byte) rune {
+	var r rune
+	for _, c := range hex {
+		r <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			r |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			r |= rune(c - 'a' + 10)
+		default:
+			r |= rune(c - 'A' + 10)
+		}
+	}
+	return r
 }
 
 func (s *Session) SecretClient(endpoint Endpoint, principal *Principal) SecretClient {

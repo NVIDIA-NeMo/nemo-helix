@@ -465,7 +465,7 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         Returns:
             The environment variable to create to inform the job which secrets to fetch.
             It has the format "ENV_VAR1=workspace/secret_name1#secret_id1,ENV_VAR2=workspace/secret_name2#secret_id2",
-            where each ID is the one the Jobs service recorded when it authorized the job, so the fetcher can refuse a
+            with the workspace and name percent-encoded, where each ID is the one the Jobs service recorded when it authorized the job, so the fetcher can refuse a
             Secret deleted and created again under the name. The ID is empty for the environment-backed default NGC
             API key. A Secret with no recorded ID (a step authorized before IDs were recorded) has no ``#``, and the
             fetcher refuses it.
@@ -478,7 +478,10 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
                 secret_ref = parse_entity_ref(envvar.from_secret.name, default_workspace=step.workspace)
                 key = f"{secret_ref.workspace}/{secret_ref.name}"
                 binding = f"#{step.step_spec.secret_ids[key] or ''}" if key in step.step_spec.secret_ids else ""
-                entries.append(f"{envvar.name}={key}{binding}")
+                # Encoded, a configured name's ',', '=', '/', '#', spaces and '$' cannot shift the format's
+                # boundaries or be expanded by Kubernetes in the container's environment.
+                reference = f"{quote(secret_ref.workspace, safe='')}/{quote(secret_ref.name, safe='')}"
+                entries.append(f"{envvar.name}={reference}{binding}")
         return ",".join(entries)
 
     def get_step(self, job: str, step_name: str, workspace: str, attempt_id: str | None = None) -> HelixJobStepResponse:

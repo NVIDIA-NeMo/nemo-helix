@@ -55,6 +55,8 @@ def member_request(group: HelixJobGroup, member: JobGroupMember, name: str | Non
     if timeout is None:
         timeout = submission.default_timeout_seconds
     for step in template.steps:
+        if not group.secret_ids_recorded:
+            step.secret_ids = {}
         step.config = deep_merge(step.config or {}, member.config_patch)
         if timeout is not None:
             step.lifecycle.staleness_timeout_seconds = timeout

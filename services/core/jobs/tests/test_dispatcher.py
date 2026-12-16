@@ -4315,7 +4315,7 @@ async def test_accepted_delete_blocks_rerun_until_cleanup(
     ],
 )
 async def test_validate_job_secrets_rejects_reserved_or_malformed_env_names(name, from_secret):
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     spec = SimpleNamespace(steps=[SimpleNamespace(environment=[SimpleNamespace(name=name, from_secret=from_secret)])])
 
     with pytest.raises(JobEnvironmentValidationError, match="must"):
@@ -4324,7 +4324,7 @@ async def test_validate_job_secrets_rejects_reserved_or_malformed_env_names(name
 
 @pytest.mark.asyncio
 async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     spec = SimpleNamespace(
         steps=[
@@ -4344,7 +4344,7 @@ async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
 
 @pytest.mark.asyncio
 async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     dispatcher.secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
     spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
@@ -4362,7 +4362,7 @@ async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_re
 @pytest.mark.asyncio
 async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id():
     """The step's token may later read a Secret only while its name still refers to the Secret authorized here."""
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     ids = {("default", "key"): "secret-key", ("team", "shared"): "secret-shared", ("system", "ngc-api-key"): None}
     dispatcher.secrets.get_secret.side_effect = lambda *, name, workspace: SimpleNamespace(
@@ -4387,7 +4387,7 @@ async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("error", "status"), [(ClientNotFoundError, 404), (ClientPermissionDeniedError, 403)])
 async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read(error, status):
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     dispatcher.secrets.get_secret.side_effect = error(httpx.Response(status, request=httpx.Request("GET", "http://x")))
     spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)

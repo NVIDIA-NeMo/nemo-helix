@@ -4,6 +4,7 @@
 """Controller-only Attempt operations against the real dispatcher and in-memory store."""
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -20,6 +21,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobSecretValidationError,
     StateTransitionConflictError,
 )
+from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
 from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobStep
 from nhx.core.jobs.job_groups import HelixJobGroup, JobGroupControllerState, JobGroupMember, JobGroupSubmission
 
@@ -73,6 +75,95 @@ async def test_prepare_reuses_name_and_stored_spec_without_publishing(operations
     assert not first.json()["is_current"]
     assert (await mock_store.get_by_id(HelixJob, member_job.id)).current_attempt_id is None
     assert not (await mock_store.list(HelixJobStep)).data
+
+
+async def _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request) -> HelixJob:
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name="TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="credential"))
+    ]
+    group = await mock_dispatcher.store.create(
+        HelixJobGroup(
+            name="group-with-secret",
+            workspace="default",
+            controller_state=JobGroupControllerState(),
+            submission=JobGroupSubmission(source="test", template=request.platform_spec, members=[JobGroupMember()]),
+        )
+    )
+    response = await mock_dispatcher.create_group_member(
+        request, "default", group_id=group.id, auth_context=AuthContext(principal_id="submitter")
+    )
+    return await mock_dispatcher.store.get_by_id(HelixJob, response.id)
+
+
+async def test_prepare_refuses_a_secret_replaced_after_the_member_was_created(
+    operations_client, mock_dispatcher, mock_secrets_client, sample_platform_job_request, mock_store
+):
+    """The controller prepares Attempts without the user acting, so it must not move the member to a new Secret."""
+    client, _ = operations_client
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-original")
+    member = await _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request)
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-replacement")
+
+    response = await client.put(f"{BASE}/{member.id}/attempts/reserved")
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "operation_conflict"
+    assert "default/credential" in response.json()["detail"]["message"]
+    assert "replaced" in response.json()["detail"]["message"]
+    assert not (await mock_store.list(HelixJobAttempt)).data
+
+
+async def test_prepare_keeps_the_binding_of_a_rotated_secret(
+    operations_client, mock_dispatcher, mock_secrets_client, sample_platform_job_request, mock_store
+):
+    """Rotating a Secret's value keeps its ID, so the member's Attempts still read it."""
+    client, _ = operations_client
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-original")
+    member = await _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request)
+
+    response = await client.put(f"{BASE}/{member.id}/attempts/reserved")
+
+    assert response.status_code == 200
+    attempt = await mock_store.get_by_id(HelixJobAttempt, response.json()["id"])
+    assert attempt.platform_spec.steps[0].secret_ids == {"default/credential": "secret-original"}
+
+
+async def test_prepare_binds_a_member_created_before_ids_were_recorded(
+    operations_client, mock_dispatcher, mock_secrets_client, sample_platform_job_request, mock_store
+):
+    """A member stored before the upgrade has no recorded ID to keep; it binds to the Secret its creator can read now."""
+    client, _ = operations_client
+    member = await _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request)
+    member.platform_spec.steps[0].secret_ids = {}
+    member = await mock_store.update(member)
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-current")
+
+    response = await client.put(f"{BASE}/{member.id}/attempts/reserved")
+
+    assert response.status_code == 200
+    attempt = await mock_store.get_by_id(HelixJobAttempt, response.json()["id"])
+    assert attempt.platform_spec.steps[0].secret_ids == {"default/credential": "secret-current"}
+
+
+async def test_prepare_retries_of_a_legacy_member_keep_the_first_binding(
+    operations_client, mock_dispatcher, mock_secrets_client, sample_platform_job_request, mock_store
+):
+    """The first Attempt records the IDs a legacy member had none of; a controller retry keeps them."""
+    client, _ = operations_client
+    member = await _create_member_reading_a_secret(mock_dispatcher, sample_platform_job_request)
+    member.platform_spec.steps[0].secret_ids = {}
+    member = await mock_store.update(member)
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-first")
+    first = (await client.put(f"{BASE}/{member.id}/attempts/first")).json()["id"]
+    assert (await client.post(f"{BASE}/{member.id}/attempts/{first}/publish")).status_code == 200
+    assert (await client.post(f"{BASE}/{member.id}/attempts/{first}/cancel")).status_code == 200
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id="secret-replacement")
+
+    response = await client.put(f"{BASE}/{member.id}/attempts/retry")
+
+    assert response.status_code == 409
+    assert "replaced" in response.json()["detail"]["message"]
 
 
 @pytest.mark.parametrize("method", ["prepare_group_attempt", "publish_group_attempt", "cancel_prepared_group_attempt"])

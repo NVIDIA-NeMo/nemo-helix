@@ -144,6 +144,61 @@ class JobEnvironmentValidationError(JobSecretValidationError):
     """Exception raised when a job step's environment names are reserved or malformed."""
 
 
+async def authorize_job_secrets(
+    job_spec: HelixJobSpec, job_workspace: str, *, secrets: AsyncSecretsClient, files: AsyncFilesClient
+) -> None:
+    """Check, as the caller, every Secret and gateway credential the steps declare, and record each Secret's ID."""
+    validate_job_environment(job_spec, job_workspace)
+    # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
+    for step in job_spec.steps:
+        if step.gateway_providers:
+            try:
+                await authorize_provider_references(
+                    step.gateway_providers, workspace=job_workspace, secrets_client=secrets
+                )
+                for ref in step.gateway_read_filesets:
+                    parsed = parse_entity_ref(ref, default_workspace=job_workspace)
+                    await files.get_fileset(workspace=parsed.workspace, name=parsed.name)
+            except (
+                BadRequestError,
+                ClientNotFoundError,
+                ClientPermissionDeniedError,
+                UnprocessableEntityError,
+            ) as exc:
+                raise JobSecretValidationError(
+                    "A gateway credential or input fileset is not accessible to the caller."
+                ) from exc
+        secret_ids: dict[str, str | None] = {}
+        for ref in step.declared_secrets(job_workspace):
+            workspace, secret_name = ref.split("/", 1)
+            try:
+                secret_ids[ref] = (await secrets.get_secret(name=secret_name, workspace=workspace)).id
+            except ClientNotFoundError as exc:
+                raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
+            except ClientPermissionDeniedError as exc:
+                raise JobSecretValidationError(
+                    f"User does not have access to secret '{workspace}/{secret_name}'."
+                ) from exc
+            except (BadRequestError, UnprocessableEntityError) as exc:
+                raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
+        step.secret_ids = secret_ids
+
+
+def refuse_replaced_secrets(job_spec: HelixJobSpec, recorded: list[dict[str, str | None]]) -> None:
+    """Refuse a Secret whose ID differs from the one recorded when the user submitted the job group.
+
+    ``recorded`` holds each step's ``secret_ids`` from before the latest check. A ref with no recorded ID keeps the
+    one just found: it was stored before IDs were recorded.
+    """
+    for step, ids in zip(job_spec.steps, recorded, strict=True):
+        replaced = sorted(ref for ref, secret_id in step.secret_ids.items() if ids.get(ref, secret_id) != secret_id)
+        if replaced:
+            raise JobSecretValidationError(
+                f"Secret '{replaced[0]}' was replaced after the job group was submitted: it no longer has the ID the "
+                "group was authorized with. Resubmit the job group to use the new Secret."
+            )
+
+
 def validate_job_environment(job_spec: HelixJobSpec, workspace: str) -> None:
     for step in job_spec.steps:
         try:
@@ -343,40 +398,7 @@ class JobDispatcher:
     # =========================================================================
 
     async def validate_job_secrets(self, job_spec: HelixJobSpec, job_workspace: str) -> None:
-        validate_job_environment(job_spec, job_workspace)
-        # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
-        for step in job_spec.steps:
-            if step.gateway_providers:
-                try:
-                    await authorize_provider_references(
-                        step.gateway_providers, workspace=job_workspace, secrets_client=self.secrets
-                    )
-                    for ref in step.gateway_read_filesets:
-                        parsed = parse_entity_ref(ref, default_workspace=job_workspace)
-                        await self.files.get_fileset(workspace=parsed.workspace, name=parsed.name)
-                except (
-                    BadRequestError,
-                    ClientNotFoundError,
-                    ClientPermissionDeniedError,
-                    UnprocessableEntityError,
-                ) as exc:
-                    raise JobSecretValidationError(
-                        "A gateway credential or input fileset is not accessible to the caller."
-                    ) from exc
-            secret_ids: dict[str, str | None] = {}
-            for ref in step.declared_secrets(job_workspace):
-                workspace, secret_name = ref.split("/", 1)
-                try:
-                    secret_ids[ref] = (await self.secrets.get_secret(name=secret_name, workspace=workspace)).id
-                except ClientNotFoundError as exc:
-                    raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
-                except ClientPermissionDeniedError as exc:
-                    raise JobSecretValidationError(
-                        f"User does not have access to secret '{workspace}/{secret_name}'."
-                    ) from exc
-                except (BadRequestError, UnprocessableEntityError) as exc:
-                    raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
-            step.secret_ids = secret_ids
+        await authorize_job_secrets(job_spec, job_workspace, secrets=self.secrets, files=self.files)
 
     async def create_job(
         self,
@@ -430,7 +452,12 @@ class JobDispatcher:
         _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
         reject_inline_job_secrets(platform_spec)
+        # A group member's template carries the IDs recorded when the group was submitted. The controller creates
+        # the member, and re-creates it after setup cleanup, without the user acting, so it keeps them.
+        recorded = [dict(step.secret_ids) for step in platform_spec.steps]
         await self.validate_job_secrets(platform_spec, workspace)
+        if group_id is not None:
+            refuse_replaced_secrets(platform_spec, recorded)
 
         if not job_name:
             job_name = generate_job_name(job_req.source, get_model_id("job")[-8:])
@@ -1885,7 +1912,13 @@ class JobDispatcher:
             raise JobOperationConflictError("The Job's current Attempt is no longer eligible for group Retry.")
         if prior is not None and prior.status_details.get(STORAGE_RECLAIMED_AT):
             raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
+        # The controller prepares this Attempt without the user acting, so it keeps the Secrets the member was
+        # authorized with. An explicit rerun or spec update is the user's choice to bind what a name holds now. A
+        # member stored before IDs were recorded keeps the ones its first Attempt recorded.
+        earlier = {step.name: step.secret_ids for step in prior.platform_spec.steps} if prior is not None else {}
+        recorded = [earlier.get(step.name, {}) | step.secret_ids for step in request.platform_spec.steps]
         await self.validate_job_secrets(request.platform_spec, job.workspace)
+        refuse_replaced_secrets(request.platform_spec, recorded)
         if prior is not None:
             for step in await self._list_all_entities(
                 HelixJobStep, filter_obj={"attempt_id": prior.id}, workspace=job.workspace

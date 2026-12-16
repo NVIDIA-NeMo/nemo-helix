@@ -20234,6 +20234,7 @@ components:
           description: The payload of the secret
       type: object
       required:
+      - id
       - name
       - workspace
       - value
