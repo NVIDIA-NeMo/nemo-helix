@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from typing import Annotated, Literal, cast
 
 import typer
@@ -61,6 +62,7 @@ from nemo_helix_plugin.intake.types import (
     TraceMetricsQueryParams,
 )
 from nhx.intake.cli_commands.common import list_query_params, without_keys
+from nhx.intake.cli_commands.local_history import LocalHistorySource, read_session
 from nhx.intake.cli_commands.transcript import (
     DEFAULT_MAX_CHARS,
     DEFAULT_TRANSCRIPT_KINDS,
@@ -75,6 +77,8 @@ evaluations_app = create_typer_app(name="evaluations", help="Manage evaluations"
 evaluator_results_app = create_typer_app(name="evaluator_results", help="Manage evaluator_results")
 ingest_app = create_typer_app(name="ingest", help="Ingest operations")
 ingest_atif_app = create_typer_app(name="atif", help="Manage atif")
+ingest_claude_app = create_typer_app(name="claude", help="Import Claude Code history")
+ingest_codex_app = create_typer_app(name="codex", help="Import Codex history")
 ingest_chat_completions_app = create_typer_app(name="chat_completions", help="Manage chat_completions")
 ingest_spans_app = create_typer_app(name="spans", help="Manage spans")
 sessions_app = create_typer_app(name="sessions", help="Manage sessions")
@@ -91,6 +95,8 @@ app.add_typer(sessions_app, name="sessions")
 app.add_typer(spans_app, name="spans")
 app.add_typer(traces_app, name="traces")
 ingest_app.add_typer(ingest_atif_app, name="atif")
+ingest_app.add_typer(ingest_claude_app, name="claude")
+ingest_app.add_typer(ingest_codex_app, name="codex")
 ingest_app.add_typer(ingest_chat_completions_app, name="chat-completions")
 ingest_app.add_typer(ingest_spans_app, name="spans")
 spans_app.add_typer(spans_evaluator_results_app, name="evaluator-results")
@@ -1529,6 +1535,89 @@ def create_chat_completions(
 
     result = state.typed_client(IntakeClient).create_chat_completion(**kwargs)
     _format_entity(state, result, resolved_output_format)
+
+
+def _import_local_history(
+    ctx: typer.Context,
+    source: LocalHistorySource,
+    workspace: str,
+    directory: Path,
+    project_path: Path | None = None,
+) -> None:
+    if not workspace.strip() or workspace.strip().casefold() == "default":
+        raise typer.BadParameter("Choose a workspace other than 'default'.", param_hint="--workspace")
+    directory = directory.expanduser()
+    if not directory.is_dir():
+        raise typer.BadParameter(f"History directory does not exist: {directory}", param_hint="--directory")
+    files = directory.rglob("rollout-*.jsonl") if source == "codex" else directory.glob("*.jsonl")
+    state = cli_state(ctx)
+    sessions = span_count = 0
+    for path in sorted(files):
+        if not path.is_file():
+            continue
+        try:
+            spans = read_session(path, source, project_path=project_path)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--directory") from exc
+        if not spans:
+            continue
+        client = state.typed_client(IntakeClient)
+        for offset in range(0, len(spans), 1000):
+            client.create_spans(
+                workspace=workspace,
+                body=DirectSpansIngestRequest(source=source, spans=spans[offset : offset + 1000]),
+            )
+        sessions += 1
+        span_count += len(spans)
+    typer.echo(f"Imported {sessions} sessions ({span_count} spans).")
+
+
+LocalHistoryWorkspace = Annotated[
+    str, typer.Option("--workspace", help="Destination workspace. The default workspace is disallowed.")
+]
+
+
+@ingest_codex_app.command("create")
+@collect_warnings
+@handle_errors
+def create_codex(
+    ctx: typer.Context,
+    workspace: LocalHistoryWorkspace,
+    directory: Annotated[
+        Path, typer.Option("--directory", help="Directory containing Codex rollout files (searched recursively).")
+    ] = Path("~/.codex/sessions"),
+    project: Annotated[
+        Path | None, typer.Option("--project", help="Only import sessions whose working directory is under this path.")
+    ] = None,
+) -> None:
+    """Import user and assistant text from Codex sessions.
+
+    Example: nemo intake ingest codex create --workspace my-workspace --project ~/code/my-project
+    """
+    project_path = project.expanduser().resolve() if project is not None else None
+    _import_local_history(ctx, "codex", workspace, directory, project_path)
+
+
+@ingest_claude_app.command("create")
+@collect_warnings
+@handle_errors
+def create_claude(
+    ctx: typer.Context,
+    workspace: LocalHistoryWorkspace,
+    project: Annotated[str, typer.Option("--project", help="Encoded directory name of the Claude Code project.")],
+    directory: Annotated[
+        Path, typer.Option("--directory", help="Directory containing the Claude Code project directories.")
+    ] = Path("~/.claude/projects"),
+) -> None:
+    """Import user and assistant text from a Claude Code project.
+
+    Use --project=NAME when the encoded directory name starts with a hyphen.
+
+    Example: nemo intake ingest claude create --workspace my-workspace --project=-code-my-project
+    """
+    if not project.strip() or project in {".", ".."} or Path(project).name != project:
+        raise typer.BadParameter("Pass a single encoded project directory name.", param_hint="--project")
+    _import_local_history(ctx, "claude", workspace, directory / project)
 
 
 @ingest_spans_app.command("create")

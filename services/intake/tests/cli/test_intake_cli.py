@@ -1102,6 +1102,53 @@ def test_evaluator_results_get(intake_cli) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("source", ["codex", "claude"])
+def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
+    timestamp = "2026-12-16T00:00:00Z"
+    project = "-code-example"
+    codex_records = [{"type": "session_meta", "payload": {"id": "session", "cwd": str(tmp_path)}}]
+    claude_records = []
+    for role, text in [("user", "question"), ("assistant", "answer")]:
+        codex_records.append(
+            {
+                "type": "response_item",
+                "timestamp": timestamp,
+                "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]},
+            }
+        )
+        claude_records.append(
+            {"type": role, "timestamp": timestamp, "sessionId": "session", "uuid": role, "message": {"content": text}}
+        )
+    if source == "codex":
+        path = tmp_path / "2026" / "rollout-session.jsonl"
+        args = ["--project", str(tmp_path)]
+        records = codex_records
+    else:
+        path = tmp_path / project / "session.jsonl"
+        args = [f"--project={project}"]
+        records = claude_records
+    path.parent.mkdir()
+    path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+
+    command = ["ingest", source, "create", "--directory", str(tmp_path), *args]
+    for workspace_args in ([], ["--workspace", "default"]):
+        result, recorder = intake_cli.run(command + workspace_args)
+        assert result.exit_code == 2, result.output
+        assert not recorder.requests
+
+    result, recorder = intake_cli.run(command + ["--workspace", "history"], [httpx.Response(201)])
+    assert result.exit_code == 0, result.output
+    assert recorder.last.url.path == "/apis/intake/v2/workspaces/history/ingest/spans"
+    body = json.loads(recorder.last.content)
+    assert body["source"] == source
+    root, prompt, reply = body["spans"]
+    assert root["session_id"] == "session"
+    assert prompt["parent_span_id"] == reply["parent_span_id"] == root["span_id"]
+    assert prompt["input"] == "question"
+    assert reply["output"] == "answer"
+    assert prompt["started_at"] == reply["started_at"] == timestamp
+
+
 def test_ingest_atif_create_from_flags(intake_cli) -> None:
     result, recorder = intake_cli.run(
         [
