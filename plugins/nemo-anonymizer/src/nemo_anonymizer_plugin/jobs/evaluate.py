@@ -23,6 +23,7 @@ from nemo_anonymizer_plugin.app.task_config import (
     resolve_evaluate_models,
 )
 from nemo_anonymizer_plugin.jobs.run import make_task_env_vars
+from nemo_anonymizer_plugin.service import RUN_JOB_SOURCE
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job import NemoJob
@@ -138,6 +139,8 @@ async def _load_run_step_config(
         source = (await AsyncJobsClient.from_client(async_client).get_job(workspace=workspace, name=job)).data()
     except NotFoundError as e:
         raise AnonymizerInvalidConfigError(f"Anonymizer run job {job!r} not found in workspace {workspace!r}.") from e
+    if source.source != RUN_JOB_SOURCE:
+        raise AnonymizerInvalidConfigError(f"Job {job!r} is not an anonymizer run job.")
     if source.status != HelixJobStatus.COMPLETED:
         raise AnonymizerInvalidConfigError(
             f"Anonymizer run job {job!r} is {source.status.value!r}; only completed runs can be evaluated."
@@ -145,7 +148,9 @@ async def _load_run_step_config(
     try:
         return source.id, AnonymizerStepConfig.model_validate(source.spec)
     except ValidationError as e:
-        raise AnonymizerInvalidConfigError(f"Job {job!r} is not an anonymizer run job.") from e
+        raise AnonymizerInvalidConfigError(
+            f"Anonymizer run job {job!r} has a spec this version cannot read: {e}"
+        ) from e
 
 
 def _validate_judge_models(

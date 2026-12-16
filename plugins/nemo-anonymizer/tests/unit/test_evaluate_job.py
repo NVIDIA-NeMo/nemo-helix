@@ -43,7 +43,7 @@ from nemo_anonymizer_plugin.jobs import evaluate as evaluate_job_module
 from nemo_anonymizer_plugin.jobs.evaluate import EvaluateJob
 from nemo_anonymizer_plugin.sdk.job_results import AnonymizerJobResults
 from nemo_anonymizer_plugin.sdk.resources import AnonymizerResource
-from nemo_anonymizer_plugin.service import EVALUATE_JOB_SOURCE, AnonymizerService
+from nemo_anonymizer_plugin.service import EVALUATE_JOB_SOURCE, RUN_JOB_SOURCE, AnonymizerService
 from nemo_anonymizer_plugin.tasks.anonymizer import __main__ as task_main
 from nemo_anonymizer_plugin.tasks.anonymizer.run import write_result_artifacts
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -83,7 +83,9 @@ def _run_request(
 
 def _run_job(request: AnonymizerRequest, *, status: HelixJobStatus = HelixJobStatus.COMPLETED) -> SimpleNamespace:
     step_config = AnonymizerStepConfig(request=request, model_configs_yaml=_MODEL_CONFIGS_YAML, dd_model_providers=[])
-    return SimpleNamespace(id=_RUN_JOB_ID, status=status, spec=step_config.model_dump(mode="json"))
+    return SimpleNamespace(
+        id=_RUN_JOB_ID, source=RUN_JOB_SOURCE, status=status, spec=step_config.model_dump(mode="json")
+    )
 
 
 def _patch_jobs_client(monkeypatch: pytest.MonkeyPatch, get_job: AsyncMock) -> None:
@@ -286,12 +288,24 @@ async def test_evaluate_to_spec_rejects_missing_run_job(monkeypatch: pytest.Monk
 
 async def test_evaluate_to_spec_rejects_job_that_is_not_an_anonymizer_run(monkeypatch: pytest.MonkeyPatch) -> None:
     evaluate_job = SimpleNamespace(
-        id="job-eval-0", status=HelixJobStatus.COMPLETED, spec={"request": {"job": "anon-run-0"}}
+        id="job-eval-0",
+        source=EVALUATE_JOB_SOURCE,
+        status=HelixJobStatus.COMPLETED,
+        spec={"request": {"job": "anon-run-0"}},
     )
     _patch_jobs_client(monkeypatch, _returning(evaluate_job))
 
     with pytest.raises(HelixJobCompilationError, match="is not an anonymizer run job"):
         await _to_spec(EvaluateRequest(job="anon-eval-1"))
+
+
+async def test_evaluate_to_spec_reports_unreadable_run_job_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_job = _run_job(_run_request(AnonymizerConfig(replace=Redact())))
+    run_job.spec = {**run_job.spec, "model_configs_yaml": None}
+    _patch_jobs_client(monkeypatch, _returning(run_job))
+
+    with pytest.raises(HelixJobCompilationError, match=r"(?s)has a spec this version cannot read.*model_configs_yaml"):
+        await _to_spec(EvaluateRequest(job="anon-run-1"))
 
 
 async def test_evaluate_compile_runs_evaluate_task_command() -> None:

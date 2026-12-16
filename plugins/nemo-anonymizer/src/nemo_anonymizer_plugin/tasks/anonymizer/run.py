@@ -262,11 +262,7 @@ def _encode_fieldless_structs(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[s
     for column in frame.columns:
         if not _holds_nested_values(frame[column]):
             continue
-        try:
-            arrow_type = pa.array(frame[column], from_pandas=True).type
-        except (pa.ArrowInvalid, pa.ArrowTypeError):
-            continue
-        if _has_fieldless_struct(arrow_type):
+        if _has_fieldless_struct(pa.array(frame[column], from_pandas=True).type):
             if encoded is frame:
                 encoded = frame.copy(deep=False)
             encoded[column] = frame[column].map(_json_or_null)

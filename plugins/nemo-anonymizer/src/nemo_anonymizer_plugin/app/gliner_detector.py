@@ -427,7 +427,8 @@ def with_unserved_gliner_detector(
     dd_providers: list[DDModelProvider] | None,
     selected_models: object | None,
 ) -> tuple[str, list[DDModelProvider] | None]:
-    # evaluate() checks every detection alias but never calls the detector; Data Designer builds clients lazily.
+    # Adds the GLiNER detector alias that the library's alias check requires, pointed at an endpoint nothing serves:
+    # evaluate() never calls the detector.
     if caller_supplied_entity_detector(selected_models):
         return model_configs_yaml, dd_providers
     from anonymizer.notebooks._model_config import build_notebook_model_configuration

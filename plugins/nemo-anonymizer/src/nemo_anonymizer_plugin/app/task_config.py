@@ -98,8 +98,8 @@ class EvaluateRequest(BaseModel):
     selected_models: SelectedModelsOverrides | None = Field(
         default=None,
         description=(
-            "Role->alias overrides, including the evaluate judge roles. Defaults to the run job's. "
-            "Judge roles left unset use the run's rewrite evaluator, or else its entity validator."
+            "Role->alias overrides, including the evaluate judge roles, layered on the run job's selections. "
+            "Judge roles left unset use the resulting rewrite evaluator, or else the entity validator."
         ),
     )
 
