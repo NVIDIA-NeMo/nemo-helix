@@ -45,6 +45,14 @@ const renderSessionDetail = (sessionId = 'session-agent-run-001', search = '') =
   });
 
 describe('IntakeSessionDetailRoute', () => {
+  beforeEach(() => {
+    server.use(
+      http.get(
+        mockApiUrl(getGetSessionDeletionPermissionQueryKey, ':workspace', ':sessionId'),
+        () => HttpResponse.json({ allowed: false })
+      )
+    );
+  });
   afterEach(() => sessionStorage.clear());
 
   it('offers a confirmed cleanup repair even when session detail already returns 404', async () => {

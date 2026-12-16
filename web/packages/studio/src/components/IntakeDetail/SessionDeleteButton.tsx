@@ -44,14 +44,6 @@ export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButto
     return null;
   }
 
-  const finish = async (missing: boolean) => {
-    toast.success(
-      missing ? 'Session is missing or already removed.' : 'Session telemetry deleted.'
-    );
-    navigate(getIntakeTracesRoute(workspace), { replace: true });
-    await invalidateSessionDeletion(client, workspace);
-  };
-
   return (
     <Stack gap="density-sm" className="max-w-sm">
       <Button kind="secondary" color="danger" onClick={() => setOpen(true)}>
@@ -69,20 +61,21 @@ export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButto
           setFailure(undefined);
           try {
             await deleteSession(workspace, sessionId);
-            await finish(false);
-            return true;
+            toast.success('Session telemetry deleted.');
           } catch (error) {
             const status = isAxiosError(error) ? error.response?.status : undefined;
-            if (status === 404) {
-              await finish(true);
-              return true;
+            if (status !== 404) {
+              const guidance =
+                (status === undefined ? undefined : DELETION_ERROR_GUIDANCE[status]) ??
+                'Deletion failed. You can retry with this same workspace and session.';
+              setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
+              return false;
             }
-            const guidance =
-              (status === undefined ? undefined : DELETION_ERROR_GUIDANCE[status]) ??
-              'Deletion failed. You can retry with this same workspace and session.';
-            setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
-            return false;
+            toast.success('Session is missing or already removed.');
           }
+          await invalidateSessionDeletion(client, workspace);
+          navigate(getIntakeTracesRoute(workspace), { replace: true });
+          return true;
         }}
       />
     </Stack>

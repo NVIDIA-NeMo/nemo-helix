@@ -163,7 +163,7 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
 
   const deleteAction = (
     <SessionDeleteButton
-      key={JSON.stringify([workspace, sessionId])}
+      key={[workspace, sessionId].join('/')}
       workspace={workspace}
       sessionId={sessionId}
     />

@@ -11,6 +11,7 @@ import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { getIntakeTracesRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
+import { QueryClient } from '@tanstack/react-query';
 import { waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -69,7 +70,7 @@ it('explains the whole-session scope before confirmation, and allows cancellatio
   expect(deleted).not.toHaveBeenCalled();
 });
 
-it.each([204, 404])('refreshes and leaves the deleted detail on %s', async (status) => {
+it.each([204, 404])('waits for invalidation before leaving the detail on %s', async (status) => {
   allow();
   const targets: string[] = [];
   server.use(
@@ -78,8 +79,19 @@ it.each([204, 404])('refreshes and leaves the deleted detail on %s', async (stat
       return new HttpResponse(null, { status });
     })
   );
+  let finishInvalidation!: () => void;
+  const invalidation = new Promise<void>((resolve) => {
+    finishInvalidation = resolve;
+  });
+  const invalidate = vi
+    .spyOn(QueryClient.prototype, 'invalidateQueries')
+    .mockReturnValueOnce(invalidation);
   show();
   await confirm();
+  await waitFor(() => expect(invalidate).toHaveBeenCalledOnce());
+  expect(screen.queryByText('Remaining trace runs')).not.toBeInTheDocument();
+  expect(screen.getByRole('dialog')).toBeVisible();
+  finishInvalidation();
   expect(await screen.findByText('Remaining trace runs')).toBeVisible();
   expect(targets).toEqual([`/apis/intake/v2/workspaces/${DEFAULT_WORKSPACE}/sessions/${SESSION}`]);
 });
