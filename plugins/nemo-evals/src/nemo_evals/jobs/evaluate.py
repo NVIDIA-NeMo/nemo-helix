@@ -297,6 +297,10 @@ class _EvaluateJobBase(NemoJob):
     job_collection_path: ClassVar[str | None] = "/evaluate/jobs"
 
     @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str:
+        return "other"
+
+    @classmethod
     async def compile(
         cls,
         *,

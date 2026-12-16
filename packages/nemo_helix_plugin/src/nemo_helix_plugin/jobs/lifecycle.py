@@ -1,22 +1,33 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Plugin contributions for classifying persisted Jobs for lifecycle telemetry."""
+"""Operational Job attribution sent by a plugin's authenticated submission path."""
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+JOB_SUBMISSION_METADATA_KEY = "_nhx_job_submission"
+JobTelemetryLabel = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")]
 
 
-@dataclass(frozen=True)
-class JobRunnerClassifier:
-    """Classify a Job from its stored source and read-only attempt spec.
+class JobSubmissionMetadata(BaseModel):
+    """Job type and runner supplied by the submitting platform service."""
 
-    Register an instance under `nemo.job_runner_classifiers` using the plugin's
-    name as the entry-point key. The classifier runs in the Jobs API and returns
-    a member of a fixed runner enum. Classification is for telemetry only.
-    """
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    sources: frozenset[str]
-    classify: Callable[[str, Mapping[str, Any]], StrEnum]
+    job_type: JobTelemetryLabel
+    runner: JobTelemetryLabel | None = None
+
+    def add_to_custom_fields(self, custom_fields: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Use the existing create payload to carry submission metadata to Jobs."""
+        return {
+            **(custom_fields or {}),
+            JOB_SUBMISSION_METADATA_KEY: self.model_dump(exclude_none=True),
+        }
+
+
+class JobAttribution(JobSubmissionMetadata):
+    """Submission metadata plus the service identity verified by Jobs."""
+
+    plugin: JobTelemetryLabel

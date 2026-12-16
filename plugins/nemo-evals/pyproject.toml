@@ -35,9 +35,6 @@ evals = "nemo_evals.sdk.resources:evaluator_sdk_resources"
 "evals.agent-evaluate" = "nemo_evals.jobs.agent_evaluate:AgentEvalJob"
 "evals.retrieve-eval" = "nemo_evals.jobs.retrieve_eval:RetrieveEvalJob"
 
-[project.entry-points."nemo.job_runner_classifiers"]
-evals = "nemo_evals.jobs.lifecycle:JOB_RUNNER_CLASSIFIER"
-
 [project.entry-points."nemo.inference_middleware"]
 nemo-evals-closed-book = "nemo_evals.gateway.middleware.closed_book:ClosedBookMiddleware"
 nemo-evals-access = "nemo_evals.gateway.middleware.evals_access:EvalsAccessMiddleware"

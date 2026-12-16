@@ -170,6 +170,10 @@ class _RetrieveEvalJobBase(NemoJob):
     job_collection_path: ClassVar[str | None] = "/retrieve-eval/jobs"
 
     @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str:
+        return "other"
+
+    @classmethod
     async def to_spec(
         cls,
         input_spec: BaseModel,

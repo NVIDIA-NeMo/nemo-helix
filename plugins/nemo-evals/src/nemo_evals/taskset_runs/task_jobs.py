@@ -30,6 +30,7 @@ from nemo_helix_plugin.client.errors import (
 )
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.execution_profiles import SubprocessJobExecutionProfile
+from nemo_helix_plugin.jobs.lifecycle import JobSubmissionMetadata
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ async def task_job_request(
             spec=spec, profile=plan.dispatcher_profile, gateway_url_override=plan.gateway_url_override
         ),
         source=TASK_JOB_SOURCE,
+        custom_fields=JobSubmissionMetadata(job_type="taskset-task", runner="harbor").add_to_custom_fields(),
     )
 
 

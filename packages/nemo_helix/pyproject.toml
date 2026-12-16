@@ -800,10 +800,6 @@ nemo-evals-access = "nemo_evals.gateway.middleware.evals_access:EvalsAccessMiddl
 nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:TrialRecordingMiddleware"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
-[project.entry-points."nemo.job_runner_classifiers"]
-evals = "nemo_evals.jobs.lifecycle:JOB_RUNNER_CLASSIFIER"
-
-# Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.jobs"]
 "agents.evaluate" = "nemo_agents_plugin.jobs.evaluate_agent:EvaluateAgentJob"
 "anonymizer.run" = "nemo_anonymizer_plugin.jobs.run:RunJob"

@@ -67,7 +67,13 @@ class EvaluatorPluginService(NemoService):
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
         # Explicit, though it's the derived value: the job-runtime result route admits Jobs by this source.
-        jobs_router = add_job_routes(EvaluateJob, service_name=EVALUATE_JOB_SOURCE, authz=scope)
+        jobs_router = add_job_routes(
+            EvaluateJob,
+            service_name=EVALUATE_JOB_SOURCE,
+            authz=scope,
+            acting_service=self.name,
+            attribute_submissions=True,
+        )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
         # vice versa. See nemo_evals.job_sources.
@@ -76,12 +82,16 @@ class EvaluatorPluginService(NemoService):
             AgentEvalJob,
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
+            acting_service=self.name,
+            attribute_submissions=True,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
         )
         retrieve_jobs_router = add_job_routes(
             RetrieveEvalJob,
             service_name=RETRIEVE_EVAL_JOB_SOURCE,
             authz=scope,
+            acting_service=self.name,
+            attribute_submissions=True,
         )
 
         @router.get("/healthz")

@@ -316,6 +316,16 @@ class _AgentEvalJobBase(NemoJob):
     record_publication_durations: ClassVar[bool] = True
 
     @classmethod
+    def submission_runner(cls, spec: BaseModel) -> str:
+        if not isinstance(spec, AgentEvalSpec):
+            return "unknown"
+        if isinstance(spec.target, GymRunnerTarget):
+            return "gym"
+        if isinstance(spec.target, HarborRunnerTarget):
+            return "harbor"
+        return "other"
+
+    @classmethod
     async def to_spec(
         cls,
         input_spec: BaseModel,
