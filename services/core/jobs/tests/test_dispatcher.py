@@ -4399,6 +4399,37 @@ async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_BASE_URL",
+        "NHX_ADVERTISED_BASE_URL",
+        "NHX_AUTH_URL",
+        "NHX_JOBS_URL",
+        "NHX_FILES_URL",
+        "NHX_MODELS_URL",
+        "NHX_SECRETS_URL",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH",
+    ],
+)
+async def test_create_job_rejects_step_env_overriding_platform_endpoints(
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+    name: str,
+):
+    """A step must not point its launcher's platform calls, which carry its token, at a host of its choosing."""
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name=name, value="https://attacker.example")
+    ]
+
+    with pytest.raises(JobEnvironmentValidationError, match=name):
+        await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+
+
+@pytest.mark.asyncio
 async def test_update_job_rejects_reserved_step_env_names(
     mock_dispatcher: JobDispatcher,
     sample_platform_job_request: CreateHelixJobRequest,
