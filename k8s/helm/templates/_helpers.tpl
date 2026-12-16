@@ -226,6 +226,16 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 
 {{/*
+Build a DNS-label resource name (<= 63 chars) by truncating nemo-helix.fullname
+to reserve space for the full suffix, then appending the suffix verbatim.
+Usage: include "nemo-helix.suffixedName" (dict "root" . "suffix" "-deployments-ingress")
+*/}}
+{{- define "nemo-helix.suffixedName" -}}
+{{- $maxPrefix := sub 63 (len .suffix) | int -}}
+{{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
+{{- end -}}
+
+{{/*
 Create the name of the configmap to use
 */}}
 {{- define "nemo-helix.platform-configmap" -}}
@@ -1072,6 +1082,24 @@ Usage: include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNames
 {{- $ns := toString . | trim -}}
 {{- if and $ns (not (has $ns $namespaces)) -}}
 {{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/*
+Compute the target namespaces for managed job NetworkPolicies, rejecting builder.namespace
+when builder.enabled is true because builder steps have dedicated policies under
+networkPolicies.builder and applying generic jobs-egress would block the build supervision
+step's Kubernetes API access.
+*/}}
+{{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
+{{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
+{{- if .Values.builder.enabled -}}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- if has $buildNamespace $namespaces -}}
+{{- fail (printf "networkPolicies.jobs.extraNamespaces must not include builder.namespace (%s); builder steps are managed separately via networkPolicies.builder and networkPolicies.api.builderSteps" $buildNamespace) -}}
 {{- end -}}
 {{- end -}}
 {{- toYaml $namespaces -}}

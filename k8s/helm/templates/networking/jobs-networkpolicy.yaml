@@ -13,7 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 {{- if include "nemo-helix.ipv6Enabled" . -}}
 {{- $externalBlocks = concat $externalBlocks ($jobs.externalEgress.ipv6IPBlocks | default list) -}}
 {{- end -}}
-{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $jobs.extraNamespaces) | fromYamlArray -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.jobsNamespaces" . | fromYamlArray -}}
 {{- range $idx, $ns := $namespaces }}
 {{- if gt $idx 0 }}
 ---

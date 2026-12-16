@@ -378,6 +378,10 @@ networkPolicies:
     modelAdapters:
       # -- Enable direct ingress from Models-controller serving pods with LoRA sidecars. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
       enabled: null
+    # -- Allow deployed agent pods (managed-by=nemo-deployments with nemo.agents/deployment) to reach the Platform API directly. Covers the release namespace and any namespaces in networkPolicies.deployments.extraNamespaces. Plain model servers and sandbox pods are not included.
+    deployedAgents:
+      # -- Enable direct ingress from deployed agent pods. Null (auto) allows ingress when workload identity auth (auth.oidc.workload) is not configured and denies it when workload identity auth is enabled; set true or false to override.
+      enabled: null
     # -- Allow build step pods in builder.namespace to reach the Platform API pods directly when builder.enabled is true.
     builderSteps:
       # -- Enable direct ingress from builder step pods. Null (auto) allows ingress when workload identity auth is not configured and denies it when workload identity auth is enabled; set true or false to override.
@@ -432,7 +436,7 @@ networkPolicies:
   jobs:
     # -- Create NetworkPolicy resources that isolate managed job pod egress.
     enabled: true
-    # -- Additional namespaces where managed job pods run (multi-namespace job execution profiles). The chart renders the jobs egress policy into the release namespace and each listed namespace.
+    # -- Additional namespaces where managed job pods run (multi-namespace job execution profiles). The chart renders the jobs egress policy into the release namespace and each listed namespace. Must not include builder.namespace when builder.enabled is true (use networkPolicies.builder and networkPolicies.api.builderSteps instead).
     extraNamespaces: []
     # -- Pod selector for managed job pods. The default matches Kubernetes/Volcano pods created by the jobs controller.
     podSelector:

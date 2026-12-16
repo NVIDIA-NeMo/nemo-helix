@@ -3,13 +3,16 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled .Values.networkPolicies.enabled .Values.networkPolicies.envoyProxy.enabled }}
-{{- $envoy := .Values.networkPolicies.envoyProxy -}}
+{{- $np := .Values.networkPolicies | default dict -}}
+{{- $envoy := $np.envoyProxy | default dict -}}
+{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled $np.enabled $envoy.enabled }}
 {{- $envoyPort := default .Values.envoyProxy.service.port $envoy.port -}}
+{{- $sameReleasePods := $envoy.sameReleasePods | default dict -}}
+{{- $sameReleasePodsAllowed := ternary $sameReleasePods.enabled true (kindIs "bool" $sameReleasePods.enabled) -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-envoy-ingress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-envoy-ingress") }}
   labels:
     {{- include "nhx-envoy.labels" . | nindent 4 }}
 spec:
@@ -19,9 +22,9 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-  {{- if or $envoy.sameReleasePods.enabled $envoy.extraIngress }}
+  {{- if or $sameReleasePodsAllowed $envoy.extraIngress }}
   ingress:
-    {{- if $envoy.sameReleasePods.enabled }}
+    {{- if $sameReleasePodsAllowed }}
     - from:
         - podSelector:
             matchLabels:

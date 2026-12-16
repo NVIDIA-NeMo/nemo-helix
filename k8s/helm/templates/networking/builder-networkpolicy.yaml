@@ -3,8 +3,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- if and .Values.builder.enabled .Values.networkPolicies.enabled .Values.networkPolicies.builder.enabled }}
-{{- $builder := .Values.networkPolicies.builder -}}
+{{- $np := .Values.networkPolicies | default dict -}}
+{{- $builder := $np.builder | default dict -}}
+{{- if and .Values.builder.enabled $np.enabled $builder.enabled }}
 {{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
 {{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
 {{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
@@ -30,7 +31,7 @@ SPDX-License-Identifier: Apache-2.0
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-builder-sandbox" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-sandbox") }}
   namespace: {{ $buildNamespace | quote }}
   labels:
     app.kubernetes.io/component: nhx-builder-sandbox
@@ -102,7 +103,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-builder-steps-ingress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-steps-ingress") }}
   namespace: {{ $buildNamespace | quote }}
   labels:
     app.kubernetes.io/component: nhx-builder-steps
@@ -120,7 +121,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-builder-steps-egress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-steps-egress") }}
   namespace: {{ $buildNamespace | quote }}
   labels:
     app.kubernetes.io/component: nhx-builder-steps
@@ -202,7 +203,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-builder-control-egress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-control-egress") }}
   namespace: {{ $buildNamespace | quote }}
   labels:
     app.kubernetes.io/component: nhx-builder-steps

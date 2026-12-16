@@ -3,8 +3,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- if and .Values.networkPolicies.enabled .Values.networkPolicies.deployments.enabled }}
-{{- $deployments := .Values.networkPolicies.deployments -}}
+{{- $np := .Values.networkPolicies | default dict -}}
+{{- $deployments := $np.deployments | default dict -}}
+{{- if and $np.enabled $deployments.enabled }}
 {{- $ingress := $deployments.ingress | default dict -}}
 {{- $egress := $deployments.egress | default dict -}}
 {{- $ingressEnabled := ternary $ingress.enabled true (kindIs "bool" $ingress.enabled) -}}
@@ -30,7 +31,7 @@ SPDX-License-Identifier: Apache-2.0
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-deployments-ingress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" $ "suffix" "-deployments-ingress") }}
   {{- if ne $ns $.Release.Namespace }}
   namespace: {{ $ns | quote }}
   {{- end }}
@@ -74,7 +75,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-deployments-egress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  name: {{ include "nemo-helix.suffixedName" (dict "root" $ "suffix" "-deployments-egress") }}
   {{- if ne $ns $.Release.Namespace }}
   namespace: {{ $ns | quote }}
   {{- end }}
@@ -98,6 +99,9 @@ spec:
         {{- toYaml $egress.dns.ports | nindent 8 }}
     {{- end }}
     {{- if $egressApiAllowed }}
+    # Egress allows reaching the API pod for all managed-by=nemo-deployments pods so
+    # model pullers, LoRA adapter servers, and deployed agents can connect; api-ingress
+    # filters by workload role so plain model servers and sandboxes remain blocked.
     - to:
         {{- if eq $ns $.Release.Namespace }}
         - podSelector:

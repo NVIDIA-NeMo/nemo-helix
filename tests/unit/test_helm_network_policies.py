@@ -569,3 +569,198 @@ def test_ipv6_opt_in_applies_to_deployments_and_builder_policies() -> None:
         ("helix-builds", "customer-nemo-helix-builder-steps-egress"),
     ):
         assert {"ipBlock": v6_blocks[0]} in egress_peers(policies[key])
+
+
+def test_jobs_extra_namespaces_rejects_builder_namespace_when_builder_enabled() -> None:
+    for extra_args, build_ns in (
+        ([], "helix-builds"),
+        (["--set", "builder.namespace=custom-builds"], "custom-builds"),
+    ):
+        result = subprocess.run(
+            [
+                "helm",
+                "template",
+                "customer",
+                str(CHART),
+                "-n",
+                "helix",
+                "--no-hooks",
+                "--api-versions",
+                VAP_API_VERSION,
+                "--set",
+                "networkPolicies.enabled=true",
+                "--set",
+                "builder.enabled=true",
+                "--set-json",
+                f'networkPolicies.jobs.extraNamespaces=["jobs-ns","{build_ns}"]',
+                *extra_args,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert f"networkPolicies.jobs.extraNamespaces must not include builder.namespace ({build_ns})" in result.stderr
+
+    # Other extra namespaces continue to work alongside builder.enabled=true.
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set-json",
+            'networkPolicies.jobs.extraNamespaces=["jobs-ns"]',
+            namespace="helix",
+        )
+    )
+    assert ("jobs-ns", "customer-nemo-helix-jobs-egress") in policies
+    assert ("helix-builds", "customer-nemo-helix-jobs-egress") not in policies
+    assert ("helix-builds", "customer-nemo-helix-builder-steps-egress") in policies
+
+    # When builder is disabled, the same namespace name is not reserved.
+    no_builder = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "builder.enabled=false",
+            "--set-json",
+            'networkPolicies.jobs.extraNamespaces=["helix-builds"]',
+            namespace="helix",
+        )
+    )
+    assert ("helix-builds", "customer-nemo-helix-jobs-egress") in no_builder
+
+
+def test_missing_new_policy_sections_in_reused_values_skip_cleanly() -> None:
+    policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.auth.enabled=true",
+            "--set",
+            "builder.enabled=true",
+            "--set",
+            "networkPolicies.envoyProxy=null",
+            "--set",
+            "networkPolicies.deployments=null",
+            "--set",
+            "networkPolicies.clickhouse=null",
+            "--set",
+            "networkPolicies.builder=null",
+            "--set",
+            "networkPolicies.tlsEndpoint=null",
+            namespace="helix",
+        )
+    )
+
+    # Pre-existing policies still render, while missing sections are skipped without nil-deref errors.
+    assert (None, "customer-nemo-helix-api-ingress") in policies
+    assert (None, "customer-nemo-helix-jobs-egress") in policies
+    for omitted in (
+        (None, "customer-nemo-helix-envoy-ingress"),
+        (None, "customer-nemo-helix-clickhouse-ingress"),
+        (None, "customer-nemo-helix-deployments-ingress"),
+        (None, "customer-nemo-helix-deployments-egress"),
+        ("helix-builds", "customer-nemo-helix-builder-sandbox"),
+        ("helix-builds", "customer-nemo-helix-builder-steps-ingress"),
+        ("helix-builds", "customer-nemo-helix-builder-steps-egress"),
+    ):
+        assert omitted not in policies
+
+
+def test_api_deployed_agents_ingress_is_scoped_and_workload_auth_aware() -> None:
+    expected_selector = {
+        "matchLabels": {"managed-by": "nemo-deployments"},
+        "matchExpressions": [{"key": "nemo.agents/deployment", "operator": "Exists"}],
+    }
+
+    # Allowed by default (without workload identity auth), covering release and extra deployment namespaces.
+    default_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set-json",
+            'networkPolicies.deployments.extraNamespaces=["agents-ns"]',
+            namespace="helix",
+        )
+    )
+    api_from = ingress_peers(default_policies[(None, "customer-nemo-helix-api-ingress")])
+    assert {"podSelector": expected_selector} in api_from
+    assert {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agents-ns"}},
+        "podSelector": expected_selector,
+    } in api_from
+    # Never opens API ingress to arbitrary managed-by=nemo-deployments pods (plain model servers/sandboxes).
+    assert {"podSelector": {"matchLabels": {"managed-by": "nemo-deployments"}}} not in api_from
+
+    # Auto-disabled when workload identity auth is enabled.
+    workload_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set-json",
+            'networkPolicies.deployments.extraNamespaces=["agents-ns"]',
+            *WORKLOAD_AUTH_ARGS,
+            namespace="helix",
+        )
+    )
+    workload_from = ingress_peers(workload_policies[(None, "customer-nemo-helix-api-ingress")])
+    assert {"podSelector": expected_selector} not in workload_from
+    assert not any("namespaceSelector" in peer for peer in workload_from)
+
+    # Explicit override re-enables direct ingress under workload identity auth.
+    override_policies = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "networkPolicies.api.deployedAgents.enabled=true",
+            *WORKLOAD_AUTH_ARGS,
+            namespace="helix",
+        )
+    )
+    assert {"podSelector": expected_selector} in ingress_peers(
+        override_policies[(None, "customer-nemo-helix-api-ingress")]
+    )
+
+
+def test_long_fullname_preserves_distinct_network_policy_suffixes() -> None:
+    long_fullname = "a" * 58
+    docs = render(
+        "--set",
+        f"fullnameOverride={long_fullname}",
+        "--set",
+        "networkPolicies.enabled=true",
+        "--set",
+        "platformConfig.auth.enabled=true",
+        "--set",
+        "builder.enabled=true",
+        "--set",
+        "networkPolicies.builder.controlStep.enabled=true",
+        namespace="helix",
+    )
+
+    np_keys = [
+        (doc["metadata"].get("namespace"), doc["metadata"]["name"])
+        for doc in docs
+        if doc.get("kind") == "NetworkPolicy"
+    ]
+    # No two NetworkPolicies in the same namespace may collide after 63-char truncation.
+    assert len(np_keys) == len(set(np_keys))
+    for _, name in np_keys:
+        assert len(name) <= 63
+        assert not name.endswith("-")
+
+    release_names = {name for ns, name in np_keys if ns is None}
+    build_names = {name for ns, name in np_keys if ns == "helix-builds"}
+
+    for suffix in ("-deployments-ingress", "-deployments-egress", "-envoy-ingress", "-clickhouse-ingress"):
+        matches = [name for name in release_names if name.endswith(suffix)]
+        assert len(matches) == 1, f"Expected exactly one release policy ending with {suffix}, got {release_names}"
+
+    for suffix in ("-builder-sandbox", "-builder-steps-ingress", "-builder-steps-egress", "-builder-control-egress"):
+        matches = [name for name in build_names if name.endswith(suffix)]
+        assert len(matches) == 1, f"Expected exactly one build policy ending with {suffix}, got {build_names}"
