@@ -3239,18 +3239,21 @@ def test_sync_past_ttl_times_out_a_failed_job_without_conditions(kubernetes_job,
     kubernetes_job._batch_v1.delete_namespaced_job.assert_called_once()
 
 
-@pytest.mark.parametrize(("pod_phase", "timed_out"), [("Running", False), ("Pending", True)])
-def test_sync_past_the_pre_start_ttl_spares_a_pending_step_whose_pod_started(
-    kubernetes_job, test_step_pending, pod_phase, timed_out
+@pytest.mark.parametrize(
+    ("pod_phases", "timed_out"),
+    [(["Running"], False), (["Pending"], True), (["Failed"], True), (["Running", "Pending"], True)],
+)
+def test_sync_past_the_pre_start_ttl_spares_a_pending_step_whose_pods_started(
+    kubernetes_job, test_step_pending, pod_phases, timed_out
 ):
-    """A lagging reconciler can reach a PENDING record after its pod started; only a pod that never ran times out."""
+    """A lagging reconciler can reach a PENDING record after its pods started; that alone spares it."""
     ttl_seconds = kubernetes_job._execution_profile_config.ttl_seconds_before_active
     old_timestamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ttl_seconds + 300)
     test_step_pending.created_at = old_timestamp
     test_step_pending.updated_at = old_timestamp
     kubernetes_job._batch_v1.read_namespaced_job.return_value = _kubernetes_job_for_step(test_step_pending)
     kubernetes_job._core_v1.list_namespaced_pod.return_value = client.V1PodList(
-        items=[_kubernetes_pod("pod-1", phase=pod_phase)]
+        items=[_kubernetes_pod(f"pod-{i}", phase=phase) for i, phase in enumerate(pod_phases)]
     )
 
     with (
