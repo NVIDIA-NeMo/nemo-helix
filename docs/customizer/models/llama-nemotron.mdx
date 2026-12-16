@@ -17,7 +17,7 @@ Deployment configurations on this page that use the multi-LLM NIM (`nvcr.io/nim/
 
 <Note>
 
-Customizing Nemotron models is supported on NVIDIA Hopper or Blackwell era GPUs, such as H100, H200, B100, and B200. GPU counts on this page assume 80 GB GPUs. GPUs with more memory, such as B200, need fewer; set `expert_parallel_size` to the GPU count for MoE models.
+GPU counts on this page assume 80 GB GPUs, such as A100 80GB, H100, or H200. GPUs with more memory, such as B200, need fewer; set `expert_parallel_size` to the GPU count for MoE models. The `deepep` and `hybridep` MoE dispatchers need Hopper or Blackwell GPUs; see [GPU Support](/documentation/customizer-reference/models/model-catalog#gpu-support).
 
 </Note>
 
@@ -45,6 +45,32 @@ These follow the Automodel reference recipes for this architecture: [LoRA](https
 Train on the BF16 checkpoint. Automodel cannot dequantize the ModelOpt NVFP4 checkpoint; use the NVFP4 variant for inference.
 
 </Note>
+
+LoRA also fits 2x A100 80GB with expert parallel size 2: it peaks at 37 GiB per GPU.
+
+## NVIDIA Nemotron 3.5 Bolt E4B
+
+| Property | Value |
+|----------|--------|
+| Creator | NVIDIA |
+| Architecture | Gemma 4 E4B (`Gemma4ForConditionalGeneration`), post-trained from Gemma-4-E4B-it. The checkpoint keeps Gemma 4's vision and audio towers. |
+| Parameters | 8B total (4B effective) |
+| Context Length | 64K input tokens, 64K output tokens |
+| License | OpenMDW-1.1 |
+| Default Name | nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16 |
+| Hugging Face | [nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16) |
+
+### Training Options
+
+- **LoRA**: 1x 80GB GPU, tensor parallel size 1. Peaks at about 25 GiB on A100 80GB with sequence length 1024.
+- **Full SFT**: 2x 80GB GPU, tensor parallel size 1. Peaks at about 66 GiB per GPU on A100 80GB with sequence length 1024 and activation checkpointing.
+- **GRPO LoRA**: 1 or 2 GPUs, with text or image prompts. See [GRPO Training](/documentation/customizer-reference/grpo-and-reward-environments).
+
+The compiler freezes the vision and audio towers and leaves them out of LoRA, as the Automodel reference recipes do: [LoRA](https://github.com/NVIDIA-NeMo/Automodel/blob/main/examples/vlm_finetune/nemotron_3_5_bolt/nemotron_3_5_bolt_e4b_peft.yaml) and [Full SFT](https://github.com/NVIDIA-NeMo/Automodel/blob/main/examples/vlm_finetune/nemotron_3_5_bolt/nemotron_3_5_bolt_e4b.yaml). The chat template turns reasoning on or off with `enable_thinking`.
+
+### Deployment Configuration
+
+The model card serves this model with vLLM on one GPU. Serving a customized checkpoint has not been tested on the platform.
 
 ## Llama 3.1 Nemotron Nano 8B v1
 

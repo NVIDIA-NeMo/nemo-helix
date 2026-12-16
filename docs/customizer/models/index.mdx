@@ -29,7 +29,7 @@ If downloading models hosted on Hugging Face, create a secret with your Hugging 
 
 <Card title="Nemotron Models" href="/documentation/customizer-reference/models/llama-nemotron">
 
-View the available Nemotron models from NVIDIA, including Nemotron 3.5 Lightning, Nemotron 3 Nano and Super, and Llama Nemotron variants.
+View the available Nemotron models from NVIDIA, including Nemotron 3.5 Lightning and Bolt, Nemotron 3 Nano and Super, and Llama Nemotron variants.
 
 </Card>
 <Card title="Nemotron Vision-Language" href="/documentation/customizer-reference/models/nemotron-vl">
@@ -70,6 +70,32 @@ View the available Mistral models, including Mistral and Ministral variants for 
 
 </Cards>
 
+## GPU Support
+
+NeMo Customizer trains in BF16 on NVIDIA Ampere (A100), Hopper (H100, H200), and Blackwell (B200, GB200) data center GPUs. All three training backends run on them: Automodel (SFT, LoRA, distillation, and embedding models), NeMo RL (DPO and GRPO), and Unsloth. GPU counts on the model family pages assume 80 GB GPUs.
+
+Only these options need Hopper or Blackwell:
+
+| Option | Backend | On A100 |
+|--|--|--|
+| `training.backend.dispatcher`: `deepep` or `hybridep` | Automodel, mixture-of-experts models | The job loads the model, then fails at the first training step with a CUDA error. Leave `dispatcher` unset; the compiler then uses `torch`. |
+
+These jobs ran to completion on A100 80GB:
+
+| Backend | Training | Models |
+|--|--|--|
+| Automodel | LoRA, merged LoRA, full SFT, distillation, sequence packing | Qwen3-0.6B, 1 GPU |
+| Automodel | LoRA, merged LoRA | Nemotron 3.5 Lightning 30B A3B, 2 GPUs, expert parallel size 2 |
+| Automodel | LoRA, full SFT | Nemotron 3.5 Bolt E4B, 1 GPU for LoRA and 2 GPUs for full SFT |
+| Automodel | LoRA | gpt-oss-20b, 1 GPU |
+| Automodel | LoRA with images | Qwen3-VL-8B-Instruct, 1 GPU |
+| Automodel | Full SFT, merged LoRA | Nemotron 3 Embed 1B, 1 GPU |
+| NeMo RL | DPO, full weights | Qwen3-0.6B, 1 GPU |
+| NeMo RL | GRPO LoRA | Qwen3-0.6B; Nemotron 3.5 Bolt E4B with text or image prompts, 1 or 2 GPUs |
+| Unsloth | LoRA | Qwen3-0.6B, 1 GPU |
+
+Nemotron 3 Super 120B and Nemotron 3.5 Super VL have not been run on A100.
+
 ## Tested Models
 
 The following table lists models that NVIDIA tested and their available features. This is a list of *known-good* combinations, not a list of limits: NeMo Customizer can fine-tune additional Hugging Face checkpoints and regimes when their architectures are supported by the selected training backend. Compatibility varies by architecture and fine-tuning method—for example, Automodel LoRA does not support Conv1D-based models. Models and regimes outside this table may work but have not been formally validated; test them before relying on them in production.
@@ -82,6 +108,8 @@ The following models support both chat and completion model training.
 
 | Model | Train a Chat Model with Tool Calling | Fine-tuning Options | Sequence Packing[^1] | Inference with NIM | Reasoning |
 |--|--|--|--|--|--|
+| [nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) | No | Full SFT, LoRA | No | No (vLLM) | Yes |
+| [nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-BF16) | No | Full SFT, LoRA | No | No (vLLM) | Yes |
 | [nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16) | No | Full SFT, LoRA | No | Supported (only Full SFT) | Yes |
 | [nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16) | No | LoRA | No | Supported | Yes |
 | [nvidia/NVIDIA-Nemotron-Nano-9B-v2](https://huggingface.co/nvidia/NVIDIA-Nemotron-Nano-9B-v2) | No | Full SFT, LoRA | No | Supported | Yes |
@@ -112,6 +140,7 @@ These models take image input. NVFP4 checkpoints of the same model are for infer
 | Model | Fine-tuning Options | Image Input | GRPO | Inference with NIM | Reasoning |
 |--|--|--|--|--|--|
 | [nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) | LoRA, Full SFT, merged LoRA | Yes | Yes | Base model only | Yes |
+| [Qwen/Qwen3-VL-8B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct) | LoRA | Yes | Yes | No (vLLM) | No |
 
 ### Embedding Models
 

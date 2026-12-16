@@ -351,16 +351,18 @@ it never calls happens to be compiled for.
 **DPO uses the same policy worker as GRPO.** `AutomodelPolicyWorker` and the `automodel`
 extra, with Megatron disabled. That extra rebuilds layers on Transformer-Engine, which
 this image builds for Hopper and Blackwell (`NVTE_CUDA_ARCHS=90;100`). DPO does not use
-`deep_ep`; generation is what pulls that in, and DPO has no generation worker.
+`deep_ep`; generation is what pulls that in, and DPO has no generation worker. DPO still
+trains on A100; see **Running the image on A100**.
 
 **Mamba / hybrid-SSM models.** `mamba-ssm` and `causal-conv1d` are *source-compiled*
 and therefore built only for the architectures in `TORCH_CUDA_ARCH_LIST`. A dense
-transformer never calls them, but a Mamba or hybrid model on A100 would fail at first
-kernel launch with the current `9.0 10.0` build. Add `8.0` to the arch list to cover
-that case — unlike `deep_ep`, these two do compile for `sm_80`.
+transformer never calls them. A Nemotron-H hybrid still trained on A100 (GRPO LoRA,
+Nemotron 3 Nano 4B): vLLM ran its Mamba layers through Triton kernels, which compile
+for the GPU at run time. If a workload calls the CUDA kernels on A100, add `8.0` to the
+arch list — unlike `deep_ep`, these two do compile for `sm_80`.
 
-**GRPO targets Hopper / Blackwell (for now).** GRPO
-generation uses vLLM, whose MoE path pulls `deep_ep` (and `deep_gemm` for fp8),
+**`deep_ep` and `deep_gemm` need Hopper / Blackwell.** GRPO
+generation uses vLLM, whose MoE path can pull in `deep_ep` (and `deep_gemm` for fp8),
 source-compiled CUDA extensions that use Hopper-class features (TMA async copy,
 warp specialization, NVSHMEM GPU-initiated RDMA) and only build/run on
 **SM 9.0 (Hopper) / 10.0 (Blackwell)**. They do not compile for SM 8.0/8.6/8.9.
@@ -378,17 +380,20 @@ builder stage.
 
 **Genuinely Hopper-only pieces:** only `deep_ep` and `deep_gemm` (their source builds
 fail for `8.0`). Everything else — the `torch`/`vllm`/`flash-attn`/`flashinfer`
-wheels, and TE/`mamba-ssm`/`causal-conv1d`, which *can* target `8.0` — is Hopper-only
-today only because of the current pins, not by nature.
+wheels, and TE/`mamba-ssm`/`causal-conv1d`, which *can* target `8.0` — lacks `sm_80`
+code only where the current pins leave it out, not by nature.
 
 ### Running the image on A100
 
-- **DPO:** uses `AutomodelPolicyWorker` and Transformer-Engine, so it has the same
-  TE arch limit as GRPO policy training. It does not launch `deep_ep`.
-- **Anything that invokes TE, `deep_ep`, or `deep_gemm`** (Megatron backend, MoE
-  expert-parallel, fp8): the `.so` loads, but the first kernel launch fails with
-  `no kernel image is available for execution on the device` — a graceful Python
-  error, not a crash.
+- **Measured on A100-SXM4-80GB:** DPO full weights (Qwen3 0.6B) and GRPO LoRA (Qwen3
+  0.6B; Nemotron 3.5 Bolt E4B, text and image prompts, 1 and 2 GPUs; Nemotron 3 Nano 4B)
+  train and publish on `AutomodelPolicyWorker`. The TE build without `sm_80` code does
+  not stop them.
+- **Anything that launches a kernel built only for 9.0 / 10.0** (`deep_ep`,
+  `deep_gemm`, fp8, a TE kernel without `sm_80` code): the `.so` loads, but the first
+  kernel launch fails with `no kernel image is available for execution on the device`
+  — a graceful Python error, not a crash. The Megatron backend has not been run on
+  A100.
 - You cannot build a variant of *this image* whose `deep_ep`/`deep_gemm` run on
   A100 — those extensions have no A100 kernels to compile.
 

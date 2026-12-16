@@ -269,8 +269,7 @@ class BackendSpec(AutomodelSchema):
 
     attn: Literal["te", "sdpa", "flex", "eager", "tilelang"] | None = Field(
         default=None,
-        description="Attention kernel. 'te' uses Transformer Engine (Hopper or newer); "
-        "'sdpa' is the portable PyTorch implementation.",
+        description="Attention kernel. 'te' uses Transformer Engine; 'sdpa' is the portable PyTorch implementation.",
     )
     linear: Literal["torch", "te", "quack"] | None = Field(default=None, description="Linear-layer kernel.")
     rms_norm: Literal["torch", "torch_fp32", "te", "quack"] | None = Field(

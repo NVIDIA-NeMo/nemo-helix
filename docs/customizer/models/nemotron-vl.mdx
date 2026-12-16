@@ -17,7 +17,7 @@ The multi-LLM NIM cannot serve merged LoRA checkpoints (`finetuning_type: lora_m
 
 <Note>
 
-Customizing this model is supported on NVIDIA Hopper or Blackwell GPUs, such as H100, H200, B100, and B200. GPU counts below assume 80 GB GPUs unless a profile says otherwise. For a mixture-of-experts model, set `expert_parallel_size` to a value that divides the GPU count, and keep it within one node.
+The profiles below ran on Hopper and Blackwell GPUs (H100, B200, GB200). This model has not been run on A100. GPU counts below assume 80 GB GPUs unless a profile says otherwise. For a mixture-of-experts model, set `expert_parallel_size` to a value that divides the GPU count, and keep it within one node.
 
 </Note>
 
