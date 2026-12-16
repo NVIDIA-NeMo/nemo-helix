@@ -104,9 +104,6 @@ class EvaluateRequest(BaseModel):
     )
 
 
-EVALUATE_TASK_COMMAND = "evaluate"
-
-
 class EvaluateStepConfig(BaseModel):
     """Internal carrier passed to the task container for ``anonymizer.evaluate``."""
 

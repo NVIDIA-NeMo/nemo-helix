@@ -16,7 +16,6 @@ from nemo_anonymizer_plugin.app.errors import AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.gliner_detector import with_unserved_gliner_detector
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides, build_model_configs_yaml
 from nemo_anonymizer_plugin.app.task_config import (
-    EVALUATE_TASK_COMMAND,
     AnonymizerStepConfig,
     EvaluateRequest,
     EvaluateStepConfig,
@@ -109,7 +108,7 @@ class EvaluateJob(NemoJob):
                         container=ContainerSpec(
                             image=get_qualified_image("nhx-tasks"),
                             entrypoint=["python", "-m"],
-                            command=["nemo_anonymizer_plugin.tasks.anonymizer", EVALUATE_TASK_COMMAND],
+                            command=["nemo_anonymizer_plugin.tasks.evaluate"],
                         ),
                     ),
                     config=spec.model_dump(),

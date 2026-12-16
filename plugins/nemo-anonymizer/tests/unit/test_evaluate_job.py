@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import logging
 import tarfile
@@ -44,7 +45,6 @@ from nemo_anonymizer_plugin.jobs.evaluate import EvaluateJob
 from nemo_anonymizer_plugin.sdk.job_results import AnonymizerJobResults
 from nemo_anonymizer_plugin.sdk.resources import AnonymizerResource
 from nemo_anonymizer_plugin.service import EVALUATE_JOB_SOURCE, RUN_JOB_SOURCE, AnonymizerService
-from nemo_anonymizer_plugin.tasks.anonymizer import __main__ as task_main
 from nemo_anonymizer_plugin.tasks.anonymizer.run import write_result_artifacts
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
@@ -327,18 +327,9 @@ async def test_evaluate_compile_runs_evaluate_task_command() -> None:
 
     executor = spec.steps[0].executor
     assert isinstance(executor, CPUExecutionProvider)
-    assert executor.container.command == ["nemo_anonymizer_plugin.tasks.anonymizer", "evaluate"]
+    assert executor.container.command == ["nemo_anonymizer_plugin.tasks.evaluate"]
+    assert importlib.util.find_spec("nemo_anonymizer_plugin.tasks.evaluate.__main__") is not None
     assert EvaluateStepConfig.model_validate(spec.steps[0].config) == step_config
-
-
-def test_task_main_dispatches_evaluate_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(task_main, "evaluate", lambda: 7)
-    monkeypatch.setattr(task_main, "run", lambda: 3)
-
-    assert task_main.main(["evaluate"]) == 7
-    assert task_main.main([]) == 3
-    assert task_main.main(["evaluate", "--debug"]) == 2
-    assert task_main.main(["evaulate"]) == 2
 
 
 def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_path: Path) -> None:
