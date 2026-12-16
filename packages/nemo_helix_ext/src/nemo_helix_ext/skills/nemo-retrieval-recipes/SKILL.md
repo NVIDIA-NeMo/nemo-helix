@@ -9,26 +9,6 @@ description: >-
   Evaluator retrieve-eval on frozen eval_beir (NIM providers via Deployment
   Manager). Use when the user has a document corpus, wants better retrieval
   nDCG/recall, or asks to fine-tune Nemotron embed or rerank models on Platform.
-triggers:
-  - fine-tune embedding
-  - fine-tune rerank
-  - embedding recipe
-  - retrieval recipe
-  - domain retrieval
-  - nDCG embedding
-  - retrieve-eval
-  - Nemotron embed
-  - Nemotron rerank
-  - bi_encoder
-  - cross_encoder
-  - retrieval-sdg
-  - Retriever NIM
-  - Ranking NIM
-not-for:
-  - nemo-customizer (chat/SFT/LoRA/DPO/GRPO on language models)
-  - nemo-data-designer-plugin Autopilot create (tabular synthetic columns)
-  - public BEIR/MTEB leaderboard eval unrelated to a domain corpus
-  - generic vector-database selection
 preconditions:
   - nemo_cli_available
   - platform_running
@@ -37,7 +17,7 @@ compatibility: NeMo Helix with data-designer [retrieval-sdg], customizer automod
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read, Grep
+allowed-tools: Bash Read Grep
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 version: "0.1.0"

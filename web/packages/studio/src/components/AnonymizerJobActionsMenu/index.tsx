@@ -16,6 +16,7 @@ import {
   useAnonymizerDeleteRunJob,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { RunJob as AnonymizerJob } from '@nemo/sdk/generated/anonymizer/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAnonymizerJobRoute } from '@studio/routes/utils';
@@ -27,12 +28,15 @@ interface AnonymizerJobActionsMenuProps {
   job: AnonymizerJob;
   includeViewDetails?: boolean;
   onDeleted?: () => void;
+  /** Also offer Cancel in the command palette. Set on the details page only. */
+  pageCommands?: boolean;
 }
 
 export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   job,
   includeViewDetails = false,
   onDeleted,
+  pageCommands = false,
 }) => {
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
@@ -55,7 +59,9 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   const { mutateAsync: cancelJob } = cancelJobMutation;
 
   const handleCancel = useCallback(async () => {
-    if (!job.workspace || !job.name) return;
+    if (!job.workspace || !job.name) {
+      return;
+    }
     await cancelJob({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJob]);
 
@@ -85,6 +91,16 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
   const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
+
+  usePageCommands([
+    {
+      id: 'job.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort'],
+      enabled: pageCommands && isCancellable,
+      perform: () => setShowCancelModal(true),
+    },
+  ]);
 
   const actions: QuickActionItem[] = [
     ...(includeViewDetails

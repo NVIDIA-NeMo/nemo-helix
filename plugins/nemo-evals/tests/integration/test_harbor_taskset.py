@@ -28,7 +28,7 @@ task, replace the taskset from the returned IDs, and submit a HarborAgentTaskRun
 Repeat publication must reuse the same revisions and archives. The job must
 persist one Harbor result record. The three saved trials and
 scores distinguish a correct greeting (reward=1), a completed wrong answer
-(reward=0, format_ok=1), and an AgentTimeoutError (partial, reward=0). The summary
+(reward=0, format_ok=1), and a completed trial with AgentTimeoutError (reward=0). The summary
 must count the error; raw Harbor output must show only the first step executed.
 Runner submission uses the fixture's default subprocess profile, which has the
 same configuration as harbor-test.
@@ -73,9 +73,9 @@ pytestmark = [
 
 DATASET = Path(__file__).resolve().parents[2] / "examples/harbor_taskset/harbor_dataset"
 EXPECTED = {
-    "hello/greet-universe": ("completed", 1.0, 1.0),
-    "hello/sum-three": ("completed", 0.0, 1.0),
-    "hello/debug-agent-runtime-error": ("partial", 0.0, 0.0),
+    "hello/greet-universe": (1.0, 1.0, None),
+    "hello/sum-three": (0.0, 1.0, None),
+    "hello/debug-agent-runtime-error": (0.0, 0.0, "AgentTimeoutError"),
 }
 
 
@@ -182,13 +182,13 @@ def test_harbor_taskset(request: pytest.FixtureRequest, tmp_path: Path) -> None:
 
     by_identity = {(score["task_id"], score["trial_id"]): score for score in scores}
     assert len(by_identity) == 3, scores
-    for task_id, (expected_status, reward, format_ok) in EXPECTED.items():
+    for task_id, (reward, format_ok, expected_error) in EXPECTED.items():
         trial = by_task[task_id]
-        assert trial["status"] == expected_status, trial
+        assert trial["status"] == "completed", trial
+        error = trial.get("error")
+        assert (error["type"] if error is not None else None) == expected_error, trial
         assert trial["metadata"]["reward"] == reward, trial
         assert trial["metadata"]["reward_details"]["format_ok"] == format_ok, trial
-        if expected_status == "completed":
-            assert trial.get("error") is None, trial
         score = by_identity[(task_id, trial["id"])]
         assert score["status"] == "completed", score
         assert len(score["outputs"]) == 2, score
@@ -197,7 +197,6 @@ def test_harbor_taskset(request: pytest.FixtureRequest, tmp_path: Path) -> None:
             "format_ok": format_ok,
         }, score
 
-    assert debug["error"]["type"] == "AgentTimeoutError", debug
     assert summary["error_count"] == 1, summary
     assert summary["error_trial_ids"] == {"AgentTimeoutError": [debug["id"]]}, summary
 

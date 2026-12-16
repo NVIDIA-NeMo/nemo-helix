@@ -3,8 +3,6 @@
 
 """Automodel job input/output schemas (simplified JSON v1)."""
 
-from __future__ import annotations
-
 from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
@@ -14,7 +12,7 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam
+from nhx.automodel.entities.validators import require_bf16_for_param_remainders, require_fused_adam
 from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
@@ -51,6 +49,25 @@ __all__ = [
 
 class ValidationError(ValueError):
     """Raised when automodel job input validation fails."""
+
+
+def _check_deepep_layout(dispatcher: str | None, expert_parallel_size: int, num_gpus_per_node: int) -> None:
+    """Reject a DeepEP expert group that spans partial nodes.
+
+    DeepEP treats every 8 consecutive ranks as one NVLink domain, so an expert group larger
+    than one node works only on full 8-GPU nodes, in multiples of 8.
+    """
+    if dispatcher != "deepep" or expert_parallel_size <= num_gpus_per_node:
+        return
+    if num_gpus_per_node == 8 and expert_parallel_size % 8 == 0:
+        return
+    raise ValidationError(
+        f"dispatcher 'deepep' cannot split an expert group across nodes with {num_gpus_per_node} GPUs per node "
+        f"(expert_parallel_size={expert_parallel_size}). DeepEP treats every 8 consecutive ranks as one NVLink "
+        "domain, so across nodes it needs num_gpus_per_node=8 and expert_parallel_size a multiple of 8. Keep "
+        "expert_parallel_size within one node, use full 8-GPU nodes, or use dispatcher 'hybridep', which detects "
+        "the NVLink domain size."
+    )
 
 
 class AutomodelSchema(NamespacedModel):
@@ -151,6 +168,9 @@ class ExportSpec(AutomodelSchema):
 
 # Removed so the ONNX graph can't pool differently from how the model trained; retrieval.pooling sets both.
 _REMOVED_EXPORT_FIELDS = ("pooling", "normalize")
+
+# Accepted once, but never built into the training image.
+_REMOVED_DISPATCHERS = ("uccl_ep",)
 
 
 def _removed_export_fields(data: object) -> list[str]:
@@ -267,10 +287,12 @@ class BackendSpec(AutomodelSchema):
         description="MoE expert compute kernel. 'torch_mm' is the grouped-matmul path used by the large MoE "
         "recipes; 'gmm' is a deprecated alias for it.",
     )
-    dispatcher: Literal["torch", "deepep", "hybridep", "uccl_ep"] | None = Field(
+    dispatcher: Literal["torch", "deepep", "hybridep"] | None = Field(
         default=None,
-        description="How MoE tokens are routed between expert-parallel ranks. 'deepep' is the "
-        "high-throughput path and requires the DeepEP library on the node.",
+        description="How MoE tokens are routed between expert-parallel ranks. Defaults to 'torch' for "
+        "MoE models. 'deepep' and 'hybridep' are the high-throughput paths; the training image ships "
+        "both, and they need Hopper or Blackwell GPUs. With expert_parallel_size larger than "
+        "num_gpus_per_node, 'deepep' needs 8 GPUs per node; use 'hybridep' for partial nodes.",
     )
     fake_balanced_gate: bool | None = Field(
         default=None,
@@ -426,6 +448,11 @@ class TrainingSpec(AutomodelSchema):
             raise ValueError(
                 "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
                 f"not {self.training_type}"
+            )
+        if self.unfreeze_modules and self.finetuning_type == "lora" and not (self.lora and self.lora.merge):
+            raise ValueError(
+                "unfreeze_modules with LoRA needs finetuning_type lora_merged: an unmerged adapter has nowhere "
+                "to keep the other trained weights"
             )
         return self
 
@@ -602,6 +629,11 @@ class AutomodelJobInput(AutomodelSchema):
         return self.training.finetuning_type == "lora" and lora is not None and not lora.merge
 
     @model_validator(mode="after")
+    def _param_remainders_need_bf16(self) -> Self:
+        require_bf16_for_param_remainders(self.training.precision, self.optimizer.fused_adam)
+        return self
+
+    @model_validator(mode="after")
     def _reject_lora_without_lora_enabled(self) -> Self:
         reject_lora_without_lora_enabled(
             self.deployment_config,
@@ -616,6 +648,9 @@ class AutomodelJobInput(AutomodelSchema):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
         if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
+        if recipe in ("bi_encoder", "cross_encoder") and self.training.unfreeze_modules:
+            if self.training.finetuning_type.startswith("lora"):
+                raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})
         learning_rate = match_learning_rate_default(
@@ -680,8 +715,9 @@ class AutomodelJobOutput(AutomodelSchema):
         """Drop fields from jobs stored before they were removed, so those jobs still render.
 
         :class:`AutomodelJobInput` still rejects them: ``dataset.validation`` (the dataset fileset holds
-        the validation files) and ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
-        way the model trained).
+        the validation files), ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
+        way the model trained), and ``training.backend.dispatcher: uccl_ep`` (the training image does
+        not build UCCL-EP, so such a job could not train; a rerun uses the default dispatcher).
         """
         if isinstance(data, dict) and isinstance(data.get("dataset"), dict) and "validation" in data["dataset"]:
             dataset = {key: value for key, value in data["dataset"].items() if key != "validation"}
@@ -691,6 +727,16 @@ class AutomodelJobOutput(AutomodelSchema):
             retrieval = training["retrieval"]
             export = {key: value for key, value in retrieval["export"].items() if key not in _REMOVED_EXPORT_FIELDS}
             data = {**data, "training": {**training, "retrieval": {**retrieval, "export": export}}}
+        training = data.get("training") if isinstance(data, dict) else None
+        backend = training.get("backend") if isinstance(training, dict) else None
+        if (
+            isinstance(data, dict)
+            and isinstance(training, dict)
+            and isinstance(backend, dict)
+            and backend.get("dispatcher") in _REMOVED_DISPATCHERS
+        ):
+            backend = {key: value for key, value in backend.items() if key != "dispatcher"}
+            data = {**data, "training": {**training, "backend": backend}}
         return data
 
     def validate_for_training(self) -> None:
@@ -734,3 +780,6 @@ class AutomodelJobOutput(AutomodelSchema):
                     f"Tensor parallelism (tensor_parallel_size={tp}) is not supported for MoE models "
                     f"when expert_parallel_size > 1 ({ep}); tensor_parallel_size must be 1."
                 )
+            _check_deepep_layout(
+                self.training.backend.dispatcher if self.training.backend else None, ep, num_gpus_per_node
+            )

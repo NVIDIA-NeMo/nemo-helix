@@ -94,6 +94,67 @@ async def test_provider_source_lists_models_once_per_cycle_with_platform_headers
     assert missing is None
 
 
+async def test_provider_source_follows_anthropic_pages():
+    pages = {
+        None: {"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": "claude-opus-5-5"},
+        "claude-opus-5-5": {"data": [{"id": "claude-haiku-4-5"}], "has_more": False, "last_id": "claude-haiku-4-5"},
+    }
+    cursors: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("after_id")
+        cursors.append(cursor)
+        return httpx.Response(200, json=pages[cursor])
+
+    source, ctx = _source(handler)
+    found = await source.fetch(MetadataTarget(upstream_model_id="claude-haiku-4-5", provider=_provider()), ctx)
+
+    assert cursors == [None, "claude-opus-5-5"]
+    assert found == ModelMetadata()
+
+
+async def test_provider_source_raises_when_a_page_cursor_repeats():
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": "same"})
+
+    source, ctx = _source(handler)
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="claude-opus-5-5", provider=_provider()), ctx)
+    assert calls == 2
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"data": [{"id": "claude-opus-5-5"}], "has_more": True},
+        {"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": None},
+    ],
+    ids=["missing-last-id", "null-last-id"],
+)
+async def test_provider_source_raises_when_more_pages_have_no_cursor(page):
+    source, ctx = _source(lambda request: httpx.Response(200, json=page))
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="claude-opus-5-5", provider=_provider()), ctx)
+
+
+async def test_provider_source_raises_when_pages_exceed_the_cap():
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("after_id") or "0"
+        next_id = str(int(cursor) + 1)
+        return httpx.Response(200, json={"data": [{"id": next_id}], "has_more": True, "last_id": next_id})
+
+    source, ctx = _source(handler)
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="1", provider=_provider()), ctx)
+
+
 async def test_provider_source_raises_when_listing_fails_and_retries_next_cycle():
     responses = [httpx.Response(424, json={"detail": "provider not ready"}), httpx.Response(200, json={"data": []})]
 

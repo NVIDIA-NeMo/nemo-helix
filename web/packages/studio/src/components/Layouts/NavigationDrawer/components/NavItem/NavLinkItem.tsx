@@ -4,7 +4,7 @@
 import { VerticalNavListItem } from '@nvidia/foundations-react-core';
 import { StudioNavItem } from '@studio/components/Layouts/NavigationDrawer/components/StudioNavItem';
 import type { NavItem as NavItemData } from '@studio/components/Layouts/NavigationDrawer/types';
-import { resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
+import { prefetchHandlers, resolveActive } from '@studio/components/Layouts/NavigationDrawer/utils';
 import type { FC } from 'react';
 import { NavLink } from 'react-router';
 
@@ -15,7 +15,9 @@ interface NavLinkItemProps {
 
 export const NavLinkItem: FC<NavLinkItemProps> = ({ item, isActive }) => {
   const { href } = item;
-  if (href === undefined) return null;
+  if (href === undefined) {
+    return null;
+  }
 
   return (
     <VerticalNavListItem {...item.attributes?.VerticalNavListItem}>
@@ -24,7 +26,9 @@ export const NavLinkItem: FC<NavLinkItemProps> = ({ item, isActive }) => {
         slotStart={item.slotIcon}
         {...item.attributes?.VerticalNavItem}
       >
-        <NavLink to={href}>{item.slotLabel}</NavLink>
+        <NavLink to={href} {...prefetchHandlers(item.prefetch)}>
+          {item.slotLabel}
+        </NavLink>
       </StudioNavItem>
     </VerticalNavListItem>
   );

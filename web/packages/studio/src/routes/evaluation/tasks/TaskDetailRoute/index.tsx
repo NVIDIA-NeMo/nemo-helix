@@ -4,8 +4,10 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useEvalsGetTask } from '@nemo/sdk/generated/evals/evals-plugin-tasks-routes';
 import { Block, Flex, PageHeader, Stack, Tabs, Tag } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -22,7 +24,7 @@ import { UsedByTable } from '@studio/routes/evaluation/tasks/TaskDetailRoute/Use
 import { getTaskDetailRoute, getTasksRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, Navigate, useNavigate, useParams } from 'react-router';
+import { Navigate, useNavigate, useParams } from 'react-router';
 
 export const TaskDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -37,9 +39,23 @@ export const TaskDetailRoute: FC = () => {
 
   const { data: task, isPending, error } = useEvalsGetTask(workspace, taskName);
 
-  if (!isTaskDetailTab(tab))
+  usePageCommands(
+    TASK_DETAIL_TABS.map(({ value, label }) => ({
+      id: `tab.${value}`,
+      title: `Go to ${label} tab`,
+      keywords: [taskName, 'tab'],
+      // Tabs render only once the task loads.
+      enabled: !!task && value !== tab,
+      perform: () => navigate(getTaskDetailRoute(workspace, taskName, value)),
+    }))
+  );
+
+  if (!isTaskDetailTab(tab)) {
     return <Navigate to={getTaskDetailRoute(workspace, taskName)} replace />;
-  if (isPending) return <Loading description="Loading task..." />;
+  }
+  if (isPending) {
+    return <Loading description="Loading task..." />;
+  }
   if (error || !task) {
     return (
       <AccessibleTitle title={`Task ${taskName}`}>

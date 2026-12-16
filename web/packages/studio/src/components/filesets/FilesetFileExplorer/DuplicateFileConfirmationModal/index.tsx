@@ -21,7 +21,9 @@ export const DuplicateFileConfirmationModal: FC<DuplicateFileConfirmationModalPr
     <Modal
       open={duplicateFiles.length > 0}
       onOpenChange={(isOpen) => {
-        if (!isOpen && !isPending) onCancel();
+        if (!isOpen && !isPending) {
+          onCancel();
+        }
       }}
       slotHeading={
         <>Replace {duplicateFiles.length === 1 ? 'File' : `${duplicateFiles.length} Files`}</>

@@ -80,13 +80,12 @@ export const GuardrailChecksDataView: FC<GuardrailChecksDataViewProps> = ({
     [checks]
   );
 
-  const { debouncedSearchBar, debouncedColumnFilters } = dataViewState;
+  const { state: searchBar } = dataViewState.searchBar;
+  const { state: columnFilters } = dataViewState.columnFiltering;
 
   const filteredRows = useMemo(() => {
-    const search = debouncedSearchBar.trim().toLowerCase();
-    const resultFilter = debouncedColumnFilters.find(
-      (filter) => filter.id === RESULT_COLUMN_ID
-    )?.value;
+    const search = searchBar.trim().toLowerCase();
+    const resultFilter = columnFilters.find((filter) => filter.id === RESULT_COLUMN_ID)?.value;
 
     return rows.filter((row) => {
       if (search) {
@@ -97,7 +96,7 @@ export const GuardrailChecksDataView: FC<GuardrailChecksDataViewProps> = ({
       }
       return !resultFilter || getResultFilterValue(row.status) === resultFilter;
     });
-  }, [rows, debouncedSearchBar, debouncedColumnFilters]);
+  }, [rows, searchBar, columnFilters]);
 
   const sortState = dataViewState.sorting.state[0];
   const sortedRows = useMemo(() => {
@@ -132,7 +131,9 @@ export const GuardrailChecksDataView: FC<GuardrailChecksDataViewProps> = ({
   const handleNavigate = useCallback(
     (nextVisibleIndex: number) => {
       const target = sortedRows[nextVisibleIndex];
-      if (!target) return;
+      if (!target) {
+        return;
+      }
       openDetail(target.id);
       // Page along, so the detailed row is the one sitting behind the panel.
       const targetPage = Math.floor(nextVisibleIndex / pageSize);
@@ -181,7 +182,7 @@ export const GuardrailChecksDataView: FC<GuardrailChecksDataViewProps> = ({
       []
     );
 
-  const hasSearchOrFilters = !!debouncedSearchBar || debouncedColumnFilters.length > 0;
+  const hasSearchOrFilters = !!searchBar || columnFilters.length > 0;
 
   return (
     <>

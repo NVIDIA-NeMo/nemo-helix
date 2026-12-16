@@ -57,6 +57,7 @@ class AccessKeyEntity(EntityBase):
     audiences: list[str]
     scope: list[str] = Field(default_factory=list)
     service_attributes: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    resources: dict[str, list[str]] | None = None
     issued_at: datetime
     expires_at: datetime | None = None
     last_used_at: datetime | None = None

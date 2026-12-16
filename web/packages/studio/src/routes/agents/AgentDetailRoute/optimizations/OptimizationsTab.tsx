@@ -58,8 +58,11 @@ export const OptimizationsTab: FC<OptimizationsTabProps> = ({
           onBack={() => onViewChange(OptimizationView.Table)}
           onSelect={(strategy) => {
             const form = forms[strategy.name];
-            if (form) onViewChange(form);
-            else onRunStrategy(strategy);
+            if (form) {
+              onViewChange(form);
+            } else {
+              onRunStrategy(strategy);
+            }
           }}
           onUploadConfig={onUploadConfig}
         />

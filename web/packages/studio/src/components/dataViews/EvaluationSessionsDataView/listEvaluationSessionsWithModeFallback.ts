@@ -9,8 +9,12 @@ import type {
 import { isAxiosError } from 'axios';
 
 const isUnsupportedModeError = (error: unknown): boolean => {
-  if (!isAxiosError(error)) return false;
-  if (error.response?.status !== 400 && error.response?.status !== 422) return false;
+  if (!isAxiosError(error)) {
+    return false;
+  }
+  if (error.response?.status !== 400 && error.response?.status !== 422) {
+    return false;
+  }
   const detail = (error.response.data as { detail?: unknown } | undefined)?.detail;
   return typeof detail === 'string' && detail === 'Unsupported query parameter(s): mode';
 };

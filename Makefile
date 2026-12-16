@@ -130,6 +130,7 @@ DOCS_TYPED_SNIPPET_PATHS := \
 	docs/garak/targets/inference-gateway.mdx \
 	docs/auth/authorization/plugin-authorization.mdx \
 	docs/auth/authorization/policy-engine.mdx \
+	docs/customizer/tutorials/cord-v2-vision-lora.mdx \
 	docs/customizer/tutorials/embedding-customization-job.mdx \
 	docs/customizer/tutorials/grpo-environment-packages.mdx \
 	docs/data-designer/cli.mdx \
@@ -771,6 +772,11 @@ test-e2e-kubernetes-auth: ## Run e2e tests against Kubernetes with auth enabled 
 test-e2e-kubernetes-kai: ## Run KAI Scheduler e2e tests against Kubernetes (set NHX_E2E_CLUSTER_URL)
 	@echo "Running e2e tests with Kubernetes and feature kai-scheduler..."
 	$(UV) run --frozen pytest e2e --kubernetes --feature kai-scheduler -v --junitxml=report-kubernetes-kai.xml
+
+.PHONY: test-e2e-kubernetes-kai-autoscaling
+test-e2e-kubernetes-kai-autoscaling: ## Run the KAI node-autoscaling e2e test (set NHX_E2E_CLUSTER_URL, NHX_E2E_AUTOSCALE_NUM_NODES)
+	@echo "Running e2e tests with Kubernetes and feature kai-autoscaling..."
+	$(UV) run --frozen pytest e2e --kubernetes --feature kai-autoscaling -v --junitxml=report-kubernetes-kai-autoscaling.xml
 
 .PHONY: test-e2e-kubernetes-gpu
 test-e2e-kubernetes-gpu: ## Run GPU e2e tests against Kubernetes (requires GPU nodes; set NHX_E2E_CLUSTER_URL)

@@ -27,12 +27,20 @@ const isUnit = (value: unknown): value is EvalRunUnit => value === 'trials' || v
 /** The run outcome recorded in a job's `status_details`, or null when the job predates it, is not an
  *  evaluator job, or carries a malformed block. */
 export const evalRunOutcomeOf = (statusDetails: unknown): EvalRunOutcome | null => {
-  if (!isPlainObject(statusDetails)) return null;
+  if (!isPlainObject(statusDetails)) {
+    return null;
+  }
   const block = statusDetails[RUN_OUTCOME_STATUS_DETAILS_KEY];
-  if (!isPlainObject(block)) return null;
+  if (!isPlainObject(block)) {
+    return null;
+  }
   const { unit, total, errored, scored, failed, message } = block;
-  if (!isUnit(unit) || !isCount(total) || !isCount(errored) || !isCount(scored)) return null;
-  if (typeof failed !== 'boolean' || typeof message !== 'string') return null;
+  if (!isUnit(unit) || !isCount(total) || !isCount(errored) || !isCount(scored)) {
+    return null;
+  }
+  if (typeof failed !== 'boolean' || typeof message !== 'string') {
+    return null;
+  }
   return { unit, total, errored, scored, failed, message };
 };
 
@@ -41,8 +49,12 @@ export type EvalRunOutcomeSeverity = 'error' | 'warning';
 /** Whether the outcome is worth interrupting the reader for. A failed run is an error; a completed
  *  run with any unscored or errored unit is a warning; a clean run is neither. */
 export const evalRunOutcomeSeverity = (outcome: EvalRunOutcome): EvalRunOutcomeSeverity | null => {
-  if (outcome.failed) return 'error';
-  if (outcome.errored > 0 || outcome.scored < outcome.total) return 'warning';
+  if (outcome.failed) {
+    return 'error';
+  }
+  if (outcome.errored > 0 || outcome.scored < outcome.total) {
+    return 'warning';
+  }
   return null;
 };
 

@@ -25,7 +25,13 @@ from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
-from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
+from nhx_evals_sdk.agent_eval.scores import (
+    AgentEvalDiagnostic,
+    AgentEvalDiagnosticSeverity,
+    AgentEvalScoreStatus,
+    AgentEvalTaskScore,
+)
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 from nhx_evals_sdk.values.protocol import MetricOutput
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -93,6 +99,7 @@ class TestVerdict:
                 "total": 28,
                 "errored": 28,
                 "scored": 0,
+                "captured": 0,
                 "failed": True,
                 "message": (
                     "No usable scores across 28 rows (28 reported errors). "
@@ -125,6 +132,25 @@ class TestAgentEvalOutcome:
 
         assert outcome == RunOutcome(unit="trials", total=1, errored=0, scored=0)
         assert outcome.failed
+
+    def test_judge_budget_errors_are_counted_once_per_trial(self) -> None:
+        trials = [_trial("t1", status=AgentEvalTrialStatus.COMPLETED)]
+        failed = _score("t1", status=AgentEvalScoreStatus.FAILED)
+        failed.diagnostics.append(
+            AgentEvalDiagnostic(
+                severity=AgentEvalDiagnosticSeverity.ERROR,
+                message="increase max_tokens",
+                details={"exception_type": "TokenBudgetExhaustedError"},
+            )
+        )
+        scores = [failed, failed.model_copy(update={"metric_type": "other"})]
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=0
+        )
+        scores.append(_score("t1", status=AgentEvalScoreStatus.COMPLETED))
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=1
+        )
 
     def test_a_completed_score_holding_only_nan_is_not_scored(self) -> None:
         """An LLM judge under ``ignore_request_failure`` returns NaN outputs with a COMPLETED status."""
@@ -172,6 +198,25 @@ class TestAgentEvalOutcome:
 
         assert outcome == RunOutcome(unit="trials", total=1, errored=1, scored=1)
 
+    def test_a_captured_trial_completes_a_run_scored_outside_helix(self) -> None:
+        """With external scoring nothing is scored; a run fails only when nothing was captured either."""
+        external = {SCORED_OUTSIDE_HELIX: True}
+        captured = _trial("t1", status=AgentEvalTrialStatus.COMPLETED).model_copy(update={"metadata": external})
+        errored = _trial("t2", status=AgentEvalTrialStatus.FAILED, error=TrialError(type="agent_never_ran")).model_copy(
+            update={"metadata": external}
+        )
+
+        nan = _score("t1", status=AgentEvalScoreStatus.COMPLETED, value=float("nan"))
+
+        outcome = agent_eval_outcome(_agent_result([captured, errored], []), external_scoring=True)
+
+        assert outcome == RunOutcome(unit="trials", total=2, errored=1, scored=0, captured=1)
+        assert not outcome.failed
+        assert outcome.message == "1 of 2 trials captured; scored outside Helix; 1 reported errors."
+        assert agent_eval_outcome(_agent_result([errored], []), external_scoring=True).failed
+        # A job scoring reused captures with a metric that yields only NaN produced nothing usable.
+        assert agent_eval_outcome(_agent_result([captured], [nan])).failed
+
 
 class TestRowEvalOutcome:
     def test_every_row_is_a_nan_placeholder(self) -> None:
@@ -192,6 +237,16 @@ class TestRowEvalOutcome:
 
         assert outcome == RunOutcome(unit="rows", total=2, errored=1, scored=1)
         assert not outcome.failed
+
+    def test_failed_fallback_metadata_does_not_count_as_a_score(self) -> None:
+        row = _row(value=float("nan"), metric_error="increase inference.max_tokens")
+        row.metrics["m"].extend(
+            [MetricOutput(name="quality.confidence", value=0.6), MetricOutput(name="escalated", value=True)]
+        )
+        assert row_eval_outcome(_row_result([row])).failed
+
+        row.metrics["sibling"] = [MetricOutput(name="quality", value=0.0)]
+        assert row_eval_outcome(_row_result([row])) == RunOutcome(unit="rows", total=1, scored=1, errored=1)
 
     def test_non_numeric_outputs_count_as_scored(self) -> None:
         rows = [

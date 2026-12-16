@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from nemo_helix_ext.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR
 
+from tests.auth_idp.prepare_compose_config import E2E_WORKSPACE_ROLES
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AUTHENTIK_ROOT = REPO_ROOT / "contrib/auth/authentik"
 AUTHENTIK_COMPOSE_PROJECT_PREFIX = "authentik-e2e"
@@ -158,6 +160,7 @@ AUTHENTIK_DOCKER_E2E_CONFIG = pytest.mark.e2e_config(
     "contrib/auth/authentik/config/platform-compose-authentik.yaml",
     {
         "auth": {
+            "roles": E2E_WORKSPACE_ROLES,
             "access_keys": {
                 "enabled": True,
             },

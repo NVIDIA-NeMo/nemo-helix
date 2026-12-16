@@ -11,7 +11,7 @@ import { Button } from '@nvidia/foundations-react-core';
 import { makeDatasetsTableColumns } from '@studio/components/DatasetsTable/columns';
 import { useFilesetsTable } from '@studio/components/FilesetsTable/useFilesetsTable';
 import { Loading } from '@studio/components/Layouts/Loading';
-import { NewDatasetPanel } from '@studio/components/NewDatasetButton/NewDatasetPanel';
+import { NewFilesetPanel } from '@studio/components/NewFilesetPanel';
 import { DatasetBulkDeleteModal } from '@studio/routes/FilesetListRoute/DatasetBulkDeleteModal';
 import { useBoolean } from '@studio/util/hooks/useBoolean';
 import type { FC, ReactNode } from 'react';
@@ -58,10 +58,10 @@ export const DatasetsTable: FC<DatasetsTableProps> = ({ getDatasetRoute, renderR
       ((dataset) => renderRowActions(dataset, { onDatasetDeleted: handleDatasetDeleted })),
   });
 
-  // Shares NewDatasetPanel with NewDatasetButton. Rendered beside every list state, at the same position, so it
+  // Shares NewFilesetPanel with NewDatasetButton. Rendered beside every list state, at the same position, so it
   // stays mounted: a creation finishing after Cancel is still reported, and a list refetch failing while the
   // panel is open keeps its draft and upload retry state.
-  const panel = <NewDatasetPanel open={createPanelOpen} onClose={closeCreatePanel} />;
+  const panel = <NewFilesetPanel open={createPanelOpen} onClose={closeCreatePanel} />;
 
   if (isPending) {
     return (

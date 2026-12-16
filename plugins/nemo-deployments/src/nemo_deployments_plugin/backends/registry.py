@@ -34,11 +34,18 @@ def _openshell_backend() -> type[DeploymentBackend]:
     return OpenShellDeploymentBackend
 
 
+def _opensandbox_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.opensandbox.backend import OpenSandboxDeploymentBackend
+
+    return OpenSandboxDeploymentBackend
+
+
 # Imported on use: the k8s and openshell backends pull in kubernetes and grpc.
 BACKEND_LOADERS: dict[str, Callable[[], type[DeploymentBackend]]] = {
     "docker": _docker_backend,
     "k8s": _k8s_backend,
     "openshell": _openshell_backend,
+    "opensandbox": _opensandbox_backend,
 }
 
 

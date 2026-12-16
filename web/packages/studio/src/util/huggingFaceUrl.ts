@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { HuggingfaceStorageConfigRepoType } from '@nemo/sdk/generated/platform/schema';
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { HF_DEFAULT_ENDPOINT } from '@studio/util/storageConfigFromUrl';
 
 // HuggingFace serves datasets and spaces under their own path; only models sit at the root.
@@ -20,6 +21,6 @@ export function getHuggingFaceRepoUrl(
   repoId: string,
   endpoint?: string
 ): string {
-  const origin = endpoint?.trim().replace(/\/+$/, '') || HF_DEFAULT_ENDPOINT;
+  const origin = trimTrailingSlashes(endpoint?.trim() ?? '') || HF_DEFAULT_ENDPOINT;
   return `${origin}/${(repoType && REPO_PATH_PREFIX[repoType]) ?? ''}${repoId}`;
 }

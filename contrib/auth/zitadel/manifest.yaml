@@ -41,14 +41,24 @@ token_acquisition:
     client_secret_env_var: ZITADEL_E2E_SETUP_CLIENT_SECRET
     client_auth_method: client_secret_basic
     expected_subject: nemo-setup
-    scope: "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud"
+    scope: >-
+      openid profile email groups
+      urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud
+      urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud
+      urn:zitadel:iam:org:project:role:/platform:read
+      urn:zitadel:iam:org:project:role:/platform:write
   workload_provider_grant:
     grant_type: client_credentials
     client_id: "__ZITADEL_WORKLOAD_CLIENT_ID__"
     client_secret_env_var: ZITADEL_WORKLOAD_CLIENT_SECRET
     client_auth_method: client_secret_basic
     expected_subject: svc-nemo
-    scope: "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud"
+    scope: >-
+      openid profile email groups
+      urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud
+      urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud
+      urn:zitadel:iam:org:project:role:/platform:read
+      urn:zitadel:iam:org:project:role:/platform:write
 healthchecks:
   - kind: http
     url: https://127.0.0.1:18084/.well-known/openid-configuration
@@ -65,8 +75,6 @@ test_runtimes:
       - gateway_authn
       - spoofed_header_rejection
       - workload_provider_token
-      - workload_subject_token
-      - workload_token_exchange
       - platform_access_keys
       - workspace_rbac
       - workload_job
@@ -75,4 +83,4 @@ test_runtimes:
       - managed_workload_deployment_obo
       - device_flow
       - confidential_oidc
-      - kubernetes_token_review
+      - kubernetes_managed_workload_exchange

@@ -3,10 +3,10 @@
 
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import type { GitStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import { trimSlashes } from '@nemo/sdk/src/utils/url';
 import {
   dropGitSuffix,
   normalizeHost,
-  trimSlashes,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
 
 export class GitSourceError extends Error {}

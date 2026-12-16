@@ -49,7 +49,9 @@ const findCell = async (insightTitle: string, columnName: string): Promise<HTMLE
 
   const headers = screen.getAllByRole('columnheader');
   const column = headers.findIndex((header) => header.textContent?.includes(columnName));
-  if (column < 0) throw new Error(`${columnName} column not found`);
+  if (column < 0) {
+    throw new Error(`${columnName} column not found`);
+  }
 
   return within(row).getAllByRole('cell')[column];
 };
@@ -75,10 +77,10 @@ describe('InsightsTable', () => {
     const insights = [
       {
         ...makeInsight('positive', 'Positive count'),
-        experiment_group_count: 7,
+        experiment_count: 7,
         last_seen_at: '2026-07-21T12:00:00Z',
       },
-      { ...makeInsight('zero', 'Zero count'), experiment_group_count: 0 },
+      { ...makeInsight('zero', 'Zero count'), experiment_count: 0 },
       makeInsight('null', 'Null count'),
     ];
     server.use(

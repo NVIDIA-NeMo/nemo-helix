@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   appendUserMessage: vi.fn(),
   createAssistantSession: vi.fn(),
   invalidateQueries: vi.fn(),
+  isCurrentRun: vi.fn(() => true),
   prepareForUserInput: vi.fn(),
   resolveAssistantInput: vi.fn(),
   resolveAssistantPermission: vi.fn(),
@@ -50,7 +51,7 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/useCustomAssistantChatRuntime'
         appendAssistantParts: vi.fn(),
         appendAssistantText: vi.fn(),
         prepareForUserInput: mocks.prepareForUserInput,
-        isCurrentRun: () => true,
+        isCurrentRun: () => mocks.isCurrentRun(),
       };
       const beforeRunResult = await onBeforeRun?.(context);
       if (beforeRunResult !== 'cancel') {
@@ -84,6 +85,7 @@ interface InputRequestTestHandlers {
 describe('useAssistantChatRuntime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.isCurrentRun.mockReturnValue(true);
     // Default: a stream that completes immediately and successfully.
     // Tests that need custom behaviour (permission requests, finishStream, etc.)
     // override this in their own setup.
@@ -127,6 +129,34 @@ describe('useAssistantChatRuntime', () => {
     await waitFor(() => expect(result.current.artifacts.assistant_model).toBe('claude-sonnet-4-6'));
     expect(result.current.artifacts.model).toBeUndefined();
     expect(result.current.artifacts.model_source).toBeUndefined();
+  });
+
+  it('does not publish a session whose creation finishes after the run was superseded', async () => {
+    let resolveCreate: (sessionId: string) => void = () => undefined;
+    mocks.createAssistantSession.mockReturnValue(
+      new Promise<string>((resolve) => {
+        resolveCreate = resolve;
+      })
+    );
+    const onSessionIdChange = vi.fn();
+    const { result } = renderUseAssistantChatRuntime({ onSessionIdChange, workspace: 'default' });
+
+    let run: Promise<unknown> = Promise.resolve();
+    act(() => {
+      run = result.current.submitPrompt('hello');
+    });
+    // Wait until creation is actually in flight, so the stale run is not just stale before it starts.
+    await waitFor(() => expect(mocks.createAssistantSession).toHaveBeenCalled());
+    // The user starts a new chat while the first send's session is still being created.
+    mocks.isCurrentRun.mockReturnValue(false);
+    await act(async () => {
+      resolveCreate('abandoned-session');
+      await run;
+    });
+
+    expect(onSessionIdChange).not.toHaveBeenCalled();
+    expect(result.current.sessionId).toBeNull();
+    expect(mocks.streamAssistantMessage).not.toHaveBeenCalled();
   });
 
   it('passes Studio route context to streamed messages', async () => {

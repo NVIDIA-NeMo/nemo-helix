@@ -15,17 +15,23 @@ test("resolves exact stable, prerelease and rc artifacts", () => {
   assert.deepEqual(resolveRelease("0.8.0"), {
     chart_version: "0.8.0",
     wheel_version: "0.8.0",
-    wheel_index: "https://pypi.org/simple",
+    wheel_requirement: "nemo-helix[all]==0.8.0",
     image_registry: "nvcr.io/nvidia/nemo-helix",
     image_tag: "0.8.0",
     chart_repository: "https://helm.ngc.nvidia.com/nvidia/nemo-helix",
   });
-  assert.equal(resolveRelease("0.8.0-rc1").wheel_version, "0.8.0rc1");
+  assert.equal(
+    resolveRelease("0.8.0-rc1").wheel_requirement,
+    "nemo-helix[all]==0.8.0rc1",
+  );
   const rc = resolveRelease("0.8.0-rc-20261021010203");
   assert.equal(rc.wheel_version, "0.8.0.dev20261021010203");
   assert.equal(rc.image_tag, "rc-20261021010203");
   assert.equal(rc.image_registry, "ghcr.io/nvidia-nemo/nemo-helix");
-  assert.equal(rc.wheel_index, "https://pypi.nvidia.com");
+  assert.equal(
+    rc.wheel_requirement,
+    "nemo-helix[all] @ https://pypi.nvidia.com/nemo-helix/nemo_helix-0.8.0.dev20261021010203-py3-none-any.whl",
+  );
   assert.match(rc.chart_repository, /^oci:\/\/ghcr.io\//);
   for (const version of [
     "latest",

@@ -14,7 +14,7 @@ from typing import Any, Generic, TypeVar
 
 import httpx
 import pandas as pd
-from nemo_anonymizer_plugin.app.task_config import AnonymizerRequest, PreviewRequest
+from nemo_anonymizer_plugin.app.task_config import AnonymizerRequest, EvaluateRequest, PreviewRequest
 from nemo_anonymizer_plugin.functions.preview import (
     FailedRecordsFrame,
     LogFrame,
@@ -30,7 +30,11 @@ from nemo_anonymizer_plugin.sdk.errors import (
     AnonymizerConfigValidationError,
     AnonymizerPreviewError,
 )
-from nemo_anonymizer_plugin.sdk.job_resources import AnonymizerJobResource, AsyncAnonymizerJobResource
+from nemo_anonymizer_plugin.sdk.job_resources import (
+    AnonymizerJobCollection,
+    AnonymizerJobResource,
+    AsyncAnonymizerJobResource,
+)
 from nemo_anonymizer_plugin.sdk.logging import with_logging
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.functions.frames import Done, Error, Heartbeat
@@ -222,30 +226,60 @@ class AnonymizerResource(_BaseAnonymizerResource[NemoClient]):
         wait_until_done: bool = False,
     ) -> AnonymizerJobResource:
         """Submit an anonymizer.run job."""
+        return self._submit("run", request, workspace=workspace, wait_until_done=wait_until_done)
+
+    def evaluate(
+        self,
+        request: EvaluateRequest,
+        *,
+        workspace: str | None = None,
+        wait_until_done: bool = False,
+    ) -> AnonymizerJobResource:
+        """Submit an anonymizer.evaluate job that judges a completed run job's result."""
+        return self._submit("evaluate", request, workspace=workspace, wait_until_done=wait_until_done)
+
+    def _submit(
+        self,
+        collection: AnonymizerJobCollection,
+        request: BaseModel,
+        *,
+        workspace: str | None,
+        wait_until_done: bool,
+    ) -> AnonymizerJobResource:
         try:
             resp = self._client().post(
-                self._url("/jobs/run", workspace),
+                self._url(f"/jobs/{collection}", workspace),
                 headers=self._headers(),
                 json={"spec": request.model_dump(mode="json")},
             )
             resp.raise_for_status()
             job = resp.json()
             logger.info(f"  |-- job name: {job['name']}")
-            job_client = AnonymizerJobResource(job_id=job["id"], platform=self._platform, workspace=workspace)
+            job_client = AnonymizerJobResource(
+                job_id=job["id"], platform=self._platform, workspace=workspace, collection=collection
+            )
             if wait_until_done:
                 job_client.wait_until_done()
             return job_client
         except Exception as e:
             raise _get_error(e) from e
 
-    def get_job_resource(self, job_name: str, workspace: str | None = None) -> AnonymizerJobResource:
+    def get_job_resource(
+        self,
+        job_name: str,
+        workspace: str | None = None,
+        *,
+        collection: AnonymizerJobCollection = "run",
+    ) -> AnonymizerJobResource:
         try:
             resp = self._client().get(
-                self._url(f"/jobs/run/{http.path_segment(job_name)}", workspace),
+                self._url(f"/jobs/{collection}/{http.path_segment(job_name)}", workspace),
                 headers=self._headers(),
             )
             resp.raise_for_status()
-            return AnonymizerJobResource(job_id=resp.json()["id"], platform=self._platform, workspace=workspace)
+            return AnonymizerJobResource(
+                job_id=resp.json()["id"], platform=self._platform, workspace=workspace, collection=collection
+            )
         except Exception as e:
             raise _get_error(e) from e
 
@@ -295,29 +329,58 @@ class AsyncAnonymizerResource(_BaseAnonymizerResource[AsyncNemoClient]):
         workspace: str | None = None,
         wait_until_done: bool = False,
     ) -> AsyncAnonymizerJobResource:
+        return await self._submit("run", request, workspace=workspace, wait_until_done=wait_until_done)
+
+    async def evaluate(
+        self,
+        request: EvaluateRequest,
+        *,
+        workspace: str | None = None,
+        wait_until_done: bool = False,
+    ) -> AsyncAnonymizerJobResource:
+        return await self._submit("evaluate", request, workspace=workspace, wait_until_done=wait_until_done)
+
+    async def _submit(
+        self,
+        collection: AnonymizerJobCollection,
+        request: BaseModel,
+        *,
+        workspace: str | None,
+        wait_until_done: bool,
+    ) -> AsyncAnonymizerJobResource:
         try:
             resp = await self._client().post(
-                self._url("/jobs/run", workspace),
+                self._url(f"/jobs/{collection}", workspace),
                 headers=self._headers(),
                 json={"spec": request.model_dump(mode="json")},
             )
             resp.raise_for_status()
             job = resp.json()
-            job_client = AsyncAnonymizerJobResource(job_id=job["id"], platform=self._platform, workspace=workspace)
+            job_client = AsyncAnonymizerJobResource(
+                job_id=job["id"], platform=self._platform, workspace=workspace, collection=collection
+            )
             if wait_until_done:
                 await job_client.wait_until_done()
             return job_client
         except Exception as e:
             raise _get_error(e) from e
 
-    async def get_job_resource(self, job_name: str, workspace: str | None = None) -> AsyncAnonymizerJobResource:
+    async def get_job_resource(
+        self,
+        job_name: str,
+        workspace: str | None = None,
+        *,
+        collection: AnonymizerJobCollection = "run",
+    ) -> AsyncAnonymizerJobResource:
         try:
             resp = await self._client().get(
-                self._url(f"/jobs/run/{http.path_segment(job_name)}", workspace),
+                self._url(f"/jobs/{collection}/{http.path_segment(job_name)}", workspace),
                 headers=self._headers(),
             )
             resp.raise_for_status()
-            return AsyncAnonymizerJobResource(job_id=resp.json()["id"], platform=self._platform, workspace=workspace)
+            return AsyncAnonymizerJobResource(
+                job_id=resp.json()["id"], platform=self._platform, workspace=workspace, collection=collection
+            )
         except Exception as e:
             raise _get_error(e) from e
 

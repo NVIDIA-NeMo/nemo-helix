@@ -45,7 +45,9 @@ interface ModelFieldProps {
 }
 
 const fieldError = (label: string, value: string, storedRef?: string | null) => {
-  if (value || storedRef === undefined) return errorFor(value);
+  if (value || storedRef === undefined) {
+    return errorFor(value);
+  }
   return storedRef
     ? errorFor(storedRef)
     : `The analysis config has no stored ${label.toLowerCase()}. Pick one for this run.`;

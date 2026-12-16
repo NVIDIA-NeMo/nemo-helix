@@ -42,7 +42,7 @@ from uuid import uuid4
 
 import httpx
 from httpx import AsyncClient
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, SCORING_DESCRIPTION, GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset, source_datasets
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     NG_FAILURE_CLASS,
@@ -57,6 +57,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     gym_scoring_metrics,
     natively_scored_components,
     read_run_aggregations,
+    reject_reward_views,
     require_full_coverage,
     trials_from_rollouts,
 )
@@ -189,6 +190,7 @@ class SandboxedGymRuntimeConfig(BaseModel):
     )
     num_repeats: int = Field(default=1, ge=1, description="Attempts per row; each attempt becomes one trial.")
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
 
 RolloutCollector = Callable[[list[dict[str, Any]]], Awaitable[list[Any]]]
@@ -214,7 +216,7 @@ class SandboxedGymAgentTaskRunner:
         Satisfies :class:`~nhx_evals_sdk.agent_eval.trials.TrialAwareMetricsProvider`: a multi-reward
         resources-server's components are known only once rollouts exist.
         """
-        return gym_scoring_metrics(task, trials)
+        return gym_scoring_metrics(task, trials, scoring=self._config.scoring)
 
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` as typed aggregate scores, namespaced ``runner.gym.<metric>``.
@@ -350,6 +352,7 @@ class SandboxedGymAgentTaskRunner:
         self._run_aggregations = None  # reset per run so a reused runner never leaks prior numbers
         self._component_names: frozenset[str] = frozenset()
         cfg = self._config
+        reject_reward_views(tasks, cfg.scoring)
 
         if config is not None and config.work_dir is not None:
             work_dir = Path(config.work_dir) / "gym_run"
@@ -389,9 +392,15 @@ class SandboxedGymAgentTaskRunner:
         # reads the CLI runner's output -- including its handling of records with no usable index.
         _write_records(records, rollouts_path)
 
-        self._run_aggregations = read_run_aggregations(rollouts_path)
+        self._run_aggregations = None if cfg.scoring == "external" else read_run_aggregations(rollouts_path)
         trials = trials_from_rollouts(
-            rollouts_path, tasks, index_to_task_id, run_id=run_id, reward_key=cfg.reward_key, capture_dir=capture_dir
+            rollouts_path,
+            tasks,
+            index_to_task_id,
+            run_id=run_id,
+            reward_key=cfg.reward_key,
+            capture_dir=capture_dir,
+            scoring=cfg.scoring,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._component_names = natively_scored_components(tasks, trials)

@@ -5,6 +5,7 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { IconError } from '@nemo/icons/icons';
 import { PageHeader, Stack, StatusMessage } from '@nvidia/foundations-react-core';
 import { NoSpanSelected } from '@studio/components/IntakeDetail/NoSpanSelected';
+import { SessionDeleteButton } from '@studio/components/IntakeDetail/SessionDeleteButton';
 import { TraceDetailLayout } from '@studio/components/IntakeDetail/TraceDetailLayout';
 import { TraceSpanTree } from '@studio/components/IntakeDetail/TraceDetailSpanTree';
 import {
@@ -108,11 +109,15 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const { setBreadcrumbs } = useBreadcrumbs();
 
   useEffect(() => {
-    if (!traceId) setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    if (!traceId) {
+      setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    }
   }, [baseBreadcrumbs, setBreadcrumbs, sessionTitle, traceId]);
 
   useEffect(() => {
-    if (traceId || !linkedSpanId) return;
+    if (traceId || !linkedSpanId) {
+      return;
+    }
     setSearchParams(
       (previous) => {
         const next = new URLSearchParams(previous);
@@ -158,10 +163,12 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
 
   if (sessionError?.response?.status === 404) {
     return (
-      <NotFound
-        subheader="Session Not Found"
-        message="The session does not exist or you do not have permission to view it."
-      />
+      <Stack padding="density-2xl" gap="density-lg">
+        <NotFound
+          subheader="Session Not Found"
+          message="The session does not exist or you do not have permission to view it."
+        />
+      </Stack>
     );
   }
 
@@ -182,7 +189,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     );
   }
 
-  if (!session) return null;
+  if (!session) {
+    return null;
+  }
 
   const traceView = (
     <Stack gap="density-2xl" className="min-w-0">
@@ -256,7 +265,19 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
         <PageHeader
           className="p-0"
           slotHeading={title}
-          slotActions={routeContext?.kind === 'evaluation' ? routeContext.headerActions : undefined}
+          slotActions={
+            <Stack direction="row" gap="density-sm">
+              {routeContext?.kind === 'evaluation' ? routeContext.headerActions : null}
+              {routeContext?.kind !== 'evaluation' && (
+                <SessionDeleteButton
+                  key={[workspace, sessionId].join('/')}
+                  workspace={workspace}
+                  sessionId={sessionId}
+                  agentName={agentName}
+                />
+              )}
+            </Stack>
+          }
         />
         {routeContext?.kind === 'evaluation' && routeContext.renderBody
           ? routeContext.renderBody({ trajectories, traceView })

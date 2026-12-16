@@ -5,6 +5,8 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { IconError } from '@nemo/icons/icons';
 import { Button, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { AgentsTable, type AgentTableRow } from '@studio/components/dataViews/AgentsDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
@@ -54,6 +56,18 @@ export const AgentsListRoute: FC = () => {
   useBreadcrumbs({
     items: [{ slotLabel: 'Agents' }],
   });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Register agent',
+      keywords: ['new', 'create', 'upload', 'add'],
+      shortcut: CREATE_SHORTCUT,
+      // Mirrors the early returns below: only offered when the page renders its button.
+      enabled: (pluginsLoaded || !!pluginsError) && (!!pluginsError || agentsInstalled),
+      perform: () => setNewAgentTab('upload'),
+    },
+  ]);
 
   const handleOpenDetails = (agent: AgentTableRow, event?: React.MouseEvent) =>
     openRow(event, getAgentDetailRoute(workspace, agent.name));

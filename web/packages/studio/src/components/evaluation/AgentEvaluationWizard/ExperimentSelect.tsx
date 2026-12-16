@@ -79,6 +79,7 @@ export const ExperimentSelect = <T extends FieldValues>({
           onClose={() => setIsCreating(false)}
           workspace={workspace}
           collapseAdvanced
+          defaultType="agent"
           onCreated={(experiment) => {
             setCreated((previous) => [experiment, ...previous]);
             setValue(name, experiment.id as PathValue<T, FieldPath<T>>);

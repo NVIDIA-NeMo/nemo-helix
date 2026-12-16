@@ -48,6 +48,20 @@ const baseRestrictedSyntax = [
     selector: "JSXAttribute[name.name='style']",
     message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
+  // import.meta.env in any form, not just VITE_* reads. Named members such as import.meta.url and
+  // import.meta.glob stay allowed.
+  ...[
+    // import.meta.env
+    "MemberExpression[object.type='MetaProperty'][property.name='env']",
+    // import.meta['env'], import.meta[key]
+    "MemberExpression[object.type='MetaProperty'][computed=true]",
+    // import.meta on its own: const { env } = import.meta, const meta = import.meta
+    "MetaProperty[meta.name='import']:not(MemberExpression > MetaProperty)",
+  ].map((selector) => ({
+    selector,
+    message:
+      "Don't use import.meta.env; read settings through '@nemo/runtime-config' (readEnv, readBaseUrl), adding an explicit helper there for any other value. import.meta.env only sees the build env, not the deployment's settings.",
+  })),
 ];
 
 const dangerMenuItemMessage =
@@ -68,6 +82,12 @@ const deleteActionRestrictedSyntax = [
     message:
       'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
   },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^Cancel\\b/], [value.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Cancel menu items go in the `cancelAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them in red, below a divider and above Delete. Confirm with CancelConfirmationModal.',
+  },
 ];
 
 const deleteModalRestrictedSyntax = [
@@ -76,6 +96,15 @@ const deleteModalRestrictedSyntax = [
       "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
     message:
       'Confirm a delete or remove with DeleteConfirmationModal, passing `entity`, `ids` and a one-sentence `description`. It generates the heading, button and toasts.',
+  },
+];
+
+const cancelModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='CancelConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^Cancel\\b/], [value.expression.value=/^Cancel\\b/], [value.expression.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Confirm a cancel with CancelConfirmationModal, passing `entity`, `id` and a one-sentence `description`. It generates the heading and button.',
   },
 ];
 
@@ -138,6 +167,7 @@ const baseRules = {
     ...baseRestrictedSyntax,
     ...deleteActionRestrictedSyntax,
     ...deleteModalRestrictedSyntax,
+    ...cancelModalRestrictedSyntax,
   ],
 };
 
@@ -151,6 +181,13 @@ const vitestImportPath = {
   message:
     "Do not import runtime values from 'vitest'. Test APIs are exposed as globals via `globals: true` in the shared vitest config (vi, describe, it, expect, beforeEach, afterEach). Type-only imports (e.g. `import type { Mock } from 'vitest'`) are allowed.",
   allowTypeImports: true,
+};
+
+const routerLinkImportPath = {
+  name: 'react-router',
+  importNames: ['Link', 'NavLink'],
+  message:
+    "Import Link and NavLink from '@nemo/common/src/components/PrefetchLink' instead. They load the page's code when the link is hovered or focused.",
 };
 
 const ignores = [
@@ -178,6 +215,11 @@ export default [
     },
   },
   {
+    rules: {
+      curly: ['error', 'all'],
+    },
+  },
+  {
     ...reactRefresh.configs.vite,
     files: ['packages/studio/**/*.{jsx,tsx}'],
   },
@@ -195,7 +237,10 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -212,7 +257,10 @@ export default [
       ...baseRules,
       'import/no-default-export': 'error',
       'no-console': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -237,6 +285,18 @@ export default [
       'no-restricted-imports': ['error', { paths: [vitestImportPath] }],
     },
   },
+  // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
+  // `prefetch`, so they keep the plain NavLink. Shared test helpers mock `react-router` as a whole.
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
+      `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+      `${pathPrefix}packages/studio/src/tests/**/*.{ts,tsx}`,
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+    },
+  },
   // Re-merge the alias rule into common/studio tests, since the block above replaces no-restricted-imports
   {
     files: [`${pathPrefix}packages/{common,studio}/src/**/*.{test,spec}.{ts,tsx}`],
@@ -259,6 +319,17 @@ export default [
     files: [`${pathPrefix}packages/common/src/components/ActionsMenu/index.tsx`],
     rules: {
       'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/CancelConfirmationModal/index.tsx`],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseRestrictedSyntax,
+        ...deleteActionRestrictedSyntax,
+        ...deleteModalRestrictedSyntax,
+      ],
     },
   },
 ];

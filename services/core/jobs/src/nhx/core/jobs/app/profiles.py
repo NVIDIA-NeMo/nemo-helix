@@ -3,12 +3,12 @@
 
 from typing import Union
 
+from nemo_helix_plugin.jobs.execution_profiles import OpenShellJobExecutionProfile
 from nhx.core.jobs.controllers.backends.docker import DockerJobExecutionProfile
-from nhx.core.jobs.controllers.backends.kubernetes import (
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
     KubernetesJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
-from nhx.core.jobs.controllers.backends.openshell import OpenShellJobExecutionProfile
 from nhx.core.jobs.controllers.backends.subprocess import SubprocessJobExecutionProfile
 from nhx.core.jobs.controllers.backends.test import E2EJobExecutionProfile
 

@@ -18,6 +18,9 @@ export interface FilesetActionMenuProps {
   onFilesetDeleted?: (fileset: FilesetOutput) => void;
   /** Lowercase singular noun used in the delete dialog (default: fileset). */
   entity?: string;
+  /** Control the edit modal from outside, e.g. so the command palette can open it. */
+  editOpen?: boolean;
+  onEditOpenChange?: (open: boolean) => void;
 }
 
 export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
@@ -25,8 +28,11 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
   onFilesetUpdated,
   onFilesetDeleted,
   entity = 'fileset',
+  editOpen,
+  onEditOpenChange,
 }) => {
   const [modalOpen, setModalOpen] = useState<'edit' | 'delete' | undefined>(undefined);
+  const isEditOpen = editOpen ?? modalOpen === 'edit';
   const { mutateAsync: deleteFileset } = useFilesDeleteFileset({
     mutation: {
       onSuccess: (_data, variables) => {
@@ -51,6 +57,15 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
 
   const handleModalClose = () => {
     setModalOpen(undefined);
+    onEditOpenChange?.(false);
+  };
+
+  const openEdit = () => {
+    if (onEditOpenChange) {
+      onEditOpenChange(true);
+    } else {
+      setModalOpen('edit');
+    }
   };
 
   const handleFilesetUpdated = (updatedFileset: FilesetOutput) => {
@@ -62,17 +77,17 @@ export const FilesetActionMenu: FC<FilesetActionMenuProps> = ({
     <>
       <QuickActionsMenuRoot
         ariaLabel="Open fileset actions menu"
-        actions={[{ label: 'Edit', onSelect: () => setModalOpen('edit') }]}
+        actions={[{ label: 'Edit', onSelect: openEdit }]}
         deleteAction={{ onSelect: () => setModalOpen('delete') }}
       />
 
-      {modalOpen === 'edit' && (
+      {isEditOpen && (
         <DatasetCreateModal
           dataset={fileset}
           mode={DatasetCreateModalMode.Edit}
           onClose={handleModalClose}
           onDatasetUpdated={handleFilesetUpdated}
-          open={modalOpen === 'edit'}
+          open={isEditOpen}
         />
       )}
 

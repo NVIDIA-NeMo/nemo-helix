@@ -111,6 +111,15 @@ def _store(store_task, **kwargs) -> str:
     return asyncio.run(store_task(**kwargs))
 
 
+def _stored(entity_store, digest: str, attempt: int) -> TaskImageBuildEntity:
+    async def get() -> TaskImageBuildEntity:
+        head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
+        name = build_entity_name(digest, attempt)
+        return await entity_store.get(TaskImageBuildEntity, name=name, workspace="default", parent=head.id)
+
+    return asyncio.run(get())
+
+
 def _set_status(entity_store, digest: str, attempt: int, status: str) -> None:
     async def update() -> None:
         head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
@@ -141,6 +150,24 @@ def test_request_starts_a_build_and_its_job(client, store_task, jobs) -> None:
     assert step.executor.container.command == ["nemo_evals.tasks.task_image_build"]
     assert step.executor.resources.requests.memory == "128Mi"
     assert request.spec == {"workspace": "default", "task": "sort-task", "revision_digest": digest, "attempt": 1}
+
+
+def test_the_builds_job_is_granted_its_record(client, store_task, jobs, entity_store) -> None:
+    """The grant names the record's immutable ID: a task deleted and stored again restarts at attempt 1."""
+    digest = _store(store_task)
+
+    body = client.post(f"{_BASE}/{digest}/image-builds").json()
+
+    stored = _stored(entity_store, digest, 1)
+    assert jobs.created[body["job"]].service_attributes == {
+        "task_image_build": {
+            "workspace": "default",
+            "task": "sort-task",
+            "revision_digest": digest,
+            "attempt": 1,
+            "record_id": stored.id,
+        }
+    }
 
 
 def test_a_caller_who_may_not_build_is_forbidden_before_anything_starts(
@@ -276,7 +303,7 @@ def test_a_job_name_held_by_another_job_is_a_conflict(client, store_task, jobs) 
     digest = _store(store_task)
     name = build_job_name("default/sort-task", digest, 1)
     other = TaskImageBuildSpec(workspace="default", task="other-task", revision_digest=digest, attempt=1)
-    jobs.created[name] = task_image_build_job_request(other, name=name)
+    jobs.created[name] = task_image_build_job_request(other, name=name, record_id="other-build")
 
     response = client.post(f"{_BASE}/{digest}/image-builds")
 
@@ -287,7 +314,7 @@ def test_precreated_job_with_matching_metadata_is_not_adopted(client, store_task
     digest = _store(store_task)
     name = build_job_name("default/sort-task", digest, 1)
     spec = TaskImageBuildSpec(workspace="default", task="sort-task", revision_digest=digest, attempt=1)
-    jobs.created[name] = task_image_build_job_request(spec, name=name)
+    jobs.created[name] = task_image_build_job_request(spec, name=name, record_id="pre-created")
 
     assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
     assert jobs.cancelled == []

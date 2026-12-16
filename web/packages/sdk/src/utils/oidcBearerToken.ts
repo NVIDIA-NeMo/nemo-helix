@@ -13,7 +13,9 @@ interface OidcUserStorage {
 const parseBearerTokenSource = (
   configuredSource: string | undefined
 ): OidcBearerTokenSource | undefined => {
-  if (!configuredSource) return 'access_token';
+  if (!configuredSource) {
+    return 'access_token';
+  }
   if (configuredSource === 'access_token' || configuredSource === 'id_token') {
     return configuredSource;
   }
@@ -64,11 +66,15 @@ export const getStoredOidcBearerToken = ({
   storage: OidcUserStorage | undefined;
   onMalformedStorage?: () => void;
 }): string | undefined => {
-  if (!authority || !clientId || !storage) return undefined;
+  if (!authority || !clientId || !storage) {
+    return undefined;
+  }
 
   const oidcStorageKey = `oidc.user:${authority}:${clientId}`;
   const oidcStorage = storage.getItem(oidcStorageKey);
-  if (!oidcStorage) return undefined;
+  if (!oidcStorage) {
+    return undefined;
+  }
 
   try {
     return selectOidcBearerToken(User.fromStorageString(oidcStorage), configuredSource);

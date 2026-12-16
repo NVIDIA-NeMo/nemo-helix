@@ -56,7 +56,9 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
     AGENT_NEVER_RAN_ERROR_TYPE,
+    EMPTY_CAPTURE_ERROR_TYPE,
     GYM_FAILURE_RECORD,
+    SCORED_OUTSIDE_HELIX,
     _agent_never_ran,
     _aggregate_metrics_path_for,
     _usage_measurements,
@@ -64,6 +66,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     ensure_fresh_output,
     read_run_aggregations,
     require_full_coverage,
+    rollout_failure,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
@@ -93,6 +96,11 @@ ROLLOUTS = FIXTURES / "gym_mcqa_rollouts.jsonl"
 
 def _rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _trace(trial: AgentEvalTrial) -> object:
+    assert trial.evidence is not None
+    return trial.evidence.descriptors[EVIDENCE_TRACE].data
 
 
 def _index_map(tasks: list, tmp_path: Path) -> tuple[list[str], dict[int, str]]:
@@ -1464,6 +1472,22 @@ def _config(**kwargs: Any) -> GymRuntimeConfig:
     return GymRuntimeConfig(agent="simple_agent", agent_config="cfg.yaml", resources_server="mcqa", **kwargs)
 
 
+def test_selection_without_resources_server(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(agent="self_scoring", agent_config="self_scoring.yaml")
+    args = selection_args(config, tmp_path)
+    assert "--resources-server" not in args
+    assert not any("resources_server.name=" in arg for arg in args)
+
+
+def test_legacy_empty_resources_server_is_equivalent_to_omission(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(
+        agent="self_scoring", agent_config="cfg.yaml", resources_server="", bind_resources_server=False
+    )
+    assert config.resources_server is None
+    omitted = GymRuntimeConfig(agent="self_scoring", agent_config="cfg.yaml", bind_resources_server=False)
+    assert selection_args(config, tmp_path) == selection_args(omitted, tmp_path)
+
+
 def test_selection_binds_the_resources_server_by_default(tmp_path: Path) -> None:
     selection = selection_args(_config(), tmp_path)
     assert "--resources-server" in selection and "mcqa" in selection
@@ -1967,6 +1991,84 @@ def test_empty_rollouts_alongside_a_sidecar_failure_do_not_raise(tmp_path: Path)
     # The sidecar's own diagnosis survives rather than being replaced by the empty-rollout message.
     sidecar = next(trial for trial in trials if trial.task_id == tasks[1].id)
     assert sidecar.metadata["gym_failure"] == "verifier timeout"
+
+
+def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_path: Path) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rows = [
+        (0, 0, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (0, 1, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}),
+        (1, 0, {"response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (1, 1, {"response": _REAL_RESPONSE, "reward": 1.0, "reward_components": {"exact": 1.0}}),
+        # An agent that swallowed its model error: an empty message, no usage, no failure named.
+        (
+            1,
+            2,
+            {
+                "response": {"output": [{"type": "message", "content": [{"text": ""}]}]},
+                "reward": 0.0,
+                "mask_sample": True,
+            },
+        ),
+    ]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: t, NG_ROLLOUT_INDEX: r, **row}) + "\n" for t, r, row in rows)
+    )
+
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    assert [(trial.status, trial.error.type if trial.error else None) for trial in trials] == [
+        (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, "session_lost"),
+        (AgentEvalTrialStatus.FAILED, AGENT_NEVER_RAN_ERROR_TYPE),
+        (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, EMPTY_CAPTURE_ERROR_TYPE),
+    ]
+    assert all(trial.metadata["reward"] is None for trial in trials)
+    assert "nemo.gym.reward" not in json.dumps(_trace(trials[0]))
+    assert all(trial.metadata[SCORED_OUTSIDE_HELIX] is True for trial in trials)
+    assert "reward_components" not in trials[3].metadata
+    assert [rollout_failure(json.loads(line), scoring="external") for line in bundle.read_text().splitlines()] == [
+        None,
+        "session_lost",
+        AGENT_NEVER_RAN_ERROR_TYPE,
+        None,
+        EMPTY_CAPTURE_ERROR_TYPE,
+    ]
+    # Without the setting, the same masked rollout is an error, as before.
+    default, *_, scored, _ = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert default.error == TrialError(type=UNKNOWN_ERROR_TYPE, message=None)
+    assert SCORED_OUTSIDE_HELIX not in default.metadata
+    assert "nemo.gym.reward" in json.dumps(_trace(scored))
+
+
+@pytest.mark.parametrize(
+    ("response", "answered"),
+    [
+        pytest.param("Paris", True, id="string-response"),
+        pytest.param({"output": "Paris"}, True, id="string-output"),
+        pytest.param({"output": {"text": "Paris"}}, True, id="mapping-output"),
+        pytest.param({"output": {"type": "message", "content": "Paris"}}, True, id="message-output"),
+        pytest.param({"output": [], "output_text": "Paris"}, True, id="output-text"),
+        pytest.param(_REAL_RESPONSE, True, id="responses-list"),
+        pytest.param(None, False, id="null"),
+        pytest.param("", False, id="empty-string"),
+        pytest.param({}, False, id="no-output"),
+        pytest.param({"output": "  \n"}, False, id="blank-output"),
+        pytest.param({"output": [{"type": "message", "content": [{"text": " "}]}]}, False, id="blank-message"),
+        pytest.param({"output": [{"type": "function_call", "name": "search"}]}, False, id="tool-calls-only"),
+    ],
+)
+def test_external_scoring_captures_only_rollouts_with_an_answer(tmp_path: Path, response: Any, answered: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    record = {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 0.0, "mask_sample": True, "response": response}
+    (bundle := tmp_path / "rollouts.jsonl").write_text(json.dumps(record) + "\n")
+
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    expected = None if answered else EMPTY_CAPTURE_ERROR_TYPE
+    assert (trial.error.type if trial.error else None) == expected
+    assert rollout_failure(record, scoring="external") == expected
 
 
 @pytest.mark.parametrize("masked", [False, True])

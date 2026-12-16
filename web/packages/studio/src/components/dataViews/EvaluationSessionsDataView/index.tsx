@@ -54,7 +54,9 @@ const SESSION_SORT_FIELD_MAP: Readonly<Record<string, string>> = {
 // Converts the table's multi-column sorting state to the comma-separated `sort` API param.
 // Returns undefined when nothing is sorted so the endpoint uses its default order.
 const getSessionSortParam = (sortingState: { id: string; desc: boolean }[]): string | undefined => {
-  if (sortingState.length === 0) return undefined;
+  if (sortingState.length === 0) {
+    return undefined;
+  }
   const fields = sortingState
     .map(({ id, desc }) => {
       const field = SESSION_SORT_FIELD_MAP[id];
@@ -139,14 +141,14 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
       ...(sort && { sort }),
       filter: {
         ...dataViewState.apiFilter.filter,
-        ...(dataViewState.debouncedSearchBar && {
-          test_case_name: dataViewState.debouncedSearchBar,
+        ...(dataViewState.searchBar.state && {
+          test_case_name: dataViewState.searchBar.state,
         }),
       },
     };
   }, [
     dataViewState.apiFilter.filter,
-    dataViewState.debouncedSearchBar,
+    dataViewState.searchBar.state,
     dataViewState.sorting.state,
     page,
     pageSize,
@@ -214,7 +216,9 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
       size: 200,
       cell: ({ row }) => {
         const value = row.original.test_case_name;
-        if (!value) return <Text>-</Text>;
+        if (!value) {
+          return <Text>-</Text>;
+        }
         return (
           <Tooltip slotContent={value} className={tooltipClassName} side="bottom">
             <Text className="cursor-default truncate max-w-[180px] block">{value}</Text>
@@ -294,7 +298,9 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
         meta: { alignment: 'right' },
         cell: ({ row }) => {
           const { input_tokens, output_tokens } = row.original;
-          if (input_tokens == null && output_tokens == null) return <Text>-</Text>;
+          if (input_tokens == null && output_tokens == null) {
+            return <Text>-</Text>;
+          }
           return <Text>{formatInteger((input_tokens ?? 0) + (output_tokens ?? 0))}</Text>;
         },
       }

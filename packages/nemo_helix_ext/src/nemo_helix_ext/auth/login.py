@@ -175,7 +175,11 @@ def _authenticate_public_client(
 
     claims = decode_jwt_claims(token)
     user_email = _user_email_from_claims(claims)
-    granted_scopes = _granted_scopes(token_response)
+    granted_scopes = (
+        _granted_scopes(token_response)
+        if token_response.access_token
+        else _GrantedScopes(raw=(), raw_was_available=False)
+    )
     if granted_scopes.raw_was_available:
         validate_requested_scopes_granted(effective_scope, list(granted_scopes.raw), scope_prefix)
 
@@ -184,6 +188,8 @@ def _authenticate_public_client(
         token_response.refresh_token,
         expires_in=token_response.expires_in if client.bearer_token_source == "access_token" else None,
     )
+    if client.bearer_token_source == "id_token" and (tokens.expires_at is None or tokens.is_expired(0)):
+        raise AuthError("The identity provider did not return a usable ID token for API authentication.")
     return OIDCLoginResult(
         access_token=token,
         refresh_token=token_response.refresh_token,

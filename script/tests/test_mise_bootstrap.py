@@ -165,6 +165,9 @@ def test_bootstrap_refuses_a_real_untrusted_or_ignored_project_config(tmp_path: 
     for filename in ["Makefile", "mise.toml", ".miserc.toml"]:
         shutil.copy2(REPO_ROOT / filename, project)
     env = {key: value for key, value in os.environ.items() if not key.startswith(("MISE_", "__MISE_"))}
+    # Mise automatically trusts configs in CI. Exercise the local trust flow.
+    env.pop("CI", None)
+    env.pop("GITHUB_ACTIONS", None)
     env.update(
         MISE_CONFIG_DIR=str(tmp_path / "config"),
         MISE_DATA_DIR=str(tmp_path / "data"),

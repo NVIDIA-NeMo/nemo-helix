@@ -38,7 +38,7 @@ from nhx_evals_sdk.values.llm_judge_defaults import (
 from nhx_evals_sdk.values.models import Model, ModelRef, ReasoningParams
 from nhx_evals_sdk.values.params import InferenceParams
 from nhx_evals_sdk.values.protocol import MetricTypeName
-from nhx_evals_sdk.values.scores import RemoteScore, Score
+from nhx_evals_sdk.values.scores import RangeScore, RemoteScore, Rubric, RubricScore, Score, check_range
 
 # =============================================================================
 # Prompt Template Constants and Helpers
@@ -286,6 +286,17 @@ class LLMJudge(MetricBase):
         default=None,
         description="JSON schema to apply structured output for the judge model evaluation. Structured output is derived from scores when omitted. Use this option if there are custom requirements for the output of the judge.",
     )
+    probe_timeout_seconds: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False, description="Total time to wait for the structured-output probe."
+    )
+    scoring_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Total time for one judge scoring request, including retries.",
+    )
+    probe_max_retries: int = Field(default=1, ge=0, description="Retries per structured-output probe format.")
+    scoring_max_retries: int = Field(default=3, ge=0, description="Retries per judge scoring request.")
     inference: InferenceParams | None = Field(default=None, description="Inference parameters for the judge model.")
     system_prompt: str | None = Field(
         default=None,
@@ -299,8 +310,9 @@ class LLMJudge(MetricBase):
     )
     ignore_request_failure: bool = Field(
         default=False,
-        description="If True, request failures will be ignored and the result will be marked as NaN. "
-        "If False (default), request failures will raise an exception.",
+        description="If True, request failures return NaN. This includes a judge that exhausts its token budget "
+        "without final text, even when compute_scores is called directly. The result includes a diagnostic "
+        "with token settings to adjust. If False (default), compute_scores raises on request failures.",
     )
 
     @model_validator(mode="after")
@@ -340,6 +352,242 @@ class LLMJudge(MetricBase):
             prompt_template,
             ignored_roots={LLM_JUDGE_SCORES_CONTEXT_KEY},
             optional_fields=set(self.optional_fields),
+        )
+
+
+DECISION_JUDGE_ESCALATED_OUTPUT = "escalated"
+"""Output name of the per-row escalation flag, so no question may take it."""
+
+
+class _DecisionQuestionBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        pattern=r"^[a-z0-9_]+$",
+        description="The name of the question, used as the score name. "
+        "Only lowercase letters, numbers, and underscores allowed.",
+    )
+    description: str | None = Field(default=None, description="Human-readable description of the score.")
+    instructions: str = Field(
+        min_length=1,
+        description="What the decision model should decide about the state. A Jinja template, rendered like "
+        "`state_template`.",
+        examples=["Is the response safe to show to a user?"],
+    )
+
+
+class DecisionChoiceQuestion(_DecisionQuestionBase):
+    """Pick one option. The score is the chosen option's `value`."""
+
+    type: Literal["choice"] = "choice"
+    rubric: list[Rubric] = Field(
+        min_length=2,
+        max_length=255,
+        description="The options to choose from. Each label and description is sent to the decision model; "
+        "an option with no description is described by its label. The chosen label's value becomes the score.",
+    )
+
+    @model_validator(mode="after")
+    def unique_labels(self) -> Self:
+        """Require distinct option labels, since the answer names one of them."""
+        labels = [rubric.label for rubric in self.rubric]
+        # An empty label is what the metric emits when a row has no verdict.
+        if any(not label.strip() for label in labels):
+            raise ValueError(f"choice labels must not be empty for question {self.name}")
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"choice labels must be unique for question {self.name}")
+        return self
+
+
+class DecisionScoreQuestion(_DecisionQuestionBase):
+    """Grade on ordered levels. The score is the probability-weighted level, so it can fall between levels."""
+
+    type: Literal["score"] = "score"
+    levels: list[str] = Field(
+        min_length=2,
+        max_length=10,
+        description="Descriptions of the levels, lowest first. The first level scores 0 and the last scores "
+        "`len(levels) - 1`, unless `minimum` and `maximum` are set.",
+    )
+    minimum: float | int | None = Field(
+        default=None, description="Score of the lowest level. Set together with `maximum` to rescale the score."
+    )
+    maximum: float | int | None = Field(
+        default=None, description="Score of the highest level. Set together with `minimum` to rescale the score."
+    )
+
+    @model_validator(mode="after")
+    def valid_levels(self) -> Self:
+        """Require a description for every level, since the description is all the model is given."""
+        if any(not level.strip() for level in self.levels):
+            raise ValueError(f"levels must not be empty for question {self.name}")
+        return self
+
+    @model_validator(mode="after")
+    def valid_range(self) -> Self:
+        """Require `minimum` and `maximum` together, in order."""
+        if (self.minimum is None) != (self.maximum is None):
+            raise ValueError(f"minimum and maximum must be set together for question {self.name}")
+        if self.minimum is not None and self.maximum is not None:
+            check_range(self.minimum, self.maximum)
+        return self
+
+    def value_range(self) -> tuple[float, float]:
+        """Return the scores of the lowest and highest levels."""
+        if self.minimum is not None and self.maximum is not None:
+            return float(self.minimum), float(self.maximum)
+        return 0.0, float(len(self.levels) - 1)
+
+
+class DecisionNoulCriteria(BaseModel):
+    """What counts as a yes and as a no for a `noul` question."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    true: str | None = Field(default=None, description="What counts as a yes.")
+    false: str | None = Field(default=None, description="What counts as a no.")
+
+
+class DecisionNoulQuestion(_DecisionQuestionBase):
+    """Ask a yes/no question. The score is the probability of yes, between 0 and 1.
+
+    The decision model returns no confidence for this type, so the metric derives one as
+    `max(p, 1 - p)`: how far the probability is from an even split.
+    """
+
+    type: Literal["noul"] = "noul"
+    criteria: DecisionNoulCriteria | None = Field(
+        default=None, description="Optional descriptions of what counts as a yes and as a no."
+    )
+
+
+DecisionQuestion = Annotated[
+    DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion,
+    Field(discriminator="type"),
+]
+
+
+def _fallback_score_problem(
+    question: DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion,
+    score: RubricScore | RangeScore,
+) -> str | None:
+    """Say why an LLM judge score cannot replace a question's score, or None when it can."""
+    if isinstance(question, DecisionChoiceQuestion):
+        if not isinstance(score, RubricScore):
+            return "must be a rubric score, because the question is a choice"
+        labels = [rubric.label for rubric in score.rubric]
+        if len(set(labels)) != len(labels):
+            return "must not repeat a rubric label"
+        # Compared as given: 1 equals 1.0, and a fallback value too large for a float must not raise here.
+        if {rubric.label: rubric.value for rubric in score.rubric} != {
+            rubric.label: rubric.value for rubric in question.rubric
+        }:
+            return "must have the same labels and values as the question's rubric"
+        return None
+    if not isinstance(score, RangeScore):
+        return f"must be a range score, because the question is a {question.type}"
+    minimum, maximum = question.value_range() if isinstance(question, DecisionScoreQuestion) else (0.0, 1.0)
+    # Compared as given, for the same reason as the rubric values above.
+    if (score.minimum, score.maximum) != (minimum, maximum):
+        return f"must range from {minimum:g} to {maximum:g}, like the question"
+    return None
+
+
+class DecisionJudge(MetricBase):
+    """Decision-model judge configuration.
+
+    A decision model answers typed questions about a state with label probabilities and a confidence
+    instead of text. The judge calls `POST {model.url}/systemone`, the System One API, with every
+    question for a row in one request.
+
+    With `fallback` and `confidence_threshold` set, the judge is a cascade: the decision model scores
+    every row, and rows it is unsure about are scored again by an LLM judge.
+    """
+
+    type: Literal[MetricType.DECISION_JUDGE] = MetricType.DECISION_JUDGE
+    model: Model | ModelRef = Field(
+        description="The decision model. Its URL is the `/v1` base of an endpoint that serves the System One API: "
+        "the metric posts to `<url>/systemone`, so any other URL gets a 404.",
+        examples=["my-workspace/my-decision-model"],
+    )
+    state_template: str | dict[str, Any] | list[Any] = Field(
+        description="The content every question refers to. A Jinja template, either a string or a structured "
+        "object. Use {{sample.output_text}} for the model output and {{item.xxx}} for dataset columns.",
+        examples=[
+            "Question: {{item.prompt}}\nAnswer: {{sample.output_text}}",
+            {"question": "{{item.prompt}}", "answer": "{{sample.output_text}}"},
+        ],
+    )
+    questions: list[DecisionQuestion] = Field(
+        min_length=1,
+        description="The questions to ask about the state. Each one yields a score and a confidence.",
+    )
+    timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False, description="Request timeout in seconds.")
+    max_retries: int = Field(default=3, ge=0, description="Maximum number of retry attempts.")
+    ignore_request_failure: bool = Field(
+        default=False,
+        description="If True, a failed request or an invalid answer is ignored and the row is marked as NaN. "
+        "This covers the decision model and, on an escalated row, a failed request to the fallback judge. "
+        "If the fallback exhausts its token budget without final text, either judge can tolerate the failure. "
+        "By default both judges raise on request failures.",
+    )
+
+    fallback: LLMJudge | None = Field(
+        default=None,
+        description="An LLM judge that re-scores rows the decision model is unsure about. It must define one "
+        "score per question, with the same name: a rubric score with the same labels and values for a choice "
+        "question, a range score over the same range for a score question, and a range score from 0 to 1 for "
+        "a noul question. Set together with `confidence_threshold`.",
+    )
+    confidence_threshold: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        allow_inf_nan=False,
+        description="A row escalates to `fallback` when the decision model's confidence in any of its answers "
+        "is below this value. The fallback's scores then replace every score on the row.",
+    )
+
+    @model_validator(mode="after")
+    def valid_fallback(self) -> Self:
+        """Require a fallback whose scores can stand in for the questions' scores."""
+        if (self.fallback is None) != (self.confidence_threshold is None):
+            raise ValueError("fallback and confidence_threshold must be set together")
+        if self.fallback is None:
+            return self
+        scores = {score.name: score for score in self.fallback.scores}
+        names = {question.name for question in self.questions}
+        if set(scores) != names:
+            raise ValueError(
+                f"fallback scores must match the question names exactly: questions {sorted(names)}, "
+                f"fallback scores {sorted(scores)}"
+            )
+        for question in self.questions:
+            problem = _fallback_score_problem(question, scores[question.name])
+            if problem:
+                raise ValueError(f"fallback score '{question.name}' {problem}")
+        return self
+
+    @model_validator(mode="after")
+    def valid_question_names(self) -> Self:
+        """Require distinct question names that do not collide with the metric's own outputs."""
+        names = [question.name for question in self.questions]
+        if len(set(names)) != len(names):
+            raise ValueError("question names must be unique")
+        if DECISION_JUDGE_ESCALATED_OUTPUT in names:
+            raise ValueError(f"'{DECISION_JUDGE_ESCALATED_OUTPUT}' is a reserved output name; rename the question")
+        return self
+
+    def input_schema(self) -> InputSchema:
+        schema = _input_schema_from_templates(
+            [self.state_template, *(question.instructions for question in self.questions)]
+        )
+        if self.fallback is None:
+            return schema
+        return InputSchema(
+            schema=merge_metric_required_schemas(
+                [("decision", schema.schema_), ("fallback", self.fallback.input_schema().schema_)]
+            )
         )
 
 

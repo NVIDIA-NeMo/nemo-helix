@@ -7,12 +7,29 @@ import logging
 from dataclasses import dataclass
 from typing import cast
 
+from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.client.oidc import strip_scope_prefix
 from nhx.common.config import AuthConfig
 
 from .json_payload import JsonObject
 
 SUBJECT_ALIASES_CLAIM = "nhx_subject_aliases"
+#: Namespaces no Job grant may use: ``auth`` holds the exchange's own metadata (``auth.delegation_id``), and
+#: ``jobs`` is the controller's own identity, which no service creating a Job for a user may vouch as.
+RESERVED_SERVICE_ATTRIBUTE_NAMESPACES = frozenset({"auth", "jobs"})
+
+
+def service_attributes_claim(grant: ServiceAttributes, *, delegation_id: str | None = None) -> ServiceAttributes | None:
+    """The ``nhx_service_attributes`` claim a workload access token carries for a Job's stored grant.
+
+    Drops reserved namespaces from the stored grant, then adds Auth's own ``auth.delegation_id`` when the
+    token comes from the exchange. ``None`` when nothing is left, so the token carries no claim.
+    """
+    claim = {name: value for name, value in grant.items() if name not in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES}
+    if delegation_id is not None:
+        claim["auth"] = {"delegation_id": delegation_id}
+    return claim or None
+
 
 logger = logging.getLogger(__name__)
 

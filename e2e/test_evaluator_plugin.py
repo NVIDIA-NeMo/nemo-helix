@@ -932,7 +932,7 @@ GYM_POLICY_API_KEY_PLACEHOLDER = "not-used"
 GREETING_ENVIRONMENT_DIR = Path(__file__).resolve().parent / "data" / "gym_greeting_env"
 
 
-def _greeting_wheels_v1_package() -> dict[str, bytes]:
+def _greeting_wheels_v1_package(environment_dir: Path) -> dict[str, bytes]:
     """The greeting environment's files by path: its tree under e2e/data, and the one wheel it vendors.
 
     That wheel is the server's only extra dependency, a pure-Python module built here, so the package
@@ -942,12 +942,12 @@ def _greeting_wheels_v1_package() -> dict[str, bytes]:
     import zipfile
 
     files: dict[str, bytes] = {}
-    for path in sorted(GREETING_ENVIRONMENT_DIR.rglob("*")):
-        relative = path.relative_to(GREETING_ENVIRONMENT_DIR)
+    for path in sorted(environment_dir.rglob("*")):
+        relative = path.relative_to(environment_dir)
         # A local run can leave bytecode or editor files beside the package; they are not part of it.
         if path.is_file() and not any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
             files[relative.as_posix()] = path.read_bytes()
-    assert "nemo-environment.yaml" in files, f"no greeting environment at {GREETING_ENVIRONMENT_DIR}"
+    assert "nemo-environment.yaml" in files, f"no greeting environment at {environment_dir}"
 
     package_name = "greeting_extra"
     wheel = io.BytesIO()
@@ -1042,14 +1042,16 @@ def _host_port(url: str) -> str:
     return f"{parsed.hostname}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
 
 
-def _upload_greeting_environment(client: NemoClient, workspace: str) -> str:
+def _upload_greeting_environment(
+    client: NemoClient, workspace: str, environment_dir: Path = GREETING_ENVIRONMENT_DIR
+) -> str:
     """Upload the greeting package as an environment FileSet and return the FileSet's name."""
     fileset_name = short_unique_name("gym-greeting-env")
     files = FilesClient.from_client(client)
     files.create_fileset(
         body=CreateFilesetRequest(name=fileset_name, purpose=FilesetPurpose.ENVIRONMENT), workspace=workspace
     )
-    for relative, content in _greeting_wheels_v1_package().items():
+    for relative, content in _greeting_wheels_v1_package(environment_dir).items():
         files.upload_file(content=content, path=relative, name=fileset_name, workspace=workspace)
     return fileset_name
 
@@ -1119,17 +1121,19 @@ def _greeting_target(
     *,
     collection_timeout_s: float | None = None,
     docker: bool = False,
+    self_scoring: bool = False,
 ) -> GymRunnerTarget:
     policy_route, policy_model = policy
     # As it starts, the Gym host calls the policy endpoint with this key and refuses to start on a
     # 401, so an endpoint that wants a credential needs a real one. It travels as a secret reference
     # that the host reads from its environment: sandboxed jobs reject credentials in plain variables.
     return GymRunnerTarget(
-        source=GymAgentSource(
-            component="simple_agent",
-            config="responses_api_agents/simple_agent/configs/simple_agent.yaml",
+        source=GymAgentSource(component="self_scoring")
+        if self_scoring
+        else GymAgentSource(
+            component="simple_agent", config="responses_api_agents/simple_agent/configs/simple_agent.yaml"
         ),
-        resources_server="greeting_verifier",
+        resources_server=None if self_scoring else "greeting_verifier",
         environment=FilesetRef(root=f"{workspace}/{fileset_name}"),
         num_repeats=1,
         concurrency=2,
@@ -1251,6 +1255,41 @@ def _assert_host_mounts_job_storage(pod: Mapping[str, Any]) -> None:
     assert not overlapping, (
         f"environment and workspace overlap on the PVC: {environment.get('subPath')!r} and {work.get('subPath')!r}"
     )
+
+
+@pytest.mark.gym_e2e
+@pytest.mark.gym_sandbox_e2e
+@pytest.mark.timeout(SANDBOXED_GYM_TEST_TIMEOUT_SECONDS)
+@requires_sandboxed_gym
+def test_gym_agent_scores_rollout_without_resources_server(
+    client: NemoClient,
+    evaluator_client: NemoClient,
+    evaluator_workspace: str,
+    gym_policy_api_key_secret: str,
+    tmp_path: Path,
+) -> None:
+    greeting = "hello there"
+    fileset = _upload_greeting_environment(
+        evaluator_client, evaluator_workspace, GREETING_ENVIRONMENT_DIR.with_name("gym_self_scoring_env")
+    )
+    policy = _greeting_policy(client, evaluator_workspace, greeting)
+    target = _greeting_target(evaluator_workspace, fileset, policy, gym_policy_api_key_secret, self_scoring=True)
+    tasks, _ = _greeting_task_payloads([_greeting_row(greeting)], tmp_path / "rows.jsonl")
+    job_name = _submit_agent_eval_job(
+        evaluator_client,
+        evaluator_workspace,
+        {"tasks": tasks, "target": target.model_dump(mode="json", exclude_none=True)},
+    )
+    try:
+        job = wait_for_platform_job(
+            evaluator_client, job_name, evaluator_workspace, timeout=SANDBOXED_GYM_JOB_TIMEOUT_SECONDS
+        )
+        assert job.status.lower() == "completed", _job_steps_and_report(evaluator_client, evaluator_workspace, job_name)
+        bundle = _download_agent_eval_bundle(evaluator_client, evaluator_workspace, job_name, tmp_path)
+        (trial,) = _bundle_trials(bundle)
+        assert (trial["task_id"], trial["status"], trial["metadata"]["reward"]) == (tasks[0]["id"], "completed", 1.0)
+    finally:
+        _cleanup_evaluator_job(evaluator_client, job_name)
 
 
 @pytest.mark.gym_e2e

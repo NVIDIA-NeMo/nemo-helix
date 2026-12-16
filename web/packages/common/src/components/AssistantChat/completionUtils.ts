@@ -42,12 +42,18 @@ export const getCompletionImages = (completion: unknown): ImageResponsePart[] =>
   }
 
   const images = responsePart.images;
-  if (!Array.isArray(images)) return [];
+  if (!Array.isArray(images)) {
+    return [];
+  }
 
   return images.flatMap((image) => {
-    if (typeof image !== 'object' || image === null || !('image_url' in image)) return [];
+    if (typeof image !== 'object' || image === null || !('image_url' in image)) {
+      return [];
+    }
     const imageUrl = image.image_url;
-    if (typeof imageUrl !== 'object' || imageUrl === null || !('url' in imageUrl)) return [];
+    if (typeof imageUrl !== 'object' || imageUrl === null || !('url' in imageUrl)) {
+      return [];
+    }
 
     return isImageDataUrl(imageUrl.url) ? [{ type: 'image', image: imageUrl.url }] : [];
   });
@@ -59,7 +65,9 @@ export const isChatCompletionStream = (
   value != null && typeof value === 'object' && Symbol.asyncIterator in value;
 
 export const isAbortError = (error: unknown): boolean => {
-  if (!(error instanceof Error)) return false;
+  if (!(error instanceof Error)) {
+    return false;
+  }
   return error.name === 'AbortError' || error.name === 'APIUserAbortError';
 };
 

@@ -202,6 +202,8 @@ class NHXOIDCConfig:
     workload_token_endpoint: str | None = None
     workload_audience: str | None = None
     workload_scope: str | None = None
+    token_exchange_client_id: str | None = None
+    token_exchange_endpoint: str | None = None
 
 
 def select_advertised_client(config: NHXOIDCConfig, name: OidcClientName | None = None) -> AdvertisedOidcClient:
@@ -301,7 +303,7 @@ def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
             )
         )
     defaults = [client for client in clients if client.default]
-    if len(defaults) != 1:
+    if clients and len(defaults) != 1:
         raise ValueError("OIDC discovery must advertise exactly one default client")
     for client in clients:
         if (client.name == "confidential" or client.server_side_sessions) and (
@@ -409,6 +411,8 @@ def parse_nhx_config(data: object) -> NHXOIDCConfig:
         workload_token_endpoint=_optional_string(oidc.get("workload_token_endpoint")),
         workload_audience=_optional_string(oidc.get("workload_audience")),
         workload_scope=_optional_string(oidc.get("workload_scope")),
+        token_exchange_client_id=_optional_string(oidc.get("token_exchange_client_id")),
+        token_exchange_endpoint=_optional_string(oidc.get("token_exchange_endpoint")),
     )
 
 
@@ -884,20 +888,26 @@ class OIDCTokenProvider:
                 )
 
             old_refresh_token = self.tokens.refresh_token
-            new_refresh_token = token_data.get("refresh_token", old_refresh_token)
+            replacement = token_data.get("refresh_token")
+            new_refresh_token = (
+                replacement if isinstance(replacement, str) and replacement.strip() else old_refresh_token
+            )
             refresh_token_rotated = new_refresh_token != old_refresh_token
             try:
                 new_access_token = _select_bearer_token(token_data, self.bearer_token_source)
-                self.tokens = TokenSet.from_access_token(
+                refreshed = TokenSet.from_access_token(
                     new_access_token,
                     new_refresh_token,
                     expires_in=token_data.get("expires_in") if self.bearer_token_source == "access_token" else None,
                 )
-            except (RuntimeError, ValueError):
+                if self.bearer_token_source == "id_token" and (refreshed.expires_at is None or refreshed.is_expired(0)):
+                    raise RuntimeError("OIDC refresh did not return a usable ID token. Run 'nemo auth login' again.")
+            except (RuntimeError, ValueError, OverflowError):
                 if refresh_token_rotated:
                     self.tokens = replace(self.tokens, refresh_token=new_refresh_token)
                     self._persist_tokens(refresh_token_rotated=True)
                 raise
+            self.tokens = refreshed
             logger.debug("Access token refreshed successfully (expires_at=%s)", self.tokens.expires_at)
             self._persist_tokens(refresh_token_rotated=refresh_token_rotated)
 

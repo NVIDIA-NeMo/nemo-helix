@@ -36,6 +36,7 @@ from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSo
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -515,6 +516,12 @@ class HarborRunnerTarget(_EvalTarget):
     agent_timeout_multiplier: float | None = Field(
         default=None, gt=0, description="Harbor agent-phase timeout multiplier, applied to every trial."
     )
+    verifier_timeout_multiplier: float | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Harbor verifier-phase timeout multiplier, applied to every trial.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -700,8 +707,10 @@ class GymRunnerTarget(_EvalTarget):
         description="Set by submit-time resolution of a registered `agent`, never by the submitter: the Fabric "
         "config the agent resolved to, which the staging step writes into the Gym environment package.",
     )
-    resources_server: str = Field(
-        description="Resources-server (environment) name, e.g. 'mcqa' (--resources-server).",
+    resources_server: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Resources server to select, e.g. 'mcqa'. Omit for a self-scoring Gym agent; required for registered agents.",
     )
     model_type: str = Field(
         default="inference_provider",
@@ -747,7 +756,7 @@ class GymRunnerTarget(_EvalTarget):
         description="Concurrent rollouts for `gym eval run`.",
     )
     startup_timeout_s: float = Field(
-        default=240.0,
+        default=600.0,
         gt=0,
         description="Max wait for the Gym servers to report ready: `gym env start` colocated, the host's "
         "bootstrap when sandboxed. Excludes pulling a sandboxed host's image.",
@@ -764,6 +773,7 @@ class GymRunnerTarget(_EvalTarget):
         description="Grace period for the Gym subprocess group to exit on SIGTERM before escalating to SIGKILL.",
     )
     reward_key: str = Field(default="reward", description="Key read from each rollout record.")
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("environment")
     @classmethod
@@ -796,6 +806,12 @@ class GymRunnerTarget(_EvalTarget):
             "release after 0.8."
         )
         return lifted
+
+    @model_validator(mode="after")
+    def _registered_agent_requires_resources_server(self) -> Self:
+        if isinstance(self.source, RegisteredAgentSource) and self.resources_server is None:
+            raise ValueError("`resources_server` is required to verify rollouts from a registered agent")
+        return self
 
     @model_validator(mode="after")
     def _require_builtin_agent_config_without_environment(self) -> Self:
@@ -1361,7 +1377,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix deletes it once the job succeeds.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")

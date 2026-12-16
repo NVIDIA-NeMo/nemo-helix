@@ -33,7 +33,9 @@ export const claimFileset = async (
     await filesRetrieveFileset(workspace, filesetName);
   } catch (error) {
     // Only a 404 means the name is free; anything else leaves ownership unknown.
-    if (!isNotFoundError(error)) throw error;
+    if (!isNotFoundError(error)) {
+      throw error;
+    }
     return;
   }
 
@@ -52,7 +54,9 @@ const agentExists = async (workspace: string, agentName: string): Promise<boolea
     await agentsGetAgent(workspace, agentName);
     return true;
   } catch (error) {
-    if (!isNotFoundError(error)) throw error;
+    if (!isNotFoundError(error)) {
+      throw error;
+    }
     return false;
   }
 };

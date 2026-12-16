@@ -39,7 +39,9 @@ export const OptimizationStrategySelect: FC<OptimizationStrategySelectProps> = (
       return;
     }
     const strategy = strategies.find((candidate) => candidate.name === name);
-    if (strategy) onSelect(strategy);
+    if (strategy) {
+      onSelect(strategy);
+    }
   };
 
   return (

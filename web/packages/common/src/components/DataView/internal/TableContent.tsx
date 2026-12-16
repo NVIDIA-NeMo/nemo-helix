@@ -126,13 +126,17 @@ export const TableContent = forwardRef<HTMLTableElement, TableContentProps>(
     const handleDragEnd = useCallback(
       (event: DragEndEvent) => {
         const { active, over } = event;
-        if (!active || !over || active.id === over.id) return;
+        if (!active || !over || active.id === over.id) {
+          return;
+        }
         const currentOrder = table.getState().columnOrder.length
           ? table.getState().columnOrder
           : table.getVisibleLeafColumns().map((c) => c.id);
         const oldIndex = currentOrder.indexOf(active.id as string);
         const newIndex = currentOrder.indexOf(over.id as string);
-        if (oldIndex === -1 || newIndex === -1) return;
+        if (oldIndex === -1 || newIndex === -1) {
+          return;
+        }
         table.setColumnOrder(arrayMove(currentOrder, oldIndex, newIndex));
       },
       [table]

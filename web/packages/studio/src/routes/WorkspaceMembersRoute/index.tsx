@@ -13,6 +13,8 @@ import type { WorkspaceMember } from '@nemo/sdk/generated/platform/schema';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
 import { useWorkspaceMembers } from '@studio/api/entity-store/useWorkspaceMembers';
 import { queryClient } from '@studio/api/queryClient';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { MembersDataView } from '@studio/components/dataViews/MembersDataView';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -53,6 +55,18 @@ export const WorkspaceMembersRoute: FC = () => {
     setModalMode('edit');
     setModalOpen(true);
   }, []);
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Add member',
+      keywords: ['new', 'invite', 'user', 'access'],
+      shortcut: CREATE_SHORTCUT,
+      // Same gate as the header button.
+      enabled: !isForbidden,
+      perform: openAdd,
+    },
+  ]);
 
   const closeModal = useCallback(() => {
     setModalOpen(false);

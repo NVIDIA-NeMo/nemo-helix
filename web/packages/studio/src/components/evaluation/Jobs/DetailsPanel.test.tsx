@@ -4,6 +4,7 @@
 import { getGetEvaluationQueryKey } from '@nemo/sdk/generated/platform/evaluations';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { DetailsPanel } from '@studio/components/evaluation/Jobs/DetailsPanel';
+import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS, ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { metricEvaluationJob1 } from '@studio/mocks/evaluation/v1/evaluations';
@@ -12,7 +13,8 @@ import { server } from '@studio/mocks/node';
 import { getExperimentDetailRoute } from '@studio/routes/utils';
 import { mockUseParams } from '@studio/tests/util/mockUseParams';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { generatePath } from 'react-router';
 
@@ -138,14 +140,103 @@ describe('DetailsPanel', () => {
     expect(screen.queryByText('Job exited with code 1')).not.toBeInTheDocument();
   });
 
+  describe('cancel', () => {
+    const activeJob = { ...metricEvaluationJob1, status: HelixJobStatus.active };
+    const cancelUrl = `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/evaluate/jobs/:name/cancel`;
+
+    const openDialog = async () => {
+      const user = userEvent.setup();
+      renderRoute(<DetailsPanel evaluationJob={activeJob} />, {
+        history: testPath,
+        routes: [
+          {
+            path: ROUTES.workspace.evaluationMetricDetails!,
+            element: <DetailsPanel evaluationJob={activeJob} />,
+          },
+        ],
+      });
+      await user.click(await screen.findByRole('button', { name: 'Cancel Job' }));
+      const dialog = await screen.findByRole('dialog');
+      return { user, dialog };
+    };
+
+    afterEach(() => {
+      server.resetHandlers();
+    });
+
+    it('asks before cancelling, then requests cancellation', async () => {
+      let posts = 0;
+      server.use(
+        http.post(cancelUrl, () => {
+          posts += 1;
+          return HttpResponse.json(activeJob);
+        })
+      );
+
+      const { user, dialog } = await openDialog();
+
+      expect(
+        within(dialog).getByText(`Cancel evaluation job '${activeJob.name}'?`)
+      ).toBeInTheDocument();
+      expect(posts).toBe(0);
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Evaluation Job' }));
+
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+        'Job cancellation requested'
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(posts).toBe(1);
+    });
+
+    it('closes and shows the API detail as an error toast when cancelling fails', async () => {
+      server.use(
+        http.post(cancelUrl, () =>
+          HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
+        )
+      );
+
+      const { user, dialog } = await openDialog();
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Evaluation Job' }));
+
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    });
+
+    it('offers no Cancel Job button once the job has finished', async () => {
+      renderRoute(<DetailsPanel evaluationJob={metricEvaluationJob1} />, {
+        history: testPath,
+        routes: [
+          {
+            path: ROUTES.workspace.evaluationMetricDetails!,
+            element: <DetailsPanel evaluationJob={metricEvaluationJob1} />,
+          },
+        ],
+      });
+
+      expect(await screen.findByText('Details')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Cancel Job' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('experiments', () => {
     const publishedRun = {
       ...metricEvaluationJob1,
       spec: {
         ...metricEvaluationJob1.spec,
-        publication: { intake: { evaluation_id: 'eval-a' } },
+        publication: { intake: { evaluation_name: 'eval-a' } },
       },
     };
+    // A job stored before `evaluation_id` was renamed to `evaluation_name`.
+    const legacyPublishedRun = {
+      ...metricEvaluationJob1,
+      spec: {
+        ...metricEvaluationJob1.spec,
+        publication: { intake: { evaluation_id: 'eval-a' } },
+      },
+    } as unknown as typeof metricEvaluationJob1;
     const evaluationWith = (experiments: Array<{ id: string; name: string }>) =>
       http.get(mockApiUrl(getGetEvaluationQueryKey, ':workspace', ':name'), () =>
         HttpResponse.json({
@@ -180,6 +271,14 @@ describe('DetailsPanel', () => {
       const link = await screen.findByRole('link', { name: 'nightly' });
       expect(link).toHaveAttribute('href', getExperimentDetailRoute(workspace, 'nightly'));
       expect(screen.getByText('Experiment')).toBeInTheDocument();
+    });
+
+    it('still links the experiment for a job stored with the legacy evaluation_id key', async () => {
+      server.use(evaluationWith([{ id: 'exp-1', name: 'nightly' }]));
+
+      renderPanel(legacyPublishedRun);
+
+      expect(await screen.findByRole('link', { name: 'nightly' })).toBeInTheDocument();
     });
 
     it('links every experiment of an evaluation that belongs to several', async () => {

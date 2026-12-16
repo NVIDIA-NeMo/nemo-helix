@@ -22,7 +22,9 @@ import {
 
 const optionFor = (columnType: string, samplerType?: string): ColumnTypeOption => {
   const found = findColumnOption({ columnType, samplerType } as never);
-  if (!found) throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  if (!found) {
+    throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  }
   return found;
 };
 
@@ -329,7 +331,9 @@ describe('sampler columns', () => {
 
 describe('sampler-showcase template', () => {
   const showcase = FILESET_TEMPLATES.find((t) => t.id === 'sampler-showcase');
-  if (!showcase) throw new Error('sampler-showcase template is missing');
+  if (!showcase) {
+    throw new Error('sampler-showcase template is missing');
+  }
 
   it('covers every previewable sampler sub-type in the palette', () => {
     // The managed `person` sampler is intentionally excluded — it needs downloaded
@@ -515,7 +519,9 @@ describe('llm-judge columns', () => {
 
 describe('preference-pairs template', () => {
   const template = FILESET_TEMPLATES.find((t) => t.id === 'preference-pairs');
-  if (!template) throw new Error('preference-pairs template is missing');
+  if (!template) {
+    throw new Error('preference-pairs template is missing');
+  }
 
   it('builds a valid llm-judge column with scores', () => {
     const columns = buildColumnsFromTemplate(template.columns);

@@ -29,22 +29,30 @@ export interface ParseAtifResult {
  * This is deliberately shallow — the service remains the authority on the full schema.
  */
 const validate = (value: unknown): string | null => {
-  if (!isPlainObject(value)) return 'Expected a JSON object describing one ATIF trajectory.';
+  if (!isPlainObject(value)) {
+    return 'Expected a JSON object describing one ATIF trajectory.';
+  }
 
   const { schema_version: schemaVersion, agent, steps } = value;
 
-  if (typeof schemaVersion !== 'string') return 'Missing required field "schema_version".';
+  if (typeof schemaVersion !== 'string') {
+    return 'Missing required field "schema_version".';
+  }
   if (!SCHEMA_VERSIONS.has(schemaVersion)) {
     return `Unsupported schema_version "${schemaVersion}". Expected one of ${[...SCHEMA_VERSIONS].join(', ')}.`;
   }
 
-  if (!isPlainObject(agent)) return 'Missing required field "agent".';
+  if (!isPlainObject(agent)) {
+    return 'Missing required field "agent".';
+  }
   if (typeof agent.name !== 'string' || agent.name.length === 0) {
     return 'Field "agent.name" must be a non-empty string.';
   }
 
   if (steps !== undefined) {
-    if (!Array.isArray(steps)) return 'Field "steps" must be an array.';
+    if (!Array.isArray(steps)) {
+      return 'Field "steps" must be an array.';
+    }
     const misnumbered = steps.findIndex(
       (step, index) => !isPlainObject(step) || step.step_id !== index + 1
     );
@@ -85,7 +93,9 @@ export const parseAtifValue = (label: string, parsed: unknown): ParseAtifResult 
 
 /** Parses one JSON document into ATIF trajectories. */
 export const parseAtifDocument = (label: string, text: string): ParseAtifResult => {
-  if (text.trim().length === 0) return { traces: [], failures: [] };
+  if (text.trim().length === 0) {
+    return { traces: [], failures: [] };
+  }
 
   try {
     return parseAtifValue(label, JSON.parse(text));

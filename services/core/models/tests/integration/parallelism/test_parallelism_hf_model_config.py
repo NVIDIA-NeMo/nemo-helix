@@ -64,6 +64,16 @@ MODEL_TEST_CASES = [
         "note": "Source: https://huggingface.co/nvidia/NVIDIA-Nemotron-Nano-9B-v2/discussions",
     },
     {
+        "id": "nemotron_3_nano_4b_untrusted",
+        "model_id": "nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16",
+        "is_trusted": False,
+        "checkpoint_model_name": "NemotronHForCausalLM",
+        "expected_moe": False,
+        "expected_num_nextn_predict_layers": None,
+        "description": "Nemotron 3 Nano 4B (dense) read through transformers' NemotronHConfig, whose "
+        "class defaults include n_routed_experts=8 and num_nextn_predict_layers=0",
+    },
+    {
         "id": "gpt_oss_20b",
         "model_id": "openai/gpt-oss-20b",
         "checkpoint_model_name": "GptOssForCausalLM",
@@ -107,7 +117,7 @@ def test_model_config_detection(test_case):
     """
     model_id = test_case["model_id"]
 
-    is_trusted = "NVIDIA-Nemotron" in model_id
+    is_trusted = test_case.get("is_trusted", "NVIDIA-Nemotron" in model_id)
     config = infer_model_cfg_from_hf(model_id, is_trusted=is_trusted)
 
     ckpt_model_name = test_case["checkpoint_model_name"]
@@ -139,6 +149,10 @@ def test_model_config_detection(test_case):
             )
     else:
         assert config.moe_config is None, f"Should not detect MoE for {model_id}"
+        assert config.num_experts is None, f"Should not record experts for {model_id}"
+
+    if "expected_num_nextn_predict_layers" in test_case:
+        assert config.num_nextn_predict_layers == test_case["expected_num_nextn_predict_layers"]
 
 
 PRECISION_TEST_CASES = [

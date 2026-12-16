@@ -45,7 +45,9 @@ export const WorkspaceProvider: FC<WorkspaceProviderProps> = ({ children }) => {
         enabled: !!selectedWorkspace && isTokenActive,
         retry: (failureCount, err) => {
           const status = err.response?.status;
-          if (status === 401 || status === 403) return false;
+          if (status === 401 || status === 403) {
+            return false;
+          }
           return failureCount < 3;
         },
       },

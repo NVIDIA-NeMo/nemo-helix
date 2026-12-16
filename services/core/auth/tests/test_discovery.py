@@ -279,6 +279,35 @@ async def test_workload_capability_is_sourced_from_workload_profile() -> None:
     assert result.oidc.workload_scope == "openid email groups"
 
 
+@pytest.mark.parametrize("with_workload", [False, True])
+@pytest.mark.parametrize("with_external_exchange", [False, True])
+@pytest.mark.asyncio
+async def test_discovery_advertises_external_exchange_independently(
+    with_workload: bool, with_external_exchange: bool
+) -> None:
+    _set_config(
+        OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer="https://sso.example.com",
+            public_client=_public_client(token_exchange=with_external_exchange),
+            confidential_client=_confidential_client(),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="NHX_AUTH_SESSION_ENCRYPTION_KEY"),
+            workload=OIDCWorkloadConfig(client_id="internal") if with_workload else None,
+        )
+    )
+
+    result = await get_auth_discovery()
+    assert result.oidc is not None
+    (default_client,) = [client for client in result.oidc.clients if client.default]
+    assert default_client.client_id == "test-public"
+    assert result.oidc.token_exchange_client_id == ("test-public" if with_external_exchange else None)
+    endpoint = "https://127.0.0.1:18082/apis/auth/token"
+    assert result.oidc.token_exchange_endpoint == (endpoint if with_external_exchange else None)
+    assert result.oidc.workload_token_exchange_enabled == with_workload
+    assert result.oidc.workload_client_id == ("internal" if with_workload else None)
+
+
 @pytest.mark.asyncio
 async def test_auth_disabled_has_no_oidc_document() -> None:
     Configuration.set_override(AuthConfig(enabled=False, oidc=OIDCConfig(enabled=False)))

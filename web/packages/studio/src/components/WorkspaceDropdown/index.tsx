@@ -22,8 +22,8 @@ import {
 } from '@nvidia/foundations-react-core';
 import { dataTestIds } from '@studio/components/WorkspaceDropdown/constants';
 import { useRecentWorkspaces } from '@studio/components/WorkspaceDropdown/useRecentWorkspaces';
+import { useSwitchWorkspace } from '@studio/components/WorkspaceDropdown/useSwitchWorkspace';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
-import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { useBoolean } from '@studio/util/hooks/useBoolean';
 import cn from 'classnames';
 import {
@@ -35,7 +35,7 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router';
+import { useParams } from 'react-router';
 
 const loadWorkspaceCreateModal = () => import('@studio/components/WorkspaceCreateModal');
 
@@ -49,16 +49,13 @@ interface Props {
   onValueChange?: (value: string) => void;
 }
 
-const URL_SEGMENT_ALLOWLIST = new Set(['new', 'launch', 'focused-view']);
-
 // TODO: Pagination
 export const WorkspaceDropdown: FC<Props> = ({ onValueChange }) => {
-  const navigate = useNavigate();
-  const location = useLocation();
   const [filter, setFilter] = useState('');
   const [open, setOpen] = useState(false);
   const { workspace: activeWorkspaceName } = useParams();
   const { recentWorkspaces, addRecentWorkspace } = useRecentWorkspaces();
+  const switchWorkspace = useSwitchWorkspace();
 
   const mostRecentWorkspace = recentWorkspaces?.[0];
 
@@ -133,28 +130,8 @@ export const WorkspaceDropdown: FC<Props> = ({ onValueChange }) => {
       return;
     }
 
-    const newworkspace = newWorkspace.name;
-    const segments = location.pathname.split('/');
-    // Segments should be: empty string, 'workspaces', workspace name, subpaths.
-    // In most cases we only want the first 3, because after the 3rd segment
-    // it tends to be resources that are specific to that workspace, but there
-    // are a small handful of exceptions where we want the 4th segment, for
-    // detail views or creating a new instance of something.
-    if (segments[1] === 'workspaces' && segments[2] === activeWorkspaceName) {
-      segments[2] = newworkspace;
-
-      let segmentLength = 4;
-      if (URL_SEGMENT_ALLOWLIST.has(segments[4])) {
-        segmentLength = 5;
-      }
-      const newPath = segments.slice(0, segmentLength).join('/');
-      navigate(newPath);
-    } else {
-      navigate(getWorkspaceDetailsDefaultRoute(newworkspace));
-    }
-
-    addRecentWorkspace(newworkspace);
-    onValueChange?.(newworkspace);
+    switchWorkspace(newWorkspace.name);
+    onValueChange?.(newWorkspace.name);
   };
 
   if (!activeWorkspaceName) {

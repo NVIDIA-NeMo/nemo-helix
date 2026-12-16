@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { setRuntimeConfig, resetRuntimeConfig } from '@nemo/runtime-config';
 import {
   useDownloadFileAsArrayBuffer,
   useFetchFileAsArrayBuffer,
@@ -33,10 +34,16 @@ type Handlers = {
 let handlers: Handlers | undefined;
 const terminateWorker = vi.fn();
 
+afterEach(() => {
+  resetRuntimeConfig();
+});
+
 describe('useDownloadFileAsArrayBuffer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     handlers = undefined;
+    // The deployment's settings, as the page would have read them from index.html.
+    setRuntimeConfig({ VITE_PLATFORM_BASE_URL: 'https://platform.example.test' });
 
     mockUseWorkers.mockReturnValue({
       createWorker: ((_worker: unknown, opts: Handlers) => {
@@ -53,7 +60,7 @@ describe('useDownloadFileAsArrayBuffer', () => {
       path: 'data/a.txt',
     });
 
-  it('posts the downloadAsFile message with workspace/dataset/path/accessToken', async () => {
+  it('posts the downloadAsFile message with workspace/dataset/path/accessToken/runtimeConfig', async () => {
     const promise = download();
     // Resolve so the test does not hang.
     handlers?.onMessage({ data: { done: true, arrayBuffer: new ArrayBuffer(1) } });
@@ -66,6 +73,8 @@ describe('useDownloadFileAsArrayBuffer', () => {
       dataset: 'ds',
       path: 'data/a.txt',
       accessToken: 'test-token',
+      // The worker has no document, so it gets the deployment's settings this way.
+      runtimeConfig: { VITE_PLATFORM_BASE_URL: 'https://platform.example.test' },
     });
   });
 

@@ -69,6 +69,7 @@ Rules that apply to every format:
 - Every `config_paths` entry is relative, contains no `..`, is not a symlink, and exists in the package.
 - No `.jsonl` anywhere in the package.
 - `wheels/` is non-empty and contains only `.whl` files, for the two wheels formats.
+- `server-wheels/`, if present, is flat and holds only wheels, source archives and the packager's marker file, for the two wheels formats.
 - Unknown manifest keys are rejected.
 
 ## How dependencies are installed
@@ -93,7 +94,9 @@ A `wheels-v1` job runs with no egress only when `wheels/` carries all of:
 - `ray[default]` and `openai` at the versions the image pins, which Gym appends to every install;
 - **`pip`** — `uv venv --seed` installs it into each new virtualenv _before_ any dependency install, resolving it like any other package.
 
-The virtualenv is created empty, so nothing carries over from the image. Completeness of `wheels/` is what makes an offline run work, not the format name. Full detail: [GRPO Environment Packages](/documentation/customizer-reference/tutorials/grpo-environment-packages#dependencies).
+Servers the package does not ship, such as `simple_agent`, `vllm_model` and the `legacy_agent` relay, are built from the image's Gym checkout with `uv sync --locked` against **their own** `uv.lock`. Offline that reads only the uv cache and ignores `wheels/`, and the locks pin different versions than the training image (for example `virtualenv`). The packager therefore also writes `server-wheels/`: the exact versions those locks pin that `wheels/` lacks (source archives for pins with no wheel). It is a search pool only and may hold several versions of one project. When present, the Gym host names a package index, so Gym installs each locked server with `uv pip install --no-deps` from the pool instead.
+
+The virtualenv is created empty, so nothing carries over from the image. Completeness of `wheels/` and `server-wheels/` is what makes an offline run work, not the format name. Full detail: [GRPO Environment Packages](/documentation/customizer-reference/tutorials/grpo-environment-packages#dependencies).
 
 `adapter-wheels-v1` can run without network access at job start. Its converter builds
 source-only dependencies such as `verifiers` into wheels, and the image-bundled harness
@@ -520,6 +523,16 @@ All GRPO knobs live under `training`, including `policy_backend` (a sibling of `
 | `router_aux_loss_coef`       | Unset                     | MoE router auxiliary-loss coefficient, applied as a **top-level** HuggingFace config override. Set `0.0` to drop the load-balancing term during RL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `hf_config_overrides`        | Unset                     | Passed to NeMo-RL verbatim and forwarded to the training model as config kwargs and to vLLM as `hf_overrides`. Nested keys are preserved, so use this for models that namespace their config — Qwen3.5 reads `router_aux_loss_coef` under `text_config`.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `automodel_kwargs`           | Unset                     | Passed through to Automodel. `{"force_hf": true}` loads stock HuggingFace modules when a model's custom backbone is not compatible with the parallelizer. Requires `policy_backend: automodel`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+### Image limit for vision models with tools
+
+For vision models, vLLM limits the images in one prompt. The default limit is the most inline images in any dataset row, plus one tool-returned image for each turn after the first (`max_rollout_turns - 1`). A prompt over the limit fails with HTTP 400.
+
+If a tool returns more than one image per turn, set a higher limit:
+
+```json
+"vllm_kwargs": { "limit_mm_per_prompt": { "image": 4 } }
+```
 
 <Warning>
   Setting `router_aux_loss_coef` **and** a `router_aux_loss_coef` key inside

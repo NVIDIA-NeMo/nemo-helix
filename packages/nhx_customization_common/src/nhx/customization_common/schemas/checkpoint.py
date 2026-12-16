@@ -45,8 +45,13 @@ class CheckpointTraits:
     vision_processor_keys: tuple[str, ...] | None = None
 
     @property
-    def declares_nextn_predict_layers(self) -> bool:
-        return self.num_nextn_predict_layers is not None
+    def has_mtp_layers(self) -> bool:
+        """True when the checkpoint has multi-token prediction layers for training to turn off.
+
+        A depth of 0 means there are none, so no override is sent: a model class without the
+        field (such as Nemotron 3 Nano 4B's remote code) would reject it as an unknown kwarg.
+        """
+        return (self.num_nextn_predict_layers or 0) > 0
 
 
 def lora_uses_default_targets(target_modules: list[str] | None, exclude_modules: list[str] | None) -> bool:

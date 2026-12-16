@@ -3,7 +3,7 @@
 
 import { StatTile } from '@nemo/common/src/components/StatTile';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
-import { Grid } from '@nvidia/foundations-react-core';
+import { Grid, Stack } from '@nvidia/foundations-react-core';
 import {
   CUSTOMIZER_ENABLED,
   EVALS_ENABLED,
@@ -15,6 +15,7 @@ import {
   getEvaluationResultsRoute,
   getExperimentRoute,
 } from '@studio/routes/utils';
+import { ServicesDegradedBanner } from '@studio/routes/WorkspaceDashboardHomeRoute/ServicesDegradedBanner';
 import {
   useDashboardStatCounts,
   type DashboardStatCount,
@@ -42,8 +43,6 @@ interface StatTileConfig {
   readonly count: DashboardStatCount;
 }
 
-// A failed fetch must never look like a confirmed "0" — both show the same
-// placeholder, and StatTile's border tints red for the error case.
 const formatCount = ({ isLoading, isError, value }: DashboardStatCount) =>
   isLoading || isError ? '—' : String(value ?? 0);
 
@@ -107,18 +106,20 @@ export const StatTileRow: FC<StatTileRowProps> = ({
   }
 
   return (
-    <Grid colMinWidth={TILE_MIN_WIDTH} gap="density-md">
-      {visibleTiles.map((tile) => (
-        <StatTile
-          key={tile.key}
-          variant="actionable"
-          label={tile.label}
-          value={formatCount(tile.count)}
-          icon={tile.icon}
-          to={tile.to}
-          status={tile.count.isError ? 'error' : undefined}
-        />
-      ))}
-    </Grid>
+    <Stack gap="density-md">
+      {visibleTiles.some((tile) => tile.count.isError) && <ServicesDegradedBanner />}
+      <Grid colMinWidth={TILE_MIN_WIDTH} gap="density-md">
+        {visibleTiles.map((tile) => (
+          <StatTile
+            key={tile.key}
+            variant="actionable"
+            label={tile.label}
+            value={formatCount(tile.count)}
+            icon={tile.icon}
+            to={tile.to}
+          />
+        ))}
+      </Grid>
+    </Stack>
   );
 };

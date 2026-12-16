@@ -50,6 +50,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     gym_scoring_metrics,
     natively_scored_components,
     read_run_aggregations,
+    reject_reward_views,
     require_full_coverage,
     trials_from_rollouts,
 )
@@ -129,7 +130,7 @@ class GymAgentTaskRunner:
         Satisfies :class:`~nhx_evals_sdk.agent_eval.trials.TrialAwareMetricsProvider`: a multi-reward
         resources-server's components are known only once rollouts exist.
         """
-        return gym_scoring_metrics(task, trials)
+        return gym_scoring_metrics(task, trials, scoring=self._config.scoring)
 
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` mapped onto typed aggregate scores, namespaced ``runner.gym.<metric>``.
@@ -175,6 +176,7 @@ class GymAgentTaskRunner:
     ) -> list[AgentEvalTrial]:
         run_id = config.run_id if config is not None and config.run_id else str(uuid4())
         cfg = self._config
+        reject_reward_views(tasks, cfg.scoring)
         self._run_aggregations = None  # reset per run so a reused runner never leaks a prior run's numbers
         self._component_names: frozenset[str] = frozenset()
         # don't cache the resolved env secrets in self because they may change between runs
@@ -216,7 +218,7 @@ class GymAgentTaskRunner:
         finally:
             if self._progress is not None:
                 await tell(self._progress.stopped())
-        self._run_aggregations = read_run_aggregations(rollouts_path)
+        self._run_aggregations = None if cfg.scoring == "external" else read_run_aggregations(rollouts_path)
         trials = trials_from_rollouts(
             rollouts_path,
             tasks,
@@ -224,6 +226,7 @@ class GymAgentTaskRunner:
             run_id=run_id,
             reward_key=cfg.reward_key,
             capture_dir=model_call_capture_dir(work_dir),
+            scoring=cfg.scoring,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._component_names = natively_scored_components(tasks, trials)
@@ -243,7 +246,7 @@ class GymAgentTaskRunner:
 
         Running it every time is worth the second it costs. A config mistake otherwise surfaces after
         ``gym env start`` has brought up a Ray cluster and several uvicorn servers, as a readiness
-        timeout up to ``startup_timeout_s`` (240s by default) whose message says nothing about the
+        timeout up to ``startup_timeout_s`` (600s by default) whose message says nothing about the
         actual problem.
         """
         proc = await asyncio.create_subprocess_exec(
@@ -264,15 +267,14 @@ class GymAgentTaskRunner:
         except TimeoutError:
             await terminate(proc, grace_s=self._config.shutdown_grace_s)
             raise RuntimeError(
-                f"`gym env validate` did not finish within {VALIDATE_TIMEOUT_S}s for resources-server "
-                f"{self._config.resources_server!r}"
+                f"`gym env validate` did not finish within {VALIDATE_TIMEOUT_S}s for {self._config.selection_label}"
             ) from None
 
         report = stdout.decode("utf-8", errors="replace").strip()
         (work_dir / "gym_validate.log").write_text(report, encoding="utf-8")
         if proc.returncode != 0:
             raise RuntimeError(
-                f"Gym rejected the composed config for resources-server {self._config.resources_server!r} "
+                f"Gym rejected the composed config for {self._config.selection_label} "
                 f"before any server started. `gym env validate` said:\n\n{report}"
             )
         logger.debug("gym env validate: %s", report)
@@ -484,7 +486,7 @@ class GymAgentTaskRunner:
                 "that emitted it."
             )
         return (
-            f"Gym servers for resources-server {cfg.resources_server!r} were not ready within "
+            f"Gym servers for {cfg.selection_label} were not ready within "
             f"startup_timeout_s={cfg.startup_timeout_s}s. {detail}\n"
             f"Full startup output: {env_log}\n"
             "If the environment installs heavy dependencies or builds a container image on first run, "
@@ -500,7 +502,7 @@ class GymAgentTaskRunner:
         exception has to carry the reason itself.
         """
         return (
-            f"`gym env start` for resources-server {self._config.resources_server!r} exited early "
+            f"`gym env start` for {self._config.selection_label} exited early "
             f"(rc={returncode}) before all servers were ready.\n"
             f"Full startup output: {env_log}\n"
             f"{startup_output_excerpt(env_log_text)}"

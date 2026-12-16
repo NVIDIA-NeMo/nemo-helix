@@ -73,7 +73,9 @@ describe('useAgentModelsChatStatus', () => {
 
   it('also checks models passed alongside the config', async () => {
     vi.mocked(getVirtualModel).mockImplementation(async (_workspace, name) => {
-      if (name === 'gone') throw { response: { status: 404 } };
+      if (name === 'gone') {
+        throw { response: { status: 404 } };
+      }
       return virtualModel();
     });
 

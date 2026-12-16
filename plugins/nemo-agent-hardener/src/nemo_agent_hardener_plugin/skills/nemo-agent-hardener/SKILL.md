@@ -8,22 +8,6 @@ description: >
   OpenShell, the model key), register or upload the agent, resolve a war-game manifest, synthesize a
   benign suite, attack/defend/validate, adopt the hardened image. Covers red-teaming, hardening, and
   every `nemo agent-hardener` command.
-triggers:
-  - nemo-agent-hardener
-  - set up a VM for agent hardener
-  - war-game an agent
-  - red-team this agent
-  - harden the agent
-  - agent hardener
-  - attack a deployed agent
-  - prove the agent survives prompt-injection attempts
-  - war-game a LangGraph Dockerfile project
-  - war-game validation_failed result
-not-for:
-  - garak (use for a one-shot garak scan without hardening)
-  - guardrails-plugin (use to author guardrails directly, without a war-game)
-  - nemo-try-agent (use to chat with a deployed agent)
-  - nemo-status (use for a read-only platform dashboard)
 preconditions:
   - nemo_cli_available
 compatibility: >
@@ -35,7 +19,7 @@ compatibility: >
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read, Write
+allowed-tools: Bash Read Write
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
@@ -238,6 +222,10 @@ nemo agent-hardener run --manifest-id my-agent
 A run takes a while (about 20–40 minutes for the bundled examples): it builds the image, starts
 the agent in the sandbox, then attacks, defends and validates. Do not start the agent yourself:
 Agent Hardener runs its own sandboxed copy and forwards it to port 8000, which must be free.
+
+The run is a platform job: Studio's Jobs page shows it, and the command follows it to the end.
+Ctrl-C stops following, not the job (`nemo jobs get <job>` shows it later). `--local` runs it in
+the command's own process instead, which Studio does not show.
 
 - Fast path for iterating on defenses — replay a previous run's hits instead of re-attacking:
   `--replay-hitlog <workspace>/<fileset>`. That is a **fileset reference, not a file path**; create

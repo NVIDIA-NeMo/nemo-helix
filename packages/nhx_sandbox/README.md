@@ -25,6 +25,7 @@ One interface for every sandbox backend, so Harbor environments and Gym brokers 
     kwargs:
       backend: <registered backend name>
       backend_options: {}
+      inject_skills: true   # only when the job gives its agent skills
   ```
 
   It describes each task's sandbox as a `SandboxSpec` and asks the backend's `check` first, so a task the backend can't run fails before any sandbox is created. All trials in a process share one backend instance per configuration. Compose tasks, GPU types and streamed output are refused, because backends can't express them yet.

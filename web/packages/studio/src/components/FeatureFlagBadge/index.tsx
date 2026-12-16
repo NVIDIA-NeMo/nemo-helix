@@ -14,7 +14,9 @@ interface FeatureFlagBadgeProps {
 }
 
 export const FeatureFlagBadge: FC<FeatureFlagBadgeProps> = ({ flag }) => {
-  if (featureFlags[flag] !== PREVIEW) return null;
+  if (featureFlags[flag] !== PREVIEW) {
+    return null;
+  }
 
   return (
     <Tooltip

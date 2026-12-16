@@ -3434,10 +3434,11 @@ components:
           - docker
           - k8s
           - openshell
+          - opensandbox
           title: Deployment Mode
           description: Runtime backend for this deployment. 'subprocess' (default)
-            reads the loopback 'endpoint'; 'docker'/'k8s'/'openshell' read the projected
-            'endpoints'.
+            reads the loopback 'endpoint'; 'docker'/'k8s'/'openshell'/'opensandbox'
+            read the projected 'endpoints'.
           default: subprocess
         endpoint:
           type: string
@@ -4063,6 +4064,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -4153,14 +4164,16 @@ components:
           - docker
           - k8s
           - openshell
+          - opensandbox
           title: Deployment Mode
-          description: 'Runtime backend: subprocess (default), docker, k8s, or openshell.'
+          description: 'Runtime backend: subprocess (default), docker, k8s, openshell,
+            or opensandbox.'
           default: subprocess
         image:
           type: string
           title: Image
-          description: Container image for docker/k8s/openshell modes. When omitted,
-            uses the agent's reference.container_image, then deployments.default_image.
+          description: Container image for docker/k8s/openshell/opensandbox modes.
+            When omitted, uses the agent's reference.container_image, then deployments.default_image.
             Ignored for subprocess.
           default: ''
         use_image_entrypoint:
@@ -4395,6 +4408,7 @@ components:
           - docker
           - k8s
           - openshell
+          - opensandbox
           title: Mode
           description: The deployment mode.
         enabled:
@@ -5593,6 +5607,8 @@ components:
         a
 
         control update, an omitted or null value keeps the job''s current value.'
+    JsonValue:
+      title: JsonValue
     LogLine:
       properties:
         timestamp:
