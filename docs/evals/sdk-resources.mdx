@@ -132,7 +132,8 @@ with NemoClient.from_config() as client:
 ```
 
 For a single status check, call `agent_job.get_job_status()`. Both agent and dataset jobs accept
-`on_progress` in `wait_until_done()`. Each successful poll calls it once, including the final poll.
+`on_progress` in `wait_until_done()`. Each successful poll calls it once with a snapshot of the
+status response, including the final poll.
 Counts appear when the runner reports them. A failed or cancelled job raises `RuntimeError`
 after the callback. A timeout raises `TimeoutError`. The default limits are 600 seconds pending
 and 3,600 seconds outside pending, configurable with `pending_timeout_seconds` and `job_timeout_seconds`.
@@ -148,7 +149,7 @@ async def monitor(job_name: str) -> None:
     async with AsyncNemoClient.from_config() as client:
         evaluator = AsyncEvaluator.from_client(client)
         job = await evaluator.get_agent_eval_job_resource(job_name)
-        await job.wait_until_done(on_progress=show_progress)
+        await job.wait_until_done(on_progress=lambda status: print(status.status.value, flush=True))
 ```
 
 For `submit(metric=..., dataset=...)`, reconnect with `get_job_resource()`. Looking up a job in

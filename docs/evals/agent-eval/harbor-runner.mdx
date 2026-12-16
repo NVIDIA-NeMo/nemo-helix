@@ -607,6 +607,12 @@ completed
   `agent_model_name="nvidia/nemotron-3-super-120b-a12b"` preserves the full model ID and
   uses the configured provider and credentials. See [Run a NeMo Fabric Agent inside Harbor](/documentation/evaluate-models/agent-eval/harbor-fabric-agent).
 
+  If you import `nemo_fabric.integrations.harbor:FabricAgent` directly, it infers the provider
+  from the first part of a slash-separated ID by default. To specify both the provider and
+  credential variable, set `agent_kwargs["fabric_model_config"]` to
+  `{"provider": "openai", "model": "nvidia/nemotron-3-super-120b-a12b", "api_key_env": "NVIDIA_API_KEY"}`.
+  If you also set `agent_model_name`, use that same full model ID.
+
   On the platform's `HarborRunnerTarget` these three are one field, `source`, so a spec names exactly
   one agent: `{"name": "oracle", "model": {"name": ...}}` for a built-in agent or
   `{"import_path": "my_agent_module:MyAgent", "model_name": ...}` for your own. A built-in agent can

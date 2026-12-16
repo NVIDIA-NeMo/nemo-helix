@@ -887,6 +887,7 @@ def test_runtime_config_defaults_and_runner_requires_a_source() -> None:
         ("extra_env", None, "env_vars.*env_secrets"),
         ("model_name", "pkg:Agent", "agent_model_name"),
         ("logs_dir", None, "log directory"),
+        ("cls", None, "factory class"),
         ("name", None, "agent_name"),
         ("import_path", "pkg:Agent", "agent_import_path"),
     ],
@@ -897,9 +898,17 @@ def test_agent_kwargs_cannot_repeat_factory_arguments(key: str, import_path: str
     assert "private-value" not in str(exc.value)
 
 
-def test_imported_agent_can_still_accept_a_name() -> None:
-    config = HarborRuntimeConfig(agent_import_path="pkg:Agent", agent_kwargs={"name": "reviewer"})
+@pytest.mark.parametrize("field", ["agent_import_path", "agent_name"])
+def test_imported_agent_can_still_accept_a_name(field: str) -> None:
+    config = HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"name": "reviewer"}})
     assert config.agent_kwargs["name"] == "reviewer"
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.import_path"):
+        HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"import_path": "pkg:Other"}})
+
+
+def test_acp_registry_shorthand_uses_the_named_agent_factory() -> None:
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.name"):
+        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs={"name": "override"})
 
 
 def test_runtime_config_refuses_plaintext_credentials_in_agent_kwargs() -> None:

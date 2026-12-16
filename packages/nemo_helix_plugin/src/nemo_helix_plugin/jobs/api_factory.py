@@ -609,8 +609,6 @@ class JobRouteOption(StrEnum):
     RERUN = auto()
     # Create takes ``?dry_run=true``: check the job as create would, and create nothing.
     DRY_RUN = auto()
-    # Collections with distinct sources can reject a wrong-kind GET before rendering its spec.
-    CHECK_SOURCE_ON_GET = auto()
 
 
 class HelixJobResultRoute(BaseModel):
@@ -1166,6 +1164,7 @@ def job_route_factory(
     store_spec: SpecStorer | None = None,
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
+    get_job_sources: frozenset[str] | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1184,6 +1183,8 @@ def job_route_factory(
             and the resolved job_name for configuring outputs.
             job_name is None when no name was provided and no generator exists.
         route_options: Which routes to enable (defaults to CORE).
+        get_job_sources: If set, only render a named GET for these stored sources. This can include
+            earlier names of the same collection without changing list filters or mutation routes.
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
             Removed from public specs and task configuration. Scopes every route.
@@ -1854,10 +1855,10 @@ def job_route_factory(
             job_resp = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
-            if JobRouteOption.CHECK_SOURCE_ON_GET in route_options and job_resp.source != service_name:
+            if get_job_sources is not None and job_resp.source not in get_job_sources:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Job '{name}' does not belong to the {job_type} job collection in workspace '{workspace}'.",
+                    detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",
                 )
             return from_response(job_resp)
 

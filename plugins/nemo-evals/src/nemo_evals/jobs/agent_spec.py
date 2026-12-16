@@ -1240,7 +1240,11 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
     def _validate_harbor_agent_kwargs(self) -> Self:
         # Validate new submissions here so jobs stored before this check remain readable.
         if isinstance(self.target, HarborRunnerTarget):
-            validate_harbor_agent_kwargs(self.target.agent_kwargs, imported=self.target.agent_import_path is not None)
+            validate_harbor_agent_kwargs(
+                self.target.agent_kwargs,
+                agent_name=self.target.agent_name,
+                agent_import_path=self.target.agent_import_path,
+            )
         return self
 
     @model_validator(mode="after")

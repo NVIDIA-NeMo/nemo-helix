@@ -15,9 +15,11 @@ import pytest
 
 pytest.importorskip("harbor", reason="NemoFabricAgent subclasses Harbor's BaseAgent")
 
+from harbor.agents.factory import AgentFactory
 from harbor.models.task.config import MCPServerConfig
+from harbor.models.trial.config import AgentConfig
 from nemo_fabric import RelayAtifConfig, RelayAtofConfig
-from nemo_fabric.integrations.harbor.fabric_agent import HARBOR_ARTIFACT_ROOT, FabricAgentOptions
+from nemo_fabric.integrations.harbor.fabric_agent import HARBOR_ARTIFACT_ROOT, FabricAgentOptions, build_harbor_config
 from nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent import (
     FLAT_CONFIG_KWARGS,
     INSTALL_RUN_KWARGS,
@@ -170,6 +172,36 @@ def test_unattended_harness_settings_are_filled_in_but_never_overridden(tmp_path
     # Other harnesses need nothing; the agent's own settings pass through untouched.
     deepagents = _agent(tmp_path)._build_config()
     assert deepagents.harness is not None and deepagents.harness.settings == {"deepagents": {}}
+
+
+def test_upstream_fabric_agent_accepts_an_explicit_provider_for_a_namespaced_model(tmp_path: Path) -> None:
+    model_id = "nvidia/nemotron-3-super-120b-a12b"
+    config = HarborRuntimeConfig(
+        agent_import_path="nemo_fabric.integrations.harbor:FabricAgent",
+        agent_model_name=model_id,
+        agent_kwargs={
+            "fabric_adapter_id": _DEEPAGENTS,
+            "fabric_model_config": {"provider": "openai", "model": model_id, "api_key_env": "NVIDIA_API_KEY"},
+        },
+    )
+    agent = AgentFactory.create_agent_from_config(
+        AgentConfig(
+            import_path=config.agent_import_path, model_name=config.agent_model_name, kwargs=config.agent_kwargs
+        ),
+        logs_dir=tmp_path,
+    )
+    options = agent.options
+    assert isinstance(options, FabricAgentOptions)
+    assert agent.model_name == model_id
+    model = build_harbor_config(
+        adapter_id=options.fabric_adapter_id,
+        workspace=options.fabric_workspace,
+        model_name=agent.model_name,
+        model_config=options.fabric_model_config,
+    ).models["default"]
+    assert model.model == model_id
+    assert model.provider == "openai"
+    assert model.api_key_env == "NVIDIA_API_KEY"
 
 
 @pytest.mark.parametrize("model_id", ["nvidia-nemotron-3-super", "nvidia/nemotron-3-super-120b-a12b"])

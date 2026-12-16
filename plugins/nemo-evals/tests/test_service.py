@@ -12,10 +12,13 @@ from fastapi.testclient import TestClient
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
 from nemo_evals.sdk.resources import AsyncEvaluator
 from nemo_evals.service import EvaluatorPluginService
+from nemo_evals.shared.metric_bundles.bundles import bundle_metric
+from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient
+from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 
 
 def _route_paths(app: FastAPI) -> set[str]:
@@ -71,8 +74,18 @@ def test_service_mounts_retrieve_eval_job_collection_at_sdk_route() -> None:
     assert "/v2/workspaces/{workspace}/retrieve-eval/jobs" in _route_paths(app)
 
 
-async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec() -> None:
+@pytest.mark.parametrize(
+    ("row_source", "agent_source"),
+    [(EVALUATE_JOB_SOURCE, AGENT_EVAL_JOB_SOURCE), ("nemo-evaluator", "nemo-evaluator.agent-evaluate")],
+)
+async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(
+    row_source: str, agent_source: str
+) -> None:
     """Exercise the SDK and Evals handlers, stubbing only the underlying Jobs service."""
+    metric = bundle_metric(
+        ExactMatchMetric(reference="{{item.expected}}", candidate="{{item.output}}"), CloudpickleMetricBundlePackager()
+    )
+    row_spec = {"metrics": [metric.model_dump(mode="json")], "dataset": [{"expected": "a", "output": "a"}]}
 
     def read_job(request: httpx.Request) -> httpx.Response:
         name = request.url.path.rsplit("/", 1)[-1]
@@ -83,8 +96,8 @@ async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(
                 "id": f"id-{name}",
                 "name": name,
                 "workspace": "team",
-                "source": AGENT_EVAL_JOB_SOURCE if name == "agent" else EVALUATE_JOB_SOURCE,
-                "spec": {"task_count": 2} if name == "agent" else {"metrics": [], "dataset": []},
+                "source": agent_source if name == "agent" else row_source,
+                "spec": {"task_count": 2} if name == "agent" else row_spec,
                 "platform_spec": {
                     "steps": [{"name": "step", "executor": {"provider": "cpu", "container": {"image": "x"}}}]
                 },
@@ -110,3 +123,4 @@ async def test_reconnect_rejects_the_other_collection_before_rendering_its_spec(
             with pytest.raises(NotFoundError, match="agent.*RetrieveEval job collection"):
                 (await client.get_retrieve_eval_job(name="agent")).data()
             assert (await async_evaluator.get_agent_eval_job_resource("agent")).job.spec.task_count == 2
+            assert (await async_evaluator.get_job_resource("rows")).name == "rows"

@@ -188,7 +188,8 @@ def _poll_until_terminal(
             log_payload["status_details"] = dict(details)
         log.info(json.dumps(log_payload, separators=(",", ":")))
         if on_progress is not None:
-            on_progress(status_response)
+            # The callback must not be able to change the terminal result or its error details.
+            on_progress(status_response.model_copy(deep=True))
 
         if status in _TERMINAL_STATUSES:
             return status_response
