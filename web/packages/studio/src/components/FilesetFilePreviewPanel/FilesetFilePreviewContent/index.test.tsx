@@ -20,8 +20,8 @@ vi.mock('@studio/api/datasets/useDatasetFileContent', async (importOriginal) => 
   return { ...actual, useDatasetFileContent: vi.fn(actual.useDatasetFileContent) };
 });
 
-vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview', () => ({
-  FilesetVideoPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
+vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetMediaPreview', () => ({
+  FilesetMediaPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
 }));
 
 const baseProps = {
@@ -133,7 +133,9 @@ describe('FilesetFilePreviewContent', () => {
     'folder/episode.m4v',
     'folder/episode.ogv',
     'folder/episode.mov',
-  ])('uses a video player without requesting text for %s', (filePath) => {
+    'folder/sample.WAV',
+    'folder/sample.mp3',
+  ])('uses a media player without requesting text for %s', (filePath) => {
     render(
       <TestProviders>
         <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
