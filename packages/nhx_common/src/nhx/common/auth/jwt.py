@@ -213,9 +213,10 @@ class JWTValidator:
         Every aud value must be the issuing client, auth.oidc.audience, or that client's own configured audiences.
         """
         oidc = self.config.oidc
+        # The public client goes last so a listed entry can never replace its (empty) extra audiences.
         client_audiences = {
-            client_id: frozenset[str](),
             **{client.client_id: frozenset(client.audiences) for client in oidc.id_token_clients},
+            client_id: frozenset[str](),
         }
         login_client = self._direct_id_token_client(token, client_audiences.keys())
         if login_client is None:
@@ -248,9 +249,15 @@ class JWTValidator:
         audience = unverified.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]
         named = [client for client in clients if client in audiences]
-        return named[0] if len(named) == 1 else None
+        if len(named) == 1:
+            return named[0]
+        if not named:
+            for party in audiences:
+                if self._warn_unlisted_id_token_client(party):
+                    break
+        return None
 
-    def _warn_unlisted_id_token_client(self, party: object) -> None:
+    def _warn_unlisted_id_token_client(self, party: object) -> bool:
         """Point at id_token_clients when a refused client is listed in additional_audiences.
 
         additional_audiences selected ID-token clients on main between #4678 and the id_token_clients change; it was
@@ -262,6 +269,8 @@ class JWTValidator:
                 "List the client under auth.oidc.id_token_clients with the audiences its ID tokens carry.",
                 party,
             )
+            return True
+        return False
 
     async def _verified_client_id_token(
         self,

@@ -119,7 +119,7 @@ auth:
     audience:
     # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. These values do not select which clients' ID tokens Helix accepts; use id_token_clients for that.
     additional_audiences: []
-    # Other clients of the identity provider whose ID tokens Helix accepts as a sign-in when public_client.bearer_token_source is id_token, such as a service that signs users in itself and calls Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own audiences.
+    # Other clients of the identity provider whose ID tokens Helix accepts as a sign-in, directly and at the token exchange, when public_client.bearer_token_source is id_token, such as a service that signs users in itself and calls Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own audiences.
     id_token_clients: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email

@@ -360,6 +360,19 @@ def test_oidc_id_token_clients_load_with_their_own_audiences() -> None:
         ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": [""]}]}, "non-empty"),
         ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": ["  "]}]}, "non-empty"),
         ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": [None]}]}, "audiences"),
+        (
+            {"id_token_clients": [{"client_id": "evalhub-cli", "audiences": ["helix-cli"]}]},
+            "must not name a client_id",
+        ),
+        (
+            {
+                "id_token_clients": [
+                    {"client_id": "evalhub-cli", "audiences": ["other-cli"]},
+                    {"client_id": "other-cli"},
+                ]
+            },
+            "must not name a client_id",
+        ),
     ],
 )
 def test_oidc_id_token_clients_validation(overrides: dict[str, object], message: str) -> None:
@@ -367,3 +380,12 @@ def test_oidc_id_token_clients_validation(overrides: dict[str, object], message:
     payload.update(overrides)
     with pytest.raises(ValidationError, match=message):
         OIDCConfig.model_validate(payload)
+
+
+def test_oidc_id_token_clients_ignore_unprefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLIENT_ID", "from-env")
+    monkeypatch.setenv("AUDIENCES", '["s:from-env"]')
+
+    assert OIDCIdTokenClientConfig(client_id="evalhub-cli").audiences == []
+    with pytest.raises(ValidationError):
+        OIDCIdTokenClientConfig.model_validate({})

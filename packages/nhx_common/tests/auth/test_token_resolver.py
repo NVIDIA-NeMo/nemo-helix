@@ -534,9 +534,29 @@ async def test_direct_id_mode_accepts_id_tokens_from_listed_id_token_clients() -
         assert await resolve_bearer_token(config, helix, jwt_validator=validator) is not None
 
 
+def _signed_id_token(signing_key: rsa.RSAPrivateKey, **claims: object) -> str:
+    now = int(time.time())
+    base = {"iss": "https://sso.example.com", "sub": "alice", "iat": now, "exp": now + 60}
+    return jwt.encode({**base, **claims}, signing_key, algorithm="RS256", headers={"kid": "signing-key"})
+
+
+def _jwks(signing_key: rsa.RSAPrivateKey) -> dict[str, object]:
+    jwk = dict(jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True), kid="signing-key")
+    return {"keys": [jwk]}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"aud": ["evalhub-cli", "s:evalhub"], "azp": "evalhub-cli"},
+        {"aud": ["evalhub-cli", "s:evalhub"]},
+        {"aud": "evalhub-cli"},
+    ],
+    ids=["azp", "aud list", "aud string"],
+)
 async def test_direct_id_mode_refuses_clients_listed_only_in_additional_audiences(
-    caplog: pytest.LogCaptureFixture,
+    claims: dict[str, object], caplog: pytest.LogCaptureFixture
 ) -> None:
     # additional_audiences briefly selected ID-token clients on main; it no longer does.
     config = AuthConfig(
@@ -550,28 +570,65 @@ async def test_direct_id_mode_refuses_clients_listed_only_in_additional_audience
         )
     )
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    jwk = dict(jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True), kid="signing-key")
-    now = int(time.time())
-    token = jwt.encode(
-        {
-            "iss": "https://sso.example.com",
-            "sub": "alice",
-            "iat": now,
-            "exp": now + 60,
-            "aud": ["evalhub-cli", "s:evalhub"],
-            "azp": "evalhub-cli",
-        },
-        signing_key,
-        algorithm="RS256",
-        headers={"kid": "signing-key"},
-    )
+    token = _signed_id_token(signing_key, **claims)
 
     with respx.mock, caplog.at_level("WARNING", logger="nhx.common.auth.jwt"):
-        respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
+        respx.get("https://sso.example.com/jwks").respond(200, json=_jwks(signing_key))
         assert await resolve_bearer_token(config, token, jwt_validator=JWTValidator(config)) is None
 
     assert "auth.oidc.id_token_clients" in caplog.text
     assert "evalhub-cli" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_direct_id_mode_refuses_an_aud_that_names_two_clients_without_a_party_claim() -> None:
+    # oidc.audience is also a listed client's ID, so the audience allowlist alone would accept this token:
+    # only the one-client rule for aud-based selection refuses it.
+    config = AuthConfig(
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer="https://sso.example.com",
+            audience="other-cli",
+            jwks_uri="https://sso.example.com/jwks",
+            public_client=OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token"),
+            id_token_clients=[
+                OIDCIdTokenClientConfig(client_id="evalhub-cli"),
+                OIDCIdTokenClientConfig(client_id="other-cli"),
+            ],
+        )
+    )
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    with respx.mock:
+        respx.get("https://sso.example.com/jwks").respond(200, json=_jwks(signing_key))
+        validator = JWTValidator(config)
+        named_by_azp = _signed_id_token(signing_key, aud=["evalhub-cli", "other-cli"], azp="evalhub-cli")
+        assert await resolve_bearer_token(config, named_by_azp, jwt_validator=validator) is not None
+        ambiguous = _signed_id_token(signing_key, aud=["evalhub-cli", "other-cli"])
+        assert await resolve_bearer_token(config, ambiguous, jwt_validator=validator) is None
+
+
+@pytest.mark.asyncio
+async def test_direct_id_mode_requires_the_client_id_in_aud() -> None:
+    # OIDC Core 3.1.3.7: an ID token's aud must contain the client it was issued to; azp alone is not enough.
+    config = AuthConfig(
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer="https://sso.example.com",
+            audience="s:helix",
+            jwks_uri="https://sso.example.com/jwks",
+            public_client=OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token"),
+            id_token_clients=[OIDCIdTokenClientConfig(client_id="evalhub-cli", audiences=["s:evalhub"])],
+        )
+    )
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    with respx.mock:
+        respx.get("https://sso.example.com/jwks").respond(200, json=_jwks(signing_key))
+        validator = JWTValidator(config)
+        for aud in ("s:evalhub", ["s:evalhub"], ["s:evalhub", "s:helix"]):
+            token = _signed_id_token(signing_key, aud=aud, azp="evalhub-cli")
+            assert await resolve_bearer_token(config, token, jwt_validator=validator) is None, aud
 
 
 @pytest.mark.parametrize(

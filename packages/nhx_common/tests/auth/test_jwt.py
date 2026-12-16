@@ -1280,17 +1280,19 @@ async def test_id_token_clients_do_not_widen_access_token_audiences() -> None:
     jwk = dict(RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True), kid="oidc-key")
     now = int(time.time())
 
-    def access_token(aud: str) -> str:
-        claims = {
+    def access_token(aud: str, *, typ: str | None = "at+jwt", scope: str | None = "openid platform:read") -> str:
+        claims: dict[str, object] = {
             "iss": "https://sso.example.com",
             "sub": "alice",
             "iat": now,
             "exp": now + 60,
-            "aud": aud,
+            "aud": [aud, "evalhub-cli"] if aud != "evalhub-cli" else aud,
             "azp": "evalhub-cli",
-            "scope": "openid platform:read",
         }
-        return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": "oidc-key", "typ": "at+jwt"})
+        if scope is not None:
+            claims["scope"] = scope
+        headers = {"kid": "oidc-key", **({"typ": typ} if typ is not None else {})}
+        return jwt.encode(claims, private_key, algorithm="RS256", headers=headers)
 
     with respx.mock:
         respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
@@ -1298,4 +1300,18 @@ async def test_id_token_clients_do_not_widen_access_token_audiences() -> None:
         assert await validator.validate_token(access_token("s:helix")) is not None
         for audience in ("evalhub-cli", "s:evalhub"):
             assert await validator.validate_token(access_token(audience)) is None, audience
-            assert await validator.validate_direct_id_token(access_token(audience), client_id="helix-cli") is None
+            # Each access-token marker alone keeps the token off the ID-token path; without both it is accepted.
+            assert (
+                await validator.validate_direct_id_token(access_token(audience, scope=None), client_id="helix-cli")
+                is None
+            )
+            assert (
+                await validator.validate_direct_id_token(access_token(audience, typ=None), client_id="helix-cli")
+                is None
+            )
+            assert (
+                await validator.validate_direct_id_token(
+                    access_token(audience, typ=None, scope=None), client_id="helix-cli"
+                )
+                is not None
+            )

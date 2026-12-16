@@ -38,7 +38,7 @@ from nemo_helix_plugin.config import get_service_config_prefix as get_service_co
 from nemo_helix_plugin.config import internal_field as internal_field
 from nemo_helix_plugin.config import register_platform_config_class as register_platform_config_class
 from nhx.common.config.paths import nhx_user_data_dir
-from pydantic import Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -101,17 +101,18 @@ class OIDCPublicClientConfig(BaseSettings):
         return self
 
 
-class OIDCIdTokenClientConfig(BaseSettings):
+class OIDCIdTokenClientConfig(BaseModel):
     """Another client of the identity provider whose ID tokens Helix accepts in id_token mode."""
 
     client_id: str = Field(
-        description="Client ID the provider puts in the ID token's azp claim (or aud when azp is absent).",
+        description="Client ID the provider puts in the ID token's azp, client_id or appid claim. The token's aud "
+        "must also contain it.",
     )
     audiences: list[str] = Field(
         default_factory=list,
         description="Extra aud values this client's ID tokens carry besides its own client ID and auth.oidc.audience, "
         "such as the provider-side service the client signs users in for. They are accepted only on ID tokens "
-        "issued to this client.",
+        "issued to this client and must not name a client ID.",
     )
 
     @field_validator("client_id")
@@ -408,6 +409,8 @@ class OIDCConfig(BaseSettings):
                 "auth.oidc.id_token_clients client_id values must be distinct from each other "
                 "and from auth.oidc.public_client.client_id"
             )
+        if any(audience in client_ids for client in self.id_token_clients for audience in client.audiences):
+            raise ValueError("auth.oidc.id_token_clients audiences must not name a client_id")
         return self
 
     @model_validator(mode="after")
@@ -480,9 +483,9 @@ class OIDCConfig(BaseSettings):
 
     id_token_clients: list[OIDCIdTokenClientConfig] = Field(
         default_factory=list,
-        description="Other clients of the identity provider whose ID tokens Helix accepts as a sign-in when "
-        "public_client.bearer_token_source is id_token, such as a service that signs users in itself and calls "
-        "Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own "
+        description="Other clients of the identity provider whose ID tokens Helix accepts as a sign-in, directly "
+        "and at the token exchange, when public_client.bearer_token_source is id_token, such as a service that signs "
+        "users in itself and calls Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own "
         "audiences.",
     )
 

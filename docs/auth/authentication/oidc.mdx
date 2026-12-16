@@ -160,16 +160,22 @@ Helix accepts such a token only if:
 - its `iss` matches `issuer` or an entry in `additional_issuers`, and its
   signature verifies against the configured provider's signing keys;
 - its `azp`, `client_id` or `appid` claim names the public client or a listed
-  client, or, when it has none of those claims, its `aud` names exactly one of
-  them;
+  client, and any of those claims that are present agree. When it has none of
+  those claims, its `aud` must name exactly one of them;
+- its `aud` contains that client's ID, as OpenID Connect requires. A token whose
+  `aud` holds only a service audience is refused even when `azp` names the client;
 - every `aud` value is that client, `audience`, or one of that client's own
   `audiences`. Another listed client's audiences and `additional_audiences` do
   not count;
 - it carries no `scope` or `scp` claim.
 
+The same rules apply to ID tokens sent to the token exchange when
+`public_client.token_exchange: true`, with or without `server_side_sessions`.
+
 `id_token_clients` requires `public_client.bearer_token_source: id_token`. Client
-IDs must differ from each other and from the public client. Listing a client
-does not change which `aud` values Helix accepts on access tokens.
+IDs must differ from each other and from the public client, and no client's
+`audiences` may name a client ID. Listing a client does not change which `aud`
+values Helix accepts on access tokens.
 
 Helix keys provider accounts by issuer and subject. Sign-ins with the same
 issuer and subject resolve to the same account. With `server_side_sessions: true`,
@@ -304,7 +310,7 @@ nemo workspaces list
 | `additional_issuers` | list | Extra issuer URLs to accept (e.g., Azure AD v1 format). |
 | `audience` | string | Expected `aud` claim. Required when `enabled` is true. If several applications share this audience at your IdP, restrict which clients can get tokens for it. |
 | `additional_audiences` | list of strings | Other accepted `aud` values, for IdPs that set `aud` to each client's ID. Default: empty. |
-| `id_token_clients` | list of objects | Other clients whose ID tokens Helix accepts in direct `id_token` mode. Each has a `client_id` and the extra `audiences` its ID tokens carry. Default: empty. |
+| `id_token_clients` | list of objects | Other clients whose ID tokens Helix accepts in `id_token` mode, directly and at the token exchange. Each has a `client_id` and the extra `audiences` its ID tokens carry. Default: empty. |
 | `email_claim` | string | JWT claim for email (default: `email`). |
 | `require_verified_email` | bool | Trust the email only when the token has `email_verified: true` (default: `true`). |
 | `subject_claim` | string | JWT claim for subject (default: `sub`). |
