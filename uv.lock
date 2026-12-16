@@ -7834,13 +7834,13 @@ dependencies = [
 requires-dist = [
     { name = "mcp", specifier = ">=1.28.1,<2" },
     { name = "nemo-agents-plugin", extras = ["deepagents"], editable = "plugins/nemo-agents" },
-    { name = "nemo-fabric", specifier = ">=0.6.0,<0.7.0" },
+    { name = "nemo-fabric", specifier = ">=0.7.0,<0.8.0" },
     { name = "nemo-helix", editable = "packages/nemo_helix" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "openai", specifier = ">=1.0" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "typer", specifier = ">=0.20.0" },
-    { name = "usersim", specifier = "==0.2.0" },
+    { name = "usersim", specifier = "==0.3.2" },
     { name = "uvicorn" },
 ]
 
@@ -7944,7 +7944,6 @@ agents-deepagents-e2e-services = [
     { name = "nemo-safe-synthesizer-plugin" },
     { name = "nemo-switchyard-plugin" },
     { name = "nemo-unsloth-plugin" },
-    { name = "nemo-user-sim-plugin" },
     { name = "nhx-auth" },
     { name = "nhx-common" },
     { name = "nhx-entities" },
@@ -7999,7 +7998,6 @@ core-services = [
     { name = "nemo-safe-synthesizer-plugin" },
     { name = "nemo-switchyard-plugin" },
     { name = "nemo-unsloth-plugin" },
-    { name = "nemo-user-sim-plugin" },
     { name = "nhx-auth" },
     { name = "nhx-common" },
     { name = "nhx-entities" },
@@ -8055,6 +8053,7 @@ dev = [
     { name = "nemo-helix-tools" },
     { name = "nemo-nb" },
     { name = "nemo-safe-synthesizer-plugin" },
+    { name = "nemo-user-sim-plugin" },
     { name = "nest-asyncio" },
     { name = "nhx-build-tools" },
     { name = "nhx-common" },
@@ -8114,7 +8113,6 @@ enabled-plugins = [
     { name = "nemo-safe-synthesizer-plugin" },
     { name = "nemo-switchyard-plugin" },
     { name = "nemo-unsloth-plugin" },
-    { name = "nemo-user-sim-plugin" },
     { name = "nhx-jobs", extra = ["openshell"] },
 ]
 functional-services = [
@@ -8140,7 +8138,6 @@ functional-services = [
     { name = "nemo-safe-synthesizer-plugin" },
     { name = "nemo-switchyard-plugin" },
     { name = "nemo-unsloth-plugin" },
-    { name = "nemo-user-sim-plugin" },
     { name = "nhx-auth" },
     { name = "nhx-common" },
     { name = "nhx-entities" },
@@ -8249,7 +8246,6 @@ agents-deepagents-e2e-services = [
     { name = "nemo-safe-synthesizer-plugin", editable = "plugins/nemo-safe-synthesizer" },
     { name = "nemo-switchyard-plugin", editable = "plugins/nemo-switchyard" },
     { name = "nemo-unsloth-plugin", editable = "plugins/nemo-unsloth" },
-    { name = "nemo-user-sim-plugin", editable = "plugins/nemo-user-sim" },
     { name = "nhx-auth", editable = "services/core/auth" },
     { name = "nhx-common", editable = "packages/nhx_common" },
     { name = "nhx-entities", editable = "services/core/entities" },
@@ -8300,7 +8296,6 @@ core-services = [
     { name = "nemo-safe-synthesizer-plugin", editable = "plugins/nemo-safe-synthesizer" },
     { name = "nemo-switchyard-plugin", editable = "plugins/nemo-switchyard" },
     { name = "nemo-unsloth-plugin", editable = "plugins/nemo-unsloth" },
-    { name = "nemo-user-sim-plugin", editable = "plugins/nemo-user-sim" },
     { name = "nhx-auth", editable = "services/core/auth" },
     { name = "nhx-common", editable = "packages/nhx_common" },
     { name = "nhx-entities", editable = "services/core/entities" },
@@ -8357,6 +8352,7 @@ dev = [
     { name = "nemo-helix-tools", editable = "tools/nemo-helix-tools" },
     { name = "nemo-nb", editable = "packages/nemo_nb" },
     { name = "nemo-safe-synthesizer-plugin", editable = "plugins/nemo-safe-synthesizer" },
+    { name = "nemo-user-sim-plugin", editable = "plugins/nemo-user-sim" },
     { name = "nest-asyncio", specifier = "==1.6.0" },
     { name = "nhx-build-tools", editable = "packages/nhx_build_tools" },
     { name = "nhx-common", editable = "packages/nhx_common" },
@@ -8418,7 +8414,6 @@ enabled-plugins = [
     { name = "nemo-safe-synthesizer-plugin", editable = "plugins/nemo-safe-synthesizer" },
     { name = "nemo-switchyard-plugin", editable = "plugins/nemo-switchyard" },
     { name = "nemo-unsloth-plugin", editable = "plugins/nemo-unsloth" },
-    { name = "nemo-user-sim-plugin", editable = "plugins/nemo-user-sim" },
     { name = "nhx-jobs", extras = ["openshell"], editable = "services/core/jobs" },
 ]
 functional-services = [
@@ -8445,7 +8440,6 @@ functional-services = [
     { name = "nemo-safe-synthesizer-plugin", editable = "plugins/nemo-safe-synthesizer" },
     { name = "nemo-switchyard-plugin", editable = "plugins/nemo-switchyard" },
     { name = "nemo-unsloth-plugin", editable = "plugins/nemo-unsloth" },
-    { name = "nemo-user-sim-plugin", editable = "plugins/nemo-user-sim" },
     { name = "nhx-auth", editable = "services/core/auth" },
     { name = "nhx-common", editable = "packages/nhx_common" },
     { name = "nhx-entities", editable = "services/core/entities" },
@@ -13787,7 +13781,7 @@ wheels = [
 
 [[package]]
 name = "usersim"
-version = "0.2.0"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "data-designer" },
@@ -13804,9 +13798,9 @@ dependencies = [
     { name = "rich" },
     { name = "tiktoken" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/79/6e/31acb9f489fa16181719897f71fe80e5ec5b9af5584185dc9c690d43c9c3/usersim-0.2.0.tar.gz", hash = "sha256:4526553b54f23ebd7250bfb4d9703de7186f502518e31d5186b4c9049dcbc456", size = 5552976, upload-time = "2026-10-22T08:01:30.664Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/23/8928014d6cd4bde0ff77e406f5994b46865d8a977be7b48e3b36dad276e3/usersim-0.3.2.tar.gz", hash = "sha256:734b172f86969561dab69925ce5580f080f4df9e678f81bc01a149d4e996d57f", size = 6602854, upload-time = "2026-11-16T18:59:22.388Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/7c/596d3c98196aab560125a794d6ec7523f25321125c3c88d313eac07766f5/usersim-0.2.0-py3-none-any.whl", hash = "sha256:a7b34e9a8d7f3bc5219dc70a80cae0af53b3d4df22613c043afedb9ffac28a8a", size = 5797801, upload-time = "2026-10-22T08:01:10.195Z" },
+    { url = "https://files.pythonhosted.org/packages/df/0c/b7dcff29b0b82c155cc28848e440b458d8b7c8217dab8264ac50c3f1ff51/usersim-0.3.2-py3-none-any.whl", hash = "sha256:047dbacb30c5f84f48f5431efcd3cfe7b93b9496fc27ce30f327d1a976687090", size = 6886030, upload-time = "2026-11-16T18:59:00.915Z" },
 ]
 
 [[package]]
