@@ -24,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import cast
 
+from filesets import build_fileset_ref
 from nemo_evals.intake import mapping
 from nemo_helix_plugin.client.errors import NotFoundError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
@@ -154,12 +155,18 @@ async def publish_to_intake(
     max_otlp_request_bytes: int = DEFAULT_MAX_OTLP_REQUEST_BYTES,
     usage_superseded_by_gateway: bool = False,
     retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
+    logs_fileset: str | None = None,
 ) -> PublishReport:
     """Publish a completed ``AgentEvalResult`` to Intake under an existing Evaluation.
 
     For each trial: POST its OTLP trace when it has one, else fall back to the ATIF
     trajectory, then POST one evaluator-result per metric output against the trial's
     root span. Trials are published concurrently up to ``max_concurrency``.
+
+    If run logs have already been uploaded, pass their fileset name in the publish
+    workspace or a qualified ``workspace/fileset[#path]`` reference as ``logs_fileset``.
+    Each ATIF trajectory carries ``extra.logs_fileset`` as ``workspace/fileset#path``
+    (empty path for the root). OTLP traces are unchanged.
 
     An OTLP trace whose serialized request exceeds ``max_otlp_request_bytes`` is sent as
     several requests, in span order, one after another. Keep the budget within Intake's and
@@ -210,6 +217,11 @@ async def publish_to_intake(
     validated_trials = [AgentEvalTrial.model_validate(trial) for trial in result.trials]
     intake = client
     resolved_workspace = intake.require_workspace(workspace)
+    atif_extra: dict[str, object] | None = None
+    if logs_fileset is not None:
+        ref = build_fileset_ref(logs_fileset, workspace=resolved_workspace)
+        # The fileset helper drops the empty path. Keep it explicit in ATIF.
+        atif_extra = {"logs_fileset": ref if "#" in ref else f"{ref}#"}
 
     # Required, not defaulted to "now": a fallback would silently reintroduce the
     # publish-time clock that makes re-ingest duplicate rows (see the ingest note on
@@ -305,6 +317,7 @@ async def publish_to_intake(
                 steps=steps,
                 usage_superseded=usage_superseded_by_gateway,
                 input_text=instruction,
+                extra=atif_extra,
             )
             body["workspace"] = resolved_workspace
             return body

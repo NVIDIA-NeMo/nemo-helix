@@ -20,6 +20,7 @@ Requires Docker (Intake is ClickHouse-backed) and a free :8123. The platform bin
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import shutil
@@ -320,6 +321,7 @@ async def test_publish_to_intake_round_trip(intake: AsyncIntakeClient) -> None:
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
         model_name="intake-it-model",
+        logs_fileset="run-logs",
     )
 
     assert report.trial_count == 2
@@ -338,6 +340,9 @@ async def test_publish_to_intake_round_trip(intake: AsyncIntakeClient) -> None:
     evaluation_context = trace.evaluation_context
     assert evaluation_context.evaluation_name == EXPERIMENT_NAME
     assert evaluation_context.test_case_name == "task-1"
+    root = await intake.spans.retrieve(t1.span_id, workspace=WORKSPACE, session_id=t1.session_id)
+    assert root.raw_attributes is not None
+    assert json.loads(root.raw_attributes)["extra"]["logs_fileset"] == f"{WORKSPACE}/run-logs#"
 
     # --- trial-1 scores: every field, every data_type coercion.
     rows = await intake.spans.evaluator_results.list(t1.span_id, workspace=WORKSPACE)

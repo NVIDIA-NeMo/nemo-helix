@@ -27,6 +27,20 @@ update external service-identity and job-source filters. Existing classes, types
 permissions, and entity kinds retain their names. Older jobs remain stored in the
 core Jobs service but do not appear in lists filtered by the new sources.
 
+## Linking uploaded run logs to Intake
+
+After uploading a run's logs, pass the fileset name to
+[`publish_to_intake`](src/nemo_evals/intake/publish.py). For example,
+`logs_fileset="run-logs"` in workspace `demo` adds
+`"logs_fileset": "demo/run-logs#"` to each ATIF trajectory's `extra` object.
+The trailing `#` denotes the fileset root. You can also pass a qualified
+reference such as `demo/run-logs#run-42` to identify a directory within a fileset.
+
+This interim convention is available in `extra.logs_fileset` after decoding
+the root span's `raw_attributes` JSON in Intake's detailed span response.
+The publisher leaves OTLP traces unchanged. It does not upload or check files,
+and it omits the reference when you leave out `logs_fileset`.
+
 ## Fileset cleanup
 
 Metric bundles, taskset plans, and registered-agent snapshots retain their fileset IDs

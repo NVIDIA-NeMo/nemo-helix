@@ -680,6 +680,7 @@ def trial_to_atif_ingest(
     steps: RecordedSteps | None = None,
     usage_superseded: bool = False,
     input_text: str | None = None,
+    extra: dict[str, object] | None = None,
 ) -> AtifCreateParams:
     """Build the ATIF ingest params for a single Trial.
 
@@ -700,7 +701,8 @@ def trial_to_atif_ingest(
     span's ``start_time`` a function of the run, not of when it was published.
 
     ``usage_superseded`` marks the trajectory as one whose model calls the Inference Gateway recorded in the session
-    (``USAGE_SUPERSEDED_ATTRIBUTE``).
+    (``USAGE_SUPERSEDED_ATTRIBUTE``). The trial's error and gateway marker take precedence
+    over matching keys in the caller's trajectory-level ``extra``.
     """
     output_text = trial.output.output_text if trial.output is not None else None
     if agent_version == DEFAULT_AGENT_VERSION and steps is not None and steps.agent_version:
@@ -741,16 +743,16 @@ def trial_to_atif_ingest(
         "steps": step_payload,
         "evaluation_context": run_task_to_evaluation_context(trial, evaluation_name=evaluation_name),
     }
-    extra: dict[str, object] = {}
+    trajectory_extra = dict(extra or {})
     if trial.error is not None:
         error: dict[str, object] = {"type": trial.error.type}
         if trial.error.message is not None:
             error["message"] = trial.error.message
-        extra["error"] = error
+        trajectory_extra["error"] = error
     if usage_superseded:
-        extra[USAGE_SUPERSEDED_ATTRIBUTE] = True
-    if extra:
-        body["extra"] = extra
+        trajectory_extra[USAGE_SUPERSEDED_ATTRIBUTE] = True
+    if trajectory_extra:
+        body["extra"] = trajectory_extra
     if final_metrics is not None:
         body["final_metrics"] = final_metrics
     return body

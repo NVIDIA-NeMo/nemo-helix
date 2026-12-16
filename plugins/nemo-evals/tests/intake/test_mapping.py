@@ -23,6 +23,7 @@ from nemo_evals.intake.mapping import (
     session_id_for,
     trial_to_atif_ingest,
 )
+from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
 from nemo_helix_plugin.intake.types import EvaluatorResultCreateParams
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -210,6 +211,25 @@ def test_trial_to_atif_ingest_omits_absent_error_message() -> None:
     )
 
     assert body["extra"] == {"error": {"type": "RuntimeError"}}
+
+
+def test_trial_metadata_wins_without_mutating_caller_extra() -> None:
+    trial = _trial(output_text=None).model_copy(update={"error": TrialError(type="RuntimeError")})
+    extra: dict[str, object] = {"tag": "run-1", "error": None, USAGE_SUPERSEDED_ATTRIBUTE: False}
+    original = extra.copy()
+
+    body = trial_to_atif_ingest(
+        trial,
+        run_id="run-1",
+        evaluation_name="exp-1",
+        agent_name="a",
+        started_at=STARTED_AT,
+        usage_superseded=True,
+        extra=extra,
+    )
+
+    assert body["extra"] == {"tag": "run-1", "error": {"type": "RuntimeError"}, USAGE_SUPERSEDED_ATTRIBUTE: True}
+    assert extra == original
 
 
 def test_trial_to_atif_ingest_includes_final_metrics_when_given() -> None:
