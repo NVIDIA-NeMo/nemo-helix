@@ -14,6 +14,7 @@ Entry-point groups and their wrappers
 ``nemo.cli``                   → :func:`discover_cli`                   — :class:`~nemo_helix_plugin.cli.NemoCLI` subclass  (typed, platform instantiates)
 ``nemo.cli.agents``            → :func:`discover_agent_cli`             — :class:`~nemo_helix_plugin.cli.NemoCLI` subclass mounted at ``nemo agents <agent>``
 ``nemo.jobs``                  → :func:`discover_jobs`                  — :class:`~nemo_helix_plugin.job.NemoJob` subclass  (typed, platform instantiates)
+``nemo.job_runner_classifiers`` → :func:`discover_job_runner_classifiers` — Job lifecycle telemetry classifiers indexed by source
 ``nemo.functions``             → :func:`discover_functions`             — :class:`~nemo_helix_plugin.function.NemoFunction` subclass  (typed, platform instantiates)
 ``nemo.controllers``           → :func:`discover_controllers`           — :class:`~nemo_helix_plugin.controller.NemoController` subclass  (typed, platform instantiates)
 ``nemo.sdk``                   → :func:`discover_sdk`                   — :class:`~nemo_helix_plugin.sdk.NemoPluginSDKResources` instance
@@ -53,6 +54,8 @@ from functools import cache
 from importlib.metadata import EntryPoint, entry_points
 from typing import TYPE_CHECKING, Any, cast
 
+from nemo_helix_plugin.jobs.lifecycle import JobRunnerClassifier
+
 if TYPE_CHECKING:
     # Deferred to keep CLI startup fast: these are used almost entirely in type
     # annotations on the discover_* typed wrappers (`-> dict[str, type[NemoService]]`).
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 AGENT_CLI_GROUP = "nemo.cli.agents"
+JOB_RUNNER_CLASSIFIERS_GROUP = "nemo.job_runner_classifiers"
 
 # All surface groups the platform recognises.  Scanning these is sufficient to
 # know whether a plugin is installed — no separate ``nemo.plugins`` group needed.
@@ -85,6 +89,7 @@ _ALL_SURFACE_GROUPS = (
     "nemo.services",
     "nemo.cli",
     "nemo.jobs",
+    JOB_RUNNER_CLASSIFIERS_GROUP,
     "nemo.functions",
     "nemo.controllers",
     "nemo.sdk",
@@ -513,6 +518,27 @@ def discover_executors() -> dict[str, Any]:
     ``"k8s"``), used by the platform's job scheduler to resolve the right backend.
     """
     return discover("nemo.executors")
+
+
+@cache
+def discover_job_runner_classifiers() -> dict[str, tuple[str, JobRunnerClassifier]]:
+    """Return installed lifecycle classifiers indexed by Job source."""
+
+    by_source: dict[str, tuple[str, JobRunnerClassifier]] = {}
+    conflicts: set[str] = set()
+    for plugin, contribution in discover(JOB_RUNNER_CLASSIFIERS_GROUP).items():
+        if not isinstance(contribution, JobRunnerClassifier):
+            logger.warning("Ignoring invalid Job runner classifier from plugin %r", plugin)
+            continue
+        for source in contribution.sources:
+            if source in by_source:
+                conflicts.add(source)
+            else:
+                by_source[source] = (plugin, contribution)
+    for source in conflicts:
+        logger.warning("Ignoring conflicting Job runner classifiers for source %r", source)
+        del by_source[source]
+    return by_source
 
 
 def discover_sandbox_profiles() -> dict[str, SandboxImageProfile]:

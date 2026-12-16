@@ -21,7 +21,11 @@ from nemo_evals.api.v2 import tasksets as tasksets_routes
 from nemo_evals.authz import scope
 from nemo_evals.core import say_hello
 from nemo_evals.gateway.tokens import EVALS_SERVICE
-from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
+from nemo_evals.job_sources import (
+    AGENT_EVAL_JOB_SOURCE,
+    EVALUATE_JOB_SOURCE,
+    RETRIEVE_EVAL_JOB_SOURCE,
+)
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_evals.jobs.retrieve_eval import RetrieveEvalJob
@@ -30,11 +34,6 @@ from nemo_helix_plugin.authz import CallerKind, Permission, PermissionSet, path_
 from nemo_helix_plugin.jobs.api_factory import JobRouteOption
 from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.service import NemoService, RouterSpec
-
-#: The ``source`` tag for retrieve-eval job records. Same rationale as
-#: :data:`AGENT_EVAL_JOB_SOURCE`: BEIR retrieval specs share none of the row evaluate shape, so a
-#: distinct source keeps each collection's list endpoint from rendering the other type's spec.
-RETRIEVE_EVAL_JOB_SOURCE = "nemo-evals.retrieve-eval"
 
 
 class EvaluatorPerms(PermissionSet, namespace="evaluator"):
