@@ -408,11 +408,17 @@ status is `queued` and the rows stay `pending`.
 - The push step's secrets don't exist in the workspace, or you can't read them.
 - A fileset the build reads, as a context or a mount, doesn't exist, or you can't read it.
 - This `name` and `revision` were already submitted with a different request.
-- The job's name is held by a job this request didn't create.
+- The job's name is held by a job this request didn't create: one recording another request's digest, or
+  created by someone other than whoever submitted its images, since its push step can complete only their rows.
+- A job would be created, but couldn't build an image the request already has: it already failed, or another
+  member submitted it and the job they created no longer exists. While that job exists, their build is
+  returned instead, as for any resubmit.
 - The request's images are still waiting to be published under a `registry` or `repository_prefix` the
   deployment has since changed, and the job this request created no longer exists.
+- Jobs refused the job for another reason, such as a secret deleted since submit checked it. The detail
+  gives Jobs' reason.
 
-In the last three cases, the request's waiting rows are failed.
+In the last five cases, the waiting rows this submit wrote are failed.
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
 
@@ -543,7 +549,8 @@ sequenceDiagram
    before anything is written, including a push step secret or a fileset the caller can't read, and execution
    profiles the sandbox can't follow. Then one `pending` row per image is written, then the job.
    Each row records a digest of the request, so the same request submitted again returns the same
-   rows, and a different request under the same `name` and `revision` is refused.
+   rows and job, even another member's while their job exists, and a different request under the
+   same `name` and `revision` is refused.
 2. **`fetch`** clears what an earlier run left behind, then copies each fileset, or just its
    `context_path`, onto the work volume, for both contexts and mounts. It calls Files as `service:builder`, acting for the
    submitter. Submit has already checked that the submitter may read each fileset; one that has

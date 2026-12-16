@@ -20,7 +20,7 @@ from nemo_builder_plugin.completion import Caller, current_caller, submit_refusa
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.service import BuilderService, get_settle
 from nemo_builder_plugin.settle import settle
-from nemo_builder_plugin.submit import SubmitResult, UnreadableFilesets
+from nemo_builder_plugin.submit import ExistingJob, SubmitResult, UnreadableFilesets
 from nemo_helix_plugin.authz import CallerKind, get_path_rules
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import get_nemo_client
@@ -399,10 +399,11 @@ class TestWhoTheRoutesAdmit:
 
 
 class TestAResubmitFindsItsJob:
-    """When the build set's job already exists, the route reads that job's ``custom_fields`` from Jobs."""
+    """When the build set's job already exists, the route reads its request digest and creator from Jobs."""
 
     def test_the_route_reads_the_named_job(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fields = {"images": ["build-1-0"], "request_digest": "sha256:" + "a" * 64}
+        digest = "sha256:" + "a" * 64
+        fields = {"images": ["build-1-0"], "request_digest": digest}
         requests: list[httpx.Request] = []
 
         def jobs(request: httpx.Request) -> httpx.Response:
@@ -423,12 +424,13 @@ class TestAResubmitFindsItsJob:
                     "fileset": "job-fileset-builder-build-1",
                     "status": "active",
                     "custom_fields": fields,
+                    "created_by": "alice",
                 },
             )
 
         # The submit sequence has its own tests; here it only asks for the job a resubmit found.
-        async def submit(*_args, get_job_fields, **_kwargs) -> SubmitResult:
-            assert await get_job_fields("builder-build-1") == fields
+        async def submit(*_args, get_job, **_kwargs) -> SubmitResult:
+            assert await get_job("builder-build-1") == ExistingJob(request_digest=digest, created_by="alice")
             return SubmitResult(job="builder-build-1", images=[])
 
         monkeypatch.setattr(service, "load_backend", lambda *_args: None)
@@ -526,3 +528,38 @@ class TestFilesetsAreCheckedAsTheCaller:
 
         assert status == 409
         assert "tools/fs-tools" in text
+
+
+class TestTheSubmitterIsWhomTheStoreRecords:
+    """Submit compares rows' and jobs' creators with it, so it must be whom the store and Jobs record."""
+
+    @pytest.mark.parametrize(
+        ("caller", "submitter"),
+        [
+            (Caller(auth=False), None),
+            (Caller(auth=True, actor="alice"), "alice"),
+            (Caller(auth=True, actor="service:evals", submitter="alice"), "alice"),
+        ],
+        ids=["auth-off", "a-person", "a-service-acting-for-a-person"],
+    )
+    def test_the_submitter(self, monkeypatch: pytest.MonkeyPatch, caller: Caller, submitter: str | None) -> None:
+        seen: list[str | None] = []
+
+        async def submit(*_args, submitter: str | None, **_kwargs) -> SubmitResult:
+            seen.append(submitter)
+            return SubmitResult(job="builder-demo-1", images=[])
+
+        def platform(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[])
+
+        monkeypatch.setattr(service, "load_backend", lambda *_args: None)
+        monkeypatch.setattr(service, "submit_build_set", submit)
+        client = AsyncNemoClient(
+            base_url="http://platform.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(platform))
+        )
+        app = _app(AsyncMock(), caller)
+        app.dependency_overrides[get_nemo_client] = lambda: client
+        body = {"name": "demo", "revision": 1, "build_specs": [{"source": {"fileset": "fs-a"}}]}
+        response = TestClient(app).post("/v2/workspaces/ws-a/builds", json=body)
+        assert response.status_code == 201, response.text
+        assert seen == [submitter]

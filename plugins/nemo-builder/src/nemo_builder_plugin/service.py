@@ -32,6 +32,7 @@ from nemo_builder_plugin.schema import BuildSet, SubmitBuildResponse
 from nemo_builder_plugin.settle import job_status_from, settle
 from nemo_builder_plugin.submit import (
     BuildConflict,
+    ExistingJob,
     InvalidBuildRequest,
     MissingSecrets,
     UnreadableFilesets,
@@ -137,8 +138,10 @@ def _build_router() -> APIRouter:
         async def create_job(request):
             return await jobs_client.create_job(workspace=workspace, body=request)
 
-        async def get_job_fields(name: str):
-            return (await jobs_client.get_job(workspace=workspace, name=name)).data().custom_fields or {}
+        async def get_job(name: str) -> ExistingJob:
+            job = (await jobs_client.get_job(workspace=workspace, name=name)).data()
+            digest = (job.custom_fields or {}).get("request_digest")
+            return ExistingJob(request_digest=digest if isinstance(digest, str) else None, created_by=job.created_by)
 
         secrets_client = AsyncSecretsClient.from_client(client)
 
@@ -175,7 +178,9 @@ def _build_router() -> APIRouter:
                 workspace=workspace,
                 entity_client=entity_client,
                 create_job=create_job,
-                get_job_fields=get_job_fields,
+                get_job=get_job,
+                # Whom the store records as creating the rows, and Jobs the job: the person a service acts for.
+                submitter=(caller.submitter or caller.actor) if caller.auth else None,
                 secret_readable=secret_readable,
                 fileset_readable=fileset_readable,
                 resolve_upstream=resolve_upstream,

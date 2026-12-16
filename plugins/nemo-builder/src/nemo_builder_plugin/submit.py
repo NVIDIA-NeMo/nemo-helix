@@ -8,9 +8,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from nemo_builder_plugin.backend import Backend, BackendRejectedError
 from nemo_builder_plugin.entities import ContainerImage, Provenance, UpstreamImage
@@ -39,8 +39,6 @@ class _EntityWriter(Protocol):
 
 
 CreateJob = Callable[[CreateHelixJobRequest], Awaitable[object]]
-#: The ``custom_fields`` of the job with this name.
-GetJobFields = Callable[[str], Awaitable[Mapping[str, Any]]]
 #: Whether the caller can read the platform secret ``(workspace, name)``.
 SecretReadable = Callable[[str, str], Awaitable[bool]]
 FilesetReadable = Callable[[str, str], Awaitable[bool]]
@@ -67,6 +65,22 @@ class UpstreamUnavailable(Exception):
 
 class MissingSecrets(Exception):
     """The job would read platform secrets that don't exist, or that the caller can't read (409)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExistingJob:
+    """What submit reads of a job already under the request's job name."""
+
+    #: The request digest its creator recorded. Anyone creating a job sets this, so it alone can't show the job is
+    #: this request's.
+    request_digest: str | None
+    #: Whom Jobs records as creating it, and so whom its push step acts for: the only submitter whose rows that
+    #: push step may complete.
+    created_by: str | None
+
+
+#: Reads the job already under a name; raises ``NotFoundError`` when there's none.
+GetJob = Callable[[str], Awaitable[ExistingJob]]
 
 
 class UnreadableFilesets(Exception):
@@ -190,7 +204,8 @@ async def submit_build_set(
     workspace: str,
     entity_client: _EntityWriter,
     create_job: CreateJob,
-    get_job_fields: GetJobFields,
+    get_job: GetJob,
+    submitter: str | None,
     secret_readable: SecretReadable,
     fileset_readable: FilesetReadable,
     resolve_upstream: ResolveUpstream,
@@ -224,8 +239,8 @@ async def submit_build_set(
         )
     # A resubmit of a request whose job exists returns that job and creates none, so nothing it does reads a
     # fileset; only a submit that creates the job needs the filesets checked.
-    adopting = await _job_exists_for(plan.job_name, digest, get_job_fields)
-    if not adopting:
+    existing_job = await _this_requests_job(plan.job_name, digest, get_job)
+    if existing_job is None:
         # `fetch` reads them as the builder, acting for the caller, and Files then checks only that the caller has
         # a role in the fileset's workspace; so check here, as the caller, that they may read each one.
         unreadable = [
@@ -240,6 +255,7 @@ async def submit_build_set(
 
     images: list[ContainerImage] = []
     created: list[ContainerImage] = []
+    adopted: list[ContainerImage] = []
     moved: list[str] = []
     for row in _rows_for(plan, digest):
         try:
@@ -247,22 +263,28 @@ async def submit_build_set(
             images.append(created[-1])
         except EntityConflictError:
             try:
-                images.append(await _adopt(entity_client, row, digest, build_set, workspace))
+                adopted.append(await _adopt(entity_client, row, digest, build_set, workspace))
             except BuildConflict as exc:
                 await fail_rows(entity_client, created, f"not built: {exc}")
                 raise
+            images.append(adopted[-1])
             if (reason := _moved(images[-1], row)) is not None:
                 moved.append(reason)
 
-    if moved and not adopting:
-        # This request's own job, if it existed, was compiled where its rows are, and would be rejoined below.
-        # Without one, a job compiled now would be refused at push, so refuse here, while the caller can choose.
-        await fail_rows(entity_client, created, f"not built: {moved[0]}")
-        raise BuildConflict(moved[0])
-    if adopting:
+    if existing_job is not None:
+        # Its push step acts for its creator, so it can complete only that person's rows: as when another member
+        # resubmits a build that's done or under way. A job someone else created under this name can't.
+        if submitter is not None and any(image.created_by != existing_job.created_by for image in images):
+            await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
+            raise BuildConflict(_held_by_another(plan.job_name))
         # Never created here: if the job was deleted since, creating it again would skip the fileset check.
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
         return SubmitResult(job=plan.job_name, images=images)
+    # A job is created below. Refuse, while the caller can choose, rows it couldn't build: one waiting at a
+    # destination the builder no longer publishes to would be refused at push, and some can't be built at all.
+    if (reason := moved[0] if moved else _unbuildable(adopted, submitter)) is not None:
+        await fail_rows(entity_client, created, f"not built: {reason}")
+        raise BuildConflict(reason)
 
     request = CreateHelixJobRequest(
         name=plan.job_name,
@@ -274,15 +296,19 @@ async def submit_build_set(
     )
     try:
         await create_job(request)
-    except ConflictError:
-        existing = await get_job_fields(plan.job_name)
-        if existing.get("request_digest") != digest:
-            await fail_rows(
-                entity_client, images, f"not built: job {plan.job_name!r} is held by a job this request did not create"
-            )
-            raise BuildConflict(
-                f"a job named {plan.job_name!r} already exists and was not created by this request"
-            ) from None
+    except ConflictError as exc:
+        try:
+            existing = await get_job(plan.job_name)
+        except (NotFoundError, PermissionDeniedError):
+            existing = None
+        if existing is None:
+            # No job holds the name, or none the caller can see: Jobs refused for another reason. Say which.
+            detail = f"Jobs refused the job: {exc.detail}"
+            await fail_rows(entity_client, images, f"not built: {detail}")
+            raise BuildConflict(detail) from None
+        if existing.request_digest != digest or (submitter is not None and existing.created_by != submitter):
+            await fail_rows(entity_client, images, f"not built: {_held_by_another(plan.job_name)}")
+            raise BuildConflict(_held_by_another(plan.job_name)) from None
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
 
     logger.info(
@@ -295,15 +321,33 @@ async def submit_build_set(
     return SubmitResult(job=plan.job_name, images=images)
 
 
-async def _job_exists_for(job_name: str, digest: str, get_job_fields: GetJobFields) -> bool:
-    """Whether this request's job already exists, rather than none, or one another request holds."""
+async def _this_requests_job(job_name: str, digest: str, get_job: GetJob) -> ExistingJob | None:
+    """The job already under this request's name and digest, if there is one."""
     try:
-        fields = await get_job_fields(job_name)
+        job = await get_job(job_name)
     except (NotFoundError, PermissionDeniedError):
         # A caller who may create jobs but not read them has none to reuse: the submit then checks the filesets
         # and creates the job, as a first submit does.
-        return False
-    return fields.get("request_digest") == digest
+        return None
+    return job if job.request_digest == digest else None
+
+
+def _unbuildable(adopted: list[ContainerImage], submitter: str | None) -> str | None:
+    """Why a job created now couldn't build one of the rows this request already has, if it couldn't."""
+    for image in adopted:
+        if image.status == "failed":
+            return f"{image.name} already failed. Submit a new revision."
+        # The new job's push step acts for this submitter, and may complete only their rows.
+        if submitter is not None and image.created_by != submitter:
+            return (
+                f"{image.name} was submitted by {image.created_by}, and only a job they create can complete it. "
+                "Submit a new revision."
+            )
+    return None
+
+
+def _held_by_another(job_name: str) -> str:
+    return f"job {job_name!r} is held by a job this request did not create. Submit a new revision."
 
 
 async def fail_rows(entity_client: _EntityWriter, rows: list[ContainerImage], detail: str) -> bool:
