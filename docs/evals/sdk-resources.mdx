@@ -8,8 +8,8 @@ description: ""
 <a id="evaluator-nhx-sdk-resources"></a>
 
 The `nhx_evals_sdk` package provides context-agnostic objects for defining metrics, datasets, evaluation configuration, and result handling.
-When you want to execute those evaluations through NeMo Helix Evals plugin, use the Evals SDK resource mounted on the `nemo_helix` SDK.
-This page explains NeMo Helix-specific objects used to submit durable platform jobs and retrieve evaluator job results.
+Use `Evaluator.from_client(client)` to submit a job, reconnect to it and monitor progress.
+The typed service client at `client.evals` also provides direct access to results and logs.
 
 ## Evaluator
 
@@ -31,7 +31,8 @@ For local in-process evaluation that returns a completed `EvaluationResult` with
 |--------|-------------|---------|
 | `submit()` | Submits a durable platform job: one metric evaluation over a dataset, or a taskset evaluation run by an agent runner. | `EvaluatorJobResource` or `AgentEvaluatorJobResource` |
 | `plugin_status()` | Returns Evals plugin health information from the service. | `dict[str, object]` |
-| `get_job_resource(job_name: str, workspace: str \\| None = None)` | Returns a resource for an existing Evals plugin job. | `EvaluatorJobResource` |
+| `get_job_resource(job_name, workspace=None)` | Reconnects to a dataset evaluation. | `EvaluatorJobResource` |
+| `get_agent_eval_job_resource(job_name, workspace=None)` | Reconnects to an agent evaluation. | `AgentEvaluatorJobResource` |
 
 The `dataset` argument accepts inline rows, local dataset paths, local glob paths, and fileset references with optional fragment selectors. Use `config` for evaluator runtime settings, and `target` plus `prompt_template` when the evaluator should generate model or agent responses before scoring.
 
@@ -82,7 +83,8 @@ async_evaluator = AsyncEvaluator.from_client(async_client)
 |--------|-------------|---------|
 | `submit()` | Submits a durable platform job: one metric evaluation over a dataset, or a taskset evaluation run by an agent runner. | `AsyncEvaluatorJobResource` or `AsyncAgentEvaluatorJobResource` |
 | `plugin_status()` | Returns Evals plugin health information from the service. | `dict[str, object]` |
-| `get_job_resource(job_name: str, workspace: str \\| None = None)` | Returns a resource for an existing Evals plugin job. | `AsyncEvaluatorJobResource` |
+| `get_job_resource(job_name, workspace=None)` | Reconnects to a dataset evaluation. | `AsyncEvaluatorJobResource` |
+| `get_agent_eval_job_resource(job_name, workspace=None)` | Reconnects to an agent evaluation. | `AsyncAgentEvaluatorJobResource` |
 
 `AsyncEvaluator.submit()` accepts the same arguments as the sync method [above](#submit-arguments).
 
@@ -106,10 +108,76 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Reconnect to an agent evaluation
+
+Save `job.name` after `evaluator.submit(tasks=...)`. In a new Python session, connect to the same
+deployment and workspace and replace `my-agent-job` with the saved name. Reconnecting reads the
+existing job without resubmitting the tasks.
+
+```python
+from nemo_evals.sdk import Evaluator
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
+
+def show_progress(status: HelixJobStatusResponse) -> None:
+    counts = status.status_details.get("trial_counts")
+    print(status.status.value, counts or "", flush=True)
+
+with NemoClient.from_config() as client:
+    evaluator = Evaluator.from_client(client)
+    agent_job = evaluator.get_agent_eval_job_resource("my-agent-job")
+    agent_job.wait_until_done(poll_interval_seconds=5, on_progress=show_progress)
+    for result in evaluator.agent_eval_results.list(job_id=agent_job.name).data:
+        print(result.scores)
+```
+
+For a single status check, call `agent_job.get_job_status()`. Both agent and dataset jobs accept
+`on_progress` in `wait_until_done()`. Each successful poll calls it once, including the final poll.
+Counts appear when the runner reports them. A failed or cancelled job raises `RuntimeError`
+after the callback. A timeout raises `TimeoutError`. The default limits are 600 seconds pending
+and 3,600 seconds outside pending, configurable with `pending_timeout_seconds` and `job_timeout_seconds`.
+If the callback raises, the exception stops the wait. The remote job can continue.
+
+The async SDK accepts a regular callback or an async callback and awaits its result before polling again.
+
+```python
+from nemo_evals.sdk import AsyncEvaluator
+from nemo_helix_plugin.client.client import AsyncNemoClient
+
+async def monitor(job_name: str) -> None:
+    async with AsyncNemoClient.from_config() as client:
+        evaluator = AsyncEvaluator.from_client(client)
+        job = await evaluator.get_agent_eval_job_resource(job_name)
+        await job.wait_until_done(on_progress=show_progress)
+```
+
+For `submit(metric=..., dataset=...)`, reconnect with `get_job_resource()`. Looking up a job in
+the wrong collection raises `NotFoundError` (HTTP 404). Check the job kind, name and workspace.
+
+### Read results and logs
+
+The high-level `evaluator.agent_eval_results.list(...)` returns one page. Iterate its `.data` list.
+For all pages, the typed Evals client (`client.evals`) lets you iterate both results and logs directly.
+It follows page numbers for results and cursors for logs.
+
+```python
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.evals.client import EvaluatorClient
+
+with NemoClient.from_config() as client:
+    evals_client = EvaluatorClient.from_client(client)
+    for record in evals_client.list_agent_eval_results(query_params={"filter[job_id]": "my-agent-job"}):
+        print(record.name)
+    for entry in evals_client.list_agent_eval_job_logs(name="my-agent-job"):
+        print(entry.message)
+```
+
+With the async typed client, await the list call and use `async for` on the response.
+
 ## EvaluatorJobResource
 
-The `EvaluatorJobResource` is the sync job handle returned by `Evaluator.submit`.
-You can also reconnect to an existing job with `Evaluator.get_job_resource`.
+The `EvaluatorJobResource` is the sync job handle returned by `Evaluator.submit(metric=..., dataset=...)`.
+You can also reconnect to an existing dataset evaluation with `Evaluator.get_job_resource`.
 
 Some of the most useful methods and properties are described below.
 
@@ -119,11 +187,11 @@ Some of the most useful methods and properties are described below.
 | `job` | Returns the raw evaluator job payload captured at resource creation. |
 | `get_job_status()` | Fetches the current evaluator job status from the Evals plugin API. |
 | `check_if_complete(raise_if_not_complete: bool = False)` | Returns whether the job is complete. When `raise_if_not_complete` is true, raises for any status other than `completed`. |
-| `wait_until_done()` | Polls the job until it reaches a terminal platform status. Raises if the job fails or times out. |
+| `wait_until_done(on_progress=None)` | Polls until the job reaches a terminal status. The optional callback receives each status response. Raises if the job fails or times out. |
 | `get_result(aggregate_fields=None)` | Downloads aggregate-score and row-score artifacts and returns an `EvaluationResult`. Optional `aggregate_fields` shapes the returned aggregate scores only. |
 | `download_artifacts(path=None)` | Downloads and extracts the full job artifacts archive under a job-specific directory. |
 
 ## AsyncEvaluatorJobResource
 
-The `AsyncEvaluatorJobResource` is the async job handle returned by `AsyncEvaluator.submit`.
+The `AsyncEvaluatorJobResource` is the async job handle returned by `AsyncEvaluator.submit(metric=..., dataset=...)`.
 It mirrors `EvaluatorJobResource`, but status and result methods are awaited.

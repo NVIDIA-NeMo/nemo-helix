@@ -68,6 +68,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.archive import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import (
     harbor_env_templates,
+    validate_harbor_agent_kwargs,
     validate_harbor_env,
     warn_unscrubbed_secret_keys,
 )
@@ -264,8 +265,9 @@ class HarborRuntimeConfig(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _agent_kwargs_carry_no_credentials(self) -> HarborRuntimeConfig:
+    def _validate_agent_kwargs(self) -> HarborRuntimeConfig:
         require_no_plaintext_credentials(self.agent_kwargs, field="agent_kwargs", alternative="env_secrets")
+        validate_harbor_agent_kwargs(self.agent_kwargs, imported=self.agent_import_path is not None)
         return self
 
     @model_validator(mode="after")
@@ -1117,6 +1119,7 @@ def _build_native_job(
         # field validator: `model_copy(update=...)` skips validators, and a run that refuses after
         # deleting the job dir has destroyed completed trials to reach the same refusal.
         require_no_plaintext_credentials(config.agent_kwargs, field="agent_kwargs", alternative="env_secrets")
+        validate_harbor_agent_kwargs(config.agent_kwargs, imported=config.agent_import_path is not None)
         # Local Docker trials of every run of this user share these, so concurrent setups don't time out. Read
         # before the force_rerun rmtree too: a bad slot count must refuse the run before it deletes anything.
         setup_slots = SetupSlots(max_concurrent_setups(), default_slot_dir())

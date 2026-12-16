@@ -830,4 +830,5 @@ async def test_async_wait_until_done_returns_after_completed_status(
         timeout=2.0,
         pending_timeout=1.0,
         poll_interval=0.1,
+        on_progress=None,
     )

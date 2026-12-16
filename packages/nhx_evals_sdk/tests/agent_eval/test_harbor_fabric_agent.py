@@ -172,10 +172,15 @@ def test_unattended_harness_settings_are_filled_in_but_never_overridden(tmp_path
     assert deepagents.harness is not None and deepagents.harness.settings == {"deepagents": {}}
 
 
-def test_harbor_model_name_swaps_the_model_id_but_keeps_the_endpoint_wiring(tmp_path: Path) -> None:
-    model = _agent(tmp_path, model_name="nvidia-nemotron-3-super")._build_config().models["default"]
+@pytest.mark.parametrize("model_id", ["nvidia-nemotron-3-super", "nvidia/nemotron-3-super-120b-a12b"])
+def test_harbor_model_name_swaps_the_model_id_but_keeps_the_endpoint_wiring(tmp_path: Path, model_id: str) -> None:
+    config = _registered_agent_config()
+    config["models"]["default"]["provider"] = "openai"
+    agent = NemoFabricAgent(logs_dir=tmp_path, fabric_config=config, model_name=model_id)
+    model = agent._build_config().models["default"]
 
-    assert model.model == "nvidia-nemotron-3-super"
+    assert model.model == model_id
+    assert model.provider == "openai"
     # Relay reaches a plain-HTTP gateway through the loopback forwarder.
     assert model.base_url == "http://127.0.0.1:14320/apis/inference-gateway/v2/workspaces/default/openai/-/v1"
     assert model.api_key_env == "NVIDIA_API_KEY"

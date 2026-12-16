@@ -14,6 +14,7 @@ import json
 import logging
 from asyncio import sleep as async_sleep
 from collections.abc import Awaitable, Callable, Mapping
+from inspect import isawaitable
 from time import monotonic
 from typing import TypeVar
 
@@ -36,6 +37,7 @@ async def async_poll_until_terminal(
     timeout: float,
     pending_timeout: float,
     poll_interval: float,
+    on_progress: Callable[[_StatusT], Awaitable[None] | None] | None = None,
 ) -> _StatusT:
     """Poll *get_status* until it returns a value in *terminal* or a timeout fires.
 
@@ -44,6 +46,9 @@ async def async_poll_until_terminal(
 
     *details_value* may return status details to include as a nested JSON object
     in each progress log line.
+
+    *on_progress* receives every successful poll, including the terminal one.
+    Awaitable results are awaited before polling continues.
 
     Time spent in ``pending`` status is not counted against *timeout*; it is
     instead capped by the separate *pending_timeout*.
@@ -75,6 +80,10 @@ async def async_poll_until_terminal(
             if details:
                 log_payload["status_details"] = dict(details)
         log.info(json.dumps(log_payload, separators=(",", ":")))
+        if on_progress is not None:
+            result = on_progress(status_response)
+            if isawaitable(result):
+                await result
 
         if status in terminal:
             return status_response

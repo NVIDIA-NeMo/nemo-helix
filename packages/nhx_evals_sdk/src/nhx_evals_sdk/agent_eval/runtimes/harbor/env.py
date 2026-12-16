@@ -36,6 +36,22 @@ def harbor_env_templates(env_secrets: Mapping[str, SecretRef], source: EnvSecret
     return {name: "${" + var + "}" for name, var in env_secret_vars(env_secrets, source).items()}
 
 
+def validate_harbor_agent_kwargs(agent_kwargs: Mapping[str, object], *, imported: bool) -> None:
+    """Reject arguments Harbor already supplies to its agent factory, without printing values."""
+    reserved = {
+        "extra_env": "Use env_vars for literal settings and env_secrets for credentials",
+        "model_name": "Use agent_model_name or " + ("source.model_name" if imported else "source.model.name"),
+        "logs_dir": "Harbor chooses a log directory for each trial",
+    }
+    if imported:
+        reserved["import_path"] = "Use agent_import_path or source.import_path"
+    else:
+        reserved["name"] = "Use agent_name or source.name"
+    for key, hint in reserved.items():
+        if key in agent_kwargs:
+            raise ValueError(f"agent_kwargs.{key} conflicts with an argument supplied by Harbor. {hint}.")
+
+
 def validate_harbor_env(env_vars: Mapping[str, str], env_secrets: Mapping[str, object]) -> None:
     """Refuse ``env_vars`` Harbor would mishandle; shared by the SDK config, the job target and the run.
 

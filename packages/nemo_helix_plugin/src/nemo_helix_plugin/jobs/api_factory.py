@@ -609,6 +609,8 @@ class JobRouteOption(StrEnum):
     RERUN = auto()
     # Create takes ``?dry_run=true``: check the job as create would, and create nothing.
     DRY_RUN = auto()
+    # Collections with distinct sources can reject a wrong-kind GET before rendering its spec.
+    CHECK_SOURCE_ON_GET = auto()
 
 
 class HelixJobResultRoute(BaseModel):
@@ -1852,6 +1854,11 @@ def job_route_factory(
             job_resp = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+            if JobRouteOption.CHECK_SOURCE_ON_GET in route_options and job_resp.source != service_name:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Job '{name}' does not belong to the {job_type} job collection in workspace '{workspace}'.",
+                )
             return from_response(job_resp)
 
         @router.patch(
