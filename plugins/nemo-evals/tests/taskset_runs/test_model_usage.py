@@ -312,7 +312,8 @@ async def test_missing_usage_zero_and_partial_pages_are_distinct(intake, spans, 
 async def test_timeout_preserves_counts_and_is_explicit(monkeypatch, intake, spans, trials):
     spans.rows = [call(), call(1)]
     spans.hold_page = 2
-    monkeypatch.setattr(model_usage, "_TASK_READ_TIMEOUT_SECONDS", 0.02)
+    # Long enough for page 1 to be read on a loaded runner before the held page 2 times out.
+    monkeypatch.setattr(model_usage, "_TASK_READ_TIMEOUT_SECONDS", 1)
     usage = await read(intake, trials)
     assert usage.status == "partial" and usage.collection_error == "timeout"
     assert usage.models["requested"].calls == 1
