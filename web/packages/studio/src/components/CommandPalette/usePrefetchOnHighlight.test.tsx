@@ -42,6 +42,7 @@ describe('usePrefetchOnHighlight', () => {
     const pageRow = addRow('nav.agents');
     pageRow.setAttribute('data-active-item', 'true');
     renderHook(() => usePrefetchOnHighlight(true, PATHS));
+    vi.mocked(prefetchRoute).mockClear();
 
     actionRow.setAttribute('data-active-item', 'true');
     pageRow.removeAttribute('data-active-item');
@@ -49,6 +50,27 @@ describe('usePrefetchOnHighlight', () => {
     addRow('nav.agents').setAttribute('data-active-item', 'true');
 
     await waitFor(() => expect(prefetchRoute).toHaveBeenCalledTimes(1));
+  });
+
+  it('prefetches the row already highlighted when the palette opens', () => {
+    addRow('nav.agents').setAttribute('data-active-item', 'true');
+
+    renderHook(() => usePrefetchOnHighlight(true, PATHS));
+
+    expect(prefetchRoute).toHaveBeenCalledWith('/workspaces/w/agents');
+  });
+
+  it('prefetches a row that is drawn already highlighted', async () => {
+    renderHook(() => usePrefetchOnHighlight(true, PATHS));
+
+    const list = document.createElement('div');
+    const row = document.createElement('div');
+    row.dataset.commandId = 'nav.agents';
+    row.setAttribute('data-active-item', 'true');
+    list.append(row);
+    document.body.append(list);
+
+    await waitFor(() => expect(prefetchRoute).toHaveBeenCalledWith('/workspaces/w/agents'));
   });
 
   it('does nothing while the palette is closed', async () => {
