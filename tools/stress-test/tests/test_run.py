@@ -45,6 +45,7 @@ class FakeCluster:
         self.complete_on_sleep = False
         self.fail_writes = False
         self.end_status = "completed"
+        self.delete_status: str | None = None
         self.ready_on_create = False
         self.exit_on_release = False
         self.result: bytes | None = b'{"record":"header","code_fetch_seconds":0.1}\n'
@@ -79,7 +80,10 @@ class FakeCluster:
             self.jobs_state[name] = "cancelled"
 
     def delete(self, name: str) -> None:
-        self.jobs_state.pop(name, None)
+        if self.delete_status is not None and name in self.jobs_state:
+            self.jobs_state[name] = self.delete_status
+        else:
+            self.jobs_state.pop(name, None)
 
     def read_result(self, name: str) -> bytes | None:
         return self.result
@@ -335,9 +339,11 @@ def test_resume_retries_completion_marker_without_new_jobs(tmp_path: Path) -> No
 
     step = _exit("marker", 1)
     first, second = FakeCluster(), RejectMarker()
+    first.delete_status = second.delete_status = "deletion_pending"
     assert _run_on_two(tmp_path, step, first, second) == 1
     assert not marker_path(tmp_path, step.id).exists()
-    assert not first.jobs_state and not second.jobs_state
+    assert first.jobs_state == {"stress-marker-1": "deletion_pending"}
+    assert second.jobs_state == {"stress-marker-2": "deletion_pending"}
     second.reject_marker = False
     assert _run_on_two(tmp_path, step, first, second) == 0
     assert marker_path(tmp_path, step.id).is_file()
@@ -417,6 +423,49 @@ def test_leftover_jobs_are_deleted_before_another_submit(tmp_path: Path) -> None
     assert "stress-exit-01-1" not in cluster.created
     assert cluster.created == ["stress-exit-10-1"]
     assert "stress-exit-01-1" not in cluster.jobs_state
+
+
+def test_job_still_draining_after_delete_does_not_block_the_marker(tmp_path: Path) -> None:
+    step = _exit("exit-01", 1)
+    cluster = FakeCluster()
+    cluster.delete_status = "deletion_pending"
+    assert _run(tmp_path, _sweep(step), cluster, None) == 0
+    assert marker_path(tmp_path, step.id).is_file()
+    assert cluster.jobs_state == {"stress-exit-01-1": "deletion_pending"}
+
+
+def test_force_rerun_does_not_submit_while_the_previous_job_is_draining(tmp_path: Path) -> None:
+    step = _exit("exit-01", 1)
+    cluster = FakeCluster()
+    cluster.delete_status = "deletion_pending"
+    assert _run(tmp_path, _sweep(step), cluster, None) == 0
+    cluster.refuse_after = 1
+    assert _run(tmp_path, _sweep(step), cluster, None, force=True) == 1
+    assert marker_path(tmp_path, step.id).is_file()
+    assert cluster.created == ["stress-exit-01-1"]
+
+
+@pytest.mark.parametrize(
+    ("status", "status_history"),
+    [
+        ("deletion_pending", []),
+        ("future_deletion_status", ["completed"]),
+    ],
+)
+def test_unconfirmed_or_unknown_deletion_status_blocks_the_marker(
+    tmp_path: Path, status: str, status_history: list[str]
+) -> None:
+    step = _exit("exit-01", 1)
+    name = "stress-exit-01-1"
+    cluster = FakeCluster()
+    cluster.jobs_state[name] = status
+    if status_history:
+        write_json(
+            record_path(tmp_path, step.id, name),
+            {"job_name": name, "submit": "accepted", "status_history": status_history, "terminal": True},
+        )
+    assert _run(tmp_path, _sweep(step), cluster, None, budget=10) == 1
+    assert not marker_path(tmp_path, step.id).is_file()
 
 
 def test_replacing_one_step_does_not_duplicate_another(tmp_path: Path) -> None:

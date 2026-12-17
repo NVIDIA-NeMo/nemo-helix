@@ -36,6 +36,7 @@ from records import (
 )
 
 TERMINAL = frozenset({"completed", "error", "cancelled"})
+DELETION_PENDING = "deletion_pending"
 POLL_SECONDS = 2.0
 _CLOCK_ID = uuid4().hex
 log = logging.getLogger("stress")
@@ -255,7 +256,7 @@ def execute_step(
             barrier_scope=barrier_scope,
         ):
             return False
-        if _step_jobs(reconcile, prefix, clock):
+        if _has_blocking_jobs(run_dir, step.id, reconcile, prefix, clock):
             return False
     elif not force and marker_matches(run_dir, step, workspaces=workspace_count, inputs=inputs):
         log.debug("%s: already complete; use --step %s to rerun", step.id, step.id)
@@ -268,6 +269,8 @@ def execute_step(
         and (step.kind != "barrier" or release_file.is_file() or cohort_path(run_dir, step.id).is_file())
     ):
         return _finish_step(run_dir, step, owners, clock)
+    if existing and _step_jobs(reconcile, prefix, clock):
+        return False
     _wipe_all(run_dir, step.id, list(reconcile.values()))
     measurement = {
         **step.measurement(),
@@ -336,7 +339,9 @@ def execute_step(
         run_dir, step, prefix, expected, clock, sleep, poll_seconds, budget, owners=owners, barrier_scope=barrier_scope
     ):
         return False
-    if _step_jobs(owners, prefix, clock) or not _all_finalized(run_dir, sweep, step, workspace_count):
+    if _has_blocking_jobs(run_dir, step.id, owners, prefix, clock) or not _all_finalized(
+        run_dir, sweep, step, workspace_count
+    ):
         return False
     return _finish_step(run_dir, step, owners, clock)
 
@@ -441,6 +446,25 @@ def _step_jobs(
                     raise ClusterWriteError(f"job {job.name} appears in multiple workspaces")
                 found[job.name] = (workspace, job, observed_at)
     return found
+
+
+def _drained(payload: dict[str, object], job: JobView) -> bool:
+    """A job the platform is deleting after this run already saw it terminal."""
+    return job.status == DELETION_PENDING and any(status in TERMINAL for status in _history(payload))
+
+
+def _has_blocking_jobs(
+    run_dir: Path,
+    step_id: str,
+    owners: dict[str, Cluster],
+    prefix: str,
+    clock: Callable[[], float],
+) -> bool:
+    for name, (_workspace, job, _observed_at) in _step_jobs(owners, prefix, clock).items():
+        path = record_path(run_dir, step_id, name)
+        if not path.is_file() or not _drained(read_json(path), job):
+            return True
+    return False
 
 
 def _all_finalized(run_dir: Path, sweep: Sweep, step: Step, workspaces: int) -> bool:
@@ -558,6 +582,8 @@ def _wait(
                         return False
                 continue
             workspace, job, observed_at = listed
+            if _drained(payload, job):
+                continue
             previous = payload.copy()
             payload["workspace"] = workspace
             _note(payload, job.status)
@@ -597,6 +623,8 @@ def _finalize(
         if listed is None:
             continue
         workspace, job, _ = listed
+        if _drained(payload, job):
+            continue
         owner = owners[workspace]
         payload["workspace"] = workspace
         shell = step.kind in {"exit", "idle"}
