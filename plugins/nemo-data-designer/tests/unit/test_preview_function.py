@@ -164,7 +164,10 @@ def test_preview_route_declares_ndjson_frames_in_openapi() -> None:
     app = FastAPI()
     app.include_router(add_function_routes(PreviewFunction), prefix="/apis/data-designer/v2/workspaces/{workspace}")
 
-    ok = app.openapi()["paths"]["/apis/data-designer/v2/workspaces/{workspace}/preview"]["post"]["responses"]["200"]
+    schema = app.openapi()
+    columns = schema["components"]["schemas"]["AuthoringConfig"]["properties"]["columns"]["items"]
+    assert not any(name.startswith("anonymizer-") for name in columns["discriminator"]["mapping"])
+    ok = schema["paths"]["/apis/data-designer/v2/workspaces/{workspace}/preview"]["post"]["responses"]["200"]
 
     assert list(ok["content"]) == [NDJSON_MEDIA_TYPE]
     assert ok["content"][NDJSON_MEDIA_TYPE]["schema"]["discriminator"]["propertyName"] == "kind"

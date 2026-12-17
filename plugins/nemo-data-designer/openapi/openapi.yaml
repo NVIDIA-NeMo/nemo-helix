@@ -2367,6 +2367,15 @@ components:
           allOf:
           - $ref: '#/components/schemas/AgentRolloutFormat'
           description: Built-in agent rollout format to use for parsing trace files.
+        codex_reasoning_source:
+          allOf:
+          - $ref: '#/components/schemas/CodexReasoningSource'
+          description: Codex only. Which part of each reasoning item fills reasoning_content.
+            'summary' reads only the reasoning summary. 'content_first' reads the
+            raw reasoning content, which open-model servers such as vLLM return, and
+            falls back to the summary when the content has no text. Raw reasoning
+            can contain sensitive text.
+          default: summary
       type: object
       required:
       - format
@@ -2417,6 +2426,79 @@ components:
       - wav
       title: AudioFormat
       description: Supported audio formats for audio context.
+    AuthoringConfig:
+      properties:
+        columns:
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/CustomColumnConfig'
+            - $ref: '#/components/schemas/ExpressionColumnConfig'
+            - $ref: '#/components/schemas/LLMCodeColumnConfig'
+            - $ref: '#/components/schemas/LLMJudgeColumnConfig'
+            - $ref: '#/components/schemas/LLMStructuredColumnConfig'
+            - $ref: '#/components/schemas/LLMTextColumnConfig'
+            - $ref: '#/components/schemas/SamplerColumnConfig'
+            - $ref: '#/components/schemas/SeedDatasetColumnConfig'
+            - $ref: '#/components/schemas/ValidationColumnConfig'
+            - $ref: '#/components/schemas/EmbeddingColumnConfig'
+            - $ref: '#/components/schemas/ImageColumnConfig'
+            discriminator:
+              propertyName: column_type
+              mapping:
+                custom: '#/components/schemas/CustomColumnConfig'
+                embedding: '#/components/schemas/EmbeddingColumnConfig'
+                expression: '#/components/schemas/ExpressionColumnConfig'
+                image: '#/components/schemas/ImageColumnConfig'
+                llm-code: '#/components/schemas/LLMCodeColumnConfig'
+                llm-judge: '#/components/schemas/LLMJudgeColumnConfig'
+                llm-structured: '#/components/schemas/LLMStructuredColumnConfig'
+                llm-text: '#/components/schemas/LLMTextColumnConfig'
+                sampler: '#/components/schemas/SamplerColumnConfig'
+                seed-dataset: '#/components/schemas/SeedDatasetColumnConfig'
+                validation: '#/components/schemas/ValidationColumnConfig'
+          type: array
+          title: Columns
+        model_configs:
+          title: Model Configs
+          items:
+            $ref: '#/components/schemas/ModelConfig'
+          type: array
+        tool_configs:
+          title: Tool Configs
+          items:
+            $ref: '#/components/schemas/ToolConfig'
+          type: array
+        seed_config:
+          $ref: '#/components/schemas/SeedConfig'
+        constraints:
+          title: Constraints
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/ScalarInequalityConstraint'
+            - $ref: '#/components/schemas/ColumnInequalityConstraint'
+          type: array
+        profilers:
+          title: Profilers
+          items:
+            $ref: '#/components/schemas/JudgeScoreProfilerConfig'
+          type: array
+        processors:
+          title: Processors
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/DropColumnsProcessorConfig'
+            - $ref: '#/components/schemas/SchemaTransformProcessorConfig'
+            discriminator:
+              propertyName: processor_type
+              mapping:
+                drop_columns: '#/components/schemas/DropColumnsProcessorConfig'
+                schema_transform: '#/components/schemas/SchemaTransformProcessorConfig'
+          type: array
+      additionalProperties: false
+      type: object
+      required:
+      - columns
+      title: AuthoringConfig
     BaseModel:
       properties: {}
       type: object
@@ -2700,6 +2782,12 @@ components:
         \ validation.\n\nAttributes:\n    code_lang (required): The language of the\
         \ code to validate. Supported values include: `python`,\n        `sql:sqlite`,\
         \ `sql:postgres`, `sql:mysql`, `sql:tsql`, `sql:bigquery`, `sql:ansi`."
+    CodexReasoningSource:
+      type: string
+      enum:
+      - summary
+      - content_first
+      title: CodexReasoningSource
     ColumnDistributionType:
       type: string
       enum:
@@ -3027,6 +3115,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         generator_function:
           title: Generator Function
           description: Function decorated with @custom_column_generator
@@ -3058,100 +3152,13 @@ components:
         \  as the second argument to the generator function.\n\nInherited Attributes:\n\
         \    name (required): Unique name of the column to be generated.\n    drop:\
         \ If True, generate this column but remove it from the final dataset."
-    DataDesignerConfig:
-      properties:
-        columns:
-          items:
-            oneOf:
-            - $ref: '#/components/schemas/CustomColumnConfig'
-            - $ref: '#/components/schemas/ExpressionColumnConfig'
-            - $ref: '#/components/schemas/LLMCodeColumnConfig'
-            - $ref: '#/components/schemas/LLMJudgeColumnConfig'
-            - $ref: '#/components/schemas/LLMStructuredColumnConfig'
-            - $ref: '#/components/schemas/LLMTextColumnConfig'
-            - $ref: '#/components/schemas/SamplerColumnConfig'
-            - $ref: '#/components/schemas/SeedDatasetColumnConfig'
-            - $ref: '#/components/schemas/ValidationColumnConfig'
-            - $ref: '#/components/schemas/EmbeddingColumnConfig'
-            - $ref: '#/components/schemas/ImageColumnConfig'
-            discriminator:
-              propertyName: column_type
-              mapping:
-                custom: '#/components/schemas/CustomColumnConfig'
-                embedding: '#/components/schemas/EmbeddingColumnConfig'
-                expression: '#/components/schemas/ExpressionColumnConfig'
-                image: '#/components/schemas/ImageColumnConfig'
-                llm-code: '#/components/schemas/LLMCodeColumnConfig'
-                llm-judge: '#/components/schemas/LLMJudgeColumnConfig'
-                llm-structured: '#/components/schemas/LLMStructuredColumnConfig'
-                llm-text: '#/components/schemas/LLMTextColumnConfig'
-                sampler: '#/components/schemas/SamplerColumnConfig'
-                seed-dataset: '#/components/schemas/SeedDatasetColumnConfig'
-                validation: '#/components/schemas/ValidationColumnConfig'
-          type: array
-          title: Columns
-        model_configs:
-          title: Model Configs
-          items:
-            $ref: '#/components/schemas/ModelConfig'
-          type: array
-        tool_configs:
-          title: Tool Configs
-          items:
-            $ref: '#/components/schemas/ToolConfig'
-          type: array
-        seed_config:
-          $ref: '#/components/schemas/SeedConfig'
-        constraints:
-          title: Constraints
-          items:
-            oneOf:
-            - $ref: '#/components/schemas/ScalarInequalityConstraint'
-            - $ref: '#/components/schemas/ColumnInequalityConstraint'
-          type: array
-        profilers:
-          title: Profilers
-          items:
-            $ref: '#/components/schemas/JudgeScoreProfilerConfig'
-          type: array
-        processors:
-          title: Processors
-          items:
-            oneOf:
-            - $ref: '#/components/schemas/DropColumnsProcessorConfig'
-            - $ref: '#/components/schemas/SchemaTransformProcessorConfig'
-            discriminator:
-              propertyName: processor_type
-              mapping:
-                drop_columns: '#/components/schemas/DropColumnsProcessorConfig'
-                schema_transform: '#/components/schemas/SchemaTransformProcessorConfig'
-          type: array
-      additionalProperties: false
-      type: object
-      required:
-      - columns
-      title: DataDesignerConfig
-      description: "Configuration for NeMo Data Designer.\n\nThis class defines the\
-        \ main configuration structure for NeMo Data Designer,\nwhich the engine consumes\
-        \ when generating synthetic data.\n\nAttributes:\n    columns: Required list\
-        \ of column configurations defining how each column\n        should be generated.\
-        \ May be empty for seeded processor-only configs.\n    model_configs: Optional\
-        \ list of model configurations for LLM-based generation.\n        Each model\
-        \ config defines the model, provider, and inference parameters.\n    tool_configs:\
-        \ Optional list of tool configurations for MCP tool calling.\n        Each\
-        \ tool config defines the provider, allowed tools, and execution limits.\n\
-        \    seed_config: Optional seed dataset settings to use for generation.\n\
-        \    constraints: Optional list of column constraints.\n    profilers: Optional\
-        \ list of column profilers for analyzing generated data characteristics.\n\
-        \    processors: Optional list of processor configurations for post-generation\
-        \ transformations."
     DataDesignerJobConfig:
       properties:
         num_records:
           type: integer
           title: Num Records
         config:
-          $ref: '#/components/schemas/DataDesignerConfig'
+          $ref: '#/components/schemas/AuthoringConfig'
       type: object
       required:
       - num_records
@@ -3419,6 +3426,20 @@ components:
           const: drop_columns
           title: Processor Type
           default: drop_columns
+        columns_added:
+          items:
+            type: string
+          type: array
+          title: Columns Added
+          description: Columns added during process_before_batch, available to downstream
+            generation. Ignored for processors without a pre-batch callback.
+        columns_removed:
+          items:
+            type: string
+          type: array
+          title: Columns Removed
+          description: Seed columns removed during process_before_batch, unavailable
+            to downstream generation. Ignored for processors without a pre-batch callback.
         column_names:
           items:
             type: string
@@ -3463,6 +3484,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         target_column:
           type: string
           title: Target Column
@@ -3572,6 +3599,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         expr:
           type: string
           title: Expr
@@ -4129,6 +4162,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         prompt:
           type: string
           title: Prompt
@@ -4472,6 +4511,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         prompt:
           type: string
           title: Prompt
@@ -4656,6 +4701,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         prompt:
           type: string
           title: Prompt
@@ -4842,6 +4893,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         prompt:
           type: string
           title: Prompt
@@ -5027,6 +5084,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         prompt:
           type: string
           title: Prompt
@@ -5549,8 +5612,8 @@ components:
           description: 'Locale that determines the language and geographic location
             that a synthetic person will be sampled from. Must be a locale supported
             by a managed Nemotron Personas dataset. Managed datasets exist for the
-            following locales: en_GB, de_DE, en_US, en_IN, en_SG, fr_FR, hi_Deva_IN,
-            hi_Latn_IN, ja_JP, ko_KR, pt_BR.'
+            following locales: en_GB, de_DE, en_US, en_IN, en_SG, es_SV, fr_FR, hi_Deva_IN,
+            hi_Latn_IN, ja_JP, ko_KR, pt_BR, vi_VN.'
           default: en_US
         sex:
           title: Sex
@@ -5670,7 +5733,7 @@ components:
     PreviewSpec:
       properties:
         config:
-          $ref: '#/components/schemas/DataDesignerConfig'
+          $ref: '#/components/schemas/AuthoringConfig'
         num_records:
           title: Num Records
           type: integer
@@ -6983,6 +7046,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         sampler_type:
           allOf:
           - $ref: '#/components/schemas/SamplerType'
@@ -7236,6 +7305,27 @@ components:
           const: schema_transform
           title: Processor Type
           default: schema_transform
+        columns_added:
+          items:
+            type: string
+          type: array
+          title: Columns Added
+          description: Columns added during process_before_batch, available to downstream
+            generation. Ignored for processors without a pre-batch callback.
+        columns_removed:
+          items:
+            type: string
+          type: array
+          title: Columns Removed
+          description: Seed columns removed during process_before_batch, unavailable
+            to downstream generation. Ignored for processors without a pre-batch callback.
+        json_storage_columns:
+          items:
+            type: string
+          type: array
+          title: Json Storage Columns
+          description: Output columns to JSON-encode in processor artifacts; DD readers
+            restore their logical values.
         template:
           additionalProperties: true
           type: object
@@ -7434,6 +7524,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
       additionalProperties: false
       type: object
       required:
@@ -7829,6 +7925,12 @@ components:
             \ no SkipConfig still propagates upstream skips. Set to False for null-tolerant\
             \ columns."
           default: true
+        storage_encoding:
+          title: Storage Encoding
+          description: Opt-in whole-column JSON encoding in saved artifacts; DD readers
+            restore logical values.
+          type: string
+          const: json
         target_columns:
           items:
             type: string
