@@ -29,7 +29,7 @@ from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nhx.common.entities import ALL_WORKSPACES
 from nhx.core.jobs.controllers.diagnostics import collect_job_diagnostics
 from nhx.testing import TEST_ADMIN_EMAIL, grant_workspace_role, short_unique_name, unique_email
-from nhx.testing.e2e import wait_for_platform_job
+from nhx.testing.e2e import wait_for_job_logs, wait_for_platform_job
 
 from tests.auth.integration.jobs_auth_helpers import job_exists_in_pages, managed_admin_workspace
 
@@ -139,6 +139,47 @@ def test_job_principal_propagation(services_pool_client: NemoClient):
 
         file_content = files.download_file(workspace=workspace_name, name=fileset_name, path="message.txt").read()
         assert file_content == b"auth propagation test"
+
+
+@pytest.mark.parametrize(("exit_code", "expected_status"), [(0, "completed"), (1, "error")])
+def test_subprocess_job_persists_stdout_and_stderr(
+    services_pool_client: NemoClient, exit_code: int, expected_status: str
+):
+    admin_client = _as_bearer_user(services_pool_client, TEST_ADMIN_EMAIL, groups=["admin"])
+    workspace = short_unique_name("job-auth-logs")
+    with managed_admin_workspace(admin_client, workspace):
+        job = (
+            JobsClient.from_client(admin_client)
+            .create_job(
+                workspace=workspace,
+                body=CreateHelixJobRequest(
+                    source=JOB_SOURCE,
+                    spec={},
+                    platform_spec=HelixJobSpec(
+                        steps=[
+                            HelixJobStep(
+                                name="emit-logs",
+                                executor=CPUExecutionProviderSpec(
+                                    provider="cpu",
+                                    container=ContainerSpec(
+                                        command=[
+                                            "sh",
+                                            "-c",
+                                            f"echo stdout-marker; echo stderr-marker >&2; exit {exit_code}",
+                                        ]
+                                    ),
+                                ),
+                            )
+                        ]
+                    ),
+                ),
+            )
+            .data()
+        )
+
+        assert wait_for_platform_job(admin_client, job.name, workspace).status == expected_status
+        logs = wait_for_job_logs(admin_client, job.name, workspace, min_log_count=2)
+        assert {"stdout-marker", "[stderr] stderr-marker"} <= {entry.message for entry in logs.data}
 
 
 def test_job_cannot_access_unauthorized_workspace(services_pool_client: NemoClient):

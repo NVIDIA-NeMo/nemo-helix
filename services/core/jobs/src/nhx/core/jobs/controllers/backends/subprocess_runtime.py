@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 import httpx
 import requests
 from nemo_helix_plugin.auth import ServiceAttributes
+from nemo_helix_plugin.client.auth import TokenProvider
 from nemo_helix_plugin.client.constants import (
     ACCESS_TOKEN_ENVVAR,
     ACCESS_TOKEN_FILE_ENVVAR,
@@ -32,6 +33,7 @@ from nhx.common.auth.models import NHX_PRINCIPAL_ENVVAR, Principal
 from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider, issue_subprocess_job_access_token
 from nhx.common.config import get_auth_config
 from nhx.common.jobs.constants import NEMO_JOB_SECRETS_ENVVAR
+from nhx.common.platform_endpoint import parse_platform_endpoint, require_authorization_header_endpoint
 from opentelemetry._logs import Logger
 from opentelemetry._logs.severity import SeverityNumber
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
@@ -59,7 +61,6 @@ DEFAULT_LOG_EXPORT_INTERVAL_MS = 5_000
 DEFAULT_LOG_EXPORT_MAX_BATCH_SIZE = 2048
 # The batch size comes from the job env but the logger runs in the controller; the queue is 4x this.
 MAX_LOG_EXPORT_MAX_BATCH_SIZE = 8192
-SERVICE_JOBS_BEARER_HEADERS = {"Authorization": "Bearer service:jobs"}
 
 
 @dataclass(frozen=True)
@@ -102,12 +103,25 @@ class SubprocessOtelLogger:
         self.provider.shutdown()
 
 
-class _UnixSocketOTLPSession(requests.Session):
+class _OTLPLogSession(requests.Session):
+    token_provider: TokenProvider | None = None
+
+    def post(self, url: Any, data: Any = None, json: Any = None, **kwargs: Any) -> requests.Response:
+        if self.token_provider is not None:
+            # A job may run longer than the token TTL. Resolve a bearer for each batch, including retries.
+            kwargs["headers"] = {
+                **(kwargs.get("headers") or {}),
+                "Authorization": f"Bearer {self.token_provider.get_access_token()}",
+            }
+        return super().post(url, data=data, json=json, **kwargs)
+
+
+class _UnixSocketOTLPSession(_OTLPLogSession):
     def __init__(self, socket_path: str) -> None:
         super().__init__()
         self._client = httpx.Client(
             transport=httpx.HTTPTransport(uds=socket_path),
-            follow_redirects=True,
+            max_redirects=0,
         )
 
     def request(
@@ -520,37 +534,43 @@ def _positive_int_env(env: dict[str, str], key: str, default: int) -> int:
 
 
 def _build_otlp_log_exporter(env: dict[str, str], endpoint: str) -> OTLPLogExporter:
-    headers = _otlp_log_auth_headers(env)
     transport = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR, "tcp")
+    # Neither HTTP client strips principal headers on redirects. Only send to the configured Files endpoint.
     if transport == "tcp":
-        return OTLPLogExporter(endpoint=endpoint, headers=headers)
-    if transport != "uds":
+        session = _OTLPLogSession()
+        session.max_redirects = 0
+    elif transport == "uds":
+        socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
+        if not socket_path:
+            raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
+        session = _UnixSocketOTLPSession(socket_path)
+    else:
         raise ValueError(f"unsupported OTLP logs transport: {transport!r}")
+    session.token_provider = _otlp_log_token_provider(env)
+    if session.token_provider is None:
+        headers = Principal(id="service:jobs").get_headers()
+    else:
+        if transport == "tcp":
+            require_authorization_header_endpoint(parse_platform_endpoint(endpoint), purpose="subprocess log export")
+        # The SDK loads ambient OTLP headers if passed an empty mapping. The session supplies auth instead.
+        headers = {"Content-Type": "application/x-protobuf"}
+    return OTLPLogExporter(endpoint=endpoint, headers=headers, session=session)
 
-    socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
-    if not socket_path:
-        raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
-    return OTLPLogExporter(
-        endpoint=endpoint,
-        headers=headers,
-        session=_UnixSocketOTLPSession(socket_path),
-    )
 
+def _otlp_log_token_provider(env: dict[str, str]) -> TokenProvider | None:
+    if subject_token_file := env.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR):
+        base_url = env.get("NHX_AUTH_URL") or env.get("NHX_BASE_URL")
+        if not base_url:
+            raise ValueError(
+                f"NHX_AUTH_URL or NHX_BASE_URL is required when {WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR} is set"
+            )
+        return resolve_workload_exchange_provider(base_url=base_url, subject_token_file=Path(subject_token_file))
 
-def _otlp_log_auth_headers(env: dict[str, str]) -> dict[str, str]:
-    subject_token_file = env.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR)
-    if not subject_token_file:
-        return dict(SERVICE_JOBS_BEARER_HEADERS)
-
-    base_url = env.get("NHX_AUTH_URL") or env.get("NHX_BASE_URL")
-    if not base_url:
-        raise ValueError(f"NHX_AUTH_URL or NHX_BASE_URL is required when {WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR} is set")
-
-    provider = resolve_workload_exchange_provider(
-        base_url=base_url,
-        subject_token_file=Path(subject_token_file),
-    )
-    return {"Authorization": f"Bearer {provider.get_access_token()}"}
+    config = get_auth_config()
+    if config.enabled and config.oidc.workload is not None:
+        # The controller reports logs as itself, never as the child or on behalf of the submitter.
+        return ServiceWorkloadAccessTokenProvider(config, "jobs")
+    return None
 
 
 def _principal_from_env(env: dict[str, str]) -> Principal | None:

@@ -26,6 +26,12 @@ from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class JobLogScope:
+    workspace: str
+    attempt_id: str
+
+
 @dataclass
 class AuthorizationResult:
     """Result of an authorization check.
@@ -142,6 +148,20 @@ class AuthClient(BaseModel):
             and self.principal.on_behalf_of == resolved.claims.subject
         ):
             return resolved
+        return None
+
+    @property
+    def workload_job_log_scope(self) -> JobLogScope | None:
+        """The workspace and attempt signed by Auth for automatic log ingestion."""
+        resolved = self._verified_workload_delegation_token()
+        if resolved is None:
+            return None
+        attributes = resolved.claims.raw_claims.get(SERVICE_ATTRIBUTES_CLAIM)
+        jobs_attributes = attributes.get("jobs") if isinstance(attributes, dict) else None
+        workspace = jobs_attributes.get("workspace") if isinstance(jobs_attributes, dict) else None
+        attempt_id = resolved.claims.raw_claims.get("nhx_workload_attempt_id")
+        if isinstance(workspace, str) and workspace and isinstance(attempt_id, str) and attempt_id:
+            return JobLogScope(workspace, attempt_id)
         return None
 
     @property
@@ -309,6 +329,8 @@ class AuthClient(BaseModel):
                 value = delegation.claims.raw_claims.get(claim)
                 if isinstance(value, str):
                     auth_input[claim] = value
+            if (job_logs := self.workload_job_log_scope) is not None:
+                auth_input["workload_job_workspace"] = job_logs.workspace
 
         auth_url = self.config.get_pdp_url("allow")
 
