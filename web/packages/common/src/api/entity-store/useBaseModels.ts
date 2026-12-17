@@ -49,6 +49,11 @@ export const getBaseModelsQueryKeyPrefix = (workspace: string) => [
   workspace,
 ];
 
+export const getBaseModelsChangedQueryKey = (workspace: string) =>
+  workspace === DEFAULT_NAMESPACE
+    ? [QUERY_PREFIX_ENTITY_STORE, 'base-models']
+    : getBaseModelsQueryKeyPrefix(workspace);
+
 const getBaseModelsQueryKey = (
   workspace: string,
   filter?: ModelEntityFilterInput,

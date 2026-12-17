@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  getBaseModelsChangedQueryKey,
   getBaseModelsQueryKeyPrefix,
   useBaseModels,
   useBaseModelsCount,
@@ -152,5 +153,41 @@ describe('useBaseModelsCount', () => {
     );
 
     await waitFor(() => expect(result.current).toBe(4));
+  });
+});
+
+describe('getBaseModelsChangedQueryKey', () => {
+  const renderListAndCount = (workspace: string, queryClient: QueryClient) => {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    renderHook(() => useBaseModels({ workspace }), { wrapper });
+    renderHook(() => useBaseModelsCount({ workspace }), { wrapper });
+  };
+
+  it('refreshes every workspace after a change in default', async () => {
+    mockListModels.mockResolvedValue(makePage([makeModel('a', 'default')], 1, 1, 1));
+    const { queryClient } = createWrapper();
+    renderListAndCount('ws1', queryClient);
+    await waitFor(() => expect(mockListModels).toHaveBeenCalledTimes(2));
+
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: getBaseModelsChangedQueryKey('default') })
+    );
+
+    await waitFor(() => expect(mockListModels).toHaveBeenCalledTimes(4));
+  });
+
+  it('leaves other workspaces alone after a change elsewhere', async () => {
+    mockListModels.mockResolvedValue(makePage([makeModel('a', 'ws1')], 1, 1, 1));
+    const { queryClient } = createWrapper();
+    renderListAndCount('ws1', queryClient);
+    await waitFor(() => expect(mockListModels).toHaveBeenCalledTimes(2));
+
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: getBaseModelsChangedQueryKey('ws2') })
+    );
+
+    expect(mockListModels).toHaveBeenCalledTimes(2);
   });
 });

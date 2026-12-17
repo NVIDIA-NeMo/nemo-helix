@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import { getBaseModelsChangedQueryKey } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { getModelsListModelsQueryKey } from '@nemo/sdk/generated/platform/models';
 import { InferenceProvidersDataView } from '@studio/components/dataViews/InferenceProvidersDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
@@ -157,7 +157,7 @@ describe('InferenceProvidersDataView', () => {
       });
     });
     expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: getBaseModelsQueryKeyPrefix('default'),
+      queryKey: getBaseModelsChangedQueryKey('default'),
     });
   });
 });

@@ -71,7 +71,6 @@ def _validate_workspace_scope(
 
 
 def _first_by_workspace_order(matching: Select[tuple[DBEntity]], workspaces: Sequence[str]) -> Select[tuple[str]]:
-    """Ids of the matching entities that win per type and name, earliest listed workspace first."""
     workspace_rank = case({name: rank for rank, name in enumerate(dict.fromkeys(workspaces))}, value=DBEntity.workspace)
     ranked = (
         matching.with_only_columns(

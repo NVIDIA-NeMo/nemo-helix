@@ -3,7 +3,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
-import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import { getBaseModelsChangedQueryKey } from '@nemo/common/src/api/entity-store/useBaseModels';
 import {
   MODEL_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
@@ -126,7 +126,7 @@ export const NewModelRoute: FC = () => {
       return;
     }
 
-    void queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(workspace) });
+    void queryClient.invalidateQueries({ queryKey: getBaseModelsChangedQueryKey(workspace) });
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });
     toast.success(`Model ${values.name} was created.`);
     navigate(

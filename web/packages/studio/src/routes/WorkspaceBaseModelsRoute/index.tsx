@@ -11,7 +11,7 @@
  */
 
 import {
-  getBaseModelsQueryKeyPrefix,
+  getBaseModelsChangedQueryKey,
   useBaseModels,
 } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
@@ -159,10 +159,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
             return;
           }
           void queryClient.invalidateQueries({
-            queryKey: getBaseModelsQueryKeyPrefix(selectedModel.workspace),
-          });
-          void queryClient.invalidateQueries({
-            queryKey: getBaseModelsQueryKeyPrefix(workspace),
+            queryKey: getBaseModelsChangedQueryKey(selectedModel.workspace),
           });
         }}
         open={!!modelNameFromPath && (!!selectedModel || isModelFromApiLoading)}

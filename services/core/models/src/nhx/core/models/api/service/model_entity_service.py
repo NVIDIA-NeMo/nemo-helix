@@ -132,7 +132,6 @@ def _expand_bare_names(operation: FilterOperation | None, workspace: str) -> Fil
 def _expand_bare_names_per_workspace(
     operation: FilterOperation | None, workspaces: list[str]
 ) -> FilterOperation | None:
-    """Expand bare names against each workspace, applied only to that workspace's models."""
     if operation is None:
         return None
     return LogicalOperation(
@@ -409,8 +408,7 @@ class ModelEntityService:
         :func:`_adapter_to_adapter_schema` for adapter rows whose own
         ``workspace`` field is unset (rows written before first-class adapter
         workspaces were introduced). New rows carry their own ``workspace``
-        which takes precedence over this fallback. ``model_workspaces`` maps a
-        parent id to its model's workspace when the models span workspaces.
+        which takes precedence over this fallback.
         """
         if len(ids) == 0:
             return {}
@@ -539,11 +537,7 @@ class ModelEntityService:
         workspace_only: bool = False,
         fallback_workspaces: list[str] | None = None,
     ) -> Page[ModelEntity]:
-        """List model entities with filtering and pagination.
-
-        With ``fallback_workspaces``, models from ``workspace`` and then each fallback are listed, keeping
-        the first model found for each name.
-        """
+        """List model entities with filtering and pagination."""
         logger.debug(f"Listing model entities: page={page}, page_size={page_size}, sort={sort}")
 
         # Extract lora_enabled (cross-entity filter — must be resolved against
