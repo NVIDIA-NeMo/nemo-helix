@@ -346,7 +346,7 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
           onClose={() => setCreateSecretModalOpen(false)}
           initialValues={{
             name: providerPreview ? `${providerPreview}-api-key` : '',
-            description: `Created on ${new Date().toLocaleDateString('en-CA')}`,
+            description: `Created on ${new Date().toLocaleDateString(undefined, { dateStyle: 'medium' })}`,
           }}
           onSecretCreated={(secretName) =>
             setValue('api_key_secret_name', secretName, { shouldValidate: true })

@@ -356,7 +356,9 @@ describe('CreateInferenceProviderSidePanel', () => {
       const description = within(modal).getByRole('textbox', { name: 'Description (optional)' });
       expect(name).toHaveValue('build-api-key');
       expect(description.tagName).toBe('INPUT');
-      expect(description).toHaveValue(`Created on ${new Date().toLocaleDateString('en-CA')}`);
+      expect(description).toHaveValue(
+        `Created on ${new Date().toLocaleDateString(undefined, { dateStyle: 'medium' })}`
+      );
 
       // Default MSW handler responds with a secret named `test-secret`.
       await user.type(within(modal).getByLabelText('Value', { selector: 'input' }), 'sk-123');
