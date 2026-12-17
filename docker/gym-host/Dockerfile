@@ -95,8 +95,10 @@ rm -rf /tmp/build-wheels
 # Fail here rather than in a GRPO job: the episode broker client is fork code.
 /opt/gym-host-venv/bin/python -c 'import ray; from nemo_gym.sandbox.providers.broker import BrokerProvider; from sandboxed_gym.runtime import gym_host_runtime'
 
-# The image's own CMD starts the host through gym_host.sh, the launcher GRPO sandboxes always used:
-# it stages the writable Gym checkout and starts the local Ray head before the runtime.
+# GRPO sandboxes start the host through gym_host.sh, the launcher they always used: it stages the
+# writable Gym checkout and starts the local Ray head before the runtime. The RL service names this
+# path as the sandbox entrypoint (GYM_HOST_LAUNCHER), because OpenSandbox does not run an image's
+# CMD; keep the two in step.
 /opt/gym-host-venv/bin/python - <<'PY'
 import shlex
 from pathlib import Path
@@ -151,11 +153,12 @@ ENV PATH="/opt/gym-host-venv/bin:$PATH" \
     UV_OVERRIDE=/opt/gym-host-overrides.txt \
     UV_CACHE_DIR=/home/ubuntu/.cache/uv
 RUN mkdir -p "${NEMO_GYM_VENV_DIR}" "${UV_CACHE_DIR}"
-# The rl flavor prefetches the policy model server every GRPO job runs and the built-in
-# math_with_judge environment, and fails the build if that fails: an image environment runs
-# offline, so it cannot build a missing venv at run time.
+# The rl flavor prefetches the policy model server every GRPO job runs, and fails the build if
+# that fails: an image environment runs offline and brings no policy model server of its own, so
+# it cannot build that venv at run time. An environment's own servers are prefetched by the
+# image that adds them.
 RUN if [ "${GYM_FLAVOR}" = rl ]; then \
-      UV_LINK_MODE=copy gym env prefetch "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml,resources_servers/math_with_judge/configs/math_with_judge.yaml]" \
+      UV_LINK_MODE=copy gym env prefetch "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml]" \
         "++policy_base_url=http://127.0.0.1:9/v1" "++policy_api_key=unused" "++policy_model_name=unused" \
         "++uv_venv_dir=${NEMO_GYM_VENV_DIR}" "++uv_cache_dir=${UV_CACHE_DIR}" \
       && uv cache clean mlflow ray; \
@@ -306,7 +309,8 @@ RUN gym --help >/dev/null \
         'import importlib.metadata as m; import nemo_gym, pydantic, yaml; from sandboxed_gym.runtime import gym_host_runtime; print({"nemo-gym": m.version("nemo-gym"), "nemo-sandboxed-gym": m.version("nemo-sandboxed-gym"), "pydantic": pydantic.__version__, "pyyaml": yaml.__version__, "runtime": gym_host_runtime.__name__})'
 
 # GRPO's sandbox image (GYM_FLAVOR=rl): the Gym tree gym_host.sh stages its writable checkout from,
-# the local nemo-gym wheel, and gym_host.sh as the start command.
+# the local nemo-gym wheel, and the gym_host.sh launcher. A GRPO job starts the launcher as the
+# sandbox entrypoint; the CMD is the same launcher, for a runtime that does run it (Docker).
 FROM runtime AS runtime-rl
 COPY --from=builder /opt/nemo-rl /opt/nemo-rl
 COPY --from=builder /opt/gym-wheels /opt/gym-wheels
@@ -317,7 +321,8 @@ CMD ["/opt/gym-host-venv/bin/nhx-gym-host"]
 
 FROM runtime-rl AS smoke-test-rl
 # The rl prefetch fails the build rather than warn, so these only confirm what it left behind.
-RUN test "$(find /opt/gym_venvs -mindepth 3 -maxdepth 3 -name .venv | wc -l)" -ge 3 \
+RUN test -x /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/python \
+    && test -f /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/activate \
     && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
         -path '*/mlflow-*.dist-info/METADATA' -print -quit)" \
     && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \

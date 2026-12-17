@@ -29,6 +29,9 @@ DEFAULT_HOST_READY_TIMEOUT_S = 15 * 60
 #: SDK request timeout for the sandbox create call: the server answers only once the pod is Running,
 #: so the request has to outlast the ready wait by enough for the response to arrive.
 SANDBOX_CREATE_REQUEST_TIMEOUT_S = DEFAULT_HOST_READY_TIMEOUT_S + 30
+#: Launcher that nhx-gym-host-rl ships (docker/gym-host/Dockerfile) and environment images inherit.
+#: It stages the writable Gym checkout and starts the loopback Ray head before the host runtime.
+GYM_HOST_LAUNCHER = "/opt/gym-host-venv/bin/nhx-gym-host"
 
 
 class SandboxNetworkPolicy(BaseModel):
@@ -81,6 +84,9 @@ class SandboxConfig(BaseModel):
     # proxy URLs, and NeMo-RL defaults it to https. Against a plain-HTTP in-cluster
     # server the health poll then stalls in the TLS handshake until ready_timeout_s.
     host_provider_options: dict[str, Any] = Field(default_factory=dict)
+    # The sandbox's start command. OpenSandbox never runs an image's CMD: left unset, the host
+    # provider starts the Gym host runtime directly, skipping the image's launcher.
+    entrypoint: list[str] | None = None
     # PVC claim + sub-path triples. The sandbox mounts the same job-storage claim the
     # training container uses, so the environment and dataset it reads are the ones the
     # file_io download step already materialized.

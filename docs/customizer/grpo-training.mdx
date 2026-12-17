@@ -96,7 +96,7 @@ A `wheels-v1` job runs with no egress only when `wheels/` carries all of:
 - `ray[default]` and `openai` at the versions the image pins, which Gym appends to every install;
 - **`pip`** — `uv venv --seed` installs it into each new virtualenv _before_ any dependency install, resolving it like any other package.
 
-A server whose venv the sandbox image already holds is reused as is: `nhx-gym-host-rl` prebuilds the venvs of `vllm_model` and of the servers its built-in `math_with_judge` config starts. Other servers the package does not ship, such as the `legacy_agent` relay, are built from the image's Gym checkout with `uv sync --locked` against **their own** `uv.lock`. Offline that reads only the uv cache and ignores `wheels/`, and the locks pin different versions than the training image (for example `virtualenv`). The packager therefore also writes `server-wheels/`: the exact versions those locks pin that `wheels/` lacks (source archives for pins with no wheel). It is a search pool only and may hold several versions of one project. When present, the Gym host names a package index, so Gym installs each locked server with `uv pip install --no-deps` from the pool instead.
+A server whose venv the sandbox image already holds is reused as is: `nhx-gym-host-rl` prebuilds the venv of `vllm_model`. Other servers the package does not ship, such as `simple_agent` and the `legacy_agent` relay, are built from the image's Gym checkout with `uv sync --locked` against **their own** `uv.lock`. Offline that reads only the uv cache and ignores `wheels/`, and the locks pin different versions than the training image (for example `virtualenv`). The packager therefore also writes `server-wheels/`: the exact versions those locks pin that `wheels/` lacks (source archives for pins with no wheel). It is a search pool only and may hold several versions of one project. When present, the Gym host names a package index, so Gym installs each locked server with `uv pip install --no-deps` from the pool instead.
 
 The virtualenv is created empty, so nothing carries over from the image. Completeness of `wheels/` and `server-wheels/` is what makes an offline run work, not the format name. Full detail: [GRPO Environment Packages](/documentation/customizer-reference/tutorials/grpo-environment-packages#dependencies).
 
@@ -301,7 +301,7 @@ Then set `environment_image` in place of `environment`:
 
 `config_paths` are relative to the image's Gym tree. Unlike a FileSet package, an image ships no `policy_model` server of its own, so include a policy model config such as Gym's `vllm_model_for_training.yaml`, as above. The image runs offline unless the operator enables `rl.sandbox_allow_internet`.
 
-`nhx-gym-host-rl` itself ships Gym's built-in `math_with_judge` environment with its venvs prefetched, so it also works as an environment image for that environment once approved.
+`nhx-gym-host-rl` itself, once approved, can be the environment image for one of Gym's built-in environments, such as `math_with_judge`. It prebuilds only the policy model server's venv, so the environment's servers install when the job starts, which needs `rl.sandbox_allow_internet`. To run offline, build your own image and prefetch them.
 
 ## Prompt dataset format
 
@@ -658,7 +658,7 @@ GRPO fails at submit, before any GPU is claimed, unless the platform operator ha
 | `rl.sandbox_allow_internet`                                        | Needed whenever an environment's venv build has to reach a package index — every `native-v1` package and any wheels package whose closure is incomplete. Converter-built `adapter-wheels-v1` packages do not need it at job start |
 | `rl.sandbox_public_dns_allow`                                      | Extra hosts, consulted only when the above is on. The built-in allowance covers `*.com` and `*.org`, so a host on another TLD (for example `hub.primeintellect.ai`) must be named                                                  |
 | `rl.gym_environment_images`                                        | Environment images jobs may name in `environment_image`, each pinned by digest (`registry/repo@sha256:<64 hex>`). Empty, the default, approves none                                                                                 |
-| `rl.gym_runtime_image`                                             | The image the Gym sandbox runs for FileSet environments. Defaults to the release's `nhx-gym-host-rl`; a replacement must start the Gym host with its own `CMD`, as that image does                                                 |
+| `rl.gym_runtime_image`                                             | The image the Gym sandbox runs for FileSet environments. Defaults to the release's `nhx-gym-host-rl`. The sandbox starts with that image's launcher, `/opt/gym-host-venv/bin/nhx-gym-host`, so build a replacement `FROM` it |
 
 Each key can also be overridden with an environment variable. Submit errors use those names: `NHX_SANDBOX_CLUSTER_CAPABLE`, `NHX_RL_JOB_STORAGE_PVC_CLAIM`, `NHX_RL_SANDBOX_ALLOW_INTERNET`, `NHX_RL_SANDBOX_PUBLIC_DNS_ALLOW`, `NHX_RL_GYM_ENVIRONMENT_IMAGES`, and `NHX_RL_GYM_RUNTIME_IMAGE`.
 
