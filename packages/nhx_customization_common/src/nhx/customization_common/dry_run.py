@@ -22,7 +22,7 @@ from pathlib import Path
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.types import JobDryRunCheck
-from nhx.customization_common.dataset_files import is_wrapped_json, json_array_rows, skip_wrapped_json
+from nhx.customization_common.dataset_files import is_wrapped_json, json_array_rows, skip_wrapped_json, split_of
 from nhx.customization_common.schemas.file_io import FileSetRef
 
 ROWS_TO_CHECK = 10
@@ -62,8 +62,11 @@ def check_local_dataset_rows(dataset: DatasetRows, path: Path, *, full: bool = F
         else:
             listing = {f.relative_to(path).as_posix(): f for f in path.rglob("*") if f.is_file()}
         selected = {rel: listing[rel] for rel in dataset.select_files(sorted(listing))}
-        kept = skip_wrapped_json(list(selected.values()))
-        selected = {rel: file for rel, file in selected.items() if file in kept}
+        kept = []
+        for group in _by_split(list(selected)):
+            skipped = skip_wrapped_json([selected[rel] for rel in group])
+            kept += [rel for rel in group if selected[rel] in skipped]
+        selected = {rel: selected[rel] for rel in sorted(kept)}
         for file in selected.values():
             with file.open("rb") as handle:
                 if full:
@@ -123,7 +126,18 @@ async def _without_wrapped_json(
             if not is_wrapped_json((await response.read()).decode("utf-8", errors="ignore")):
                 continue
         wrapped.append(rel)
-    return [rel for rel in selected if rel not in wrapped] or selected
+    kept = []
+    for group in _by_split(selected):
+        kept += [rel for rel in group if rel not in wrapped] or group
+    return sorted(kept)
+
+
+def _by_split(selected: list[str]) -> list[list[str]]:
+    """*selected* grouped by split, as training skips wrapped files within each split."""
+    groups: dict[str | None, list[str]] = {}
+    for rel in selected:
+        groups.setdefault(split_of(rel), []).append(rel)
+    return list(groups.values())
 
 
 async def _validate_whole_file(

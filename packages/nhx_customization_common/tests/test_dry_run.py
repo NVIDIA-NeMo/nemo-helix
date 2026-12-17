@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -183,6 +184,17 @@ async def test_a_wrapped_or_empty_json_file_beside_the_rows_is_skipped(full: boo
     for name, content in files.items():
         (tmp_path / name).write_bytes(content)
     assert check_local_dataset_rows(_dataset(), tmp_path, full=full).passed
+
+
+async def test_a_wrapper_alone_in_its_split_is_still_checked(tmp_path: Path) -> None:
+    files = {"training.jsonl": _rows(3), "validation.json": b'{"corpus": {},\n"data": []}\n'}
+    dataset = replace(_dataset(), select_files=lambda paths: sorted(paths))
+    check = await _check(_FakeFiles(files), dataset)
+    assert not check.passed  # the wrapper is read and its first line is not a row
+
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    assert not check_local_dataset_rows(dataset, tmp_path).passed
 
 
 async def test_a_fileset_path_scopes_the_files() -> None:
