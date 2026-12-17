@@ -911,8 +911,8 @@ def _container_gym_venv() -> Path | None:
     """The virtualenv this host runs in, which carries Gym and Gym's dependency closure.
 
     The runtime image activates it (``VIRTUAL_ENV``); ``sys.prefix`` is the same place when the
-    host was started with that interpreter directly. It only counts if it looks like a venv Gym
-    can activate: Gym's skip check needs both ``bin/python`` and ``bin/activate``.
+    host was started with that interpreter directly. Check for an activatable venv here.
+    The image build supplies Gym's completion marker after validating the installation.
     """
     candidate = Path(os.environ.get("VIRTUAL_ENV") or sys.prefix)
     if (candidate / "bin" / "python").exists() and (candidate / "bin" / "activate").exists():
@@ -996,8 +996,8 @@ def _link_wheels_v1_component_venvs(
     into it from a package index, which is slow, duplicates the image, and fails outright
     under a sandbox that allows no index egress.
 
-    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv path
-    already holds ``bin/python`` and ``bin/activate``. So for every package server directory
+    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv has
+    Python, an activation script and the setup completion marker. For every package server directory
     Gym can discover (one holding an install marker), the venv path is made a symlink to the
     container's own venv. Gym activates it and runs the entrypoint; the server's extra
     dependencies come from ``PYTHONPATH``. A venv that already exists at that path, such as an
