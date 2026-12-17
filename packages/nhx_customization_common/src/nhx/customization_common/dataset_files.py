@@ -14,8 +14,8 @@ Every Customizer backend picks its files by the same rule:
 - When no file matches either way, every top-level ``.jsonl`` file holds training data.
 
 Names match case-sensitively. A ``.json`` file holds a JSON array of rows or JSON Lines. Readers
-convert arrays with :func:`as_jsonl` and skip other ``.json`` files when a split has more files
-(:func:`skip_non_array_json`), so a dataset can carry wrapped JSON beside its rows. Paths are
+convert arrays with :func:`as_jsonl` and skip an empty or multi-line-object ``.json`` file when a
+split has more files (:func:`skip_wrapped_json`), so a dataset can carry wrapped JSON beside its rows. Paths are
 relative to the fileset root, as it lists them.
 """
 
@@ -97,17 +97,34 @@ def select_split_files(paths: Iterable[str], suffixes: Sequence[str] = DATA_SUFF
     return train, validation
 
 
-def skip_non_array_json(files: Sequence[Path]) -> list[Path]:
-    """Drop the ``.json`` files that are not arrays, such as a wrapped object beside the rows.
+def skip_wrapped_json(files: Sequence[Path]) -> list[Path]:
+    """Drop the empty ``.json`` files and the ones holding one object over several lines, such as a wrapped dataset.
 
-    When every file is one of those, they are JSON Lines named ``.json`` and all stay.
+    JSON Lines named ``.json`` stay, as do arrays. When nothing else is left, all files stay.
     """
-    kept = [file for file in files if file.suffix.lower() != ".json" or _is_array(file)]
+    kept = [file for file in files if file.suffix.lower() != ".json" or not is_wrapped_json(_head(file))]
     if kept and len(kept) < len(files):
         logger.info(
-            f"Ignoring non-array .json file(s) found alongside other data: {[f.name for f in files if f not in kept]}"
+            f"Ignoring wrapped or empty .json file(s) found alongside other data: {[f.name for f in files if f not in kept]}"
         )
     return kept or list(files)
+
+
+def is_wrapped_json(head: str) -> bool:
+    """Whether *head*, the start of a ``.json`` file, is empty or has a first line that is not a JSON object.
+
+    Arrays pass, as does a first line cut off by the end of *head*: both may hold rows.
+    """
+    text = head.lstrip()
+    if not text:
+        return True
+    first, newline, _ = text.partition("\n")
+    if text.startswith("[") or not newline:
+        return False
+    try:
+        return not isinstance(json.loads(first), dict)
+    except ValueError:
+        return True
 
 
 def as_jsonl(files: Iterable[Path], out_dir: Path) -> list[Path]:
@@ -142,10 +159,14 @@ def _skip_whitespace(text: str, pos: int = 0) -> int:
     return match.end() if match else pos
 
 
+def _head(file: Path) -> str:
+    with file.open(encoding="utf-8") as f:
+        return f.read(4096)
+
+
 def _is_array(file: Path) -> bool:
     """Whether the first non-whitespace character of *file* opens a JSON array."""
-    with file.open(encoding="utf-8") as f:
-        return f.read(4096).lstrip().startswith("[")
+    return _head(file).lstrip().startswith("[")
 
 
 _MAX_ROW_CHARS = 64 << 20

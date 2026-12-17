@@ -26,7 +26,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, Union
 
-from nhx.customization_common.dataset_files import as_jsonl, select_split_files, skip_non_array_json
+from nhx.customization_common.dataset_files import as_jsonl, select_split_files, skip_wrapped_json
 from nhx.rl.app.constants import DEFAULT_SEED
 
 logger = logging.getLogger(__name__)
@@ -290,8 +290,8 @@ def discover_dataset_files(dataset_path: Path) -> tuple[list[Path], list[Path]]:
         train, val = select_dataset_files(paths)
     except DatasetFormatError as e:
         raise DatasetFormatError(f"{e} Searched {dataset_path}.") from e
-    train_files = skip_non_array_json([(dataset_path / path).resolve() for path in train])
-    val_files = skip_non_array_json([(dataset_path / path).resolve() for path in val])
+    train_files = skip_wrapped_json([(dataset_path / path).resolve() for path in train])
+    val_files = skip_wrapped_json([(dataset_path / path).resolve() for path in val])
 
     logger.info(f"Discovered {len(train_files)} training file(s): {[f.name for f in train_files]}")
     if val_files:

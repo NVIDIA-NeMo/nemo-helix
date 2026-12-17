@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from nhx.customization_common import dataset_files
-from nhx.customization_common.dataset_files import _json_array_rows, select_split_files, skip_non_array_json, split_of
+from nhx.customization_common.dataset_files import _json_array_rows, select_split_files, skip_wrapped_json, split_of
 
 
 @pytest.mark.parametrize(
@@ -107,11 +107,19 @@ def test_json_array_rows_bound_an_unfinished_row(tmp_path: Path, monkeypatch: py
         list(_json_array_rows(path, 8))
 
 
-def test_non_array_json_is_skipped_unless_it_is_all_there_is(tmp_path: Path) -> None:
-    array, wrapper, rows = tmp_path / "a.json", tmp_path / "wrapper.json", tmp_path / "rows.jsonl"
-    array.write_text("[]", encoding="utf-8")
-    wrapper.write_text('{"data": []}', encoding="utf-8")
-    rows.write_text("{}\n", encoding="utf-8")
+def test_only_empty_and_wrapped_json_is_skipped(tmp_path: Path) -> None:
+    contents = {
+        "array.json": "[]",
+        "lines.json": '{"a": 1}\n{"a": 2}\n',
+        "wrapper.json": '{\n  "data": []\n}\n',
+        "compact_wrapper.json": '{"corpus": {},\n"data": []}\n',
+        "empty.json": "",
+        "rows.jsonl": "{}\n",
+    }
+    files = [tmp_path / name for name in contents]
+    for file, text in zip(files, contents.values(), strict=True):
+        file.write_text(text, encoding="utf-8")
+    array, lines, wrapper, compact, empty, rows = files
 
-    assert skip_non_array_json([array, wrapper, rows]) == [array, rows]
-    assert skip_non_array_json([wrapper]) == [wrapper]
+    assert skip_wrapped_json(files) == [array, lines, rows]
+    assert skip_wrapped_json([wrapper, compact, empty]) == [wrapper, compact, empty]

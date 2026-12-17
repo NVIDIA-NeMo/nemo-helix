@@ -281,8 +281,8 @@ def discover_dataset_files(dataset_path: Path) -> tuple[list[Path], list[Path]]:
         train, val = select_dataset_files(paths)
     except DatasetFormatError as e:
         raise DatasetFormatError(f"{e} Searched {dataset_path}.") from e
-    train_files = dataset_files.skip_non_array_json([(dataset_path / path).resolve() for path in train])
-    val_files = dataset_files.skip_non_array_json([(dataset_path / path).resolve() for path in val])
+    train_files = dataset_files.skip_wrapped_json([(dataset_path / path).resolve() for path in train])
+    val_files = dataset_files.skip_wrapped_json([(dataset_path / path).resolve() for path in val])
 
     logger.info(f"Discovered {len(train_files)} training file(s): {[f.name for f in train_files]}")
     if val_files:

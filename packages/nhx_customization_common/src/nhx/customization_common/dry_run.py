@@ -22,7 +22,7 @@ from pathlib import Path
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.types import JobDryRunCheck
-from nhx.customization_common.dataset_files import json_array_rows, parse_array_rows, skip_non_array_json
+from nhx.customization_common.dataset_files import is_wrapped_json, json_array_rows, parse_array_rows, skip_wrapped_json
 from nhx.customization_common.schemas.file_io import FileSetRef
 
 ROWS_TO_CHECK = 10
@@ -62,7 +62,7 @@ def check_local_dataset_rows(dataset: DatasetRows, path: Path, *, full: bool = F
         else:
             listing = {f.relative_to(path).as_posix(): f for f in path.rglob("*") if f.is_file()}
         selected = {rel: listing[rel] for rel in dataset.select_files(sorted(listing))}
-        kept = skip_non_array_json(list(selected.values()))
+        kept = skip_wrapped_json(list(selected.values()))
         selected = {rel: file for rel, file in selected.items() if file in kept}
         for file in selected.values():
             with file.open("rb") as handle:
@@ -90,7 +90,7 @@ async def _check_fileset(
             for file in listing
             if file.path.lstrip("/").startswith(prefix)
         }
-        selected = await _without_non_array_json(
+        selected = await _without_wrapped_json(
             files, dataset.select_files(sorted(sizes)), sizes, fileset_workspace, ref.name, prefix
         )
         for rel in selected:
@@ -106,18 +106,21 @@ async def _check_fileset(
     return _passed(dataset, selected, full=full)
 
 
-async def _without_non_array_json(
+async def _without_wrapped_json(
     files: AsyncFilesClient, selected: list[str], sizes: dict[str, int], workspace: str, name: str, prefix: str
 ) -> list[str]:
-    """*selected* without the ``.json`` files that are not arrays, as training skips them."""
-    non_arrays = []
+    """*selected* without the ``.json`` files that training skips as wrapped or empty."""
+    wrapped = []
     for rel in selected:
-        if rel.lower().endswith(".json") and sizes[rel]:
+        if not rel.lower().endswith(".json"):
+            continue
+        if sizes[rel]:
             ranged = files.with_headers({"Range": f"bytes=0-{min(sizes[rel], 4096) - 1}"})
             response = await ranged.download_file(workspace=workspace, name=name, path=f"{prefix}{rel}")
-            if not _is_array(await response.read(), rel):
-                non_arrays.append(rel)
-    return [rel for rel in selected if rel not in non_arrays] or selected
+            if not is_wrapped_json((await response.read()).decode("utf-8", errors="ignore")):
+                continue
+        wrapped.append(rel)
+    return [rel for rel in selected if rel not in wrapped] or selected
 
 
 async def _validate_whole_file(

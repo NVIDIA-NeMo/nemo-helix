@@ -173,9 +173,9 @@ async def test_a_malformed_json_array_fails(content: bytes, message: str, full: 
 
 
 @pytest.mark.parametrize("full", [False, True])
-async def test_a_wrapped_json_object_beside_the_rows_is_skipped(full: bool, tmp_path: Path) -> None:
-    wrapper = json.dumps({"corpus": {}, "data": [{"text": "x"}]}, indent=2).encode()
-    files = {"train.json": wrapper, "training.jsonl": _rows(3)}
+async def test_a_wrapped_or_empty_json_file_beside_the_rows_is_skipped(full: bool, tmp_path: Path) -> None:
+    wrapper = b'{"corpus": {},\n"data": [{"text": "x"}]}\n'
+    files = {"train.json": wrapper, "training.json": b"", "training.jsonl": _rows(3)}
     check = await _check(_FakeFiles(files), _dataset(), full=full)
     assert check.passed
     assert "training.jsonl" in check.message
