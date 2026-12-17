@@ -3,7 +3,7 @@
 
 """ClickHouse schema bootstrap tests."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
@@ -78,32 +78,33 @@ def test_the_eval_session_migration_adds_its_column_without_rebuilding_trace_ind
     tag_column_sql = f"attributes_string['{EVAL_SESSION_ATTRIBUTE}'] AS eval_session_id,"
     old_query = _trace_index_select_sql(clickhouse_client.settings).replace(tag_column_sql, "")
     assert old_query != _trace_index_select_sql(clickhouse_client.settings)
-    started_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    started_at = datetime.now(timezone.utc) - timedelta(days=1)
 
     def command(sql: str) -> None:
         run_async(clickhouse_client.command(sql, settings={"mutations_sync": 2}))
 
-    command(f"ALTER TABLE {trace_index_mv} MODIFY QUERY {old_query}")
-    command(f"ALTER TABLE {trace_index} DROP COLUMN eval_session_id")
-    command(f"ALTER TABLE {version_table} DELETE WHERE version_num = 'ch_trace_index_0009_eval_session'")
-    # A rebuild would re-derive trace_index from spans and lose this row, which has no span behind it.
-    run_async(
-        clickhouse_client.insert(
-            ClickHouseTable.TRACE_INDEX,
-            [["default", "atif", "existing-trace", "existing-session", "existing-root", started_at, started_at]],
-            column_names=[
-                "workspace",
-                "source_format",
-                "trace_id",
-                "session_id",
-                "root_span_id",
-                "root_started_at",
-                "event_ts",
-            ],
+    try:
+        command(f"ALTER TABLE {version_table} DELETE WHERE version_num = 'ch_trace_index_0009_eval_session'")
+        command(f"ALTER TABLE {trace_index_mv} MODIFY QUERY {old_query}")
+        command(f"ALTER TABLE {trace_index} DROP COLUMN eval_session_id")
+        # A rebuild would re-derive trace_index from spans and lose this row, which has no span behind it.
+        run_async(
+            clickhouse_client.insert(
+                ClickHouseTable.TRACE_INDEX,
+                [["default", "atif", "existing-trace", "existing-session", "existing-root", started_at, started_at]],
+                column_names=[
+                    "workspace",
+                    "source_format",
+                    "trace_id",
+                    "session_id",
+                    "root_span_id",
+                    "root_started_at",
+                    "event_ts",
+                ],
+            )
         )
-    )
-
-    run_clickhouse_migrations(clickhouse_client.settings)
+    finally:
+        run_clickhouse_migrations(clickhouse_client.settings)
 
     run_async(
         clickhouse_client.insert(

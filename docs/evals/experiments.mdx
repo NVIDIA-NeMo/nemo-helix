@@ -445,8 +445,9 @@ recorded. This happens automatically when all of these hold:
 - The job publishes to an Evaluation through `publication.intake.evaluation_name`.
 - The target is an agent called through this platform's Agents gateway (a URL under `/apis/agents/`)
   with no `api_key_secret` of its own.
-- The agent is a NeMo Fabric agent that sends ATIF traces to Intake in the Evaluation's workspace,
-  which is the default for agents NeMo Helix deploys. Refer to
+- The agent is a NeMo Fabric agent that sends ATIF traces only to Intake in the Evaluation's
+  workspace, which is the default for agents NeMo Helix deploys. An agent that also exports to
+  another workspace records no eval session and logs a warning. Refer to
   [Collect Agent Traces](/documentation/agents/traces-and-insights/collect-agent-traces).
 
 The job sends each row's eval session to the agent in request headers, the agent records it on its
