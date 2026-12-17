@@ -21,9 +21,14 @@ export const Breadcrumbs: FC = () => {
       allItems.push(WORKSPACE_BREADCRUMB_ITEM);
     }
     return allItems.concat(
-      breadcrumbs.map(({ href = '#', slotLabel, preserveQuery }) => ({
-        children: <Link to={preserveQuery ? href : pathnameOnly(href)}>{slotLabel}</Link>,
-      }))
+      breadcrumbs.map(({ href, slotLabel, preserveQuery }) => {
+        if (!href) {
+          return { children: slotLabel };
+        }
+        return {
+          children: <Link to={preserveQuery ? href : pathnameOnly(href)}>{slotLabel}</Link>,
+        };
+      })
     );
   }, [breadcrumbs, workspace]);
 

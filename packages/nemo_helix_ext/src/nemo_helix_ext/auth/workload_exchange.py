@@ -23,18 +23,18 @@ from nemo_helix_plugin.client.constants import (
 from nemo_helix_plugin.client.constants import (
     JWT_WORKLOAD_SUBJECT_TOKEN_TYPE,
     WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
-    subject_token_type_for_exchange,
 )
+from nemo_helix_plugin.client.oidc import ACCESS_TOKEN_TYPE as ACCESS_TOKEN_TYPE
+from nemo_helix_plugin.client.oidc import TOKEN_EXCHANGE_GRANT_TYPE as TOKEN_EXCHANGE_GRANT_TYPE
+from nemo_helix_plugin.client.oidc import workload_token_exchange_form
 
 from nemo_helix_ext.auth.token_provider import DEFAULT_REFRESH_MARGIN_SECONDS, TokenSet
 from nemo_helix_ext.client.tls import httpx_tls_config_from_env
 
 logger = logging.getLogger(__name__)
 
-TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 JWT_TOKEN_TYPE = JWT_WORKLOAD_SUBJECT_TOKEN_TYPE
 DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE = _DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
-ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 
 
 class WorkloadTokenExchangeError(RuntimeError):
@@ -93,17 +93,9 @@ def token_exchange_grant(
 ) -> dict[str, object]:
     """Execute RFC 8693 token exchange and return token response JSON."""
     _validate_token_endpoint(token_endpoint)
-    data: dict[str, str] = {
-        "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
-        "client_id": client_id,
-        "subject_token": subject_token,
-        "subject_token_type": subject_token_type_for_exchange(subject_token),
-        "requested_token_type": ACCESS_TOKEN_TYPE,
-    }
-    if audience:
-        data["audience"] = audience
-    if scope:
-        data["scope"] = scope
+    data = workload_token_exchange_form(
+        client_id=client_id, subject_token=subject_token, audience=audience, scope=scope
+    )
 
     response = post(
         token_endpoint,

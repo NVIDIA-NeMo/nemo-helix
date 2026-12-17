@@ -46,7 +46,7 @@ trap cleanup EXIT
 
 # Required runtime tools. jq is preinstalled on standard GH runners; surface
 # a clear error for local users running this script with an incomplete env.
-for cmd in nemo jq; do
+for cmd in nemo jq curl; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "::error::${cmd} is not on PATH; install it before running this script" >&2
     exit 1
@@ -117,3 +117,18 @@ until output="$(nemo workspaces list -f json 2>/dev/null)" \
 done
 
 echo "platform healthy; default+system workspaces present"
+
+echo "----- run a packaged Hello World job and read its logs -----"
+api="${NHX_BASE_URL:-http://localhost:8080}/apis"
+job=$(curl -fsS --json '{"spec":{}}' "${api}/hello-world/v2/workspaces/default/jobs" | jq -er '.name')
+nemo jobs watch "${job}" --workspace default --timeout 120
+# Log ingestion may lag the terminal status. Require output from the task itself.
+deadline=$((SECONDS + TIMEOUT_SECS))
+until curl -fsS "${api}/jobs/v2/workspaces/default/jobs/${job}/logs?tail=20" |
+  jq -e 'any(.data[]?; .message | contains("Successfully wrote message:"))' >/dev/null; do
+  if ((SECONDS >= deadline)); then
+    echo "::error::completed Hello World job ${job} did not return its success log"
+    exit 1
+  fi
+  sleep 2
+done

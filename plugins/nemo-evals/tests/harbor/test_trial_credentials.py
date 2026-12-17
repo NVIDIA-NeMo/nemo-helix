@@ -215,6 +215,7 @@ def _issuer(platform: Platform) -> TrialCredentialIssuer:
         run_id=RUN,
         intake_workspace="evals",
         evaluation_name="run-1",
+        job_attempt_id="job-attempt-2",
         policy=CLOSED,
         http_client=lambda: httpx.AsyncClient(transport=httpx.MockTransport(platform)),
     )
@@ -223,6 +224,7 @@ def _issuer(platform: Platform) -> TrialCredentialIssuer:
 def _claims(config: TrialConfig) -> TrialClaims:
     return TrialClaims(
         session=session_id_for(RUN, config.trial_name),
+        job_attempt_id="job-attempt-2",
         intake_workspace="evals",
         evaluation="run-1",
         task="trial-rec/hello-world",

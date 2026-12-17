@@ -6,15 +6,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 from time import time_ns
 from typing import IO, Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import Request, urlopen
 
 import httpx
@@ -41,6 +43,7 @@ from opentelemetry.sdk.environment_variables import (
     OTEL_BLRP_SCHEDULE_DELAY,
 )
 from opentelemetry.sdk.resources import Resource
+from pydantic import BaseModel, StrictStr, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +67,18 @@ class SecretReference:
     env_var_name: str
     workspace: str
     secret_name: str
+    secret_id: str | None
+    """The ID the Secret had when the Job was authorized; ``None`` for the environment-backed default NGC API key."""
+
+
+class _SecretAccess(BaseModel):
+    """The fields of a Secrets ``/access`` response that injection uses.
+
+    ``id`` is required: a response that omits it is malformed, not the explicit null of the env-backed default NGC key.
+    """
+
+    id: StrictStr | None
+    value: StrictStr
 
 
 @dataclass
@@ -160,31 +175,77 @@ def _to_requests_response(response: httpx.Response) -> requests.Response:
     return requests_response
 
 
+# The names the Jobs service accepts for from_secret variables, and the IDs the entity store generates (empty is
+# the env-backed default NGC key's binding). ASCII only, as in the Go jobs-launcher.
+_ENVIRONMENT_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+_RECORDED_SECRET_ID = re.compile(r"[A-Za-z0-9_.-]*", re.ASCII)
+# A percent-encoded workspace or name: unreserved characters and %XX escapes only.
+_ENCODED_REFERENCE_SEGMENT = re.compile(r"(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+", re.ASCII)
+
+
 def parse_secret_references(secrets_env: str) -> list[SecretReference]:
+    """Parse ``NEMO_JOB_SECRETS``: ``ENV=workspace/name#id`` entries separated by commas.
+
+    The grammar matches the Go jobs-launcher's exactly, and both run the cases in
+    ``jobs-launcher/cmd/testdata/secret_references.json``: entries may be padded with spaces and tabs only, the
+    reference has exactly one ``=`` and one ``/``, the workspace and name are percent-encoded (and decode to valid
+    UTF-8 with no ``/``), and the ID after the ``#`` holds only the characters the entity
+    store uses. An entry without ``#`` was authorized before Jobs recorded Secret IDs and is refused.
+    """
     if not secrets_env:
         return []
 
     references: list[SecretReference] = []
     for pair in secrets_env.split(","):
-        pair = pair.strip()
+        pair = pair.strip(" \t")
         if not pair:
             continue
-        env_var_name, sep, secret_ref = pair.partition("=")
-        if sep != "=" or not env_var_name.strip():
-            raise ValueError(f"invalid secret reference format: {pair} (expected ENV_VAR=workspace/secret_name)")
-        workspace, slash, secret_name = secret_ref.strip().partition("/")
-        workspace = workspace.strip()
-        secret_name = secret_name.strip()
-        if slash != "/" or not workspace or not secret_name:
-            raise ValueError(f"invalid secret reference format: {secret_ref.strip()} (expected workspace/secret_name)")
+        if pair.count("=") != 1:
+            raise ValueError(
+                f"invalid secret reference format: {pair} (expected ENV_VAR=workspace/secret_name#secret_id)"
+            )
+        env_var_name, _, reference = pair.partition("=")
+        if not _ENVIRONMENT_VARIABLE_NAME.fullmatch(env_var_name):
+            raise ValueError(f"invalid environment variable name in secret reference: {env_var_name!r}")
+        secret_ref, bound, secret_id = reference.rpartition("#")
+        if not bound:
+            raise ValueError(
+                f"secret {reference} for {env_var_name}: no Secret ID was recorded when the job was authorized, so it "
+                "cannot be confirmed as the Secret the job was given. Resubmit the job."
+            )
+        if not _RECORDED_SECRET_ID.fullmatch(secret_id):
+            raise ValueError(f"invalid secret ID in secret reference for {env_var_name}: {secret_id!r}")
+        encoded_workspace, slash, encoded_name = secret_ref.partition("/")
+        workspace = _decode_reference_segment(encoded_workspace)
+        secret_name = _decode_reference_segment(encoded_name)
+        if not slash or workspace is None or secret_name is None:
+            raise ValueError(f"invalid secret reference format: {secret_ref!r} (expected workspace/secret_name)")
         references.append(
             SecretReference(
-                env_var_name=env_var_name.strip(),
+                env_var_name=env_var_name,
                 workspace=workspace,
                 secret_name=secret_name,
+                secret_id=secret_id or None,
             )
         )
     return references
+
+
+def _decode_reference_segment(segment: str) -> str | None:
+    """Decode a percent-encoded workspace or name, or ``None`` if it is malformed.
+
+    Malformed: anything but unreserved characters and ``%XX`` escapes, invalid UTF-8, or a decoded ``/``. The Go
+    jobs-launcher applies the same rules. Other decoded characters are allowed: the fetch encodes them again.
+    """
+    if not _ENCODED_REFERENCE_SEGMENT.fullmatch(segment):
+        return None
+    try:
+        decoded = unquote(segment, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if "/" in decoded:
+        return None
+    return decoded
 
 
 def _mint_secret_fetch_access_token(principal: Principal | None) -> str | None:
@@ -319,6 +380,7 @@ def inject_secret_env_vars(env: dict[str, str], *, secrets_url: str | None = Non
             access_token=_access_token_from_env(env),
             workspace=reference.workspace,
             secret_name=reference.secret_name,
+            secret_id=reference.secret_id,
         )
     return env
 
@@ -508,6 +570,7 @@ def _fetch_secret(
     access_token: str | None,
     workspace: str,
     secret_name: str,
+    secret_id: str | None,
 ) -> str:
     request = Request(
         url=f"{api_base_url}/apis/secrets/v2/workspaces/{quote(workspace, safe='')}/secrets/{quote(secret_name, safe='')}/access",
@@ -518,16 +581,30 @@ def _fetch_secret(
 
     try:
         with urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            try:
+                body = response.read()
+            except (OSError, HTTPException, ValueError):
+                # Without the cause: it can quote the response, and the scheduler stores the traceback.
+                raise RuntimeError(
+                    f"failed to fetch secret {workspace}/{secret_name}: failed to read the access response"
+                ) from None
     except HTTPError as exc:
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: status code {exc.code}") from exc
     except URLError as exc:
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: {exc.reason}") from exc
 
-    value = payload.get("value")
-    if not isinstance(value, str):
-        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: missing string value field")
-    return value
+    try:
+        secret = _SecretAccess.model_validate(json.loads(body.decode("utf-8")))
+    except (ValueError, ValidationError):
+        # Without the cause: it can quote the response, and the scheduler stores the traceback.
+        raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: malformed access response") from None
+    # An empty binding (the default NGC key) matches only an explicit null ID.
+    if secret.id != secret_id:
+        raise RuntimeError(
+            f"secret {workspace}/{secret_name} was replaced after the job was submitted: it no longer has the ID the "
+            "job was authorized with. Resubmit the job to use the new Secret."
+        )
+    return secret.value
 
 
 def _validate_http_url(url: str, field_name: str) -> None:

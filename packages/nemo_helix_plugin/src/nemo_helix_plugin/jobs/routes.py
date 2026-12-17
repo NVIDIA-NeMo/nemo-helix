@@ -54,6 +54,7 @@ from nemo_helix_plugin.jobs.api_factory import (
     DeferWrite,
     HelixJobResultRoute,
     JobRouteOption,
+    NamedJobFilter,
     ProfileAuthorizer,
     ServiceAttributesProvider,
     SpecStorer,
@@ -82,6 +83,7 @@ def add_job_routes(
     job_discriminator: str | None = None,
     excluded_job_discriminator: str | None = None,
     acting_service: str | None = None,
+    get_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -104,6 +106,7 @@ def add_job_routes(
         authorize_profile: Access check for the selected profile on create and dry run.
         route_options: Which :class:`JobRouteOption` routes to enable.
             Defaults to ``[JobRouteOption.CORE]`` inside the factory.
+        get_job_filter: Optional collection check for a single job on GET, before parsing the stored spec.
         job_result_routes: Custom :class:`HelixJobResultRoute` entries
             for result download endpoints.
         generate_job_name: Callable invoked when the submitter didn't
@@ -170,6 +173,7 @@ def add_job_routes(
         acting_service=acting_service,
         job_discriminator=job_discriminator,
         excluded_job_discriminator=excluded_job_discriminator,
+        get_job_filter=get_job_filter,
     )
     return _rebase_job_collection_routes(router, job_collection_path_for(job_cls))
 

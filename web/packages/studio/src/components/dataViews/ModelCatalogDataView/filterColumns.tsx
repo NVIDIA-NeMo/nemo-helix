@@ -15,6 +15,7 @@ import {
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
+import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { MetadataFilterField } from '@studio/components/dataViews/ModelCatalogDataView/MetadataFilterField';
 import { ModelProviderFilterField } from '@studio/components/dataViews/ModelCatalogDataView/ModelProviderFilterField';
@@ -190,7 +191,7 @@ export const toModelEntityFilter = (
   } = supportedFilters;
   // Fine-tunable means "has a checkpoint fileset"; ignored while Customizer is disabled.
   if (CUSTOMIZER_ENABLED && fineTunableOnly) {
-    filter.fileset = true;
+    Object.assign(filter, FINE_TUNABLE_MODEL_FILTER);
   }
   if (CUSTOMIZER_ENABLED && lora === LORA_ADAPTERS) {
     filter.adapters = true;

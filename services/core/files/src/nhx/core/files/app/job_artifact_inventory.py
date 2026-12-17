@@ -5,30 +5,20 @@
 
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from typing import ClassVar, Self, TypeVar
+from typing import Self, TypeVar
 
 from nemo_helix_plugin.jobs.types import job_artifact_base_path
 from nhx.common.entities.client import EntityBase, EntityClient
 from nhx.common.files.storage_config import LocalStorageConfig, S3StorageConfig
 from nhx.core.files.app.backends.base import FileInfo
 from nhx.core.files.app.backends.factory import StorageConfig
-from nhx.core.files.entities import Fileset
+from nhx.core.files.entities import Fileset, JobArtifactOwner
 
 _PAGE_SIZE = 100
 _EntityT = TypeVar("_EntityT", bound=EntityBase)
 _JobKey = tuple[str, str]  # Workspace and immutable Job ID.
 _FilesetKey = tuple[str, str]  # Workspace and Fileset name.
 _SharedScope = tuple[str, str, str]  # Workspace, Fileset name, and artifact prefix.
-
-
-class JobArtifactOwner(EntityBase):
-    """Fields from a stored Job that identify its artifact scope."""
-
-    __entity_type__: ClassVar[str] = "platform_job"
-
-    fileset: str | None = None
-    fileset_id: str | None = None
-    output_location: str | None = None
 
 
 @dataclass(frozen=True)

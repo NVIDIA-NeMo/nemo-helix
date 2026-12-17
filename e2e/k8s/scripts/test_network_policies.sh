@@ -46,6 +46,8 @@ HELM_RELEASE_NAME="${HELM_RELEASE_NAME:-nemo-helix}"
 
 CHAINSAW_IMAGE="${CHAINSAW_IMAGE:-ghcr.io/kyverno/chainsaw:v0.2.3}"
 CHAINSAW_TEST_DIR="${CHAINSAW_TEST_DIR:-${REPO_ROOT}/e2e/k8s/chainsaw/network-policies}"
+CHAINSAW_TLS_TEST_DIR="${CHAINSAW_TLS_TEST_DIR:-${REPO_ROOT}/e2e/k8s/chainsaw/network-policies-tls}"
+NETWORK_POLICY_TEST_WORKLOAD_IDENTITY_TLS="${NETWORK_POLICY_TEST_WORKLOAD_IDENTITY_TLS:-true}"
 CHAINSAW_REPORT_FORMAT="${CHAINSAW_REPORT_FORMAT:-nil}"
 CHAINSAW_REPORT_NAME="${CHAINSAW_REPORT_NAME:-report-network-policy-smoke}"
 CHAINSAW_REPORT_PATH="${CHAINSAW_REPORT_PATH:-${REPO_ROOT}}"
@@ -63,75 +65,106 @@ fi
 mkdir -p "${CHAINSAW_REPORT_PATH}"
 CHAINSAW_REPORT_PATH="$(cd "${CHAINSAW_REPORT_PATH}" && pwd -P)"
 
-run_chainsaw() {
-    local test_dir="$1"
-    local report_path="$2"
-
-    chainsaw test "${test_dir}" \
-        --namespace "${NAMESPACE}" \
-        --report-format "${CHAINSAW_REPORT_FORMAT}" \
-        --report-name "${CHAINSAW_REPORT_NAME}" \
-        --report-path "${report_path}" \
-        --fail-fast \
-        --no-color
-}
-
 flattened_kubeconfig=""
+tls_tmp_dir=""
 
 cleanup() {
     if [ -n "${flattened_kubeconfig}" ]; then
         rm -f "${flattened_kubeconfig}"
     fi
+    if [ -n "${tls_tmp_dir}" ]; then
+        rm -rf "${tls_tmp_dir}"
+    fi
 }
 trap cleanup EXIT
 
-if command -v chainsaw >/dev/null 2>&1; then
-    log_info "Running NetworkPolicy smoke test with local chainsaw"
-    run_chainsaw "${CHAINSAW_TEST_DIR}" "${CHAINSAW_REPORT_PATH}"
-    log_info "NetworkPolicy Chainsaw smoke test passed"
-    exit 0
-fi
+run_chainsaw_suite() {
+    local test_dir="$1"
+    local report_name="$2"
 
-if ! command -v docker >/dev/null 2>&1; then
-    log_error "chainsaw is not installed and docker is unavailable"
-    exit 1
-fi
+    if command -v chainsaw >/dev/null 2>&1; then
+        log_info "Running Chainsaw suite ${test_dir} with local chainsaw"
+        chainsaw test "${test_dir}" \
+            --namespace "${NAMESPACE}" \
+            --report-format "${CHAINSAW_REPORT_FORMAT}" \
+            --report-name "${report_name}" \
+            --report-path "${CHAINSAW_REPORT_PATH}" \
+            --fail-fast \
+            --no-color
+        return 0
+    fi
 
-flattened_kubeconfig="$(mktemp)"
-if ! kubectl config view --flatten --raw > "${flattened_kubeconfig}"; then
-    log_error "Failed to create flattened kubeconfig for Docker-mounted Chainsaw"
-    exit 1
-fi
-
-if [ ! -s "${flattened_kubeconfig}" ]; then
-    log_error "Flattened kubeconfig is empty for Docker-mounted Chainsaw"
-    exit 1
-fi
-
-case "${CHAINSAW_TEST_DIR}" in
-    "${REPO_ROOT}"/*)
-        chainsaw_test_dir_container="/repo/${CHAINSAW_TEST_DIR#"${REPO_ROOT}/"}"
-        ;;
-    *)
-        log_error "Docker-mounted Chainsaw requires CHAINSAW_TEST_DIR to be under ${REPO_ROOT}"
+    if ! command -v docker >/dev/null 2>&1; then
+        log_error "chainsaw is not installed and docker is unavailable"
         exit 1
-        ;;
-esac
+    fi
 
-log_info "Running NetworkPolicy smoke test with ${CHAINSAW_IMAGE}"
-docker run --rm \
-    --user "$(id -u):$(id -g)" \
-    --network="${CHAINSAW_DOCKER_NETWORK:-host}" \
-    -v "${REPO_ROOT}:/repo:ro" \
-    -v "${CHAINSAW_REPORT_PATH}:/chainsaw-report" \
-    -v "${flattened_kubeconfig}:/kubeconfig:ro" \
-    -e KUBECONFIG=/kubeconfig \
-    "${CHAINSAW_IMAGE}" test "${chainsaw_test_dir_container}" \
+    if [ -z "${flattened_kubeconfig}" ]; then
+        flattened_kubeconfig="$(mktemp)"
+        if ! kubectl config view --flatten --raw > "${flattened_kubeconfig}"; then
+            log_error "Failed to create flattened kubeconfig for Docker-mounted Chainsaw"
+            exit 1
+        fi
+        if [ ! -s "${flattened_kubeconfig}" ]; then
+            log_error "Flattened kubeconfig is empty for Docker-mounted Chainsaw"
+            exit 1
+        fi
+    fi
+
+    local test_dir_container
+    case "${test_dir}" in
+        "${REPO_ROOT}"/*)
+            test_dir_container="/repo/${test_dir#"${REPO_ROOT}/"}"
+            ;;
+        *)
+            log_error "Docker-mounted Chainsaw requires test directory to be under ${REPO_ROOT}: ${test_dir}"
+            exit 1
+            ;;
+    esac
+
+    log_info "Running Chainsaw suite ${test_dir} with ${CHAINSAW_IMAGE}"
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --network="${CHAINSAW_DOCKER_NETWORK:-host}" \
+        -v "${REPO_ROOT}:/repo:ro" \
+        -v "${CHAINSAW_REPORT_PATH}:/chainsaw-report" \
+        -v "${flattened_kubeconfig}:/kubeconfig:ro" \
+        -e KUBECONFIG=/kubeconfig \
+        "${CHAINSAW_IMAGE}" test "${test_dir_container}" \
+            --namespace "${NAMESPACE}" \
+            --report-format "${CHAINSAW_REPORT_FORMAT}" \
+            --report-name "${report_name}" \
+            --report-path /chainsaw-report \
+            --fail-fast \
+            --no-color
+}
+
+run_chainsaw_suite "${CHAINSAW_TEST_DIR}" "${CHAINSAW_REPORT_NAME}"
+log_info "Default NetworkPolicy Chainsaw smoke test passed"
+
+if [ "${NETWORK_POLICY_TEST_WORKLOAD_IDENTITY_TLS}" = "true" ] && [ -d "${CHAINSAW_TLS_TEST_DIR}" ]; then
+    log_info "Preparing workload-identity HTTPS NetworkPolicy smoke phase"
+    tls_tmp_dir="$(mktemp -d)"
+    openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "${tls_tmp_dir}/tls.key" \
+        -out "${tls_tmp_dir}/tls.crt" \
+        -days 1 \
+        -subj "/CN=nhx-np-tls-gateway" \
+        -addext "subjectAltName=DNS:nhx-np-tls-gateway" >/dev/null 2>&1
+
+    kubectl -n "${NAMESPACE}" create secret tls nhx-np-tls-gateway-cert \
+        --cert="${tls_tmp_dir}/tls.crt" \
+        --key="${tls_tmp_dir}/tls.key" \
+        --dry-run=client -o yaml | kubectl apply -f -
+
+    helm upgrade "${HELM_RELEASE_NAME}" "${REPO_ROOT}/k8s/helm" \
         --namespace "${NAMESPACE}" \
-        --report-format "${CHAINSAW_REPORT_FORMAT}" \
-        --report-name "${CHAINSAW_REPORT_NAME}" \
-        --report-path /chainsaw-report \
-        --fail-fast \
-        --no-color
+        --reuse-values \
+        -f "${REPO_ROOT}/e2e/k8s/values/network-policies-workload-identity.yaml"
 
-log_info "NetworkPolicy Chainsaw smoke test passed"
+    kubectl -n "${NAMESPACE}" rollout status deployment/nemo-helix-api --timeout=3m
+    kubectl -n "${NAMESPACE}" rollout status deployment/nemo-helix-envoy --timeout=3m
+
+    run_chainsaw_suite "${CHAINSAW_TLS_TEST_DIR}" "${CHAINSAW_REPORT_NAME}-tls"
+    log_info "Workload-identity HTTPS NetworkPolicy Chainsaw smoke test passed"
+fi

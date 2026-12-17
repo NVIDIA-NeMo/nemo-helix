@@ -42,10 +42,9 @@ export const COMMAND_PALETTE_ENABLED = featureFlags.commandPaletteEnabled === tr
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
 export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
 export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !== false;
-// The /dashboard route is reachable if either variant behind it is enabled — kept as one derived
-// constant so the two flags can't drift out of sync across the route table, the side-nav
-// link, and the default-landing redirect (each of which needs this exact condition).
-export const DASHBOARD_ROUTE_ENABLED = ASSISTANT_STUDIO_ENABLED || DASHBOARD_SANDBOX_ENABLED;
+// The /dashboard route is reachable when the dashboard is enabled — kept as one derived constant
+// so the route table, the side-nav link, and the default-landing redirect can't drift apart.
+export const DASHBOARD_ROUTE_ENABLED = DASHBOARD_SANDBOX_ENABLED;
 export const DATA_VIEW_LAYOUT_TOGGLE_ENABLED = featureFlags.dataViewLayoutToggleEnabled === true;
 export const EVALS_ENABLED = featureFlags.evalsEnabled !== false;
 export const EVALS_BENCHMARKS_ENABLED = featureFlags.evalsBenchmarksEnabled !== false;

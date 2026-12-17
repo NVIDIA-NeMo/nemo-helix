@@ -120,7 +120,7 @@ A workload fails before anything is created unless all of these hold:
 
 The driver refuses the registration when Helix does not advertise workload token exchange in `/apis/auth/discovery`, which requires `auth.oidc.enabled` with an issuer. It also needs `--helix-token-file`; an `--auth-disabled` driver refuses proof bindings. The gateway must trust the certificate Helix serves: for a private CA, set `additional_ca_bundle` under `[openshell.supervisor.network]`.
 
-Job steps act as the principal group `nhx:docker:jobs:<workspace>`, as verified Docker jobs do. Grant that group the `JobRunner` role in the workspace, or the launcher's log uploads are denied.
+The launcher uses the exchanged Job token to upload logs in the Job's workspace. This requires no `JobRunner` binding. OpenShell Job steps share the verified `nhx:docker:jobs:<workspace>` actor group with Docker jobs.
 
 On OpenShell 0.1.10 use `renewal_mode: helix`. That gateway does not resolve an expiring driver credential again by itself: with `renewal_mode: gateway`, Helix access ended when the first token expired. In Helix renewal mode the controller updates the provider so the gateway resolves a fresh token.
 
