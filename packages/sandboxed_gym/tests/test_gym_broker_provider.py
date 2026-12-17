@@ -122,3 +122,38 @@ async def test_cancelled_exec_is_not_replayed_and_owner_can_close(broker, monkey
         await pending
     await owner.stop()
     assert attempts == [1] and not await backend.list_backend_ids("pilot")
+
+
+@pytest.mark.parametrize("phase", ["agent", "verifier"])
+async def test_pinned_deepswe_separates_provider_options_from_role_policy(broker, phase):
+    from resources_servers.deepswe.app import DeepSWEResourcesServer, DeepSWEResourcesServerConfig
+
+    provider, backend = broker
+    config = DeepSWEResourcesServerConfig(
+        host="127.0.0.1",
+        port=9001,
+        entrypoint="app.py",
+        name="deepswe",
+        tasks_dir="/job/environment/tasks",
+        domain="coding",
+        sandbox_provider="sandbox",
+        sandbox_config={},
+        enforce_agent_no_network=False,
+    )
+
+    # Use the pinned methods without the server constructor's private task store.
+    class Options:
+        _model_egress_target = DeepSWEResourcesServer._model_egress_target
+        _provider_options = DeepSWEResourcesServer._provider_options
+
+        def __init__(self, cfg):
+            self.config = cfg
+
+    options = Options(config)._provider_options(phase=phase)
+    assert options == {}
+    owner = gym.AsyncSandbox(provider())
+    await owner.start(
+        gym.SandboxSpec(image="task:1", resources={"cpu": 2, "memory_mib": 8192}, provider_options=options)
+    )
+    await owner.stop()
+    assert not await backend.list_backend_ids("pilot")

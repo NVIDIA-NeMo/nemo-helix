@@ -899,6 +899,31 @@ def build_step_network_policy(step: HelixJobStepWithContext) -> client.V1Network
         raise FailedToScheduleError(
             f"Cannot create a NetworkPolicy for job step {step.job}/{step.name}: the step has no job ID"
         )
+    if network.gym_agent_to_host:
+        if network.ingress:
+            raise FailedToScheduleError("Gym host policy cannot include ordinary step ingress")
+
+        # Use the normal step policy name and owner so deletion and restart share the same lifecycle.
+        def sandbox(role: str) -> client.V1LabelSelector:
+            return client.V1LabelSelector(match_labels={"nemo-rl-job-id": job_uid, "nemo-rl-sandbox-role": role})
+
+        return client.V1NetworkPolicy(
+            api_version="networking.k8s.io/v1",
+            kind="NetworkPolicy",
+            metadata=client.V1ObjectMeta(
+                name=name_for_step(step), labels={**common_labels_for_step(step), JOB_UID_LABEL: job_uid}
+            ),
+            spec=client.V1NetworkPolicySpec(
+                pod_selector=sandbox("host"),
+                policy_types=["Ingress"],
+                ingress=[
+                    client.V1NetworkPolicyIngressRule(
+                        _from=[client.V1NetworkPolicyPeer(pod_selector=sandbox("agent"))],
+                        ports=[client.V1NetworkPolicyPort(protocol="TCP", port=21001)],
+                    )
+                ],
+            ),
+        )
     managed = {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
     ingress = [
         client.V1NetworkPolicyIngressRule(

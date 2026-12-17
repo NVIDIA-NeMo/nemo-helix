@@ -668,3 +668,24 @@ async def test_a_503_bootstrap_failure_renders_the_envelope_it_carried(tasks, tm
     assert "gym host output" in message, "the tail must be labelled, not left as raw JSON"
     assert "bootstrap line 0" in message, "the oldest line is where the traceback starts"
     assert "bootstrap line 79" in message
+
+
+def test_private_capture_ids_are_unique_bound_to_indices_and_safe(tmp_path):
+    from nhx_evals_sdk.agent_eval.runtimes.gym.results import capture_filename
+
+    rows: list[dict[str, Any]] = [{NG_TASK_INDEX: 1}, {NG_TASK_INDEX: 2}, {NG_TASK_INDEX: 1}]
+    _stamp_rollout_indices(rows, private_ids=True)
+    assert len({r["_ng_rollout_id"] for r in rows}) == 3
+    for row in rows:
+        rid = row["_ng_rollout_id"]
+        assert len(bytes.fromhex(rid)) >= 16
+        assert capture_filename(row) == rid + ".capture.jsonl"
+        assert capture_filename(row | {"_ng_attempt_index": 2}) == rid + "-a2.capture.jsonl"
+        assert capture_filename(row | {"_ng_rollout_id": "../private"}) is None
+    private = {"metadata": "not a prompt"}
+    records = [{**row, MODEL_CALLS_RESULT_KEY: [private]} for row in reversed(rows)]
+    folder = sandboxed._unpack_model_call_captures(records, tmp_path)
+    assert folder is not None
+    assert {p.name for p in folder.iterdir()} == {capture_filename(row) for row in rows}
+    with pytest.raises(ValueError):
+        _stamp_rollout_indices(rows, private_ids=True)

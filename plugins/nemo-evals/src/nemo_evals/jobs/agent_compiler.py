@@ -46,6 +46,7 @@ from nemo_helix_plugin.jobs.api_factory import (
 )
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.image import get_qualified_image
+from nemo_helix_plugin.jobs.spec import StepNetwork
 
 AGENT_EVAL_STEP_NAME = "agent-evaluate"
 
@@ -206,6 +207,18 @@ def _agent_eval_step(
     )
 
 
+def _gym_network(target: object, sandbox_plan: SandboxPlan | None) -> StepNetwork | None:
+    if (
+        sandbox_plan is not None
+        and isinstance(target, GymRunnerTarget)
+        and target.agent == "codex_agent"
+        and target.agent_ref_name == "deepswe_codex_agent"
+        and target.model_type == "openai_model"
+    ):
+        return StepNetwork(gym_agent_to_host=True)
+    return None
+
+
 def _agent_eval_cpu_step(
     spec: AgentEvalSpec,
     profile: str | None,
@@ -227,6 +240,7 @@ def _agent_eval_cpu_step(
     )
     step = HelixJobStep(
         name=AGENT_EVAL_STEP_NAME,
+        network=_gym_network(spec.target, sandbox_plan),
         executor=executor,
         config=step_config_without_tasks(spec.model_dump(mode="json")),
         environment=_environment(spec, sandbox_plan=sandbox_plan),

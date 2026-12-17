@@ -135,6 +135,8 @@ class StepNetwork(JobSpecModel):
     accept ingress from other pods of the same job plus the listed rules, and nothing else.
     """
 
+    # Compiler-owned variant. It selects the Gym host instead of the step's Pods.
+    gym_agent_to_host: SkipJsonSchema[bool] = Field(default=False, exclude_if=lambda enabled: not enabled)
     ingress: list[StepIngressRule] = Field(
         default_factory=list, description="Additional ingress allowed into the step's pods."
     )

@@ -28,6 +28,7 @@ from sandboxed_gym.backends.base import (
     UnsupportedEpisodeOperationError,
 )
 from sandboxed_gym.egress import EgressPolicy
+from sandboxed_gym.model_routes import ModelRoutes, sandbox_address
 from sandboxed_gym.opensandbox_policy import (
     canonical_egress_target,
     create_options_with_policy,
@@ -63,6 +64,7 @@ class OpenSandboxEpisodeBackend:
         resource_caps: Mapping[str, str] | None = None,
         verification: Literal["off", "default_action", "strict"] = "default_action",
     ) -> None:
+        self.model_routes: ModelRoutes | None = None
         self.egress = egress
         self._verification = verification
         self._connection = dict(connection) if connection else {}
@@ -118,7 +120,7 @@ class OpenSandboxEpisodeBackend:
             entrypoint=list(spec.entrypoint) if spec.entrypoint is not None else None,
         )
 
-    async def _assert_egress_applied(self, handle: SandboxHandle) -> None:
+    async def _assert_egress_applied(self, handle: SandboxHandle, expected: EgressPolicy | None = None) -> None:
         """Confirm the egress policy we asked for is the one in force.
 
         Setting the policy is enforcement by construction; this is enforcement by verification, so
@@ -131,10 +133,14 @@ class OpenSandboxEpisodeBackend:
         policy and a textual difference there is more likely to mean reformatting than a real gap.
         Failing every episode closed over that would be worse than reporting it.
         """
-        if self._verification == "off":
+        isolated = expected is not None
+        expected = expected or self.egress
+        if not isolated and self._verification == "off":
             return
         get_policy = getattr(handle.raw, "get_egress_policy", None)
         if get_policy is None:
+            if isolated:
+                raise EpisodeBackendError("Cannot verify isolated episode egress")
             LOGGER.warning(
                 "OpenSandbox handle for episode %s cannot report its egress policy; skipping verification",
                 handle.sandbox_id,
@@ -143,10 +149,10 @@ class OpenSandboxEpisodeBackend:
 
         applied = await get_policy()
         applied_default = getattr(applied, "default_action", None)
-        if applied_default != self.egress.default_action:
+        if applied_default != expected.default_action:
             raise EpisodeBackendError(
                 f"episode {handle.sandbox_id} applied egress default_action="
-                f"{applied_default!r}, expected {self.egress.default_action!r}"
+                f"{applied_default!r}, expected {expected.default_action!r}"
             )
 
         applied_targets = {
@@ -156,6 +162,12 @@ class OpenSandboxEpisodeBackend:
             )
             for rule in (getattr(applied, "egress", None) or ())
         }
+        if isolated:
+            actual = {target for action, target in applied_targets if action == "allow"}
+            allowed = {canonical_egress_target(r.target) for r in expected.rules if r.action == "allow"}
+            if actual != allowed:
+                raise EpisodeBackendError("Unexpected isolated episode egress")
+            return
         missing = sorted(
             (rule.action, rule.target)
             for rule in self.egress.rules
@@ -181,10 +193,18 @@ class OpenSandboxEpisodeBackend:
 
     async def create(self, spec: SanitizedEpisodeSpec) -> str:
         """Create one episode sandbox and confirm its egress policy took effect."""
-        handle = await self._provider.create(self._to_sandbox_spec(spec))
+        routes = self.model_routes
+        role = spec.metadata.get("nemo-rl-sandbox-role")
+        expected = routes.policy(role) if routes else None
+        sandbox = self._to_sandbox_spec(spec)
+        handle = (
+            await self._provider.create(sandbox, egress=expected) if expected else await self._provider.create(sandbox)
+        )
         self._handles[handle.sandbox_id] = handle
         try:
-            await self._assert_egress_applied(handle)
+            await self._assert_egress_applied(handle, expected)
+            if routes and role == "agent":
+                routes.activate(handle.sandbox_id, spec.image, await sandbox_address(handle.raw))
         except BaseException:
             await self.close(handle.sandbox_id)
             raise
@@ -276,6 +296,8 @@ class OpenSandboxEpisodeBackend:
 
     async def close(self, backend_id: str) -> None:
         """Terminate the episode. Idempotent."""
+        if self.model_routes:
+            self.model_routes.retire(backend_id)
         handle = self._handles.pop(backend_id, None)
         if handle is None:
             return

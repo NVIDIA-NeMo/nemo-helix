@@ -155,6 +155,13 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     if model_config is None:
         config["_nhx_model_free"] = True
 
+    if "_nhx_private_model" in config:
+        raise SandboxUnavailableError("Private model selection is reserved")
+    if target.agent_ref_name == "deepswe_codex_agent":
+        if target.model_type != "openai_model" or target.agent != "codex_agent":
+            raise SandboxUnavailableError("Private DeepSWE routes require the pinned Codex agent and OpenAI model")
+        config["_nhx_private_model"] = True
+
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.
         config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY] = {
@@ -716,8 +723,13 @@ def serve_config(
             "job_id": sandbox_id,
             **broker_limits,
             # Default resolver access would allow cluster DNS from a golden verifier.
-            **({"resolver_addresses": ()} if target.model_type == "none" else {}),
+            **(
+                {"resolver_addresses": ()}
+                if target.model_type == "none" or target.agent_ref_name == "deepswe_codex_agent"
+                else {}
+            ),
             "backend": plan.episode_backend,
+            **({"private_model_routes": True} if target.agent_ref_name == "deepswe_codex_agent" else {}),
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,
         },
@@ -835,6 +847,9 @@ class SessionBackedGymRunner:
 
         self._target.require_start_window()
         reject_reward_views(tasks, self._target.scoring)
+        private_model = self._target.agent_ref_name == "deepswe_codex_agent"
+        if private_model and not self._plan.checkpoint_rollouts:
+            raise SandboxUnavailableError("Private DeepSWE routes require a checkpoint-enabled profile")
         checkpoint = None
         if self._plan.checkpoint_rollouts:
             from nemo_evals.jobs.gym_checkpoints import CheckpointWriter
@@ -886,7 +901,7 @@ class SessionBackedGymRunner:
         orchestrator = SandboxedGymOrchestrator()
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         launches = None
-        if checkpoint is not None and self._target.resources_server == "deepswe_resources_server":
+        if checkpoint is not None and (self._target.resources_server == "deepswe_resources_server" or private_model):
             from nemo_evals.jobs.gym_launches import Launches
             from sandboxed_gym.broker import EpisodeBrokerServer
 
@@ -902,6 +917,7 @@ class SessionBackedGymRunner:
                 collect = functools.partial(collect, checkpoint=launches or checkpoint)
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
+                    private_rollout_ids=private_model,
                     rollout_url=descriptor.rollout_url,
                     auth_token=descriptor.rollout_auth_token,
                     headers=dict(descriptor.headers),
