@@ -5,7 +5,7 @@ import type {
   RowClickHandler,
   RowHrefGetter,
 } from '@nemo/common/src/components/DataView/useRowClick';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router';
 
 const wantsNewTab = (event: React.MouseEvent): boolean =>
@@ -38,9 +38,12 @@ export function useRowLinks<DataType>(getHref: RowHrefGetter<DataType>): {
 } {
   const openRow = useRowNavigation();
   // Callers pass a new `getHref` each render. Keep the handlers stable anyway: a new handler would
-  // rebuild the data view's columns and remount every cell.
+  // rebuild the data view's columns and remount every cell. The getter is stored after commit, so a
+  // render React discards, such as a suspended route transition, can't leave its getter behind.
   const getHrefRef = useRef(getHref);
-  getHrefRef.current = getHref;
+  useLayoutEffect(() => {
+    getHrefRef.current = getHref;
+  });
   return useMemo(
     () => ({
       onRowClick: (row, _index, event) => {
