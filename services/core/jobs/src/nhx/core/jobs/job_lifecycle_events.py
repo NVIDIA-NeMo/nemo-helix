@@ -50,6 +50,8 @@ def emit_job_lifecycle_event(
                 {
                     "event": event_name,
                     "job_id": job.id,
+                    "workspace": attempt.workspace,
+                    "attempt_id": attempt.id,
                     "attempt_seq": attempt.seq,
                     "status": status.value,
                     **attribution.model_dump(exclude_none=True),
