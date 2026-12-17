@@ -29,8 +29,8 @@ from anonymizer.engine.constants import (
     COL_TYPE_FIDELITY_VALID,
 )
 from anonymizer.engine.ndd.adapter import FailedRecord
+from anonymizer.interface.factory import GLINER_MODEL_ALIAS
 from anonymizer.interface.results import AnonymizerResult
-from anonymizer.notebooks._model_config import LOCAL_ALIAS
 from nemo_anonymizer_plugin.app import context as context_module
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
@@ -460,7 +460,7 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
     jobs_client = cast(Mock, captured["jobs_client"])
     jobs_client.download_job_result.assert_called_once_with(workspace="team-a", job="anon-run-1", name="artifacts")
     model_configs = yaml.safe_load(cast(str, captured["model_configs"]))
-    assert model_configs["selected_models"]["detection"]["entity_detector"] == LOCAL_ALIAS
+    assert model_configs["selected_models"]["detection"]["entity_detector"] == GLINER_MODEL_ALIAS
     assert captured["config"] == EvaluateConfig(compute_detection_validity=True)
     source = captured["output"]
     assert isinstance(source, AnonymizerResult)
