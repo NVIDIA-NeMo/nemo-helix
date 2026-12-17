@@ -60,10 +60,31 @@ the parser can default-deny and block the message. See
 }
 ```
 
-`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. When
-present, `enabled` defaults to `true`, `context_size` to `50`, and
-`stream_first` to `true`. When the entire object is omitted, output-rail
-streaming is disabled and output rails run on the assembled response only.
+`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. Stored
+configs supply these defaults even when the entire object is omitted:
+
+- `enabled: true` — enables output-rail streaming for requests with `stream: true`.
+- `chunk_size: 200` — tokens per chunk checked by output rails.
+- `context_size: 50` — trailing tokens carried over between chunks.
+- `stream_first: true` — forwards each chunk before checking it. Set this to
+  `false` to check each chunk before forwarding it.
+
+For output rails that rewrite content (for example, PII masking), the service
+normalizes `stream_first` to `false` and the legacy `context_size: 50` to `0` so
+the configuration can load. Use `stream_first: false` and `context_size: 0`
+explicitly for these rails.
+
+Inline middleware configs bypass the stored-config defaults; specify
+`streaming` explicitly when enabling output-rail streaming. An explicit
+`enabled: false` with output flows rejects streaming requests with HTTP `400`;
+it does not buffer the stream and run a final check. Non-streaming requests
+check the assembled response.
+
+A streaming output block produces an SSE error with
+`error.type: "guardrails_violation"`, `error.code: "content_blocked"`, and the
+rail name in `error.param`. With `stream_first: true`, content may already have
+been forwarded before the block. See [Detecting Blocked Responses](../SKILL.md#detecting-blocked-responses)
+for handling JSON input blocks as well as SSE output blocks.
 
 ### Field reference
 
@@ -86,7 +107,7 @@ no `models[]` entry.
   `["content safety check input $model=content_safety"]`)
 - `rails.output.flows`: enables output rails (e.g.
   `["content safety check output $model=content_safety"]`)
-- `rails.output.streaming`: optional `{"chunk_size": N}` for streaming output checks
+- `rails.output.streaming`: optional streaming configuration object; see defaults above
 
 **prompts[]**
 - `task`: the task this prompt template is applied to. Common values:
