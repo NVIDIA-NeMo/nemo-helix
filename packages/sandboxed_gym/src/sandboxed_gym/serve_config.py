@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sandboxed_gym.config import K8S_LABEL_VALUE_RE, EpisodeBrokerConfig
 from sandboxed_gym.host.models import (
@@ -45,6 +45,9 @@ class SandboxedGymServeConfig(BaseModel):
     policy_base_urls: tuple[str, ...] = ()
     rollout_auth_token: str | None = Field(default=None, repr=False)
     serve_mode: Literal["orchestrator", "host-urls"] = "orchestrator"
+    # A directory on this process's filesystem pushed into the host at ``environment_path`` (or the
+    # environment mount path) before Gym starts. Trusted: only the platform sets it.
+    environment_source_dir: str | None = None
 
     @field_validator("job_id", mode="before")
     @classmethod
@@ -54,6 +57,19 @@ class SandboxedGymServeConfig(BaseModel):
         if not K8S_LABEL_VALUE_RE.match(str(value)):
             raise ValueError(f"job_id must be a valid Kubernetes label value: {value!r}")
         return str(value)
+
+    @model_validator(mode="after")
+    def _push_needs_local_storage(self) -> SandboxedGymServeConfig:
+        # Only OpenSandbox runs without the claims; the other providers read the job's files through them.
+        if self.sandbox.environment_pvc_claim is None and self.host_provider != "opensandbox":
+            raise ValueError(f"the {self.host_provider} host provider needs the sandbox's PVC claims")
+        if self.environment_source_dir is None:
+            return self
+        if self.host_provider != "opensandbox":
+            raise ValueError("environment_source_dir is supported only with the opensandbox host provider")
+        if self.sandbox.environment_pvc_claim is not None:
+            raise ValueError("environment_source_dir replaces the PVC mounts; leave the sandbox claims unset")
+        return self
 
     def broker_config(self) -> EpisodeBrokerConfig:
         raw = self.episode_broker

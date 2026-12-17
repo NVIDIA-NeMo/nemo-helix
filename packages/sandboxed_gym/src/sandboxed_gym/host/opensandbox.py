@@ -7,6 +7,9 @@ import asyncio
 import json
 import logging
 import os
+import shlex
+import tempfile
+import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.error import HTTPError, URLError
@@ -18,6 +21,8 @@ if TYPE_CHECKING:
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.egress import build_egress_policy
 from sandboxed_gym.host.models import (
+    DEFAULT_RUNTIME_ENTRYPOINT,
+    ENVIRONMENT_READY_MARKER,
     GymHostBootstrapFailed,
     GymHostHandle,
     GymHostSpec,
@@ -32,10 +37,6 @@ from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE, AGENT_EXECU
 LOGGER = logging.getLogger(__name__)
 
 _HEALTH_POLL_S = 2.0
-# Isolated (-I): `-m` would otherwise put the working directory, the job's writable workspace, first on the
-# import path, and PYTHON* variables would apply too. The host starts as root on the Docker-enabled image.
-# Unbuffered (-u), since -I also ignores the image's PYTHONUNBUFFERED.
-_DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtime.gym_host_runtime")
 # Match nhx_sandbox.harbor_opensandbox_services, which this package does not depend on.
 AGENT_BUNDLE_EXTENSION_KEY = "opensandbox.extensions.nemo-agent-bundle"
 INSTALLED_AGENT_DIR = "/installed-agent"
@@ -186,12 +187,12 @@ class OpenSandboxGymHostProvider:
     def _to_sandbox_spec(self, spec: GymHostSpec):
         from sandboxed_gym.sandbox_types import SandboxResources, SandboxSpec
 
-        volumes = [
-            self._volume_dict(spec.environment_mount, "environment"),
-            self._volume_dict(spec.workspace_mount, "workspace"),
-        ]
-        if spec.dataset_mount is not None:
-            volumes.append(self._volume_dict(spec.dataset_mount, "dataset"))
+        mounts = {
+            "environment": spec.environment_mount,
+            "workspace": spec.workspace_mount,
+            "dataset": spec.dataset_mount,
+        }
+        volumes = [self._volume_dict(mount, name) for name, mount in mounts.items() if mount is not None]
 
         metadata = {
             JOB_ID_METADATA_KEY: spec.job_id,
@@ -221,7 +222,7 @@ class OpenSandboxGymHostProvider:
         # OpenSandbox treats an omitted entrypoint as a request for its persistent-sandbox
         # keepalive (`tail -f /dev/null`), rather than preserving the image CMD. Start the standard
         # Gym host explicitly while still allowing runtime images to configure their own command.
-        entrypoint = list(spec.entrypoint or _DEFAULT_RUNTIME_ENTRYPOINT)
+        entrypoint = list(spec.entrypoint or DEFAULT_RUNTIME_ENTRYPOINT)
         provider_options: dict[str, Any] = {"volumes": volumes}
         env = dict(spec.bootstrap_env)
         if self._agent_bundle is not None:
@@ -371,6 +372,43 @@ class OpenSandboxGymHostProvider:
         """Run a diagnostic command through the host's provider."""
         provider, resource_handle = self._provider_state(handle)
         return await provider.exec(resource_handle, command, timeout_s=timeout_s)
+
+    async def push_environment(
+        self, handle: "GymHostHandle[OpenSandboxDriver]", path: str, archive: bytes, timeout_s: float
+    ) -> None:
+        """Unpack ``archive`` at ``path`` through the provider's file and exec APIs, then write the marker."""
+        provider, resource_handle = self._provider_state(handle)
+        staged = f"/tmp/.nhx-environment-{uuid.uuid4().hex}.tar.gz"
+        quoted, quoted_staged = shlex.quote(path), shlex.quote(staged)
+        marker = shlex.quote(f"{path}/{ENVIRONMENT_READY_MARKER}")
+
+        async def push() -> None:
+            with tempfile.NamedTemporaryFile(suffix=".tar.gz") as local:
+                local.write(archive)
+                local.flush()
+                # create_host skips the SDK's readiness probe, so the sandbox may still be pulling its image.
+                while True:
+                    try:
+                        await provider.upload_file(resource_handle, local.name, staged)
+                        break
+                    except Exception as exc:
+                        LOGGER.debug("gym host %s not accepting uploads yet: %s", handle.host_id, exc)
+                        await asyncio.sleep(_HEALTH_POLL_S)
+            result = await provider.exec(
+                resource_handle,
+                f"mkdir -p {quoted} && tar --no-same-owner -xzf {quoted_staged} -C {quoted} "
+                f"&& rm -f {quoted_staged} && touch {marker}",
+            )
+            if result.return_code != 0:
+                detail = (result.stderr or result.stdout or "").strip()
+                raise RuntimeError(f"pushing the environment to {path} failed (exit {result.return_code}): {detail}")
+
+        try:
+            await asyncio.wait_for(push(), timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"pushing the environment to gym host {handle.host_id} timed out after {timeout_s}s"
+            ) from exc
 
     def _require_provider(self, handle: "GymHostHandle[OpenSandboxDriver]") -> "OpenSandboxDriver":
         """Return the handle's provider, or raise if it is not one of ours."""
