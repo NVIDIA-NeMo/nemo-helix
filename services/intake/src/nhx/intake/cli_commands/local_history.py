@@ -123,10 +123,10 @@ class _Turn:
         return [root, *self.children.values()]
 
 
-def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> None:
+def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> DirectSpanInput | None:
     item_id = _string(item.get("id"))
     if not item_id:
-        return
+        return None
     match item.get("type"):
         case "CommandExecution":
             name = "exec_command"
@@ -141,7 +141,7 @@ def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> None
             tool_input = item.get("changes")
             tool_output = {"stdout": item.get("stdout"), "stderr": item.get("stderr")}
         case _:
-            return
+            return None
     start = _item_time(event.get("started_at_ms"), now)
     span = turn.child(f"tool:{item_id}", name, "TOOL", start)
     span.ended_at = max(start, _item_time(event.get("completed_at_ms"), now))
@@ -151,24 +151,99 @@ def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> None
         span.status = "error"
     elif item.get("status") in ("completed", "success"):
         span.status = "success"
+    return span
+
+
+def _function_arguments(value: JsonValue) -> JsonValue:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def _tool_signature(name: str, arguments: JsonValue) -> tuple[str, JsonValue]:
+    if name in ("shell_command", "exec_command"):
+        args = _object(arguments)
+        return "exec_command", args.get("cmd") or args.get("command") or arguments
+    if name.startswith("mcp__"):
+        name = name.split("__", 2)[-1]
+    return name, arguments
+
+
+@dataclass
+class _CodexFunctions:
+    calls: dict[str, tuple[Record, datetime]] = field(default_factory=dict)
+    outputs: dict[str, tuple[Record, datetime]] = field(default_factory=dict)
+    native: list[tuple[set[str], DirectSpanInput]] = field(default_factory=list)
+
+    def record(self, payload: Record, timestamp: JsonValue) -> None:
+        call_id = _string(payload.get("call_id"))
+        if call_id:
+            records = self.calls if payload.get("type") == "function_call" else self.outputs
+            records.setdefault(call_id, (payload, _timestamp(timestamp)))
+
+    def add_missing_spans(self, turn: _Turn) -> None:
+        # Match IDs first so a repeated call with equal arguments cannot consume
+        # a native span whose ID is known to belong to a different call.
+        matched: set[str] = set()
+        unmatched_native: list[DirectSpanInput] = []
+        for ids, span in self.native:
+            matches = ids.intersection(self.calls) | {
+                call_id for call_id, (payload, _) in self.calls.items() if _string(payload.get("id")) in ids
+            }
+            matched.update(matches)
+            if not matches:
+                unmatched_native.append(span)
+        for call_id, (call, started) in self.calls.items():
+            output = self.outputs.get(call_id)
+            name = _string(call.get("name"))
+            if call_id in matched or output is None or name is None:
+                continue
+            result, ended = output
+            arguments = _function_arguments(call.get("arguments"))
+            signature = _tool_signature(name, arguments)
+            native_index = next(
+                (
+                    index
+                    for index, span in enumerate(unmatched_native)
+                    if span.started_at <= ended
+                    and (span.ended_at or span.started_at) >= started
+                    and _tool_signature(span.name, span.input) == signature
+                ),
+                None,
+            )
+            if native_index is not None:
+                unmatched_native.pop(native_index)
+                continue
+            span = turn.child(f"function:{call_id}", name, "TOOL", started)
+            span.ended_at = max(started, ended)
+            span.input, span.output = arguments, result.get("output")
+            span.attributes["gen_ai.tool.name"] = name
+            if result.get("is_error") is True or _object(span.output).get("isError") is True:
+                span.status = "error"
 
 
 def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Iterator[_Turn]:
     turn: _Turn | None = None
     native_prompts: dict[str, None] = {}
     explicit_turn = False
+    functions = _CodexFunctions()
     for index, record in enumerate(records, 1):
         payload = _object(record.get("payload"))
         kind = payload.get("type")
         record_type = record.get("type")
         if record_type == "event_msg" and kind in ("task_started", "turn_started"):
             if turn is not None:
+                functions.add_missing_spans(turn)
                 yield turn
             turn_id = _string(payload.get("turn_id")) or str(index)
             turn = _Turn(
                 f"codex:{session_id}:turn:{turn_id}", session_id, "codex", cwd, _timestamp(record.get("timestamp"))
             )
             native_prompts.clear()
+            functions = _CodexFunctions()
             explicit_turn = True
             continue
         raw_user_message = record_type == "response_item" and kind == "message" and payload.get("role") == "user"
@@ -178,6 +253,7 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
             if not prompt:
                 continue
             if turn is not None:
+                functions.add_missing_spans(turn)
                 yield turn
             turn_id = _string(payload.get("id")) or str(index)
             turn = _Turn(
@@ -185,6 +261,7 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
             )
             turn.prompt = prompt
             native_prompts.clear()
+            functions = _CodexFunctions()
             explicit_turn = False
         if turn is None:
             continue
@@ -195,6 +272,7 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
                 turn.reply = _text(payload.get("last_agent_message")) or turn.reply
                 turn.ended_at = max(turn.started_at, _timestamp(record.get("timestamp")))
                 turn.status = "cancelled" if kind == "turn_aborted" else "success"
+                functions.add_missing_spans(turn)
                 yield turn
                 turn = None
                 continue
@@ -208,13 +286,18 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
                     if item.get("phase") != "commentary":
                         turn.reply = _text(item.get("content")) or turn.reply
                 elif item.get("type") in ("CommandExecution", "McpToolCall", "FileChange"):
-                    _codex_tool(turn, item, payload, _timestamp(record.get("timestamp")))
+                    if span := _codex_tool(turn, item, payload, _timestamp(record.get("timestamp"))):
+                        ids = {value for key in ("id", "call_id") if (value := _string(item.get(key)))}
+                        functions.native.append((ids, span))
         elif record_type == "response_item" and kind == "message":
             if raw_user_message and not native_prompts and not turn.prompt:
                 turn.prompt = _text(payload.get("content"), skip_codex_context=True)
             elif payload.get("role") == "assistant" and payload.get("phase") != "commentary":
                 turn.reply = _text(payload.get("content")) or turn.reply
+        elif record_type == "response_item" and kind in ("function_call", "function_call_output"):
+            functions.record(payload, record.get("timestamp"))
     if turn is not None:
+        functions.add_missing_spans(turn)
         yield turn
 
 

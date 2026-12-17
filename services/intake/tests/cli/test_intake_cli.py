@@ -1289,6 +1289,53 @@ def test_ingest_local_history_reports_sessions_written_before_error(intake_cli, 
     assert "local-history:codex:saved-session" in result.stderr
 
 
+def test_ingest_codex_imports_legacy_tool_pairs_without_duplicating_native_spans(intake_cli, tmp_path) -> None:
+    now = datetime.now(timezone.utc)
+
+    def record(record_type, offset=0, **payload):
+        return {"type": record_type, "timestamp": (now + timedelta(seconds=offset)).isoformat(), "payload": payload}
+
+    records = [
+        record("session_meta", id="session"),
+        record("event_msg", type="task_started", turn_id="turn"),
+        record("event_msg", type="user_message", message="Run both tools"),
+        record(
+            "response_item", 1, type="function_call", name="shell_command", call_id="shell", arguments='{"cmd":"pwd"}'
+        ),
+        record(
+            "response_item",
+            2,
+            type="function_call",
+            name="mcp__repo__search",
+            call_id="search",
+            arguments='{"query":"example"}',
+        ),
+        record("response_item", 3, type="function_call_output", call_id="search", output="Search results"),
+        record(
+            "event_msg",
+            4,
+            type="item_completed",
+            item={"type": "CommandExecution", "id": "native-shell", "command": "pwd", "aggregated_output": "/tmp"},
+        ),
+        record("response_item", 5, type="function_call_output", call_id="shell", output="Duplicate output"),
+        record("event_msg", 6, type="task_complete", last_agent_message="Done"),
+    ]
+    (tmp_path / "rollout-session.jsonl").write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    result, recorder = intake_cli.run(
+        ["ingest", "codex", "create", "--workspace", "history", "--directory", str(tmp_path)],
+        [httpx.Response(201)],
+    )
+    assert result.exit_code == 0, result.output
+    root, native, legacy = json.loads(recorder.last.content)["spans"]
+    assert native["parent_span_id"] == legacy["parent_span_id"] == root["span_id"]
+    assert native["output"] == "/tmp"
+    assert legacy["kind"] == "TOOL"
+    assert legacy["attributes"]["gen_ai.tool.name"] == "mcp__repo__search"
+    assert legacy["input"] == {"query": "example"}
+    assert legacy["output"] == "Search results"
+    assert legacy["started_at"] < legacy["ended_at"]
+
+
 def test_ingest_atif_create_from_flags(intake_cli) -> None:
     result, recorder = intake_cli.run(
         [
