@@ -1747,6 +1747,14 @@ def job_route_factory(
             custom_fields = stamp_job_telemetry_plugins(request.custom_fields, service_name)
             custom_fields.pop(JOB_SUBMISSION_METADATA_KEY, None)
             if attribution is not None:
+                # Delegation for attribution alone keeps the original submitter’s quota.
+                attribution = attribution.model_copy(
+                    update={
+                        "use_submitter_quota": (
+                            attributes is None and caller is not None and caller.principal_on_behalf_of is None
+                        )
+                    }
+                )
                 custom_fields = attribution.add_to_custom_fields(custom_fields)
             if custom_fields:
                 create_fields["custom_fields"] = custom_fields

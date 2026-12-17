@@ -3,10 +3,11 @@
 
 import json
 from collections.abc import Iterator
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobAttribution, JobSubmissionMetadata
+from nemo_helix_plugin.jobs.types import HelixJobSortField, HelixJobStepWithContext
 from nhx.common.auth import AuthContext
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
@@ -15,12 +16,20 @@ from nhx.common.entities import DEFAULT_WORKSPACE, EntityClient
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs import job_lifecycle_events
 from nhx.core.jobs.api.v2.jobs.endpoints import create_job
-from nhx.core.jobs.api.v2.jobs.schemas import CreateHelixJobRequest, HelixJobResponse, UpdateHelixJobRequest
+from nhx.core.jobs.api.v2.jobs.schemas import (
+    CreateHelixJobRequest,
+    HelixJobResponse,
+    HelixJobStepsListFilter,
+    UpdateHelixJobRequest,
+)
 from nhx.core.jobs.app.dispatcher import JobDispatcher
-from nhx.core.jobs.entities import HelixJob, HelixJobStep
+from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, round_robin_by_user
+from nhx.core.jobs.entities import HelixJob, HelixJobStep, JobsUserConcurrencyLimit
 from nhx.core.jobs.job_groups import HelixJobGroup, JobGroupControllerState, JobGroupMember, JobGroupSubmission
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+
+from services.core.jobs.tests.controllers.client_mocks import paginated_response
 
 _EVALS = Principal(id="service:evals", on_behalf_of="alice@example.com")
 _EVENT = "nhx.evals.job.lifecycle"
@@ -118,6 +127,113 @@ async def test_saved_submission_attribution_survives_replays_and_never_exports_c
         }
         for status in ("active", "completed")
     ]
+
+
+@pytest.mark.asyncio
+async def test_eval_submitters_keep_separate_quotas_for_attributed_and_grant_bearing_jobs(
+    mock_dispatcher: JobDispatcher,
+    mock_jobs_client: MagicMock,
+    sample_platform_job_request: CreateHelixJobRequest,
+    eval_log_exporter: InMemoryLogRecordExporter,
+) -> None:
+    alice = "alice@example.com"
+    bob = "bob@example.com"
+    eval_request = sample_platform_job_request.model_copy(
+        update={
+            "source": "nemo-evals.retrieve-eval",
+            "custom_fields": {
+                JOB_SUBMISSION_METADATA_KEY: {
+                    "job_type": "retrieve-eval",
+                    "runner": "other",
+                    "use_submitter_quota": True,
+                }
+            },
+        }
+    )
+    harbor_request = with_attribution(sample_platform_job_request, "taskset-task", "harbor").model_copy(
+        update={
+            "source": "evals.harbor-task",
+            "service_attributes": {"result_publish": {"result_type": "agent_eval"}},
+        }
+    )
+    for request, user, name, running in (
+        (eval_request, alice, "alice-first", True),
+        (eval_request, alice, "alice-second", False),
+        (eval_request, bob, "bob-first", True),
+        (eval_request, bob, "bob-second", False),
+        (harbor_request, alice, "alice-taskset", False),
+        (harbor_request, bob, "bob-taskset", False),
+    ):
+        job = await submit(
+            mock_dispatcher, request.model_copy(update={"name": name}), Principal(id="service:evals", on_behalf_of=user)
+        )
+        if running:
+            step = await first_step(mock_dispatcher, job.id)
+            await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+
+    steps, _ = await mock_dispatcher.list_steps(
+        filter=HelixJobStepsListFilter(),
+        sort=HelixJobSortField.CREATED_AT_ASC,
+        limit=25,
+        offset=0,
+        workspace=DEFAULT_WORKSPACE,
+    )
+    # The scheduler uses the SDK model after the Jobs API serializes the server step.
+    by_job = {step.job: HelixJobStepWithContext.model_validate_json(step.model_dump_json()) for step in steps}
+    assert all(step.auth_context and step.auth_context.principal_id == "service:evals" for step in by_job.values())
+    mock_jobs_client.list_steps.return_value = paginated_response(
+        [step for step in by_job.values() if step.status == HelixJobStatus.ACTIVE]
+    )
+    workspaces = MagicMock()
+    workspaces.get_workspace.return_value.data.return_value.limits = None
+    overrides = MagicMock()
+    overrides.list.return_value = MagicMock(
+        data=[
+            JobsUserConcurrencyLimit(
+                name=JobsUserConcurrencyLimit.name_for_user(user),
+                workspace="system",
+                user_id=user,
+                max_concurrent_jobs=limit,
+            )
+            for user, limit in ((alice, 1), (bob, 2))
+        ],
+        pagination=MagicMock(total_pages=1),
+    )
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={},
+        max_active_jobs_per_workspace=10,
+        max_active_jobs_per_user=1,
+        system_entities=overrides,
+    )
+    admission.begin_pass()
+
+    alice_decision = admission.check(by_job["alice-second"])
+    assert not alice_decision.admitted and "custom limit" in (alice_decision.reason or "")
+    assert admission.check(by_job["bob-second"]).admitted
+    assert not admission.check(by_job["alice-taskset"]).admitted
+    assert not admission.check(by_job["bob-taskset"]).admitted
+
+    # Release the first reservation so the Harbor Job can claim the same user's slot.
+    admission.release(by_job["bob-second"])
+    assert admission.check(by_job["bob-taskset"]).admitted
+    assert not admission.check(by_job["bob-second"]).admitted
+    queue = [by_job[name] for name in ("alice-first", "alice-second", "bob-first", "bob-second")]
+    assert [step.job for step in round_robin_by_user(queue)] == [
+        "alice-first",
+        "bob-first",
+        "alice-second",
+        "bob-second",
+    ]
+    harbor_step = await first_step(mock_dispatcher, "bob-taskset")
+    await mock_dispatcher.update_job_status_from_step(harbor_step, HelixJobStatus.ACTIVE)
+    events = lifecycle_records(eval_log_exporter)
+    assert {(event["plugin"], event["job_type"], event["runner"]) for event in events} == {
+        ("evals", "retrieve-eval", "other"),
+        ("evals", "taskset-task", "harbor"),
+    }
+    assert all("use_submitter_quota" not in event for event in events)
 
 
 @pytest.mark.asyncio

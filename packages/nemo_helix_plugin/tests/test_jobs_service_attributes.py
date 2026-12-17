@@ -197,7 +197,7 @@ def _post(
 
 
 def _caller() -> MagicMock:
-    caller = MagicMock(name="auth_context")
+    caller = MagicMock(name="auth_context", principal_on_behalf_of=None)
     caller.to_principal.return_value = "user-principal"
     return caller
 
@@ -429,7 +429,10 @@ def test_generated_job_route_attaches_attribution_on_the_delegated_create(
     assert submission.sender is submission.service_client
     assert submission.service_clients == [{"as_service": "widgets", "internal": True, "on_behalf_of": "user-principal"}]
     assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
-    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == expected_attribution
+    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == {
+        **expected_attribution,
+        "use_submitter_quota": True,
+    }
     assert submission.sent.custom_fields["team"] == "example"
     assert submission.sent.service_attributes is None
 
@@ -448,13 +451,27 @@ def test_generated_route_with_no_scoped_delegation_uses_caller_and_strips_attrib
         generated_route=True,
         auth_enabled=auth_enabled,
         authorize_available=authorize_available,
-        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed"}},
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "use_submitter_quota": True}},
     )
 
     assert submission.service_clients == []
     assert submission.sender is submission.caller_client
     assert submission.authorized == []
     assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields
+
+
+def test_delegated_job_can_carry_both_a_grant_and_trusted_lifecycle_attribution() -> None:
+    submission = _post(
+        _grant,
+        caller=_caller(),
+        submission_metadata=lambda _: JobSubmissionMetadata(job_type="widget", runner="gym"),
+        custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "runner": "harbor"}},
+    )
+
+    assert submission.sender is submission.service_client
+    assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
+    assert submission.sent.service_attributes == _GRANT
+    assert submission.sent.custom_fields[JOB_SUBMISSION_METADATA_KEY] == {"job_type": "widget", "runner": "gym"}
 
 
 def test_delegated_job_grant_does_not_forward_user_supplied_lifecycle_attribution() -> None:

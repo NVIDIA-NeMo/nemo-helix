@@ -38,6 +38,7 @@ from nemo_helix_plugin.jobs.spec import HelixJobSpec, HelixJobStepSpec
 from nemo_helix_plugin.k8s_naming import k8s_safe_name, workspace_name_identity
 from nemo_helix_plugin.schema import Value
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 _FILESET_NAME_RE = re.compile(FILESET_NAME_PATTERN)
 
@@ -156,6 +157,7 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
     )
+    use_submitter_quota: SkipJsonSchema[bool] = Field(default=False, exclude_if=lambda enabled: not enabled)
     service_attributes: ServiceAttributes = Field(
         default_factory=dict,
         description=(
