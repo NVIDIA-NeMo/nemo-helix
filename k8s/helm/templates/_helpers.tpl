@@ -905,17 +905,26 @@ Usage:
 nemo-common.securityContext merges global securityContext with component-specific securityContext.
 Component values override global values.
 
+seccompProfile resolves as a unit, never by recursive merge, in this order:
+  1. a component seccompProfile with a type;
+  2. the global seccompProfile, with a typeless component profile (for example only
+     localhostProfile) merged onto it;
+  3. "defaultSeccomp", when the caller passes one and neither of the above sets a type.
+A recursive merge of a global Localhost profile with a component RuntimeDefault one would keep
+localhostProfile, which Kubernetes rejects with RuntimeDefault.
+
 Usage:
   {{ include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext) }}
+  {{ include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext "defaultSeccomp" "RuntimeDefault") }}
 */}}
 {{- define "nemo-common.securityContext" -}}
 {{- $global := .global | default dict -}}
 {{- $local := .local | default dict -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
-{{- /* Resolve seccompProfile as a unit: a recursive merge of a global Localhost profile with a local
-       RuntimeDefault one would keep localhostProfile, which Kubernetes rejects with RuntimeDefault. */ -}}
-{{- if kindIs "map" $local.seccompProfile }}
+{{- if and (kindIs "map" $local.seccompProfile) (hasKey $local.seccompProfile "type") }}
 {{- $_ := set $merged "seccompProfile" (deepCopy $local.seccompProfile) }}
+{{- else if and .defaultSeccomp (not (and (kindIs "map" $merged.seccompProfile) (hasKey $merged.seccompProfile "type"))) }}
+{{- $_ := set $merged "seccompProfile" (dict "type" .defaultSeccomp) }}
 {{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}

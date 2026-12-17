@@ -122,17 +122,60 @@ for template in \
   fi
 done
 
-# A global Localhost seccomp profile must not leak its localhostProfile into a component's RuntimeDefault default.
-seccomp_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
-  -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
-  --set platformConfig.auth.enabled=true \
-  --show-only templates/proxy/envoy-deployment.yaml \
-  --show-only templates/platform-seed-job.yaml \
-  --show-only templates/api/api-deployment.yaml)
-if grep -Fq 'localhostProfile' <<<"${seccomp_output}"; then
-  echo "a global Localhost seccomp profile leaks localhostProfile into a RuntimeDefault component profile" >&2
-  exit 1
-fi
+# Components that default to RuntimeDefault resolve seccompProfile as a unit, never by recursive merge:
+# with no global profile they get RuntimeDefault, and a global Localhost profile applies with no
+# RuntimeDefault next to its localhostProfile.
+for template in \
+  api/api-deployment.yaml \
+  core/controller-deployment.yaml \
+  proxy/envoy-deployment.yaml \
+  platform-seed-job.yaml \
+  api-env-secret-generator.yaml; do
+  seccomp_default_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    --set platformConfig.auth.enabled=true \
+    --show-only "templates/${template}")
+  if ! grep -Fq 'type: RuntimeDefault' <<<"${seccomp_default_output}"; then
+    echo "${template} does not default to the RuntimeDefault seccomp profile" >&2
+    exit 1
+  fi
+  seccomp_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
+    --set platformConfig.auth.enabled=true \
+    --show-only "templates/${template}")
+  if ! grep -Fq 'type: Localhost' <<<"${seccomp_output}" ||
+    ! grep -Fq 'localhostProfile: profiles/audit.json' <<<"${seccomp_output}" ||
+    grep -Fq 'RuntimeDefault' <<<"${seccomp_output}"; then
+    echo "${template} does not apply the global Localhost seccomp profile as a unit" >&2
+    exit 1
+  fi
+done
+
+# A component seccompProfile with a type overrides the global profile, and one without a type (only
+# localhostProfile) merges onto the global type.
+for component in api postgresql; do
+  case "${component}" in
+    api) component_template=templates/api/api-deployment.yaml ;;
+    postgresql) component_template=templates/postgres/postgres-statefulset.yaml ;;
+  esac
+  seccomp_override_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
+    --set "${component}.securityContext.seccompProfile.type=RuntimeDefault" \
+    --show-only "${component_template}")
+  if ! grep -Fq 'type: RuntimeDefault' <<<"${seccomp_override_output}" ||
+    grep -Fq 'localhostProfile:' <<<"${seccomp_override_output}"; then
+    echo "a ${component} seccompProfile type does not override the global seccomp profile" >&2
+    exit 1
+  fi
+  seccomp_partial_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
+    --set "${component}.securityContext.seccompProfile.localhostProfile=profiles/component.json" \
+    --show-only "${component_template}")
+  if ! grep -Fq 'type: Localhost' <<<"${seccomp_partial_output}" ||
+    ! grep -Fq 'localhostProfile: profiles/component.json' <<<"${seccomp_partial_output}"; then
+    echo "a ${component} localhostProfile override drops the global seccomp type" >&2
+    exit 1
+  fi
+done
 
 HELM_FOLDER="$HELM_FOLDER" HELM_RELEASE_NAME="$HELM_RELEASE_NAME" bash "$SCRIPT_DIR/helm/test-envoy.sh"
 
