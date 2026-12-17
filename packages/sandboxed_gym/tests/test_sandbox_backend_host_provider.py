@@ -648,6 +648,54 @@ def test_the_port_readiness_check_refuses_a_body_past_its_limit(status: int, mon
         sandbox_backend._get(url, 5)
 
 
+def test_the_port_readiness_check_closes_an_error_response_it_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized error body raises before the response is returned, so the connection is closed here.
+
+    The rest of the body is never read, and the raised error keeps the refused response alive as its context, so
+    only an explicit close ends the connection.
+    """
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    closed = threading.Event()
+
+    class _Oversized(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(503)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"x" * 1000)
+            self.wfile.flush()
+            self.connection.settimeout(5)
+            if self.rfile.read(1) == b"":
+                closed.set()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    with _serving(_Oversized) as url:
+        with pytest.raises(http.client.HTTPException, match="larger") as refused:
+            sandbox_backend._get(url, 5)
+        assert closed.wait(3), refused.value
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_refuses_a_body_shorter_than_its_content_length(status: int) -> None:
+    """A sized read returns a short body without raising, so a cut-off ready answer must not count as ready."""
+
+    class _CutOff(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(status)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ready"}')
+            self.close_connection = True
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    with _serving(_CutOff) as url, pytest.raises(http.client.IncompleteRead):
+        sandbox_backend._get(url, 5)
+
+
 @pytest.mark.parametrize("status", [200, 503])
 def test_the_port_readiness_check_reads_a_body_of_exactly_its_limit(
     status: int, monkeypatch: pytest.MonkeyPatch

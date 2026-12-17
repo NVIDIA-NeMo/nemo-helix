@@ -756,17 +756,23 @@ def _get(url: str, timeout_s: float) -> MailboxResponse:
                 status=response.status, headers=list(response.headers.items()), body=_read_health_body(response)
             )
     except urllib.error.HTTPError as exc:
-        return MailboxResponse(status=exc.code, headers=list(exc.headers.items()), body=_read_health_body(exc))
+        with exc:
+            return MailboxResponse(status=exc.code, headers=list(exc.headers.items()), body=_read_health_body(exc))
 
 
 def _read_health_body(response: IO[bytes]) -> bytes:
-    """The response's body, refusing one larger than ``_MAX_HEALTH_BODY_BYTES``.
+    """The response's body, refusing one larger than ``_MAX_HEALTH_BODY_BYTES`` or shorter than its Content-Length.
 
-    One byte past the limit is read, so a body of exactly the limit is told apart from a larger one.
+    One byte past the limit is read, so a body of exactly the limit is told apart from a larger one. A sized read
+    returns a short body without raising when the connection closes early, so what is left is checked here.
     """
     body = response.read(_MAX_HEALTH_BODY_BYTES + 1)
     if len(body) > _MAX_HEALTH_BODY_BYTES:
         raise http.client.HTTPException(f"the /health response is larger than {_MAX_HEALTH_BODY_BYTES} bytes")
+    # What's left of Content-Length; None without one, as for a chunked body.
+    missing = getattr(response, "length", None)
+    if missing:
+        raise http.client.IncompleteRead(body, missing)
     return body
 
 
