@@ -118,6 +118,12 @@ class CheckpointWriter:
             await asyncio.to_thread(self._publish, f"validation-failed-{self.pod_uid}", payload)
         raise ValueError(cause)
 
+    async def terminal(self, *, host_closed: bool, episodes_closed: bool, counts: dict[str, int]) -> None:
+        payload = json.dumps(
+            {**self.identity, "host_closed": host_closed, "episode_counts": counts, "episodes_closed": episodes_closed}
+        ).encode()
+        await asyncio.to_thread(self._publish, f"worker-final-{self.pod_uid}", payload)
+
     async def duplicate_launch(self, index: int) -> None:
         """Called by the trusted launch observer as soon as a duplicate is confirmed."""
         await self._invalidate("duplicate launch", index)
@@ -160,6 +166,7 @@ class RecoveredRollouts:
     rows: dict[int, dict[str, Any]]
     task_ids: tuple[str, ...]
     writer_uid: str | None = None
+    teardown: dict[str, Any] | None = None
 
     def check_step_pods(self, executed: Mapping[str, Sequence[Any]]) -> str:
         """Use the entire task history for each executed step, including failed Pods."""
@@ -212,11 +219,23 @@ class RecoveredRollouts:
 
 
 def read_checkpoints(
-    jobs: JobsClient, *, workspace: str, job_id: str, attempt_id: str, tasks: Sequence[AgentEvalTask]
+    jobs: JobsClient,
+    *,
+    workspace: str,
+    job_id: str,
+    attempt_id: str,
+    tasks: Sequence[AgentEvalTask],
+    remaining: Callable[[], float] | None = None,
 ) -> RecoveredRollouts:
     """Reconcile the original attempt for both normal reporting and report-only recovery."""
     if not workspace or not job_id or not attempt_id or attempt_id == "current":
         raise ValueError("checkpoint recovery requires the original job and attempt")
+
+    def read(name):
+        reader = jobs.with_options(timeout=remaining()) if remaining else jobs
+        return reader.download_job_result(workspace=workspace, job=job_id, name=name).read()
+
+    terminal = None
     registrations = (
         jobs.list_job_results(workspace=workspace, name=job_id, query_params={"attempt_id": attempt_id}).data().data
     )
@@ -229,6 +248,9 @@ def read_checkpoints(
         if record.name.startswith("validation-failed-"):
             raise ValueError("worker reported a validation failure")
         if record.name.startswith("worker-final-"):
+            if terminal is not None:
+                raise ValueError("Duplicate terminal registration")
+            terminal = record.name
             writers.add(record.name.removeprefix("worker-final-"))
         if record.name.startswith("checkpoint-"):
             _, number, pod_uid = record.name.split("-", 2)
@@ -242,7 +264,7 @@ def read_checkpoints(
     run_id = None
     seen = set()
     for i, name in checkpoints.items():
-        raw = jobs.download_job_result(workspace=workspace, job=job_id, name=name).read()
+        raw = read(name)
         try:
             data = json.loads(raw)
         except ValueError:
@@ -269,4 +291,14 @@ def read_checkpoints(
                 raise ValueError("duplicate checkpoint rollout identity")
             seen.add(rollout_id)
         rows[i] = row
-    return RecoveredRollouts(run_id, rows, tuple(index.values()), next(iter(writers), None))
+    writer = next(iter(writers), None)
+    final = json.loads(read(terminal)) if terminal else None
+    if terminal and (
+        not isinstance(final, dict)
+        or final.get("pod_uid") != writer
+        or final.get("job_id") != job_id
+        or final.get("attempt_id") != attempt_id
+        or (run_id and final.get("run_id") != run_id)
+    ):
+        raise ValueError("Unmatched teardown evidence")
+    return RecoveredRollouts(run_id, rows, tuple(index.values()), writer, final)

@@ -136,3 +136,18 @@ def test_golden_submission(package):
     assert request.spec["target"]["bind_resources_server"] is False
     assert request.spec["target"]["env_secrets"] == {}
     assert request.spec["target"]["environment"] == "deepswe-e2e/env"
+
+
+def test_submission_uses_approved_order_even_when_store_sorts_members():
+    from types import SimpleNamespace
+
+    from deepswe_gym import submit
+    from nemo_evals.api.schemas import TaskRef
+
+    tasks, _ = ds.discover([row("a"), row("b")], ("a", "b"))
+    refs = [TaskRef(f"deepswe-e2e/{task.id}#{'0' * 64}") for task in tasks]
+    received = SimpleNamespace(tasks=list(reversed(refs)))
+    assert submit.ordered_refs(received, tasks) == refs
+    received.tasks.pop()
+    with pytest.raises(ValueError):
+        submit.ordered_refs(received, tasks)

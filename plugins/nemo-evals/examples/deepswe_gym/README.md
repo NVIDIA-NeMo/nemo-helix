@@ -24,18 +24,32 @@ Use an authenticated `NemoClient` with permission to publish private environment
 
 ```python
 from pathlib import Path
-from deepswe_gym.submit import golden_request, publish, submit_once
+from deepswe_gym.submit import approved_refs, discover, golden_request, publish, submit_once
 
 workspace = "deepswe-e2e"
 environment, suite = publish(client, workspace, Path(build), approved_sha256)
 import json
 approval = json.loads((Path(build) / "approval.json").read_text())
-request = golden_request(workspace, profile, run_id, environment, suite,
+tasks, mapping = discover(approval['rows'], [m['task_id'] for m in approval['mapping']])
+refs = approved_refs(client, suite, tasks)
+request = golden_request(workspace, profile, run_id, environment, refs,
                          approval["digest"], approval["concurrency"])
 job = submit_once(client, workspace, request)
 print(job.name)
 ```
 
+The client’s workspace must also be `deepswe-e2e`. A taskset stores a set of members. Read back its pinned revisions and restore the approval order before submission so each checkpoint keeps its original index. If publication stopped after all files uploaded, `publish(..., reuse_environment=True)` checks the exact file inventory and every hash before publishing tasks.
+
 Use a new run ID for each authorized run. If the reply is lost, look up the original job by workspace and name before taking any further action. The host checks the pinned environment digest before starting Gym. Treat staging, launch and verifier evidence as separate checks.
 
 Run `tests/unit/test_deepswe.py` in the NeMo workspace. Run `test_golden.py` with pytest and asyncio auto mode in the pinned Gym environment.
+
+## Check a claimed golden run
+
+Build `e2e/deepswe.Dockerfile` with the matching worker image digest as `WORKER_IMAGE`. Use a manual Kubernetes Job with a fresh `--run-id`, the intended start time in `--slot-at` and a claim expiry in `--expires-at` (both Unix seconds). The driver verifies the owning Job name, UID and active deadline before claiming the run. Set the Job deadline from `manual_timing(...).driver_active_s` in `e2e/deepswe.py`.
+
+- Set `NHX_WORKSPACE=deepswe-e2e`, `DEEPSWE_PROFILE` and `NHX_BASE_URL`. Use HTTPS for a remote API. For a trusted local tunnel, use its loopback URL. Inject `NHX_ACCESS_TOKEN` from a Secret with access to the selected workspace and profile.
+- Mount the private approval file at `DEEPSWE_APPROVAL`, supply its independent `DEEPSWE_APPROVAL_SHA256` and set `DEEPSWE_REPORTS` to a persistent private directory.
+- Supply `DRIVER_NAMESPACE`, `DRIVER_JOB_NAME` and `DRIVER_JOB_UID` from Job metadata. The golden driver reads the owning Job and creates a namespace ConfigMap to reserve the run ID. Keep that claim if the response is lost.
+
+To check a completed run, point `DEEPSWE_REPORT` at its JSON report, set `DEEPSWE_RUN_ID` and leave `DEEPSWE_DIAGNOSTIC` unset. The opt-in `e2e/test_deepswe_gym.py` check reads the original job and compares its stored results with the report. Setting `DEEPSWE_DIAGNOSTIC=1` submits a separate diagnostic and requires a fresh run ID.
