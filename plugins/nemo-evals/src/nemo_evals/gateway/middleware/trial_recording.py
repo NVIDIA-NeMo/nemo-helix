@@ -120,7 +120,7 @@ class _ObservedCall:
             return
         self.routing[SELECTED_MODEL] = model
         session = (
-            router_session(self.ctx.original_request.headers, native=False)
+            router_session((self.ctx.proxied_request or self.ctx.original_request).headers, native=False)
             if callback
             else route_label(native.get(ROUTER_SESSION_STATE_KEY))
         )
