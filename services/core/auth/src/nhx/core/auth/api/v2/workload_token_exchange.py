@@ -192,6 +192,7 @@ class _KubernetesPodBinding:
 class _KubernetesSubjectIssuer:
     jwks_uri: str
     issuer: str
+    jwks_auth_mode: str
 
 
 @dataclass(frozen=True)
@@ -418,18 +419,18 @@ class WorkloadTokenExchangeService:
                 raise jwt.InvalidTokenError("Kubernetes workload issuer discovery is temporarily unavailable")
 
             api_url = _kubernetes_api_url()
-            jwks_uri = api_url + _KUBERNETES_JWKS_PATH
             try:
                 discovery = await _get_kubernetes_json(api_url + _ISSUER_DISCOVERY_PATH)
                 issuer = _required_string(discovery, "issuer")
+                keys = _kubernetes_key_source(api_url, issuer, workload.kubernetes_subject_jwks_uri)
                 await self._fetch_subject_jwks(
-                    jwks_uri, "kubernetes_service_account", workload.subject_jwks_cache_ttl_seconds
+                    keys.jwks_uri, keys.jwks_auth_mode, workload.subject_jwks_cache_ttl_seconds
                 )
             except jwt.InvalidTokenError:
                 self._next_kubernetes_discovery_attempt = time.monotonic() + _KUBERNETES_DISCOVERY_RETRY_SECONDS
                 raise
-            self._kubernetes_subject_issuer = _KubernetesSubjectIssuer(jwks_uri, issuer)
-            logger.info("Discovered Kubernetes workload issuer=%s JWKS URI=%s", issuer, jwks_uri)
+            self._kubernetes_subject_issuer = keys
+            logger.info("Discovered Kubernetes workload issuer=%s JWKS URI=%s", issuer, keys.jwks_uri)
 
     async def fetch_subject_jwks(self, config: AuthConfig, *, refresh: bool = False) -> dict[str, Any]:
         workload = config.oidc.workload
@@ -502,7 +503,7 @@ class WorkloadTokenExchangeService:
 
         async def fetch(refresh: bool) -> dict[str, Any]:
             return await self._fetch_subject_jwks(
-                issuer.jwks_uri, "kubernetes_service_account", workload.subject_jwks_cache_ttl_seconds, refresh=refresh
+                issuer.jwks_uri, issuer.jwks_auth_mode, workload.subject_jwks_cache_ttl_seconds, refresh=refresh
             )
 
         signing_key = await _get_subject_signing_key(subject_token, fetch)
@@ -715,6 +716,30 @@ def _read_service_account_file(name: str) -> str:
     if not content:
         raise jwt.InvalidTokenError(f"Kubernetes service account {name} is empty")
     return content
+
+
+def _kubernetes_key_source(api_url: str, issuer: str, override: str | None) -> _KubernetesSubjectIssuer:
+    if override is None:
+        return _KubernetesSubjectIssuer(api_url + _KUBERNETES_JWKS_PATH, issuer, "kubernetes_service_account")
+
+    # The issuer comes from authenticated API discovery, never from the incoming token.
+    # Compare the origin and path boundary, not a common string prefix. Allow only plain
+    # path segments, so the key server cannot interpret encoded separators differently.
+    error = "Kubernetes workload key URL must be an HTTPS endpoint beneath the discovered issuer"
+    try:
+        root, keys = httpx.URL(issuer), httpx.URL(override)
+    except httpx.InvalidURL as exc:
+        raise jwt.InvalidTokenError(error) from exc
+    if not (
+        root.scheme == keys.scheme == "https"
+        and root.host
+        and root.netloc == keys.netloc
+        and not (root.userinfo or keys.userinfo or root.query or root.fragment or keys.fragment)
+        and keys.path.startswith(root.path.rstrip("/") + "/")
+        and re.fullmatch(rb"(?:/[A-Za-z0-9._~-]+)+", keys.raw_path)
+    ):
+        raise jwt.InvalidTokenError(error)
+    return _KubernetesSubjectIssuer(str(keys), issuer, "none")
 
 
 def _kubernetes_api_url() -> str:

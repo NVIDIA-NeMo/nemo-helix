@@ -321,7 +321,13 @@ translate them at runtime.
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
 
 On Kubernetes, workload exchange uses issuer discovery and a namespaced pod
-lookup when `auth.oidc.workload` is configured.
+lookup when `auth.oidc.workload` is configured. By default, Auth reads the signing keys from
+`/openid/v1/jwks` on the Kubernetes API server using its service account. If the cluster
+publishes its keys under the issuer instead, set `auth.oidc.workload.kubernetes_subject_jwks_uri`
+(for example, `https://issuer.example/clusters/team/keys` for issuer `https://issuer.example/clusters/team`).
+Auth fetches that HTTPS endpoint without a service account token. It must have the same host
+and port as the discovered issuer and a path beneath it, with no encoded path segments, query
+or fragment. Discovery and pod lookups still use the local Kubernetes API.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,
