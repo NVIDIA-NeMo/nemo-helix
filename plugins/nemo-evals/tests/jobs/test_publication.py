@@ -38,7 +38,7 @@ from nemo_evals.jobs.agent_spec import (
     Target,
     target_agent_identity,
 )
-from nemo_evals.jobs.evaluate import AsyncEvaluateJob, EvaluateInputSpec, EvaluateSpec
+from nemo_evals.jobs.evaluate import TAGGING_RUN_ID_FILE_NAME, AsyncEvaluateJob, EvaluateInputSpec, EvaluateSpec
 from nemo_evals.jobs.publication import (
     EVAL_DURATION_KEY,
     PUBLISH_DURATION_KEY,
@@ -1136,6 +1136,23 @@ def test_a_rerun_of_the_job_tags_and_publishes_each_row_under_its_first_session(
     assert {body["session_id"] for body in service.atif_requests} == {
         session for session, _ in _sent_rows(first_attempt)
     }
+
+
+def test_an_empty_stored_run_id_is_replaced_before_any_row_is_tagged(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    # An attempt that crashed while storing its run id can leave the file empty. Reusing "" would turn the
+    # headers off and publish every row under a session id with no job in it, shared by every such job.
+    service, headers = agent_and_intake
+    ctx = _job_context(tmp_path, job_id="job-1")
+    (ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME).write_text("", encoding="utf-8")
+
+    AsyncEvaluateJob().run(_agent_row_spec([{"question": "2+2?"}]).model_dump(), ctx=ctx, async_client=service.client())
+
+    ((session, _),) = _sent_rows(headers)
+    assert session.startswith("job-1.")
+    assert {body["session_id"] for body in service.atif_requests} == {session}
+    assert (ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME).read_text(encoding="utf-8") == session.split(":")[0]
 
 
 def test_a_rows_eval_session_cannot_be_derived_from_the_job_and_row_ids(tmp_path: Path) -> None:

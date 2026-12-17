@@ -123,13 +123,16 @@ def _tagging_run_id(ctx: JobContext) -> str:
 
     The eval session ids the agent tags its traces with derive from it. Its secret means only this job can name them;
     the job id alone is visible to anyone who can see the job. It is kept in persistent storage, which every attempt
-    of a job shares, so a rerun tags and publishes under the same sessions instead of adding new ones.
+    of a job shares, so a rerun tags and publishes under the same sessions instead of adding new ones. It is written
+    by rename, and an empty file, which a crash can still leave behind, counts as none.
     """
     path = ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME
-    if path.exists():
-        return path.read_text(encoding="utf-8")
+    if path.exists() and (stored := path.read_text(encoding="utf-8")):
+        return stored
     run_id = f"{ctx.job_id}.{secrets.token_hex(16)}"
-    path.write_text(run_id, encoding="utf-8")
+    staged = path.with_name(f"{path.name}.tmp")
+    staged.write_text(run_id, encoding="utf-8")
+    staged.replace(path)
     return run_id
 
 
