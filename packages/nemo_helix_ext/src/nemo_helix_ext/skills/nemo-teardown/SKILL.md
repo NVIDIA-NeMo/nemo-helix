@@ -7,7 +7,7 @@ description: "Guided shutdown of NeMo Helix. Three options: stop and keep data, 
 preconditions:
   - nemo_cli_available
   - user_confirmation_required
-compatibility: nemo-helix >= 0.1.0; requires the local CLI and lsof with -Q support. Docker is needed only to remove an Intake-managed local ClickHouse container before a data wipe.
+compatibility: nemo-helix >= 0.1.0; requires the local CLI and lsof. Docker is needed only to remove an Intake-managed local ClickHouse container before a data wipe.
 maturity: active
 license: Apache-2.0
 user-invocable: true
@@ -24,12 +24,29 @@ Shut NeMo Helix down cleanly. Always confirm the destructive choice before runni
 
 Run from the instance's working directory. The commands below assume the default scope and port (8080). For a custom instance or port, identify both first and use the matching `services stop --instance <name>` and listener port throughout. Stop and ask if you cannot identify the instance, its owner, or whether another instance uses the same data directory. Do not stop an unrelated listener.
 
-Check the listener with `lsof`. `-Q` makes a successful search with no matches distinct from a command failure. Keep diagnostics visible: an unsupported flag, a permission warning, or any other diagnostic is **not** evidence that the platform stopped.
+Define this probe for all the checks below (repeat the definition if using a new shell). On macOS and Linux, `lsof` exits 1 with no output when there is no match. A diagnostic, even with exit 0, means the check is inconclusive.
 
 ```bash
-if ! listeners=$(lsof -nP -Q -iTCP:8080 -sTCP:LISTEN 2>&1); then
-  printf 'Cannot check service state: %s\n' "$listeners"; exit 1
-elif [ -n "$listeners" ]; then
+probe_listeners() (
+  errors=$(mktemp) || exit 1
+  trap 'rm -f -- "$errors"' EXIT
+  status=0
+  rows=$(lsof -nP "-iTCP:$1" -sTCP:LISTEN 2>"$errors") || status=$?
+  if [ -s "$errors" ]; then
+    cat "$errors" >&2; exit 1
+  elif [ "$status" -eq 1 ] && [ -z "$rows" ]; then
+    exit 0
+  elif [ "$status" -eq 0 ] && [ -n "$rows" ]; then
+    printf '%s\n' "$rows"
+  else
+    printf 'Unexpected lsof result (exit %s): %s\n' "$status" "$rows" >&2; exit 1
+  fi
+)
+```
+
+```bash
+listeners=$(probe_listeners 8080) || exit 1
+if [ -n "$listeners" ]; then
   printf '%s\n' "$listeners"
 else
   echo 'No listener on port 8080'
@@ -89,9 +106,10 @@ Name the selected option and the exact paths to remove and keep. Wait for “yes
 ```bash
 DATA_DIR="${NHX_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/nemo}"
 # Recheck at the point of deletion. Warnings may accompany a zero exit status.
-listeners=$(lsof -nP -Q -iTCP:8080 -sTCP:LISTEN 2>&1) && [ -z "$listeners" ] || {
-  printf 'Cannot confirm port is clear: %s\n' "$listeners"; exit 1
-}
+listeners=$(probe_listeners 8080) || exit 1
+if [ -n "$listeners" ]; then
+  printf 'Listener remains: %s\n' "$listeners" >&2; exit 1
+fi
 .venv/bin/python - "$DATA_DIR" <<'PY' || exit 1
 import sys
 from pathlib import Path
