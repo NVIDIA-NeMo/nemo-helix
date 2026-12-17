@@ -270,10 +270,12 @@ defaults:
   - `networkPolicies.api.modelPullers.enabled`
   - `networkPolicies.api.modelAdapters.enabled`
   - `networkPolicies.jobs.platformApi.enabled`
-  Because `--reuse-values` carries forward the old `true` values, direct
+  Because `--reuse-values` carries forward the old `true` defaults, direct
   workload-to-API access remains allowed even when `auth.oidc.workload` is
-  enabled. Reset these four keys to `null` (or use
-  `helm upgrade --reset-then-reuse-values`) to adopt the automatic behavior.
+  enabled. Use `helm upgrade --reset-then-reuse-values` to pick up the new
+  `null` defaults (explicitly clearing any previously user-supplied
+  `true`/`false` overrides on these four keys to `null`), or set these four
+  keys to `null` when upgrading with `--reuse-values`.
 - **New policy sections:** `networkPolicies.envoyProxy`,
   `networkPolicies.clickhouse`, `networkPolicies.deployments`,
   `networkPolicies.builder`, and `networkPolicies.tlsEndpoint` are absent from

@@ -192,7 +192,7 @@ spec:
                     image: curlimages/curl:8.11.1
                     command:
                       - curl
-                      - -fsS
+                      - -sS
                       - --connect-timeout
                       - "8"
                       - --max-time
@@ -207,6 +207,19 @@ spec:
                 path: "{.status.phase}"
                 value: Failed
             timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-managed-job-direct-api-blocked
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
         - apply:
             resource:
               apiVersion: v1
@@ -222,7 +235,7 @@ spec:
                     image: curlimages/curl:8.11.1
                     command:
                       - curl
-                      - -fsS
+                      - -sS
                       - --connect-timeout
                       - "8"
                       - --max-time
@@ -237,3 +250,16 @@ spec:
                 path: "{.status.phase}"
                 value: Failed
             timeout: 2m
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-envoy
+              status:
+                phase: Failed
+                containerStatuses:
+                  - name: curl
+                    state:
+                      terminated:
+                        exitCode: 28
