@@ -153,6 +153,11 @@ from nemo_gym.server_utils import BaseServerConfig, HEAD_SERVER_KEY_NAME
 from sandboxed_gym.runtime import gym_host_runtime
 if not gym_host_runtime.image_gym_revision():
     raise SystemExit("Missing Gym commit provenance")
+# A successful import check certifies this image venv for wheels-v1 component reuse.
+from pathlib import Path
+import sys
+from nemo_gym.utils.venv_setup import SETUP_COMPLETE_MARKER
+(Path(sys.prefix) / SETUP_COMPLETE_MARKER).touch()
 PY
 RUN --network=none set -eu; \
     for component in responses_api_agents/simple_agent responses_api_models/inference_provider \
