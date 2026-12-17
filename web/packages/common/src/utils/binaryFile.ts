@@ -15,15 +15,38 @@ const IMAGE_FILE_EXTENSIONS = new Set([
 
 const VIDEO_MIME_TYPES = new Map([
   ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
   ['webm', 'video/webm'],
+  ['ogv', 'video/ogg'],
+  ['mov', 'video/quicktime'],
+]);
+
+const AUDIO_MIME_TYPES = new Map([
+  ['mp3', 'audio/mpeg'],
+  ['wav', 'audio/wav'],
+  ['m4a', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['ogg', 'audio/ogg'],
+  ['oga', 'audio/ogg'],
+  ['opus', 'audio/ogg; codecs=opus'],
+  ['flac', 'audio/flac'],
+  ['weba', 'audio/webm'],
 ]);
 
 export const BINARY_FILE_EXTENSIONS = new Set([
   ...IMAGE_FILE_EXTENSIONS,
   ...VIDEO_MIME_TYPES.keys(),
+  ...AUDIO_MIME_TYPES.keys(),
   'avi',
   'mkv',
-  'mov',
+  'wmv',
+  'flv',
+  'aif',
+  'aiff',
+  'wma',
+  'amr',
+  'mid',
+  'midi',
   'zip',
   'tar',
   'gz',
@@ -59,4 +82,9 @@ export function isImageExtension(path: string): boolean {
 export function getVideoMimeType(path: string): string | undefined {
   const ext = getExtension(path);
   return ext === undefined ? undefined : VIDEO_MIME_TYPES.get(ext);
+}
+
+export function getAudioMimeType(path: string): string | undefined {
+  const ext = getExtension(path);
+  return ext === undefined ? undefined : AUDIO_MIME_TYPES.get(ext);
 }

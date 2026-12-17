@@ -38,7 +38,7 @@ def test_spans_schema_keeps_cityhash_identity_expression():
 def test_trace_index_schema_is_root_span_projection():
     source = Path(clickhouse_migrations.__file__).read_text(encoding="utf-8")
     function_match = re.search(
-        r"def _create_trace_index_schema\(.*?^_MIGRATIONS",
+        r"def _trace_index_select_sql\(.*?^_MIGRATIONS",
         source,
         re.DOTALL | re.MULTILINE,
     )
@@ -79,6 +79,8 @@ def test_trace_index_schema_is_root_span_projection():
     assert "attributes_string['{agent_name_key}'] AS agent_name" in ddl
     assert "attributes_string['{agent_version_key}'] AS agent_version" in ddl
     assert "INDEX idx_agent_name agent_name" in ddl
+    assert "eval_session_id String DEFAULT ''" in ddl
+    assert "attributes_string['{EVAL_SESSION_ATTRIBUTE}'] AS eval_session_id" in ddl
 
 
 def test_trace_index_mv_keys_match_attribute_catalog():

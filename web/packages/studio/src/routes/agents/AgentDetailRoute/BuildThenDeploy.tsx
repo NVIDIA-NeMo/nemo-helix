@@ -129,6 +129,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
           deployment_mode: request.mode,
           image: (request.mode === 'k8s' && published) || image,
           ...(request.deploymentName ? { name: request.deploymentName } : {}),
+          ...(request.environment ? { environment: request.environment } : {}),
         },
       });
       setRequest(null);

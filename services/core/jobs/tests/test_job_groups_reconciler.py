@@ -4,6 +4,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
@@ -684,6 +685,7 @@ async def test_transient_secret_lookup_does_not_trigger_fail_fast(
     assert (await store.list(HelixJob)).data == []
 
     lookup.side_effect = None
+    lookup.return_value = SimpleNamespace(id="secret-id")
     group = await reconcile(reconciler, mock_dispatcher, group)
     group = await reconcile(reconciler, mock_dispatcher, group)
     assert group.member_state(0).attempt_id is not None

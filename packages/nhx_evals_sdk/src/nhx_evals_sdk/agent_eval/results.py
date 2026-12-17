@@ -628,7 +628,9 @@ class AgentEvalResult(BaseModel):
         "never attached after the fact. None for a purely in-memory run.",
     )
 
-    def persist(self, output_dir: str | Path | None = None, *, write_dashboard: bool = True) -> BundleLocation:
+    def persist(
+        self, output_dir: str | Path | None = None, *, write_dashboard: bool = True, frozen_tasks: bytes | None = None
+    ) -> BundleLocation:
         """Write this run to a bundle and return where it landed.
 
         Deliberately a call rather than something ``AgentEvaluator.run`` does for you: computing an
@@ -640,7 +642,8 @@ class AgentEvalResult(BaseModel):
         re-scored run may reference an earlier run's deliverables) but the resulting bundle only
         resolves while the original directory is still there.
 
-        Set ``write_dashboard=False`` to skip rendering ``report.html``.
+        Set ``write_dashboard=False`` to skip rendering ``report.html``. Pass ``frozen_tasks``, the exact bytes of
+        the tasks file a job ran, to keep them in the bundle as ``frozen_tasks.json``.
         """
         # Imported here rather than at module scope: persistence imports this module for the types it
         # writes, so a top-level import would be circular.
@@ -653,7 +656,7 @@ class AgentEvalResult(BaseModel):
                 "output_dir, or set work_dir on the AgentEvalRunConfig so evidence and bundle share "
                 "a directory"
             )
-        return persist_run(self, target, write_html_dashboard=write_dashboard)
+        return persist_run(self, target, write_html_dashboard=write_dashboard, frozen_tasks=frozen_tasks)
 
     def to_records(self, view: ResultView = "rows") -> list[dict[str, Any]]:
         """Convert this run into flat dictionaries for export or inspection.

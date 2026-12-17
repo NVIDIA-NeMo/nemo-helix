@@ -11,7 +11,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import StreamingNotSupportedError
+from nhx_evals_sdk.inference import StreamingNotSupportedError, TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -766,6 +766,26 @@ class TestDecisionJudgeCascade:
 
         with pytest.raises(RuntimeError, match="judge down"):
             await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+    @pytest.mark.parametrize("ignore_decision", [False, True])
+    @pytest.mark.parametrize("ignore_fallback", [False, True])
+    async def test_fallback_hidden_reasoning(self, mocker: MockerFixture, ignore_decision: bool, ignore_fallback: bool):
+        metric, _, judge_fn = _cascade(
+            mocker, fallback=_fallback(ignore_request_failure=ignore_fallback), ignore_request_failure=ignore_decision
+        )
+        judge_fn.return_value = {
+            "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 1024}},
+        }
+        if not (ignore_decision or ignore_fallback):
+            with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
+                await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+            return
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        values = _values(result)
+        assert values["escalated"] is True
+        assert math.isnan(values["quality"])
+        assert "inference.max_tokens" in result.diagnostics[-1].message
 
     async def test_fallback_failure_is_nan_and_escalated_when_ignored(self, mocker: MockerFixture):
         metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)

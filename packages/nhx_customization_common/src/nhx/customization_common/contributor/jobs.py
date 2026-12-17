@@ -39,7 +39,7 @@ def require_container_runtime(backend_label: str, *, num_nodes: int = 1) -> None
     platform runs on either supported target:
 
     - **Kubernetes** — the platform schedules GPU pods, including multi-node
-      ``gpu_distributed`` jobs via Volcano.
+      ``gpu_distributed`` jobs via Volcano or KAI Scheduler.
     - **Docker** — the platform's local Docker GPU executor (single host),
       detected via :func:`~nemo_helix_plugin.capabilities.probe_docker`
       rather than treating ``Runtime.DOCKER`` / ``Runtime.NONE`` as the
@@ -47,7 +47,7 @@ def require_container_runtime(backend_label: str, *, num_nodes: int = 1) -> None
 
     Single-node jobs accept Kubernetes topology or a reachable Docker daemon.
     **Multi-node jobs** (``num_nodes > 1``) compile to a ``gpu_distributed``
-    executor that only the Volcano (Kubernetes) backend can place — Docker has
+    executor that only a Kubernetes multi-node scheduler (Volcano or KAI) can place — Docker has
     no multi-node/``gpu_distributed`` backend — so they require
     ``platform.runtime: kubernetes``. Failing here surfaces the misconfiguration at
     compile time instead of as an opaque "no backend found" scheduling error.
@@ -58,8 +58,8 @@ def require_container_runtime(backend_label: str, *, num_nodes: int = 1) -> None
     if num_nodes > 1 and runtime != Runtime.KUBERNETES:
         raise HelixJobCompilationError(
             f"{backend_label} multi-node training (num_nodes={num_nodes}) requires "
-            "platform.runtime: kubernetes — multi-node jobs run on the Volcano "
-            "(gpu_distributed) backend, which has no Docker equivalent. "
+            "platform.runtime: kubernetes — multi-node jobs run on a Kubernetes multi-node "
+            "scheduler (gpu_distributed), which has no Docker equivalent. "
             f"Current runtime: {runtime.value}.",
         )
 
@@ -84,8 +84,8 @@ def require_distributed_runtime(backend_label: str) -> None:
 
     Sibling to :func:`require_container_runtime` for backends that provision a Ray
     cluster (e.g. NeMo-RL DPO). Unlike the SFT backends, these accept **only**
-    Kubernetes (no Docker fallback): they need the platform's Kubernetes/Volcano
-    scheduler to place GPU pods and inject the distributed env
+    Kubernetes (no Docker fallback): they need the platform's Kubernetes multi-node
+    scheduler (Volcano or KAI) to place GPU pods and inject the distributed env
     (``RANK``/``WORLD_SIZE``/``MASTER_ADDR``). Surface the misconfiguration before
     the Jobs API rejects the spec.
     """

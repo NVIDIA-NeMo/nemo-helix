@@ -17,7 +17,7 @@ instead of from inside the engine at runtime.
 
 Defaults: when a role is omitted, upstream's
 ``anonymizer/engine/ndd/model_loader.py::load_default_model_selection`` reads
-``default_model_configs/{detection,replace,rewrite}.yaml`` and
+``default_model_configs/{detection,replace,rewrite,evaluate}.yaml`` and
 ``_merge_selections`` layers user overrides on top.
 """
 
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 class SelectedModelsOverrides(BaseModel):
-    """Partial role -> alias overrides for the three workflows.
+    """Partial role -> alias overrides for the detection, replace, rewrite and evaluate workflows.
 
     Each section is optional and is merged onto the bundled YAML defaults at
     parse time by upstream's ``anonymizer/engine/ndd/model_loader.py::_merge_selections``.
@@ -47,6 +47,7 @@ class SelectedModelsOverrides(BaseModel):
     detection: dict[str, str | list[str]] | None = Field(default=None)
     replace: dict[str, str] | None = Field(default=None)
     rewrite: dict[str, str] | None = Field(default=None)
+    evaluate: dict[str, str] | None = Field(default=None)
 
 
 def build_model_configs_yaml(
@@ -78,6 +79,8 @@ def build_model_configs_yaml(
             sm["replace"] = dict(selected_models.replace)
         if selected_models.rewrite:
             sm["rewrite"] = dict(selected_models.rewrite)
+        if selected_models.evaluate:
+            sm["evaluate"] = dict(selected_models.evaluate)
         if sm:
             payload["selected_models"] = sm
     yaml_body = yaml.safe_dump(payload, sort_keys=False)

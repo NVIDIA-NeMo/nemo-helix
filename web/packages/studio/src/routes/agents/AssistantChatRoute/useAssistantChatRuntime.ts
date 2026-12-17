@@ -688,6 +688,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
   const {
     appendUserMessage,
     handleReset: resetThread,
+    hasActiveRun,
     isRunning,
     replaceMessages,
     runtime,
@@ -898,6 +899,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     decisionRequest,
     decisionStatus,
     handleReset,
+    hasActiveRun,
     inputRequest: activeInput,
     inputStatus,
     isRunning,

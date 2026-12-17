@@ -26,7 +26,12 @@ from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
-from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
+from nhx_evals_sdk.agent_eval.scores import (
+    AgentEvalDiagnostic,
+    AgentEvalDiagnosticSeverity,
+    AgentEvalScoreStatus,
+    AgentEvalTaskScore,
+)
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 from nhx_evals_sdk.values.protocol import MetricOutput
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -128,6 +133,25 @@ class TestAgentEvalOutcome:
         assert outcome == RunOutcome(unit="trials", total=1, errored=0, scored=0)
         assert outcome.failed
 
+    def test_judge_budget_errors_are_counted_once_per_trial(self) -> None:
+        trials = [_trial("t1", status=AgentEvalTrialStatus.COMPLETED)]
+        failed = _score("t1", status=AgentEvalScoreStatus.FAILED)
+        failed.diagnostics.append(
+            AgentEvalDiagnostic(
+                severity=AgentEvalDiagnosticSeverity.ERROR,
+                message="increase max_tokens",
+                details={"exception_type": "TokenBudgetExhaustedError"},
+            )
+        )
+        scores = [failed, failed.model_copy(update={"metric_type": "other"})]
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=0
+        )
+        scores.append(_score("t1", status=AgentEvalScoreStatus.COMPLETED))
+        assert agent_eval_outcome(_agent_result(trials, scores)) == RunOutcome(
+            unit="trials", total=1, errored=1, scored=1
+        )
+
     def test_a_completed_score_holding_only_nan_is_not_scored(self) -> None:
         """An LLM judge under ``ignore_request_failure`` returns NaN outputs with a COMPLETED status."""
         trials = [_trial("t1", status=AgentEvalTrialStatus.COMPLETED)]
@@ -213,6 +237,16 @@ class TestRowEvalOutcome:
 
         assert outcome == RunOutcome(unit="rows", total=2, errored=1, scored=1)
         assert not outcome.failed
+
+    def test_failed_fallback_metadata_does_not_count_as_a_score(self) -> None:
+        row = _row(value=float("nan"), metric_error="increase inference.max_tokens")
+        row.metrics["m"].extend(
+            [MetricOutput(name="quality.confidence", value=0.6), MetricOutput(name="escalated", value=True)]
+        )
+        assert row_eval_outcome(_row_result([row])).failed
+
+        row.metrics["sibling"] = [MetricOutput(name="quality", value=0.0)]
+        assert row_eval_outcome(_row_result([row])) == RunOutcome(unit="rows", total=1, scored=1, errored=1)
 
     def test_non_numeric_outputs_count_as_scored(self) -> None:
         rows = [

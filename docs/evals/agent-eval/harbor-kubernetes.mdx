@@ -64,10 +64,11 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   ```
 
   ```console
-  NAME               DEFAULT  ACCESS                  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
-  harbor-open        no       restricted (no access)  strict        nemo-helix-api.nemo-helix.svc.cluster.local, github.com, ...   8         32768 MB    102400 MB    0
-  harbor-standard    yes      open                    strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
-  harbor-web         no       open                    strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
+  NAME               DEFAULT  ACCESS                  RUNS ON          EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
+  harbor-open        no       restricted (no access)  opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local, github.com, ...   8         32768 MB    102400 MB    0
+  harbor-standard    yes      open                    opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
+  harbor-web         no       open                    opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
+  managed            no       open                    managed-sandbox  -             platform rules                                                 8         32768 MB    102400 MB    0
   ```
 
   - **ACCESS:** whether you pass the profile's access check in this workspace. Submitting a run also needs a role that can create runs there, such as Editor.
@@ -75,11 +76,12 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
     - `restricted (granted)`: the operator limits who uses it, and you were granted it here.
     - `restricted (no access)`: a submit with it returns `403 restricted_sandbox_profile`. See [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile).
     - In JSON, the fields are `restricted` and `can_use`.
-
+  - **RUNS ON:** where the profile's sandboxes run: `opensandbox`, the platform's OpenSandbox server, or the name of a sandbox backend, another sandbox service the deployment registered. A backend runs single-container tasks only: submit refuses a task with a compose file there.
   - **NETWORK:** the profile's configured rule for tasks with `public` network access (Harbor's default): the hosts their sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway. Without `--no-truncate` a long list is clipped.
     - It isn't every host a sandbox can reach. A `no-network` task is allowed the profile's agent channel hosts and nothing else, even when NETWORK says `none`. An `allowlist` task is allowed its own hosts plus the agent channel.
     - To see the agent channel, use `--output-format json` and read `agent_channel`. Check it when your tasks are `no-network` or `allowlist` and the agent calls a model.
-  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox.
+    - `platform rules`: the backend's sandboxes run under the sandbox service's own network rules, not the profile's. Only tasks with `public` network access run there: submit refuses a `no-network` or `allowlist` task.
+  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox. `-` on a backend profile: the backend applies the rules itself, and nothing reads them back.
     - `strict` and `default_action` read each sandbox's policy back. A trial fails if the policy can't be read or doesn't deny by default.
     - `strict` also fails a trial if a requested rule is missing or the sandbox allows a host that wasn't requested. Extra deny rules are accepted: they only narrow access.
     - `default_action` logs a missing rule or an unrequested allowed host and doesn't fail the trial.
@@ -717,7 +719,15 @@ The bundle:
 agent-eval-results/
   report.html     # summary and every score; open in a browser
   summary.json    # the scores `runs results` shows
+  frozen_tasks.json  # all planned tasks in submission order, even for partial results
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
+```
+
+Compare the SHA-256 of `frozen_tasks.json` with `run.frozen_tasks_digest` in run status. The bundle omits the file for older runs without a digest or when `result_ignore_patterns` excludes it.
+
+```bash
+nemo evals runs status "$RUN_ID" --workspace "$WS" --json | jq -r '.run.frozen_tasks_digest'
+shasum -a 256 "$RUN_ID/agent-eval-results/frozen_tasks.json"
 ```
 
 Read the trials in Python:
@@ -815,7 +825,7 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 | 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals runs sandbox-profiles list`, or omit it |
 | 403 `restricted_sandbox_profile: '…' needs evaluator.sandbox-profiles.restricted.admin …` | The profile is restricted and you weren't granted it in this workspace, or authentication is off | [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile), or pick a profile whose ACCESS is `open` |
 | `Kubernetes taskset runs aren't configured in this deployment` | The operator hasn't enabled taskset runs | Ask your operator; see the Note in [Before you begin](#before-you-begin) |
-| 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
+| 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `multi_container_not_yet_supported`, `network_mode_unsupported`: the profile runs on a sandbox backend that can't run this task (a compose file, or a network narrower than public under `platform rules`); use an OpenSandbox profile. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
 | 422 `closed_book_required` | A run with `closed_book: true` whose `model.ref` isn't a closed-book virtual model | [Run closed-book](#optional-run-closed-book) |
 | `platform auth is on, so the agent needs a key to call the Inference Gateway` | No gateway key in `env_secrets` | [Step 2](#2-give-the-agent-a-gateway-key) |
 | Task Job fails with `could not issue … trials their own Inference Gateway key` | Platform auth is on and Scoped Access Keys are off, you can't create them, or `auth.access_keys.max_expires_in_seconds` is under 86400 (trial keys last 24 h) | Ask your operator to enable [Scoped Access Keys](/documentation/access-control/deployment#scoped-access-keys) with a maximum lifetime of at least 24 h |

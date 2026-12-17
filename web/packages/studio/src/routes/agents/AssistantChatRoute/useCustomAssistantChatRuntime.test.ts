@@ -92,6 +92,70 @@ describe('useCustomAssistantChatRuntime', () => {
     await act(async () => finishRun());
   });
 
+  it('stops treating a run as current once the provider unmounts', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result, unmount } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    unmount();
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    finishRun();
+  });
+
+  it('reports an active run from the moment a send claims it until it finishes', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+    expect(result.current.hasActiveRun()).toBe(false);
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    expect(result.current.hasActiveRun()).toBe(true);
+
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    await act(async () => finishRun());
+    await waitFor(() => expect(result.current.hasActiveRun()).toBe(false));
+  });
+
+  it('claims the run while onBeforeRun is still pending, before isRunning is set', async () => {
+    let decide!: () => void;
+    const onBeforeRun = vi.fn(
+      () =>
+        new Promise<'continue'>((resolve) => {
+          decide = () => resolve('continue');
+        })
+    );
+    const onRun = vi.fn(async () => undefined);
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onBeforeRun, onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onBeforeRun).toHaveBeenCalled());
+
+    expect(result.current.isRunning).toBe(false);
+    expect(result.current.hasActiveRun()).toBe(true);
+    await act(async () => decide());
+  });
+
   it('stops treating a run as current once the user stops it', async () => {
     let finishRun!: () => void;
     const onRun = vi.fn(async () => {

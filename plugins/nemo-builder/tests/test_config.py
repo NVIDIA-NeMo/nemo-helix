@@ -61,6 +61,16 @@ class TestThePushStepsSecrets:
         with pytest.raises(ValidationError, match="set together"):
             BuilderConfig(registry_password_secret=None)
 
+    @pytest.mark.parametrize("name", ["builder-signing-key", "system/builder-signing-key"])
+    def test_a_bare_or_workspace_qualified_name_is_accepted(self, name: str) -> None:
+        assert BuilderConfig(signing_key_secret=name).signing_key_secret == name
+
+    @pytest.mark.parametrize("field", ["registry_username_secret", "registry_password_secret", "signing_key_secret"])
+    @pytest.mark.parametrize("name", ["a/b/c", "/builder-signing-key", "system/", "system//key"])
+    def test_a_name_jobs_could_not_resolve_is_refused_at_load(self, field: str, name: str) -> None:
+        with pytest.raises(ValidationError, match=field):
+            BuilderConfig.model_validate({field: name})
+
 
 class TestTheSandbox:
     def test_the_section_can_come_from_one_environment_variable(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,6 +136,12 @@ class TestRemote:
         assert remote.platforms == ["linux/amd64"]
         with pytest.raises(ValidationError, match="platforms"):
             RemoteConfig.model_validate(self.REMOTE | {"platforms": ("not-a-platform",)})
+
+    def test_the_credential_secret_is_a_name_jobs_can_resolve(self) -> None:
+        remote = RemoteConfig.model_validate(self.REMOTE | {"credential_secret": "system/builder-gcp"})
+        assert remote.credential_secret == "system/builder-gcp"
+        with pytest.raises(ValidationError, match="credential_secret"):
+            RemoteConfig.model_validate(self.REMOTE | {"credential_secret": "a/b/c"})
 
     def test_the_build_timeout_is_positive(self) -> None:
         with pytest.raises(ValidationError, match="build_timeout_seconds"):

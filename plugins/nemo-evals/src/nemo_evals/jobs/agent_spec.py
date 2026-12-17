@@ -516,6 +516,12 @@ class HarborRunnerTarget(_EvalTarget):
     agent_timeout_multiplier: float | None = Field(
         default=None, gt=0, description="Harbor agent-phase timeout multiplier, applied to every trial."
     )
+    verifier_timeout_multiplier: float | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Harbor verifier-phase timeout multiplier, applied to every trial.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1371,7 +1377,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix deletes it once the job succeeds.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")
