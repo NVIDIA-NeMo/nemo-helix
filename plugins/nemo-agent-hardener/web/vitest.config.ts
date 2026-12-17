@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
+    dedupe: ['react', 'react-dom'],
     // Array form: ordered, so the deep prefix is matched before the bare name.
     alias: [
       {
@@ -31,6 +32,6 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 });
