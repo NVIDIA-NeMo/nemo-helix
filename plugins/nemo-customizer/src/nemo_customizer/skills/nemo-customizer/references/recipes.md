@@ -59,7 +59,7 @@ All of [`examples/llm_finetune/nemotron/`](https://github.com/NVIDIA-NeMo/Automo
 **Nemotron gotchas**
 
 - **GPUs.** Nemotron customization runs on A100 80GB, Hopper, and Blackwell GPUs; GPU counts assume 80 GB GPUs. Check the GPUs of the profile you will train on before you submit (`troubleshooting.md` § **GPUs and training image**). On A100 (compute capability 8.0), leave `training.backend.dispatcher` unset: `deepep` and `hybridep` need Hopper (9.0) or Blackwell (10.0 and up). Super VL has run only on Hopper and Blackwell. If the profile's GPUs have too little memory for the GPU count, tell the user rather than submitting.
-- Train the **BF16** checkpoint. Automodel `r0.7.0` dequantizes FP8 and GPT-OSS MXFP4 base checkpoints, but not ModelOpt NVFP4 (`…-NVFP4`). Use NVFP4 for inference only.
+- Train the **BF16** checkpoint. Automodel `r0.7.0` dequantizes FP8 and MXFP4 base checkpoints, but not ModelOpt NVFP4 (`…-NVFP4`). Use NVFP4 for inference only.
 - Set `lora.exclude_modules: ["*.out_proj"]`. Mamba `out_proj` runs through a fused kernel that LoRA cannot wrap.
 - MoE layout: `parallelism.expert_parallel_size` equal to the GPU count, `tensor_parallel_size: 1` (`hyperparameters-automodel.md` § `parallelism`).
 - Lightning and Nano v3 default to reasoning mode. For short-answer eval, send `"chat_template_kwargs": {"enable_thinking": false}`.
