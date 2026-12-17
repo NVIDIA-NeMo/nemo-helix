@@ -89,6 +89,7 @@ class RunAcceptance:
     Attributes:
         plan: Resolved plan to store; ``plan.run_id`` comes from ``derive_run_id``
             and ``plan.taskset_ref`` is already pinned.
+        frozen_tasks_digest: SHA-256 of the resolved tasks and trials at submission.
         idempotency_key: Retry key, the caller's or one submit generated. Stored on
             the run; submit already used it to derive ``plan.run_id``.
         request_digest: Digest of the logical submit request. A same-key retry with
@@ -109,6 +110,7 @@ class RunAcceptance:
     """
 
     plan: TasksetRunPlan
+    frozen_tasks_digest: str
     idempotency_key: str
     request_digest: str
     accepted_at: datetime
@@ -379,6 +381,7 @@ class TasksetRunStore:
             plan_ref=stored.ref,
             plan_fileset_id=stored.fileset_id,
             plan_digest=stored.digest,
+            frozen_tasks_digest=acceptance.frozen_tasks_digest,
             taskset_ref=plan.taskset_ref,
             idempotency_key=acceptance.idempotency_key,
             request_digest=acceptance.request_digest,

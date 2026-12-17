@@ -6,6 +6,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from hashlib import sha256
 from unittest.mock import AsyncMock
 
 import httpx
@@ -14,14 +15,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from nemo_evals.api.dependencies import get_taskset_run_service
 from nemo_evals.api.fields import TaskRef
+from nemo_evals.api.taskset_run_schemas import TasksetRunInput, request_digest
 from nemo_evals.api.v2.taskset_runs import router
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity, TasksetRevisionEntity
 from nemo_evals.harbor.remote.preparation import ImageBuildPreparer, ImagePreparationUnavailableError
 from nemo_evals.jobs.agent_spec import registered_agent_source
+from nemo_evals.jobs.attempt_tasks import frozen_tasks_bytes
 from nemo_evals.revisions import publish_revision
 from nemo_evals.service import EvaluatorPluginService
 from nemo_evals.taskset_runs import store as store_module
 from nemo_evals.taskset_runs.entities import TasksetRunEntity
+from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.store import PlanStorageError, TasksetRunStore
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
@@ -55,6 +59,8 @@ async def test_taskset_run_create_replay_and_conflict(run_client, published, req
     assert first.json()["phase"] == "accepted" and first.json()["result_state"] == "pending"
     assert first.json()["created_by"] == "user:alice"
     assert first.json()["warnings"] == []
+    (plan,) = [json.loads(files["plan.json"]) for files in files_service.filesets.values() if "plan.json" in files]
+    assert first.json()["frozen_tasks_digest"] == sha256(frozen_tasks_bytes(plan["spec"])).hexdigest()
     assert not {"plan_ref", "plan_digest", "request_digest", "db_version"} & first.json().keys()
     before = list(files_service.calls)
     replay = await run_client.post(PATH, json=request_body)
@@ -68,6 +74,35 @@ async def test_taskset_run_create_replay_and_conflict(run_client, published, req
         conflict.json()["detail"]
         == f"run {first.json()['run_id']} exists for this idempotency_key with a different request"
     )
+
+
+async def test_legacy_submit_replay_omits_frozen_tasks_digest(run_client, request_body, seed_run):
+    key = request_body["idempotency_key"]
+    legacy = await seed_run(
+        name=derive_run_id("default", "user:alice", key),
+        idempotency_key=key,
+        request_digest=request_digest(TasksetRunInput.model_validate(request_body)),
+    )
+
+    replay = await run_client.post(PATH, json=request_body)
+
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["run_id"] == legacy.name
+    assert "frozen_tasks_digest" not in replay.json()
+
+
+@pytest.mark.parametrize("pattern", ["frozen_tasks.json", "frozen*.json", "*.tmp", "*.json"])
+async def test_snapshot_exclusions_keep_the_digest_and_required_file_validation(
+    run_client, published, request_body, pattern
+):
+    request_body["spec"]["result_ignore_patterns"] = [pattern]
+    response = await run_client.post(PATH, json=request_body)
+    if pattern == "*.json":
+        assert response.status_code == 422
+        assert "metadata.json" in response.text
+    else:
+        assert response.status_code == 201, response.text
+        assert len(response.json()["frozen_tasks_digest"]) == 64
 
 
 async def test_taskset_run_resent_with_other_sandbox_overrides_conflicts(run_client, published, request_body):

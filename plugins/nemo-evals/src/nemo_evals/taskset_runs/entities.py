@@ -155,6 +155,9 @@ class TasksetRunEntity(EntityBase):
             "Every plan load re-hashes the bytes and rejects a mismatch."
         )
     )
+    frozen_tasks_digest: str | None = Field(
+        default=None, description="SHA-256 of the resolved tasks and trials at submission. Absent on legacy runs."
+    )
     idempotency_key: str | None = Field(
         default=None,
         description=(
