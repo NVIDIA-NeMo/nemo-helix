@@ -127,29 +127,23 @@ def _eval_duration_sec(result: AgentEvalResult) -> float | None:
 async def _record_publication_metadata(
     intake: AsyncIntakeClient,
     *,
-    spec: IntakePublicationSpec,
-    workspace: str,
+    report: PublishReport,
     job_uid: str | None,
     eval_duration_sec: float | None,
     publish_duration_sec: float,
 ) -> None:
-    """Record the publishing job and durations on the Evaluation.
-
-    PATCH replaces the whole metadata dict. Read it after publishing so we also preserve
-    producer keys added during ingest, such as ``eval_config_fileset``.
-    """
-    evaluation = (await intake.get_evaluation(name=spec.evaluation_name, workspace=workspace)).data()
-    metadata = dict(evaluation.metadata or {})
+    """Merge only this run's fields into the Evaluation checked before ingest."""
+    metadata = {PUBLISH_DURATION_KEY: f"{publish_duration_sec:.1f}"}
     if job_uid:
-        # JobContext.job_id is a reusable name. The entity UUID identifies this job across attempts.
+        # Multiple jobs can publish here. The UUID describes only this run's trial sessions.
         metadata["job_id"] = job_uid
+        metadata["agent_eval_run_id"] = report.run_id
     if eval_duration_sec is not None:
         metadata[EVAL_DURATION_KEY] = f"{eval_duration_sec:.1f}"
-    metadata[PUBLISH_DURATION_KEY] = f"{publish_duration_sec:.1f}"
     await intake.patch_evaluation(
-        name=spec.evaluation_name,
-        workspace=workspace,
-        body=EvaluationPatchRequest(metadata=metadata),
+        name=report.evaluation_name,
+        workspace=report.workspace,
+        body=EvaluationPatchRequest(expected_id=report.evaluation_id, metadata_updates=metadata),
     )
 
 
@@ -165,7 +159,7 @@ async def _publish(
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
 ) -> PublishReport:
-    """Publish the result, then record metadata for jobs with their own Evaluation."""
+    """Publish the result, then record metadata unless the taskset controller owns it."""
     # Measured before the publish so the two durations stay disjoint — for a result that carries only
     # a start time, reading this afterwards would fold the whole publish into the run's own length.
     eval_duration_sec = _eval_duration_sec(result)
@@ -188,8 +182,7 @@ async def _publish(
     try:
         await _record_publication_metadata(
             intake,
-            spec=spec,
-            workspace=workspace,
+            report=report,
             job_uid=job_uid,
             eval_duration_sec=eval_duration_sec,
             publish_duration_sec=publish_duration_sec,
@@ -223,7 +216,8 @@ def publish_agent_eval_result(
     otherwise returns a failed outcome for the job output. Either way the result bundle has already
     been saved by the caller, so nothing is lost — a failure costs a re-publish, not a re-run.
 
-    When supplied, ``job_uid`` links the Evaluation to the platform job via ``metadata["job_id"]``.
+    When supplied, ``job_uid`` links the published run to the platform job via the Evaluation's
+    ``agent_eval_run_id`` and ``job_id`` metadata fields.
     ``record_durations=False`` leaves all metadata to the taskset controller because multiple
     task jobs publish to the same Evaluation.
 

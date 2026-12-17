@@ -104,9 +104,9 @@ def intake() -> Iterator[InMemoryIntakeService]:
         yield service
 
 
-def _result() -> AgentEvalResult:
+def _result(run_id: str = "run-1") -> AgentEvalResult:
     return AgentEvalResult(
-        run_id="run-1",
+        run_id=run_id,
         tasks=[],
         trials=[
             AgentEvalTrial(
@@ -119,7 +119,7 @@ def _result() -> AgentEvalResult:
         scores=[
             AgentEvalTaskScore(
                 id="score-1",
-                run_id="run-1",
+                run_id=run_id,
                 task_id="task-1",
                 trial_id="trial-1",
                 metric_type="accuracy",
@@ -133,14 +133,20 @@ def _result() -> AgentEvalResult:
 
 
 def _publish(
-    client: AsyncIntakeClient | None, *, required: bool = True, agent_name: str | None = "a"
+    client: AsyncIntakeClient | None,
+    *,
+    required: bool = True,
+    agent_name: str | None = "a",
+    run_id: str = "run-1",
+    job_uid: str | None = None,
 ) -> PublicationOutcome:
     return publish_agent_eval_result(
-        _result(),
+        _result(run_id),
         spec=IntakePublicationSpec(evaluation_name="eval-1", agent_name=agent_name, required=required),
         target=None,
         workspace="default",
         intake=client,
+        job_uid=job_uid,
     )
 
 
@@ -276,20 +282,18 @@ def test_publishes_and_reports_what_landed(intake: InMemoryIntakeService, mocker
     assert outcome.trial_count == 1
     assert outcome.evaluator_result_count == 1
     assert outcome.error is None
-    # Once to validate before ingest, then again to merge metadata after ingest.
-    assert [lookup["name"] for lookup in intake.evaluation_lookups] == ["eval-1", "eval-1"]
+    # One preflight read. Intake merges the metadata at write time.
+    assert [lookup["name"] for lookup in intake.evaluation_lookups] == ["eval-1"]
 
 
 def test_durations_are_stamped_without_dropping_existing_metadata(intake: InMemoryIntakeService) -> None:
     client = intake.client()
     _publish(client)
 
-    (patched,) = intake.evaluation_patches
-    metadata = patched["metadata"]
-    # PATCH replaces the metadata dict wholesale, so stamping the durations has to merge with what
-    # the producer already wrote. A blind write would silently drop `eval_config_fileset`.
+    metadata = intake.evaluation_metadata
     assert metadata["eval_config_fileset"] == "fs-1"
     assert "job_id" not in metadata
+    assert "agent_eval_run_id" not in metadata
     assert float(metadata[EVAL_DURATION_KEY]) > 0
     assert float(metadata[PUBLISH_DURATION_KEY]) >= 0
 
@@ -306,6 +310,40 @@ def test_publication_preserves_metadata_added_during_ingest(
     _publish(intake.client())
 
     assert intake.evaluation_metadata["producer"] == "studio"
+
+
+def test_job_link_identifies_the_run_when_jobs_share_an_evaluation(intake: InMemoryIntakeService) -> None:
+    for run_id, job_uid in (("run-a", "job-a"), ("run-b", "job-b"), ("run-a", "job-a")):
+        _publish(intake.client(), run_id=run_id, job_uid=job_uid)
+        assert intake.evaluation_metadata["job_id"] == job_uid
+        assert intake.evaluation_metadata["agent_eval_run_id"] == run_id
+        assert intake.atif_requests[-1]["session_id"] == f"{run_id}:trial-1"
+
+
+def test_failed_metadata_write_leaves_the_previous_job_scoped_to_its_run(intake: InMemoryIntakeService) -> None:
+    _publish(intake.client(), run_id="run-a", job_uid="job-a")
+    intake.patch_failure = 409
+    outcome = _publish(intake.client(), run_id="run-b", job_uid="job-b")
+
+    assert outcome.status == HelixJobStatus.COMPLETED
+    assert intake.ingested_sessions == {("default", "run-a:trial-1"), ("default", "run-b:trial-1")}
+    assert intake.evaluation_metadata["job_id"] == "job-a"
+    assert intake.evaluation_metadata["agent_eval_run_id"] == "run-a"
+
+
+def test_job_does_not_stamp_a_replacement_evaluation(intake: InMemoryIntakeService, mocker: MockerFixture) -> None:
+    async def publish(result: AgentEvalResult, **kwargs: Any) -> PublishReport:
+        report = await publish_to_intake(result, **kwargs)
+        intake.evaluation_id = "replacement"
+        intake.evaluation_metadata = {"owner": "studio"}
+        return report
+
+    mocker.patch("nemo_evals.jobs.publication.publish_to_intake", side_effect=publish)
+    outcome = _publish(intake.client(), job_uid="job-a")
+
+    assert outcome.status == HelixJobStatus.COMPLETED
+    assert intake.evaluation_patches[0]["expected_id"] == "evaluation-eval-1"
+    assert intake.evaluation_metadata == {"owner": "studio"}
 
 
 def test_a_taskset_task_job_publishes_without_touching_the_shared_evaluation(intake: InMemoryIntakeService) -> None:
@@ -340,8 +378,7 @@ def test_a_started_at_only_result_does_not_count_publish_time_as_run_time(intake
         intake=client,
     )
 
-    (patched,) = intake.evaluation_patches
-    metadata = patched["metadata"]
+    metadata = intake.evaluation_metadata
     assert float(metadata[PUBLISH_DURATION_KEY]) >= publish_sec
     assert float(metadata[EVAL_DURATION_KEY]) < publish_sec / 2
 
@@ -566,7 +603,9 @@ def test_agent_evaluation_links_to_the_same_job_across_attempts(
         AsyncAgentEvalJob().run(_job_spec().model_dump(), ctx=ctx, async_client=intake.client())
 
         metadata = intake.evaluation_metadata
+        assert intake.evaluation_patches[-1]["expected_id"] == "evaluation-eval-1"
         assert metadata["job_id"] == job_uid
+        assert metadata["agent_eval_run_id"] == "run-1"
         assert metadata["eval_config_fileset"] == "fs-1"
         assert EVAL_DURATION_KEY in metadata and PUBLISH_DURATION_KEY in metadata
     assert len(intake.evaluation_patches) == 2

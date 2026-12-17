@@ -48,11 +48,18 @@ filesets need no cleanup, and cleanup failures are logged.
 
 ## Find the job behind an agent evaluation
 
-After an `evals.agent-evaluate` job publishes results to Intake, use the
-Evaluation's `metadata["job_id"]` to fetch the job in the same workspace.
-This UUID stays the same across retries, even if the job name is later reused.
-The field is optional. Local runs and tasks that share an Evaluation do not
-set it, and a failed metadata update leaves the published results available.
+Several `evals.agent-evaluate` jobs can publish to one Intake Evaluation.
+First check that `metadata["agent_eval_run_id"]` matches the run you want.
+Its trial sessions have IDs of the form `<run_id>:<trial_id>`. For that run,
+use `metadata["job_id"]` to fetch the job in the same workspace. This ID
+stays the same across retries. The Jobs API also accepts names, so check
+that the returned job's `id` matches `metadata["job_id"]`.
+
+The pair records the last successful job metadata update. A retry can replace
+the pair, and a failed update leaves any previous pair in place. If the run ID
+is missing or differs, the Evaluation has no job link for your run. Local
+runs, dataset runs, and taskset subjobs do not set these fields. Published
+results remain available even if the metadata update fails.
 
 ## Developer setup
 

@@ -84,6 +84,8 @@ class InMemoryIntakeService:
         self.failing_evaluator_result_sessions: set[str] = set()
         #: Whether the evaluation exists; ``False`` answers evaluation lookups with 404.
         self.evaluation_exists: bool = True
+        #: Override the default ID to simulate deleting and recreating an Evaluation by name.
+        self.evaluation_id: str | None = None
         #: When set, evaluation lookups fail this way (see :attr:`atif_failure`).
         self.evaluation_failure: Failure | None = None
         #: When set, evaluation patches fail this way (see :attr:`atif_failure`).
@@ -179,11 +181,19 @@ class InMemoryIntakeService:
             return httpx.Response(405, json={"detail": f"{request.method} is not supported here"})
         if not self.evaluation_exists:
             return httpx.Response(404, json={"detail": f"evaluation {workspace}/{name} not found"})
-        if request.method == "PATCH" and "metadata" in self.evaluation_patches[-1]:
-            # A patch replaces the metadata dict wholesale, and an explicit null clears it, as Intake does.
-            self.evaluation_metadata = dict(self.evaluation_patches[-1]["metadata"] or {})
+        evaluation_id = self.evaluation_id or f"evaluation-{name}"
+        if request.method == "PATCH":
+            patch = self.evaluation_patches[-1]
+            if patch.get("expected_id") is not None and patch["expected_id"] != evaluation_id:
+                return httpx.Response(409, json={"detail": "Evaluation ID mismatch"})
+            if patch.get("metadata_updates") is not None:
+                if "metadata" in patch:
+                    return httpx.Response(422, json={"detail": "Conflicting metadata changes"})
+                self.evaluation_metadata.update(patch["metadata_updates"])
+            elif "metadata" in patch:
+                self.evaluation_metadata = dict(patch["metadata"] or {})
         evaluation = EvaluationResponse(
-            id=f"evaluation-{name}",
+            id=evaluation_id,
             name=name,
             workspace=workspace,
             experiment_ids=[],
