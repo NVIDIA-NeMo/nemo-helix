@@ -11,12 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
+from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.group_types import (
     CreateJobGroupMemberRequest,
     JobGroupMemberChange,
     JobGroupMembersUpdateResponse,
 )
 from nemo_helix_plugin.jobs.types import HelixJobListSortField
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import ComparisonOperation, FilterOperator
@@ -38,13 +40,12 @@ from nhx.core.jobs.api.v2.jobs.schemas import HelixJobResponse, get_model_id
 from nhx.core.jobs.app import job_groups as group_operations
 from nhx.core.jobs.app.dispatcher import (
     JobDispatcher,
-    JobEnvironmentValidationError,
     JobOutputLocationError,
     JobSecretValidationError,
     PauseTTLLimitError,
+    authorize_job_secrets,
     create_platform_job_response,
     generate_job_name,
-    validate_job_environment,
 )
 from nhx.core.jobs.config import profiles
 from nhx.core.jobs.entities import HelixJob
@@ -158,15 +159,22 @@ async def create_job_group(
     request: CreateJobGroupRequest,
     store: Store,
     auth: Annotated[AuthClient, Depends(get_auth_client)],
+    client: Annotated[AsyncNemoClient, Depends(get_nemo_client)],
 ) -> JobGroupResponse:
     """Save a JobGroup submission for the controller."""
     template = translate_cpu_container_steps_to_subprocess(
         request.template, configured_subprocess_translation_profiles()
     )
     validate_job_spec(template, profiles)
+    # Check the template's Secrets as the submitter and record the IDs its members will keep.
     try:
-        validate_job_environment(template, workspace)
-    except JobEnvironmentValidationError as exc:
+        await authorize_job_secrets(
+            template,
+            workspace,
+            secrets=AsyncSecretsClient.from_client(client),
+            files=AsyncFilesClient.from_client(client),
+        )
+    except JobSecretValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     submission = JobGroupSubmission(
         source=request.source,

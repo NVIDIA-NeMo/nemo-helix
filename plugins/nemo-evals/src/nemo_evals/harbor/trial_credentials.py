@@ -61,6 +61,7 @@ class TrialCredentialIssuer:
         run_id: str,
         intake_workspace: str,
         evaluation_name: str | None = None,
+        job_attempt_id: str | None = None,
         policy: ModelPolicy = _OPEN,
         records_calls: bool = False,
         http_client: Callable[[], httpx.AsyncClient] | None = None,
@@ -73,6 +74,7 @@ class TrialCredentialIssuer:
         self._run_id = run_id
         self._intake_workspace = intake_workspace
         self._evaluation_name = evaluation_name
+        self._job_attempt_id = job_attempt_id
         self._policy = policy
 
     def job_scope(self, api_key_envs: list[str]) -> HarborJobScope:
@@ -110,6 +112,7 @@ class TrialCredentialIssuer:
         return TrialClaims(
             session=session_id_for(self._run_id, config.trial_name),
             intake_workspace=self._intake_workspace,
+            job_attempt_id=self._job_attempt_id,
             evaluation=self._evaluation_name,
             task=_test_case_name(config),
             model_access=self._policy.model_access,

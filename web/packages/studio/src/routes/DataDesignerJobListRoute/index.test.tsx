@@ -13,9 +13,9 @@ vi.mock('@studio/components/dataViews/DataDesignerJobsDataView', () => ({
 }));
 
 describe('DataDesignerJobListRoute', () => {
-  it('offers the create command, which opens the same page as the header button', async () => {
+  it('offers the create command, which opens the Create tab', async () => {
     renderRoute(undefined, {
-      history: '/workspaces/default/data-designer',
+      history: '/workspaces/default/data-designer/jobs',
       routes: [
         { path: ROUTES.workspace.dataDesignerJobList, element: <DataDesignerJobListRoute /> },
         { path: ROUTES.workspace.dataDesignerJobNew, element: <div>New job page</div> },

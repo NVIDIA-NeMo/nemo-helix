@@ -249,9 +249,38 @@ See the [chart tests](../../tests/unit/test_helm_ip_families.py) for rendered se
 ## NetworkPolicies
 
 The chart can render NetworkPolicy resources for the Platform API, core
-controller, and managed job pods. A top-level switch enables all default
-policies, and each subpolicy can be disabled independently for cluster-specific
-exceptions.
+controller, embedded PostgreSQL, embedded ClickHouse, Envoy proxy, managed job
+pods, managed deployments, and the builder namespace (`builder.namespace`). Set
+`networkPolicies.enabled=true` to turn on the default policies, and disable or
+override individual subpolicies as needed for cluster-specific requirements.
+
+When workload identity authentication (`auth.oidc.workload`) is enabled, direct
+workload-to-API pod rules default to `null` (auto-disabled) so workloads route
+through your TLS-terminating endpoint (`networkPolicies.tlsEndpoint`). Setting
+any direct-API toggle to `true` or `false` overrides the automatic behavior.
+
+### Upgrading with `helm upgrade --reuse-values`
+
+If you upgrade an existing release with `helm upgrade --reuse-values`, Helm
+retains values from the previous chart version rather than picking up new chart
+defaults:
+
+- **Direct workload-to-API toggles changed from `true` to `null` (auto):**
+  - `networkPolicies.api.managedJobs.enabled`
+  - `networkPolicies.api.modelPullers.enabled`
+  - `networkPolicies.api.modelAdapters.enabled`
+  - `networkPolicies.jobs.platformApi.enabled`
+  Because `--reuse-values` carries forward the old `true` defaults, direct
+  workload-to-API access remains allowed even when `auth.oidc.workload` is
+  enabled. Use `helm upgrade --reset-then-reuse-values` to pick up the new
+  `null` defaults (explicitly clearing any previously user-supplied
+  `true`/`false` overrides on these four keys to `null`), or set these four
+  keys to `null` when upgrading with `--reuse-values`.
+- **New policy sections:** `networkPolicies.envoyProxy`,
+  `networkPolicies.clickhouse`, `networkPolicies.deployments`,
+  `networkPolicies.builder`, and `networkPolicies.tlsEndpoint` are absent from
+  older reused values and will be skipped until you upgrade with
+  `--reset-then-reuse-values` or supply them explicitly.
 
 {{ define "nemo.valueDescriptionColumnRenderMd" -}}
 {{- if .Description -}}

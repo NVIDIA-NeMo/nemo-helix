@@ -32,7 +32,7 @@ func TestSecretEffectiveCreator(t *testing.T) {
 				if r.Header.Get("X-NHX-Principal-Groups") != "" {
 					t.Error("creator groups leaked to actor")
 				}
-				w.Write([]byte(`{"value":"synthetic"}`))
+				w.Write([]byte(`{"id":"synthetic-id","value":"synthetic"}`))
 			}))
 			defer server.Close()
 

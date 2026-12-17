@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM, AuthContext
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import AuthContext as CapturedAuthContext
 from nhx.common.auth.models import Principal
@@ -27,6 +27,8 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
             SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"],
             "nhx_workload_job": "task-image-build-ad2465ec926c415d-5",
             "nhx_workload_workspace": "ws",
+            "nhx_workload_attempt_id": "attempt-1",
+            SERVICE_ATTRIBUTES_CLAIM: {"jobs": {"workspace": "ws"}, "evals": {"fake": "value"}},
         },
         actor=ActorClaims(subject="docker-runtime", groups=[]),
     )
@@ -72,6 +74,8 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
     assert auth_input.get("verified_workload_delegation", False) is verified
     for name in ("nhx_workload_job", "nhx_workload_workspace"):
         assert auth_input.get(name) == (claims.raw_claims[name] if verified else None)
+    assert auth_input.get("workload_job_workspace") == ("ws" if verified else None)
+    assert SERVICE_ATTRIBUTES_CLAIM not in auth_input
 
 
 @pytest.mark.parametrize("token_kind", [ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.ACCESS_KEY])

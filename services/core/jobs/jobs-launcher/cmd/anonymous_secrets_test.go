@@ -36,7 +36,7 @@ func TestRunExecAnonymousSecrets(t *testing.T) {
 							}
 						}
 						w.WriteHeader(status)
-						fmt.Fprint(w, `{"value":"injected-value"}`)
+						fmt.Fprint(w, `{"id":"test-secret-id","value":"injected-value"}`)
 					}))
 					defer server.Close()
 					// Route a real HTTP request locally while preserving the runtime service URL.
@@ -50,7 +50,7 @@ func TestRunExecAnonymousSecrets(t *testing.T) {
 					t.Setenv("NHX_PRINCIPAL", principal)
 					t.Setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "")
 					t.Setenv("NHX_ACCESS_TOKEN_FILE", "")
-					t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret")
+					t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret#test-secret-id")
 					t.Setenv("TEST_SECRET", "")
 					marker := filepath.Join(t.TempDir(), "child-started")
 					session := nhxclient.NewSessionWithHTTPClient(&http.Client{Transport: transport})
@@ -85,7 +85,7 @@ func TestRunExecAnonymousSecretsRejectURLCredentials(t *testing.T) {
 				var requests atomic.Int32
 				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					requests.Add(1)
-					fmt.Fprint(w, `{"value":"injected-value"}`)
+					fmt.Fprint(w, `{"id":"test-secret-id","value":"injected-value"}`)
 				}))
 				if scheme == "https" {
 					server.StartTLS()
@@ -98,7 +98,7 @@ func TestRunExecAnonymousSecretsRejectURLCredentials(t *testing.T) {
 				t.Setenv("NHX_PRINCIPAL", principal)
 				t.Setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "")
 				t.Setenv("NHX_ACCESS_TOKEN_FILE", "")
-				t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret")
+				t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret#test-secret-id")
 				marker := filepath.Join(t.TempDir(), "child-started")
 				session := nhxclient.NewSessionWithHTTPClient(server.Client())
 				ctx := context.WithValue(context.Background(), launcherSessionKey{}, session)
@@ -150,7 +150,7 @@ func TestRunExecSecretCredentialFailureDoesNotFallback(t *testing.T) {
 				}
 				t.Setenv("NHX_ACCESS_TOKEN_FILE", accessFile)
 			}
-			t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret")
+			t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/test-secret#test-secret-id")
 			marker := filepath.Join(t.TempDir(), "child-started")
 			exitCode, err := runExec(context.Background(), []string{"touch", marker}, nil)
 			if err == nil || exitCode != 1 || secretRequests.Load() != 0 {
