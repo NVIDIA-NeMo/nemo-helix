@@ -64,6 +64,7 @@ from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
+from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
 from nemo_helix_plugin.scheduler import NemoJobScheduler
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
@@ -418,6 +419,11 @@ def test_mixed_job_types_list_endpoints_do_not_cross_render(subprocess_platform:
     agent_name = agent_resp.get("name") or agent_resp.get("id")
     assert row_name and agent_name, f"submit responses carried no name/id: {row_resp}, {agent_resp}"
 
+    evaluator = Evaluator.from_client(client)
+    assert evaluator.get_job_resource(row_name, workspace=workspace).name == row_name
+    with pytest.raises(NotFoundError, match="AgentEvaluate job collection"):
+        evaluator.get_agent_eval_job_resource(row_name, workspace=workspace)
+
     base = f"{subprocess_platform}/apis/evals/v2/workspaces/{workspace}"
     # The core regression: the agent-evaluate list must 200 (not 500) in a mixed workspace, and it
     # must contain only the agent job — the row job is filtered out by the distinct source.
@@ -541,8 +547,11 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
     job_name = response.get("name") or response.get("id")
     assert job_name, f"submit response carried no job name/id: {response}"
 
-    job = wait_for_platform_job(client, job_name, WORKSPACE, timeout=360)
-    assert job.status == "completed", f"job {job_name} ended {job.status!r}: {getattr(job, 'status_details', None)}"
+    job = evaluator.get_agent_eval_job_resource(job_name)
+    progress: list[HelixJobStatusResponse] = []
+    job.wait_until_done(poll_interval_seconds=1, job_timeout_seconds=360, on_progress=progress.append)
+    assert progress[-1].status == "completed"
+    assert progress[-1].id == job.job.id
 
     persisted = (
         httpx.get(f"{subprocess_platform}/apis/evals/v2/workspaces/{WORKSPACE}/agent-evaluate/jobs/{job_name}")

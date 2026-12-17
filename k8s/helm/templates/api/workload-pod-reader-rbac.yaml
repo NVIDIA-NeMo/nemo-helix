@@ -3,10 +3,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
-{{- $oidc := dig "auth" "oidc" (dict) $config | default dict -}}
-{{- $workload := $oidc.workload | default dict -}}
-{{- if and .Values.api.enabled (include "nemo-helix.authEnabled" .) $workload -}}
+{{- if and .Values.api.enabled (include "nemo-helix.workloadIdentityEnabled" .) -}}
 {{- $namespaces := list .Release.Namespace -}}
 {{- if .Values.builder.enabled -}}
 {{- $namespaces = append $namespaces (include "nemo-helix.builder.namespace" .) -}}

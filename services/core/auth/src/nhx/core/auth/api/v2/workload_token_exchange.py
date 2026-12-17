@@ -931,14 +931,14 @@ def _build_delegated_claims(
         claims["nhx_subject_account_id"] = delegated_principal.account_id
     if delegated_principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
-    if delegation.job_id and verified_subject.bound_reference is not None:
-        claims["nhx_workload_job"] = delegation.job_id
-        claims["nhx_workload_workspace"] = delegation.workload_workspace
+    job_workspace = None
+    if delegation.job_id and (verified_subject.bound_reference is not None or verified_subject.is_opaque_docker_proof):
         claims.update(_job_attempt_claims(delegation))
-    elif delegation.job_id and verified_subject.is_opaque_docker_proof:
-        # A Docker proof is bound to the delegation the Jobs controller made for this attempt by its hash, not to a
-        # pod. Only the claims a Job's own-attempt check reads: no Job name or workspace, which other checks trust.
-        claims.update(_job_attempt_claims(delegation))
+        if verified_subject.bound_reference is not None:
+            claims["nhx_workload_job"] = delegation.job_id
+            claims["nhx_workload_workspace"] = delegation.workload_workspace
+        if delegation.attempt_id:
+            job_workspace = delegation.workload_workspace
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
@@ -947,7 +947,9 @@ def _build_delegated_claims(
     # Only a Job carries a grant. job_id, not workload_kind: only the Jobs controllers set job_id,
     # while a Deployment's config chooses its own workload_kind.
     grant = delegation.auth_context.service_attributes if delegation.job_id is not None else {}
-    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(grant, delegation_id=delegation.id)
+    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(
+        grant, delegation_id=delegation.id, verified_job_workspace=job_workspace
+    )
     return claims
 
 

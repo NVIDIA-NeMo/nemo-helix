@@ -3161,7 +3161,7 @@ def _registered_target(*, closed_book: bool = False, harness_model: dict | None 
 def _issuer(target: HarborRunnerTarget) -> Any:
     return agent_evaluate._trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
-        cast(Any, SimpleNamespace(workspace="evals")),
+        cast(Any, SimpleNamespace(workspace="evals", attempt_id="job-attempt-2")),
         MagicMock(),
         MagicMock(),
         "run-1",
@@ -3179,6 +3179,7 @@ def test_a_trials_policy_is_closed_exactly_when_the_run_is_labelled_closed_book(
 
     issuer = _issuer(_registered_target(closed_book=closed_book))
 
+    assert issuer._job_attempt_id == "job-attempt-2"
     assert issuer._policy == ModelPolicy(
         model_access=ModelAccess.CLOSED if closed_book else ModelAccess.OPEN, models=("ws/cb", "ws/cb-harness")
     )
@@ -3248,7 +3249,7 @@ def test_a_closed_book_run_whose_trials_cant_get_closed_tokens_is_refused(target
     with pytest.raises(ValueError, match="can't be held closed-book"):
         agent_evaluate._trial_credential_issuer(
             cast(Any, SimpleNamespace(target=target, publication=None)),
-            cast(Any, SimpleNamespace(workspace="evals")),
+            cast(Any, SimpleNamespace(workspace="evals", attempt_id="job-attempt-2")),
             MagicMock(),
             async_client,
             "run-1",
@@ -3319,7 +3320,7 @@ def test_a_registered_agents_traces_are_superseded_only_when_the_gateway_records
 
     issuer = agent_evaluate._trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
-        cast(Any, SimpleNamespace(workspace="evals")),
+        cast(Any, SimpleNamespace(workspace="evals", attempt_id="job-attempt-2")),
         MagicMock(),
         MagicMock(),
         "run-1",
@@ -3351,7 +3352,7 @@ def test_trials_of_an_agent_whose_models_cannot_all_be_named_get_an_open_policy_
 
     issuer = agent_evaluate._trial_credential_issuer(
         cast(Any, SimpleNamespace(target=target, publication=None)),
-        cast(Any, SimpleNamespace(workspace="evals")),
+        cast(Any, SimpleNamespace(workspace="evals", attempt_id="job-attempt-2")),
         MagicMock(),
         MagicMock(),
         "run-1",

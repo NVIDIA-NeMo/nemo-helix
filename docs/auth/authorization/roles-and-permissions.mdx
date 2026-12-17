@@ -142,7 +142,7 @@ Workspace creation is controlled by the `WorkspaceCreator` role in the `system` 
 
 JobRunner can upload logs from workload containers but does not grant job creation, job management, or workspace read access by itself.
 
-Docker jobs using workload token exchange have a unique actor identity and the verified actor group `nhx:docker:jobs:<workspace>`. Grant that group JobRunner in the matching workspace to enable log uploads. This group is asserted only after validating a live Docker job delegation; it receives no automatic role grants. Granting JobRunner to the submitting user or IdP group alone does not authorize the job actor. Deployment delegations do not receive this job group.
+Jobs using workload token exchange can upload logs in their own workspace without a JobRunner binding or a role grant for the submitting user. The token exchange service verifies the Job identity and workspace. Docker and OpenShell Job actors also receive the verified group `nhx:docker:jobs:<workspace>`. The group receives no automatic role grants.
 
 </Note>
 

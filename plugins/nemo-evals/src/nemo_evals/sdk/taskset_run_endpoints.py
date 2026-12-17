@@ -40,6 +40,7 @@ class ListRunTasksQueryParams(TypedDict, total=False):
     """Query of ``GET …/agent-evaluate/runs/{run_id}/tasks``; the client drops a ``None`` phase."""
 
     phase: NotRequired[MemberPhase | None]
+    include_model_usage: NotRequired[bool | None]
     page: NotRequired[int]
     page_size: NotRequired[int]
 

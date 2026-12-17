@@ -37,10 +37,6 @@ export interface AssistantInputDecision {
   value?: Record<string, unknown>;
 }
 
-export interface AssistantChatRouteState {
-  initialPrompt?: string;
-}
-
 export interface AssistantChatSelectionArtifact {
   label: string;
   value: string;
