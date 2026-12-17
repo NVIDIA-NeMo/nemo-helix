@@ -85,7 +85,7 @@ const buildRoutes = (): RouteObject[] => [
   { path: ROUTES.workspace.newCustomizationJob, element: <div>new customization</div> },
 ];
 
-const renderRouteUnderTest = (initialEntry = '/workspaces/ws/fine-tune') => {
+const renderRouteUnderTest = (initialEntry = '/workspaces/ws/fine-tune/models') => {
   const router = createMemoryRouter(buildRoutes(), { initialEntries: [initialEntry] });
   render(
     <TestProviders>
@@ -165,7 +165,7 @@ describe('CustomizationJobListRoute panel URL', () => {
 
   it('pushes the model and the details tab to the path when a model row is opened', async () => {
     const user = userEvent.setup();
-    const { router } = renderRouteUnderTest('/workspaces/ws/fine-tune?s=qwen');
+    const { router } = renderRouteUnderTest('/workspaces/ws/fine-tune/models?s=qwen');
 
     await user.click(await screen.findByText(fineTunedBase.name));
 
@@ -174,7 +174,7 @@ describe('CustomizationJobListRoute panel URL', () => {
     expect(await screen.findByRole('dialog')).toHaveTextContent(fineTunedBase.name);
 
     await act(() => router.navigate(-1));
-    expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune?s=qwen');
+    expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune/models?s=qwen');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
@@ -234,7 +234,7 @@ describe('CustomizationJobListRoute panel URL', () => {
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: /close/i }));
 
-    await waitFor(() => expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune?s=qwen'));
+    await waitFor(() => expect(currentUrl(router)).toBe('/workspaces/ws/fine-tune/models?s=qwen'));
     expect(router.state.historyAction).toBe('PUSH');
 
     await act(() => router.navigate(-1));
@@ -284,7 +284,7 @@ describe('CustomizationJobListRoute palette commands', () => {
     server.use(http.get(MODELS_URL, () => HttpResponse.json(modelsPage)));
   });
 
-  it('offers Customize a model, going where the button goes', async () => {
+  it('offers Customize a model, which opens the Create tab', async () => {
     renderRouteUnderTest();
     await screen.findByText(fineTunedBase.name);
 

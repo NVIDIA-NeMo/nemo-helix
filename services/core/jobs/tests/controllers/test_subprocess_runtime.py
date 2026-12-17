@@ -1,10 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import http.client
 import json
+import re
 import threading
+import traceback
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,24 +41,27 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
 )
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 
-
-def test_parse_secret_references():
-    references = parse_secret_references("HF_TOKEN=default/hf-token, WANDB_API_KEY=shared/wandb-key")
-
-    assert [(ref.env_var_name, ref.workspace, ref.secret_name) for ref in references] == [
-        ("HF_TOKEN", "default", "hf-token"),
-        ("WANDB_API_KEY", "shared", "wandb-key"),
-    ]
+# The Go jobs-launcher runs the same cases, so the two parsers accept and reject the same inputs.
+_PARSER_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "jobs-launcher" / "cmd" / "testdata" / "secret_references.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
 
 
-def test_parse_secret_references_rejects_invalid_format():
-    with pytest.raises(ValueError, match="invalid secret reference format"):
-        parse_secret_references("bad-format")
+@pytest.mark.parametrize("case", _PARSER_CASES, ids=[case["name"] for case in _PARSER_CASES])
+def test_parse_secret_references(case: dict[str, Any]) -> None:
+    if "error" in case:
+        with pytest.raises(ValueError, match=re.escape(case["error"])):
+            parse_secret_references(case["input"])
+        return
 
+    references = parse_secret_references(case["input"])
 
-def test_parse_secret_references_rejects_whitespace_only_secret_name():
-    with pytest.raises(ValueError, match="invalid secret reference format"):
-        parse_secret_references("HF_TOKEN=default/   ")
+    assert [
+        {"env": ref.env_var_name, "workspace": ref.workspace, "name": ref.secret_name, "id": ref.secret_id}
+        for ref in references
+    ] == case["expected"]
 
 
 def test_inject_secret_env_vars():
@@ -63,13 +71,13 @@ def test_inject_secret_env_vars():
         authz_aliases=["legacy-creator", "creator@example.com"],
     )
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         NHX_PRINCIPAL_ENVVAR: principal.model_dump_json(exclude_none=True),
         "NHX_SECRETS_URL": "http://secrets.example",
     }
 
     response = MagicMock()
-    response.read.return_value = json.dumps({"value": "secret-value"}).encode("utf-8")
+    response.read.return_value = json.dumps({"id": "secret-1", "value": "secret-value"}).encode("utf-8")
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
@@ -98,13 +106,13 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
         authz_aliases=["creator@example.com"],
     )
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         NHX_PRINCIPAL_ENVVAR: principal.model_dump_json(exclude_none=True),
         "NHX_SECRETS_URL": "http://secrets.example",
     }
     auth_config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object()))
     response = MagicMock()
-    response.read.return_value = json.dumps({"value": "secret-value"}).encode("utf-8")
+    response.read.return_value = json.dumps({"id": "secret-1", "value": "secret-value"}).encode("utf-8")
     response.__enter__.return_value = response
     response.__exit__.return_value = None
 
@@ -254,7 +262,7 @@ def test_task_access_token_refresh_interval_is_half_the_token_ttl():
 
 def test_inject_secret_env_vars_rejects_missing_value_field():
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         "NHX_SECRETS_URL": "http://secrets.example",
     }
     response = MagicMock()
@@ -263,13 +271,140 @@ def test_inject_secret_env_vars_rejects_missing_value_field():
     response.__exit__.return_value = None
 
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response):
-        with pytest.raises(RuntimeError, match="missing string value field"):
+        with pytest.raises(RuntimeError, match="malformed access response"):
             inject_secret_env_vars(env.copy())
+
+
+def _access_response(payload: dict[str, object]) -> MagicMock:
+    response = MagicMock()
+    response.read.return_value = json.dumps(payload).encode("utf-8")
+    response.__enter__.return_value = response
+    response.__exit__.return_value = None
+    return response
+
+
+def _inject(secrets_env: str, payload: dict[str, object]) -> dict[str, str]:
+    env = {NEMO_JOB_SECRETS_ENVVAR: secrets_env, "NHX_SECRETS_URL": "http://secrets.example"}
+    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=_access_response(payload)),
+    ):
+        return inject_secret_env_vars(env)
+
+
+def test_inject_secret_env_vars_refuses_a_secret_recreated_after_submission():
+    with pytest.raises(
+        RuntimeError, match="default/hf-token was replaced after the job was submitted.*Resubmit the job"
+    ):
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-2", "value": "attacker-value"})
+
+
+def test_inject_secret_env_vars_injects_a_rotated_value_of_the_same_secret():
+    env = _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": "rotated-value"})
+
+    assert env["HF_TOKEN"] == "rotated-value"
+
+
+def test_inject_secret_env_vars_injects_the_env_backed_default_ngc_key_by_name():
+    env = _inject("NGC_API_KEY=system/ngc-api-key#", {"id": None, "value": "ngc-value"})
+
+    assert env["NGC_API_KEY"] == "ngc-value"
+
+
+@pytest.mark.parametrize(
+    "secrets_env",
+    ["HF_TOKEN=default/hf-token#secret-1", "NGC_API_KEY=system/ngc-api-key#"],
+    ids=["bound", "empty-binding"],
+)
+def test_inject_secret_env_vars_refuses_a_response_without_an_id(secrets_env: str):
+    """Only an explicit null matches the empty binding, so a response that omits the ID is refused for any Secret."""
+    with pytest.raises(RuntimeError, match="malformed access response"):
+        _inject(secrets_env, {"value": "secret-value"})
+
+
+@pytest.mark.parametrize("returned_id", ["", "secret-1"])
+def test_inject_secret_env_vars_empty_binding_refuses_anything_but_a_null_id(returned_id: str):
+    with pytest.raises(RuntimeError, match="was replaced after the job was submitted"):
+        _inject("NGC_API_KEY=system/ngc-api-key#", {"id": returned_id, "value": "secret-value"})
+
+
+def test_inject_secret_env_vars_refuses_a_null_value():
+    with pytest.raises(RuntimeError, match="malformed access response"):
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": None})
+
+
+def _inject_with_raw_body(body: bytes) -> dict[str, str]:
+    env = {NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1", "NHX_SECRETS_URL": "http://secrets.example"}
+    response = MagicMock()
+    response.read.return_value = body
+    response.__enter__.return_value = response
+    response.__exit__.return_value = None
+    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
+    ):
+        inject_secret_env_vars(env)
+    return env
+
+
+def test_inject_secret_env_vars_refuses_a_non_ascii_id():
+    """Recorded IDs are ASCII, so a non-ASCII ID can never match."""
+    with pytest.raises(RuntimeError, match="was replaced after the job was submitted"):
+        _inject_with_raw_body(rb'{"id": "secret-1\u00e9\ud800", "value": "v"}')
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("invalid literal for int() with base 16: b'CREDENTIAL-MARKER'"),
+        http.client.IncompleteRead(b"CREDENTIAL-MARKER"),
+        OSError("CREDENTIAL-MARKER"),
+    ],
+    ids=["chunk_size", "incomplete_read", "socket"],
+)
+def test_inject_secret_env_vars_keeps_a_body_read_error_out_of_its_error(error: Exception):
+    """A read error can quote what the server sent, such as a malformed chunk line; the scheduler stores the traceback."""
+    env = {NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1", "NHX_SECRETS_URL": "http://secrets.example"}
+    response = MagicMock()
+    response.read.side_effect = error
+    response.__enter__.return_value = response
+    response.__exit__.return_value = None
+    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
+        pytest.raises(RuntimeError) as caught,
+    ):
+        inject_secret_env_vars(env)
+
+    assert "CREDENTIAL-MARKER" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_inject_secret_env_vars_ignores_case_variant_keys_beside_the_exact_ones():
+    env = _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "ID": "other", "Value": "x", "value": "v"})
+
+    assert env["HF_TOKEN"] == "v"
+
+
+def test_inject_secret_env_vars_refuses_a_non_string_id():
+    with pytest.raises(RuntimeError, match="malformed access response"):
+        _inject("HF_TOKEN=default/hf-token#5", {"id": 5, "value": "secret-value"})
+
+
+def test_inject_secret_env_vars_keeps_a_malformed_response_out_of_the_error():
+    """The scheduler logs and stores the whole traceback, so the error must not carry the response's content."""
+    marker = "synthetic-credential-4f1c"
+    with pytest.raises(RuntimeError, match="malformed access response") as excinfo:
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": [marker]})
+
+    assert marker not in "".join(traceback.format_exception(excinfo.value))
 
 
 def test_inject_secret_env_vars_rejects_non_http_secrets_url():
     env = {
-        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token",
+        NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1",
         "NHX_SECRETS_URL": "file:///tmp/secrets",
     }
 

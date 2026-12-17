@@ -4,8 +4,8 @@
 """The Jobs ``source`` of each evals Job that writes a result record.
 
 Shared by the code that creates the Jobs (``add_job_routes`` and the taskset run controller) and the job-runtime
-result routes, which keep any other Job from writing an eval record. ``source`` is a plain create field, so it keeps
-non-evals Jobs out without proving Evals created the Job.
+result routes, which keep a Job of another kind from writing an eval record. ``source`` is a plain create field, so it
+doesn't prove Evals created the Job: that is what the Job's result grant is for (:mod:`nemo_evals.job_grants`).
 """
 
 #: Standalone ``agent-evaluate`` Jobs, Gym targets included. Distinct from :data:`EVALUATE_JOB_SOURCE`: a shared

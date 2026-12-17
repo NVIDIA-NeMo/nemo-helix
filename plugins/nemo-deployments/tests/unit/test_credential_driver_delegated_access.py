@@ -18,7 +18,6 @@ from nemo_deployments_plugin.backends.openshell.credential_driver import wire
 from nemo_deployments_plugin.backends.openshell.credential_driver.delegated_access import (
     DelegatedAccessExchange,
     DelegatedAccessToken,
-    DelegatedAccessUnavailable,
 )
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
@@ -197,7 +196,7 @@ async def test_resolution_exchanges_the_proof_and_returns_only_the_access_token(
     assert str(exchange.url) == f"{HELIX}/apis/auth/token"
     # Discovery is cached, and each resolution mints a fresh token.
     await harness.resolve(handle)
-    assert [call.url.path for call in harness.exchange_calls].count("/apis/auth/discovery") == 1
+    assert [call.method for call in harness.exchange_calls] == ["GET", "POST", "POST"]
 
 
 @pytest.mark.parametrize(
@@ -223,6 +222,22 @@ async def test_token_that_expires_inside_the_margin_is_not_served(harness: Harne
         await harness.resolve(harness.register())
 
 
+@pytest.mark.parametrize("status", [307, 308])
+async def test_exchange_never_forwards_credentials_or_follows_redirects(harness: Harness, status: int) -> None:
+    def redirect(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "helix.example"
+        if request.method == "GET":
+            return harness.exchange_http(request)
+        return httpx.Response(status, headers={"Location": "https://other.example/token"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(redirect), auth=("user", "pass"), follow_redirects=True
+    ) as http_client:
+        harness.driver.delegated_access = DelegatedAccessExchange(HELIX, http_client)
+        with pytest.raises(ConnectionError, match=f"HTTP {status}"):
+            await harness.resolve(harness.register())
+
+
 async def test_inactive_workload_is_denied_before_any_exchange(harness: Harness) -> None:
     handle = harness.register()
     harness.step_status = "completed"
@@ -241,18 +256,25 @@ async def test_refused_exchange_is_denied_without_echoing_helix(harness: Harness
     with pytest.raises(RegistrationDenied) as error:
         await harness.resolve(handle)
 
-    assert PROOF not in str(error.value)
+    assert str(error.value) == "The workload delegation is not active."
 
 
-@pytest.mark.parametrize("failure", ["http-500", "transport", "bad-json", "no-token", "bad-expiry", "bad-endpoint"])
+@pytest.mark.parametrize(
+    "failure",
+    ["http-500", "transport", "bad-json", "no-token", "bad-expiry", "huge-expiry", "bad-endpoint", "malformed-url"],
+)
 async def test_exchange_outage_is_unavailable_not_denied(harness: Harness, failure: str) -> None:
     handle = harness.register()
     if failure == "http-500":
         harness.exchange_status = 500
     elif failure == "bad-expiry":
         harness.expires_in = True
+    elif failure == "huge-expiry":
+        harness.expires_in = 10**399
     elif failure == "bad-endpoint":
         harness.discovery["workload_token_endpoint"] = "token"
+    elif failure == "malformed-url":
+        harness.discovery["workload_token_endpoint"] = "https://[broken/token"
     else:
 
         def broken(request: httpx.Request) -> httpx.Response:
@@ -262,13 +284,13 @@ async def test_exchange_outage_is_unavailable_not_denied(harness: Harness, failu
                 raise httpx.ConnectError(f"cannot connect with {PROOF}")
             return httpx.Response(200, content=b"not json" if failure == "bad-json" else b'{"expires_in": 300}')
 
-        harness.exchange.http_client = httpx.AsyncClient(transport=httpx.MockTransport(broken))
+        harness.driver.delegated_access = DelegatedAccessExchange(
+            HELIX, httpx.AsyncClient(transport=httpx.MockTransport(broken))
+        )
 
-    with pytest.raises(DelegatedAccessUnavailable) as error:
+    with pytest.raises(ConnectionError) as error:
         await harness.resolve(handle)
 
-    # ConnectionError maps to gRPC UNAVAILABLE in dispatch, so the gateway retries.
-    assert isinstance(error.value, OSError)
     assert PROOF not in str(error.value)
     assert error.value.__cause__ is None
 
@@ -347,7 +369,9 @@ async def test_revocation_during_the_exchange_wins(harness: Harness) -> None:
     harness.driver = CredentialDriver(
         harness.registry,
         harness.client,
-        delegated_access=RevokingExchange(HELIX, harness.exchange.http_client),
+        delegated_access=RevokingExchange(
+            HELIX, httpx.AsyncClient(transport=httpx.MockTransport(harness.exchange_http))
+        ),
     )
 
     with pytest.raises(RegistrationDenied, match="not active"):

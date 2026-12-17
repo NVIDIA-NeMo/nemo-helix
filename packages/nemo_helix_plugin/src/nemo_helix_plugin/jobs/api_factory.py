@@ -659,6 +659,7 @@ type DeferWrite = Callable[[DeferredWrite], None]
 
 # Job name generator: called when user doesn't provide a name
 JobNameGenerator = Callable[[], str]
+NamedJobFilter = Callable[[HelixJob], bool]
 
 # The plugin's checks a ``DRY_RUN`` create runs after transform and compile, after the
 # execution-profile check every dry run makes.
@@ -1168,6 +1169,7 @@ def job_route_factory(
     store_spec: SpecStorer | None = None,
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
+    get_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1187,6 +1189,8 @@ def job_route_factory(
             job_name is None when no name was provided and no generator exists.
         authorize_profile: Optional access check before resolving inputs for create and dry run.
         route_options: Which routes to enable (defaults to CORE).
+        get_job_filter: Optional collection check before rendering a single job on GET. A false
+            result returns 404. List filters and mutation routes are unchanged.
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
             Removed from public specs and task configuration. Scopes every route.
@@ -1638,6 +1642,13 @@ def job_route_factory(
                 )
 
             platform_spec = await compile_job(job_spec)
+            # The plugin's service creates jobs with service_attributes on the caller's behalf. Check the
+            # caller's token before returning a dry run or running any deferred writes.
+            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
+            allowed: set[tuple[str, str]] = set()
+            if caller is not None:
+                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
+
             if dry_run is not None:
                 checks = await _dry_run_checks(
                     platform_spec, job_spec, workspace, async_client, dry_run_checks, full=dry_run.full
@@ -1663,13 +1674,6 @@ def job_route_factory(
                     custom_fields=request.custom_fields,
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
-
-            # A job type that sets ``service_attributes`` has its job created by the plugin's service, so what the
-            # caller's token may do is checked here: before the deferred writes, which a later refusal can't undo.
-            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
-            allowed: set[tuple[str, str]] = set()
-            if caller is not None:
-                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
 
             # Writes the transformer deferred run only now: after every check and compile have passed.
             if deferred:
@@ -1861,6 +1865,11 @@ def job_route_factory(
             job_resp = await _require_job_in_collection(jobs_client, name=name, workspace=workspace)
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+            if get_job_filter is not None and not get_job_filter(job_resp):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",
+                )
             return from_response(job_resp)
 
         @router.patch(

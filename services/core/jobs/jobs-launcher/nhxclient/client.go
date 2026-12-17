@@ -14,15 +14,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 )
 
 type HelixSecretAccessResponse struct {
-	Name        string `json:"name"`
-	WorkspaceID string `json:"workspace_id"`
-	Value       string `json:"value"`
+	// ID is the Secret's ID; nil for the platform's environment-backed default NGC API key, which reports null.
+	ID          *string `json:"id"`
+	Name        string  `json:"name"`
+	WorkspaceID string  `json:"workspace_id"`
+	Value       string  `json:"value"`
 }
 
 // Principal holds the authentication context captured from the job creator.
@@ -118,16 +121,37 @@ func (c *secretClient) GetSecret(ctx context.Context, workspaceID, secretName st
 		return nil, fmt.Errorf("failed to get secret: status code %d", resp.StatusCode)
 	}
 
-	var secretData HelixSecretAccessResponse
-
-	if err := json.NewDecoder(resp.Body).Decode(&secretData); err != nil {
-		return nil, fmt.Errorf("failed to decode secret response: %w", err)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		// Not wrapped: a body read error can quote what the server sent, such as a malformed chunked trailer.
+		return nil, fmt.Errorf("failed to read secret response")
 	}
+	var payload struct {
+		ID    json.RawMessage `json:"id"`
+		Value *string         `json:"value"`
+	}
+	// Not wrapped: a JSON syntax error quotes a byte of the body, which can be credential material.
+	if json.Unmarshal(body, &payload) != nil {
+		return nil, fmt.Errorf("failed to decode secret response: malformed JSON")
+	}
+	// A missing ID is a malformed response, not the null of the env-backed default NGC key.
+	if payload.ID == nil {
+		return nil, fmt.Errorf("secret response has no id")
+	}
+	var id *string
+	if err := json.Unmarshal(payload.ID, &id); err != nil {
+		return nil, fmt.Errorf("secret response id is not a string or null")
+	}
+	if payload.Value == nil {
+		return nil, fmt.Errorf("secret response has no string value")
+	}
+	value := payload.Value
 
 	return &HelixSecretAccessResponse{
+		ID:          id,
 		Name:        secretName,
 		WorkspaceID: workspaceID,
-		Value:       secretData.Value,
+		Value:       *value,
 	}, nil
 }
 
