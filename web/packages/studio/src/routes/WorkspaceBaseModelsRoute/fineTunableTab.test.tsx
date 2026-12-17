@@ -48,9 +48,9 @@ const fineTunableModel = {
   fileset: 'default/fine-tunable-model',
 } as ModelEntity;
 
-const renderCatalog = (search = '') =>
+const renderCatalog = (search = '', workspace = DEFAULT_WORKSPACE) =>
   renderRoute(undefined, {
-    history: `/workspaces/${DEFAULT_WORKSPACE}/base-models${search}`,
+    history: `/workspaces/${workspace}/base-models${search}`,
     routes: [
       {
         path: ROUTES.workspace.baseModels,
@@ -72,11 +72,16 @@ describe('Model Catalog Fine-tunable tab', () => {
         ({ request }) => {
           const { searchParams } = new URL(request.url);
           const name = searchParams.get('filter[name][$like]');
+          const names = searchParams.getAll('filter[name][$in]');
           const models =
             searchParams.get('filter[fileset]') === 'true'
               ? [fineTunableModel]
               : [entityStoreBaseModel1, fineTunableModel];
-          const matches = models.filter((model) => !name || model.name.includes(name));
+          const matches = models.filter(
+            (model) =>
+              (!name || model.name.includes(name)) &&
+              (names.length === 0 || names.includes(model.name))
+          );
           const pageSize = Number(searchParams.get('page_size')) || matches.length;
           return HttpResponse.json({
             data: matches.slice(0, pageSize),
@@ -98,19 +103,19 @@ describe('Model Catalog Fine-tunable tab', () => {
     renderCatalog();
 
     expect(await screen.findByText(entityStoreBaseModel1.name)).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /^All/ })).toHaveAttribute('aria-selected', 'true');
 
-    await user.click(screen.getByRole('tab', { name: 'Fine-tunable' }));
+    await user.click(screen.getByRole('tab', { name: /^Fine-tunable/ }));
 
     expect(await screen.findByText(fineTunableModel.name)).toBeInTheDocument();
     expect(screen.queryByText(entityStoreBaseModel1.name)).not.toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Fine-tunable' })).toHaveAttribute(
+    expect(screen.getByRole('tab', { name: /^Fine-tunable/ })).toHaveAttribute(
       'aria-selected',
       'true'
     );
     expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent('tab=fine-tunable');
 
-    await user.click(screen.getByRole('tab', { name: 'All' }));
+    await user.click(screen.getByRole('tab', { name: /^All/ }));
 
     expect(await screen.findByText(entityStoreBaseModel1.name)).toBeInTheDocument();
     expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID)).not.toHaveTextContent('tab=');
@@ -121,7 +126,7 @@ describe('Model Catalog Fine-tunable tab', () => {
 
     expect(await screen.findByText(fineTunableModel.name)).toBeInTheDocument();
     expect(screen.queryByText(entityStoreBaseModel1.name)).not.toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Fine-tunable' })).toHaveAttribute(
+    expect(screen.getByRole('tab', { name: /^Fine-tunable/ })).toHaveAttribute(
       'aria-selected',
       'true'
     );
@@ -134,9 +139,56 @@ describe('Model Catalog Fine-tunable tab', () => {
     await user.click(await screen.findByRole('button', { name: 'Clear Filters' }));
 
     expect(await screen.findByText(entityStoreBaseModel1.name)).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /^All/ })).toHaveAttribute('aria-selected', 'true');
     const location = screen.getByTestId(LOCATION_DISPLAY_TEST_ID);
     expect(location).not.toHaveTextContent('tab=');
     expect(location).not.toHaveTextContent('s=missing');
+  });
+
+  it('counts the models on each tab', async () => {
+    renderCatalog();
+
+    expect(await screen.findByRole('tab', { name: 'All (2)' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
+  });
+
+  it('keeps the tab counts while a search narrows the list', async () => {
+    renderCatalog(`?s=${fineTunableModel.name}`);
+
+    expect(await screen.findByText(fineTunableModel.name)).toBeInTheDocument();
+    expect(screen.queryByText(entityStoreBaseModel1.name)).not.toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'All (2)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
+  });
+
+  it('adds the default workspace to the counts of another workspace, counting shared names once', async () => {
+    const workspaceModel = { ...entityStoreBaseModel1, id: 'model-ws1', name: 'ws1-model' };
+    const shadowingModel = {
+      ...entityStoreBaseModel1,
+      id: 'model-ws1-shadow',
+      name: fineTunableModel.name,
+    };
+    server.use(
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/ws1/models`, ({ request }) => {
+        const fineTunableOnly = new URL(request.url).searchParams.get('filter[fileset]') === 'true';
+        const models = fineTunableOnly ? [] : [workspaceModel, shadowingModel];
+        return HttpResponse.json({
+          data: models,
+          pagination: {
+            page: 1,
+            page_size: models.length,
+            current_page_size: models.length,
+            total_pages: 1,
+            total_results: models.length,
+          },
+        });
+      })
+    );
+
+    renderCatalog('', 'ws1');
+
+    expect(await screen.findByRole('tab', { name: 'All (3)' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
+    expect(await screen.findAllByText(fineTunableModel.name)).toHaveLength(1);
   });
 });
