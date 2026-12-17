@@ -476,16 +476,15 @@ def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(
     provider = MagicMock()
     provider.get_access_token.return_value = "access-token"
 
-    with (
-        patch("requests.adapters.HTTPAdapter.send", return_value=_ok_response()) as send,
-        patch(
-            "nhx.core.jobs.controllers.backends.subprocess_runtime.resolve_workload_exchange_provider",
-            return_value=provider,
-        ) as resolve_provider,
-    ):
-        exporter = _build_otlp_log_exporter(env, "https://files.example/otlp/v1/logs")
+    endpoint = "https://files.example/otlp/v1/logs"
+    with patch(
+        "nhx.core.jobs.controllers.backends.subprocess_runtime.resolve_workload_exchange_provider",
+        return_value=provider,
+    ) as resolve_provider:
+        exporter = _build_otlp_log_exporter(env, endpoint)
         try:
-            assert exporter.export([]) == LogRecordExportResult.SUCCESS
+            with _capture_log_request(exporter, endpoint) as send:
+                assert exporter.export([]) == LogRecordExportResult.SUCCESS
         finally:
             exporter.shutdown()
 
@@ -494,10 +493,13 @@ def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(
     assert send.call_args.args[0].headers["Authorization"] == "Bearer access-token"
 
 
-def _ok_response():
+def _capture_log_request(exporter, endpoint):
+    session = exporter._session
+    if isinstance(session, _UnixSocketOTLPSession):
+        return patch.object(session._client._transport, "handle_request", return_value=httpx.Response(200))
     response = requests.Response()
     response.status_code = 200
-    return response
+    return patch.object(session.get_adapter(endpoint), "send", return_value=response)
 
 
 @pytest.mark.parametrize("transport", ["tcp", "uds"])
@@ -516,17 +518,16 @@ def test_otlp_export_uses_fresh_controller_bearer_without_subject_file(transport
         patch(
             "nhx.common.auth.workload_tokens.issue_service_workload_access_token", side_effect=["first", "next"]
         ) as mint,
-        patch("requests.adapters.HTTPAdapter.send", return_value=_ok_response()) as tcp_send,
-        patch("httpx.HTTPTransport.handle_request", return_value=httpx.Response(200)) as uds_send,
     ):
         exporter = _build_otlp_log_exporter(env, endpoint)
         try:
-            for token in ("first", "next"):
-                assert exporter.export([]) == LogRecordExportResult.SUCCESS
-                mint.assert_called_with(config, service_name="jobs", on_behalf_of=None)
-                headers = (tcp_send if transport == "tcp" else uds_send).call_args.args[0].headers
-                assert headers["Authorization"] == f"Bearer {token}"
-                assert "X-NHX-Principal-Id" not in headers
+            with _capture_log_request(exporter, endpoint) as send:
+                for token in ("first", "next"):
+                    assert exporter.export([]) == LogRecordExportResult.SUCCESS
+                    mint.assert_called_with(config, service_name="jobs", on_behalf_of=None)
+                    headers = send.call_args.args[0].headers
+                    assert headers["Authorization"] == f"Bearer {token}"
+                    assert "X-NHX-Principal-Id" not in headers
         finally:
             exporter.shutdown()
 
