@@ -106,14 +106,18 @@ class SubprocessOtelLogger:
 class _OTLPLogSession(requests.Session):
     token_provider: TokenProvider | None = None
 
-    def post(self, url: Any, data: Any = None, json: Any = None, **kwargs: Any) -> requests.Response:
-        if self.token_provider is not None:
-            # A job may run longer than the token TTL. Resolve a bearer for each batch, including retries.
-            kwargs["headers"] = {
-                **(kwargs.get("headers") or {}),
-                "Authorization": f"Bearer {self.token_provider.get_access_token()}",
-            }
-        return super().post(url, data=data, json=json, **kwargs)
+    def _with_bearer(self, headers: Any) -> Any:
+        if self.token_provider is None:
+            return headers
+        # OTel 1.45 merges ambient OTEL_EXPORTER_OTLP_*_HEADERS in, so drop principal headers riding along.
+        kept = {key: value for key, value in (headers or {}).items() if not key.lower().startswith("x-nhx-")}
+        # A job may run longer than the token TTL. Resolve a bearer for each batch, including retries.
+        return {**kept, "Authorization": f"Bearer {self.token_provider.get_access_token()}"}
+
+    # OTel's exporter calls request() directly since 1.45, so post() alone would miss it.
+    def request(self, method: Any, url: Any, *args: Any, **kwargs: Any) -> requests.Response:
+        kwargs["headers"] = self._with_bearer(kwargs.get("headers"))
+        return super().request(method, url, *args, **kwargs)
 
 
 class _UnixSocketOTLPSession(_OTLPLogSession):
@@ -149,7 +153,7 @@ class _UnixSocketOTLPSession(_OTLPLogSession):
                 str(url),
                 params=params,
                 content=data,
-                headers=_merge_headers(self.headers, headers),
+                headers=_merge_headers(self.headers, self._with_bearer(headers)),
                 json=json,
                 timeout=timeout,
                 follow_redirects=allow_redirects,

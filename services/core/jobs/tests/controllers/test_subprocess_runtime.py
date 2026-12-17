@@ -494,7 +494,7 @@ def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(
 
 
 def _capture_log_request(exporter, endpoint):
-    session = exporter._session
+    session = exporter._client._transport._session
     if isinstance(session, _UnixSocketOTLPSession):
         return patch.object(session._client._transport, "handle_request", return_value=httpx.Response(200))
     response = requests.Response()
