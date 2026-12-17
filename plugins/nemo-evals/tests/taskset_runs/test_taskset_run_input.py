@@ -451,7 +451,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "run_id": "run-123",
         "workspace": "default",
         "taskset_ref": "default/sort-suite#" + "a" * 64,
-        "frozen_tasks_digest": "d" * 64 if populated else None,
+        **({"frozen_tasks_digest": "d" * 64} if populated else {}),
         "phase": phase,
         "result_state": result_state,
         "accepted_at": accepted,

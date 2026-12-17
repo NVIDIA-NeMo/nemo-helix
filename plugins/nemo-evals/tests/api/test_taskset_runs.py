@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from nemo_evals.api.dependencies import get_taskset_run_service
 from nemo_evals.api.fields import TaskRef
+from nemo_evals.api.taskset_run_schemas import TasksetRunInput, request_digest
 from nemo_evals.api.v2.taskset_runs import router
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity, TasksetRevisionEntity
 from nemo_evals.harbor.remote.preparation import ImageBuildPreparer, ImagePreparationUnavailableError
@@ -24,6 +25,7 @@ from nemo_evals.revisions import publish_revision
 from nemo_evals.service import EvaluatorPluginService
 from nemo_evals.taskset_runs import store as store_module
 from nemo_evals.taskset_runs.entities import TasksetRunEntity
+from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.store import PlanStorageError, TasksetRunStore
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
@@ -72,6 +74,21 @@ async def test_taskset_run_create_replay_and_conflict(run_client, published, req
         conflict.json()["detail"]
         == f"run {first.json()['run_id']} exists for this idempotency_key with a different request"
     )
+
+
+async def test_legacy_submit_replay_omits_frozen_tasks_digest(run_client, request_body, seed_run):
+    key = request_body["idempotency_key"]
+    legacy = await seed_run(
+        name=derive_run_id("default", "user:alice", key),
+        idempotency_key=key,
+        request_digest=request_digest(TasksetRunInput.model_validate(request_body)),
+    )
+
+    replay = await run_client.post(PATH, json=request_body)
+
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["run_id"] == legacy.name
+    assert "frozen_tasks_digest" not in replay.json()
 
 
 @pytest.mark.parametrize("pattern", ["frozen_tasks.json", "frozen*.json", "*.tmp", "*.json"])

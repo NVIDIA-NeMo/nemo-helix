@@ -285,6 +285,7 @@ class TasksetRunStatus(BaseModel):
     )
     frozen_tasks_digest: str | None = Field(
         default=None,
+        exclude_if=lambda value: value is None,
         description=(
             "SHA-256 hex digest of frozen_tasks.json at submission, even when excluded from the bundle. "
             "Absent on older runs."
