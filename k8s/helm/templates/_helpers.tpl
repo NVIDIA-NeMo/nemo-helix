@@ -193,11 +193,6 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/*
-Determine if workload identity authentication is enabled from the calculated platform config
-(auth.enabled == true and auth.oidc.workload is non-empty).
-Returns "true" when workload identity auth is active, empty string otherwise.
-*/}}
 {{- define "nemo-helix.workloadIdentityEnabled" -}}
 {{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
 {{- $auth := default (dict) $config.auth -}}
@@ -225,11 +220,7 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 {{- end }}
 
-{{/*
-Build a DNS-label resource name (<= 63 chars) by truncating nemo-helix.fullname
-to reserve space for the full suffix, then appending the suffix verbatim.
-Usage: include "nemo-helix.suffixedName" (dict "root" . "suffix" "-deployments-ingress")
-*/}}
+{{/* Truncate fullname before appending suffix so long release names do not collide at 63 chars. */}}
 {{- define "nemo-helix.suffixedName" -}}
 {{- $maxPrefix := sub 63 (len .suffix) | int -}}
 {{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
@@ -1057,12 +1048,6 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
 
-{{/*
-Resolve a workload-to-API direct connectivity toggle whose default depends on workload identity auth.
-When explicit is a boolean (true or false), that value wins.
-When explicit is unset/null, returns "true" only when workload identity auth is NOT enabled.
-Usage: include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $val "workloadAuth" $workloadAuth)
-*/}}
 {{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
 {{- if kindIs "bool" .explicit -}}
 {{- if .explicit }}true{{- end -}}
@@ -1071,11 +1056,6 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/*
-Compute the deduplicated list of target namespaces for a multi-namespace workload NetworkPolicy.
-Always starts with the Helm release namespace, followed by any non-empty entries in extraNamespaces.
-Usage: include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $list) | fromYamlArray
-*/}}
 {{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
 {{- $namespaces := list .releaseNamespace -}}
 {{- range .extraNamespaces | default list -}}
@@ -1087,12 +1067,7 @@ Usage: include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNames
 {{- toYaml $namespaces -}}
 {{- end -}}
 
-{{/*
-Compute the target namespaces for managed job NetworkPolicies, rejecting builder.namespace
-when builder.enabled is true because builder steps have dedicated policies under
-networkPolicies.builder and applying generic jobs-egress would block the build supervision
-step's Kubernetes API access.
-*/}}
+{{/* Reject builder.namespace so generic jobs-egress cannot block the build supervision step's Kubernetes API access. */}}
 {{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
 {{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
 {{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
@@ -1105,10 +1080,6 @@ step's Kubernetes API access.
 {{- toYaml $namespaces -}}
 {{- end -}}
 
-{{/*
-Render the shared TLS-terminating endpoint egress rule when enabled and at least one peer or ipBlock is configured.
-Usage: include "nemo-helix.networkPolicies.tlsEndpointEgressRule" .
-*/}}
 {{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
 {{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
 {{- $enabled := true -}}
