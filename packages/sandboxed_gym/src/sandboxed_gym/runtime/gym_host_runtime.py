@@ -549,6 +549,61 @@ def _allocate_head_server_port(global_config: dict[str, Any]) -> int:
     return port
 
 
+#: Global config key Gym reads to join a running Ray cluster instead of starting its own.
+RAY_HEAD_NODE_ADDRESS_CONFIG_KEY = "ray_head_node_address"
+#: Loopback, as in ``gym_host.sh``: a sandbox that denies egress by default drops the routable address Ray would pick.
+RAY_HEAD_ADDRESS = "127.0.0.1:6379"
+#: Starts of the Ray head to try before the host gives up.
+RAY_HEAD_START_ATTEMPTS = 3
+_RAY_HEAD_START_TIMEOUT_S = 180.0
+_RAY_HEAD_RETRY_PAUSE_S = 2.0
+
+
+def _start_ray_head(global_config: dict[str, Any]) -> None:
+    """Start this host's Ray head and point Gym at it, retrying a start that a passing process breaks.
+
+    Before its raylet starts, Ray lists the children of its own dashboard, and psutil reads every
+    ``/proc/<pid>/stat`` in the sandbox to do it. If some process it may not read exists at that moment,
+    such as one the sandbox service runs for its own commands, the start fails with ``psutil.AccessDenied``.
+    Ray does this even with resource isolation off, and no setting skips it. Started inside Gym's
+    ``ray.init()``, that failure would end the host, and the processes Ray had already started would
+    stay in this one. A ``ray start`` subprocess can be cleared with ``ray stop --force`` and tried again,
+    and Gym joins the head by address.
+
+    Only ``AccessDenied`` is retried: any other failure is real and raises at once. A config that
+    already names a head, as ``gym_host.sh`` sets it, is left alone.
+    """
+    if global_config.get(RAY_HEAD_NODE_ADDRESS_CONFIG_KEY):
+        return
+    ray_cli = [sys.executable, "-m", "ray.scripts.scripts"]
+    host, port = RAY_HEAD_ADDRESS.rsplit(":", 1)
+    start = [
+        *ray_cli,
+        "start",
+        "--head",
+        "--disable-usage-stats",
+        "--include-dashboard=false",
+        f"--node-ip-address={host}",
+        f"--port={port}",
+    ]
+    for attempt in range(1, RAY_HEAD_START_ATTEMPTS + 1):
+        result = run_process(start, capture_output=True, text=True, timeout=_RAY_HEAD_START_TIMEOUT_S, check=False)
+        output = f"{result.stdout}{result.stderr}"
+        sys.stderr.write(output)
+        if result.returncode == 0:
+            global_config[RAY_HEAD_NODE_ADDRESS_CONFIG_KEY] = RAY_HEAD_ADDRESS
+            return
+        if "AccessDenied" not in output:
+            raise RuntimeError(f"Ray's head failed to start (exit {result.returncode}); its output is above")
+        if attempt == RAY_HEAD_START_ATTEMPTS:
+            raise RuntimeError(
+                f"Ray's head failed to start {attempt} times: each time a process in the sandbox could not be read"
+            )
+        print("gym-host: Ray's head start couldn't read a process in the sandbox; retrying", file=sys.stderr)
+        run_process([*ray_cli, "stop", "--force"], capture_output=True, timeout=_RAY_HEAD_START_TIMEOUT_S, check=False)
+        time.sleep(_RAY_HEAD_RETRY_PAUSE_S)
+
+
 def model_call_capture_dir(work_path: str) -> str:
     """Absolute directory Gym writes this host's model-call captures into. Gym requires it absolute."""
     return os.path.abspath(os.path.join(work_path, MODEL_CALL_CAPTURE_SUBDIR))
@@ -1271,6 +1326,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     from omegaconf import DictConfig
 
     head_port = _allocate_head_server_port(global_config)
+    # Before RunHelper.start(), whose ray.init() then joins this head instead of starting one.
+    _start_ray_head(global_config)
 
     run_helper = RunHelper()
     run_helper.start(

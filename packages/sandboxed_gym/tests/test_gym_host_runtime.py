@@ -1185,6 +1185,7 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     )
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
     monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_start_ray_head", lambda config: None)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     monkeypatch.setattr(runtime, "_install_wheels_v1_dependencies", lambda loaded_package, work_path: None)
     monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path))
@@ -1239,6 +1240,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
     monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
     monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_start_ray_head", lambda config: events.append("ray-head-started"))
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     package = MagicMock(root="/job/environment")
     monkeypatch.setattr(
@@ -1298,11 +1300,91 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
         "environment-composed",
         "environment-root-prepended",
         "wheels-installed",
+        "ray-head-started",
         "gym-started",
     ]
     assert head_server_config.host == "127.0.0.1"
     assert head_server_config.port == 5000
     assert rollout_helper == "rollout-helper"
+
+
+# --------------------------------------------------------------------------------------------
+# Starting Ray's head
+#
+# Ray's head start reads every process in the sandbox and fails with psutil.AccessDenied when one
+# it may not read passes by. The host retries that failure, and only that one.
+# --------------------------------------------------------------------------------------------
+
+
+def _fake_ray_cli(monkeypatch, start_results):
+    """Answer ``ray start`` with each of ``start_results`` in turn, and record every Ray command."""
+    calls: list[list[str]] = []
+    pending = list(start_results)
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command[3:]))
+        if command[3] == "start":
+            returncode, stderr = pending.pop(0)
+            return subprocess.CompletedProcess(command, returncode, stdout="", stderr=stderr)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(runtime, "run_process", fake_run)
+    monkeypatch.setattr(runtime, "_RAY_HEAD_RETRY_PAUSE_S", 0.0)
+    return calls
+
+
+_ACCESS_DENIED = "psutil.AccessDenied: (pid=708)\n"
+
+
+def test_the_ray_head_starts_on_loopback_and_gym_is_pointed_at_it(monkeypatch):
+    calls = _fake_ray_cli(monkeypatch, [(0, "")])
+    config: dict[str, Any] = {}
+
+    runtime._start_ray_head(config)
+
+    assert len(calls) == 1
+    assert calls[0][:2] == ["start", "--head"]
+    assert "--node-ip-address=127.0.0.1" in calls[0]
+    assert "--port=6379" in calls[0]
+    assert config[runtime.RAY_HEAD_NODE_ADDRESS_CONFIG_KEY] == "127.0.0.1:6379"
+
+
+def test_a_start_denied_reading_a_process_is_cleared_and_tried_again(monkeypatch):
+    calls = _fake_ray_cli(monkeypatch, [(1, _ACCESS_DENIED), (0, "")])
+    config: dict[str, Any] = {}
+
+    runtime._start_ray_head(config)
+
+    assert [call[0] for call in calls] == ["start", "stop", "start"]
+    assert calls[1] == ["stop", "--force"]
+    assert config[runtime.RAY_HEAD_NODE_ADDRESS_CONFIG_KEY] == "127.0.0.1:6379"
+
+
+def test_any_other_start_failure_is_not_retried(monkeypatch):
+    calls = _fake_ray_cli(monkeypatch, [(1, "ConnectionError: port 6379 is already in use\n")])
+
+    with pytest.raises(RuntimeError, match="failed to start"):
+        runtime._start_ray_head({})
+
+    assert [call[0] for call in calls] == ["start"]
+
+
+def test_the_start_gives_up_after_its_attempts(monkeypatch):
+    calls = _fake_ray_cli(monkeypatch, [(1, _ACCESS_DENIED)] * runtime.RAY_HEAD_START_ATTEMPTS)
+
+    with pytest.raises(RuntimeError, match=f"{runtime.RAY_HEAD_START_ATTEMPTS} times"):
+        runtime._start_ray_head({})
+
+    assert [call[0] for call in calls].count("start") == runtime.RAY_HEAD_START_ATTEMPTS
+
+
+def test_a_head_the_config_already_names_is_used_as_is(monkeypatch):
+    calls = _fake_ray_cli(monkeypatch, [])
+    config: dict[str, Any] = {runtime.RAY_HEAD_NODE_ADDRESS_CONFIG_KEY: "127.0.0.1:6379"}
+
+    runtime._start_ray_head(config)
+
+    assert calls == []
 
 
 # --------------------------------------------------------------------------------------------
