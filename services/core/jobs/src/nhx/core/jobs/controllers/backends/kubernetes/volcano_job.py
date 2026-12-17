@@ -607,8 +607,8 @@ class VolcanoJobBackend(
                 )
                 continue
 
-            # Verify the step is terminal before cleaning up, or that the job entity is gone (e.g. workspace deleted).
-            # check_step_is_terminal returns True when terminal or when step entity is not found (404).
+            # Only delete once this platform stores the step as terminal: a step it does not know may belong
+            # to another platform sharing the namespace.
             if not self.check_step_is_terminal(
                 job=job_id,
                 step_name=step_name,

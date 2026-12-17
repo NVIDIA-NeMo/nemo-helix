@@ -521,18 +521,24 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         except Exception as e:
             raise e
 
-    def check_step_is_terminal(self, job: str, step_name: str, workspace: str, attempt_id: str | None = None) -> bool:
-        """Return True if the job step is terminal (cancelled/error/completed) or the step entity is not found (e.g. 404).
+    def check_step_is_terminal(
+        self,
+        job: str,
+        step_name: str,
+        workspace: str,
+        attempt_id: str | None = None,
+        *,
+        missing_is_terminal: bool = False,
+    ) -> bool:
+        """Return whether the step is terminal. A missing step counts only if ``missing_is_terminal``.
 
-        Used by cleanup: when the entity is missing (e.g. workspace deleted) but the backend job is terminal and
-        has our labels, we treat as terminal so we can clean up backend resources.
+        Set it only where every workload found is ours: a shared namespace also holds other platforms' workloads.
         """
         try:
             step = self.get_step(job=job, step_name=step_name, workspace=workspace, attempt_id=attempt_id)
             return step.status in ("cancelled", "error", "completed")
         except ClientNotFoundError:
-            # If the job step entity is not found, we treat it as terminal so cleanup can proceed.
-            return True
+            return missing_is_terminal
         except Exception as e:
             raise RuntimeError(f"Could not fetch job step '{job}/{step_name}' to check if terminal") from e
 
