@@ -3,7 +3,7 @@
 
 import { AssistantAvailabilityGate } from '@studio/components/HelixAssistant/AssistantAvailabilityGate';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({ getAssistantStatus: vi.fn() }));
 
@@ -58,6 +58,56 @@ describe('AssistantAvailabilityGate', () => {
 
     await waitFor(() => expect(mocks.getAssistantStatus).toHaveBeenCalled());
     expect(screen.queryByTestId('launcher')).not.toBeInTheDocument();
+  });
+
+  describe('re-checking', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('shows the launcher once a later check finds the assistant running', async () => {
+      mocks.getAssistantStatus.mockResolvedValueOnce(false).mockResolvedValue(true);
+
+      renderGate();
+      await waitFor(() => expect(mocks.getAssistantStatus).toHaveBeenCalledTimes(1));
+      expect(screen.queryByTestId('launcher')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(await screen.findByTestId('launcher')).toBeInTheDocument();
+    });
+
+    it('recovers after a transient failure', async () => {
+      mocks.getAssistantStatus.mockRejectedValueOnce(new Error('blip')).mockResolvedValue(true);
+
+      renderGate();
+      await waitFor(() => expect(mocks.getAssistantStatus).toHaveBeenCalledTimes(1));
+      expect(screen.queryByTestId('launcher')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(await screen.findByTestId('launcher')).toBeInTheDocument();
+    });
+
+    it('stops re-checking once the assistant is confirmed running', async () => {
+      mocks.getAssistantStatus.mockResolvedValue(true);
+
+      renderGate();
+      await screen.findByTestId('launcher');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+
+      expect(mocks.getAssistantStatus).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('launcher')).toBeInTheDocument();
+    });
   });
 
   it('checks the workspace it was given, once', async () => {
