@@ -107,10 +107,6 @@ export interface StudioDataViewState<FilterType = Record<string, unknown>>
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Equals `searchBar.state`; kept for existing callers. */
-  debouncedSearchBar: string;
-  /** Equals `columnFiltering.state`; kept for existing callers. */
-  debouncedColumnFilters: DataView.TanstackTable.ColumnFiltersState;
   /**
    * Convention-mapped API filter object built from columnFilters and searchBar.
    * - `columnFilters` entries map to `filter` keys: `{id, value}` → `filter[id] = value`,
@@ -397,8 +393,6 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     columnFiltering,
     tab,
     resetPagination,
-    debouncedSearchBar: search,
-    debouncedColumnFilters: columnFiltersState,
     apiFilter,
     resetFilters,
   };

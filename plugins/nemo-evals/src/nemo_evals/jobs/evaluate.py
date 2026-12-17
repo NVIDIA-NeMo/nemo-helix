@@ -480,6 +480,8 @@ class _EvaluateJobBase(NemoJob):
         outcome = row_eval_outcome(result)
         if outcome.failed:
             logger.error(outcome.message)
+        elif outcome.errored:
+            logger.warning(outcome.message)
         output: dict[str, object] = {
             "status": "failed" if outcome.failed else "completed",
             "artifact": artifact.model_dump(),

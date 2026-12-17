@@ -877,6 +877,7 @@ def test_agent_eval_job_reports_the_run_outcome_on_success(tmp_path: Path, mocke
         "total": 1,
         "errored": 0,
         "scored": 1,
+        "captured": 0,
         "failed": False,
         "message": "1 of 1 trials scored; 0 reported errors.",
     }

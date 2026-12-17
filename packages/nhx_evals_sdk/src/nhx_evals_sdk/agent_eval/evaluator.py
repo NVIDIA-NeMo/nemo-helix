@@ -71,7 +71,9 @@ from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
 from nhx_evals_sdk.execution.pipeline import wait_for_workers
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.execution.samples import build_metric_input
-from nhx_evals_sdk.inference import InferenceFn
+from nhx_evals_sdk.execution.scoring import find_token_budget_error, ignored_budget_error
+from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
+from nhx_evals_sdk.inference import InferenceFn, TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithPreflight, validate_metric_result
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.values import (
@@ -185,6 +187,8 @@ class AgentEvaluator:
         task_list = list(tasks)
         if not task_list:
             raise ValueError("at least one task is required")
+        # A runner's scoring hook may add a task's metrics, or drop declared ones that it leaves nothing to score.
+        declared = {task.id for task in task_list if task.metrics}
 
         run_id = resolved_config.run_id or _new_run_id()
         runtime_config = resolved_config.model_copy(update={"run_id": run_id})
@@ -226,6 +230,9 @@ class AgentEvaluator:
             else:
                 # Runners may need subclass fields to execute; scoring and results use base tasks.
                 task_list = [as_base_task(task) for task in task_list]
+            for task in task_list:
+                if not task.metrics and task.id not in declared:
+                    raise ValueError(f"task {task.id!r} does not declare any metrics")
             scores = await self._score_trials(
                 tasks=task_list,
                 trials=trial_list,
@@ -281,10 +288,6 @@ class AgentEvaluator:
         # changes, including balanced swaps that regrouping alone cannot detect.
         trials_by_task = _trials_by_task(tasks, trials)
 
-        for task in tasks:
-            if not task.metrics:
-                raise ValueError(f"task {task.id!r} does not declare any metrics")
-
         await _preflight_task_metrics(tasks, trials_by_task)
 
         semaphore = asyncio.Semaphore(config.parallelism)
@@ -317,7 +320,16 @@ class AgentEvaluator:
                         row_index=row_index,
                     )
                 except Exception as exc:
-                    if config.fail_fast:
+                    if budget_error := find_token_budget_error(exc):
+                        if not (isinstance(config.params, RunConfigOnline) and config.params.ignore_request_failure):
+                            raise EvaluationError(
+                                row_index,
+                                str(budget_error),
+                                phase=EvaluationPhase.METRIC_SCORING,
+                                metric_key=metric_type_name(metric),
+                            ) from budget_error
+                        exc = budget_error
+                    elif config.fail_fast:
                         raise
                     log.warning(
                         "metric %s failed for trial %r (task %r): %s",
@@ -415,8 +427,15 @@ class AgentEvaluator:
                                 agent_eval_context=agent_eval_context,
                             )
                         except Exception as exc:
+                            budget_error = find_token_budget_error(exc)
                             if params.ignore_request_failure:
-                                return _failed_generation_trial(task, target, exc, runtime_sec=target_runtime.seconds)
+                                return _failed_generation_trial(
+                                    task, target, budget_error or exc, runtime_sec=target_runtime.seconds
+                                )
+                            if budget_error:
+                                raise EvaluationError(
+                                    index, str(budget_error), phase=EvaluationPhase.SAMPLE_GENERATION
+                                ) from budget_error
                             raise
                     return _trial_from_sample(task, target, sample, runtime_sec=target_runtime.seconds)
 
@@ -573,6 +592,8 @@ async def _generate_sample(
             prompt_template=prompt_template,
             params=model_params,
             inference_fn=model_inference_fn,
+            # _trial_from_sample uses reasoning_content when final text is absent.
+            allow_reasoning_fallback=True,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
@@ -599,12 +620,15 @@ async def _generate_sample(
 def _trial_from_sample(
     task: AgentEvalTask, target: Model | Agent, sample: dict[str, Any], *, runtime_sec: float | None = None
 ) -> AgentEvalTrial:
+    trial_id = f"{task.id}:{target.name}"
     output_text = sample.get("output_text")
     if not (isinstance(output_text, str) and output_text.strip()):
         # Reasoning models that exhaust the token budget can return only
         # `reasoning_content` with empty `content`. Fall back to that text so the
         # trial stays scorable instead of being dropped as empty output.
-        output_text = _reasoning_content_fallback(sample.get("response"))
+        output_text = inference.reasoning_content_fallback(sample.get("response"))
+        if output_text is not None:
+            log.warning("Trial %r has no final answer. Using reasoning_content as the trial output.", trial_id)
     evidence = sample.get("evidence")
     if evidence is not None and not isinstance(evidence, CandidateEvidence):
         evidence = CandidateEvidence.model_validate(evidence)
@@ -637,7 +661,6 @@ def _trial_from_sample(
     invocation_metadata = sample.get("invocation_metadata")
     if not isinstance(invocation_metadata, dict):
         invocation_metadata = {}
-    trial_id = f"{task.id}:{target.name}"
 
     return AgentEvalTrial(
         id=trial_id,
@@ -744,22 +767,6 @@ def _warn_invalid_live_usage_counts(trial_id: str, usage: Mapping[str, Any]) -> 
             )
 
 
-def _reasoning_content_fallback(response: Any) -> str | None:
-    if not isinstance(response, dict):
-        return None
-    choices = response.get("choices")
-    if not isinstance(choices, list):
-        return None
-    for choice in choices:
-        message = choice.get("message") if isinstance(choice, dict) else None
-        if not isinstance(message, dict):
-            continue
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str) and reasoning.strip():
-            return reasoning
-    return None
-
-
 def _failed_generation_trial(
     task: AgentEvalTask, target: Model | Agent, exc: Exception, *, runtime_sec: float | None = None
 ) -> AgentEvalTrial:
@@ -802,6 +809,15 @@ async def _score_metric(
         output_spec,
     )
     metric_type = metric_type_name(metric)
+    if message := ignored_budget_error(metric_result):
+        return _failed_metric_score(
+            run_id=run_id,
+            task=task,
+            trial=trial,
+            metric=metric,
+            row_index=row_index,
+            diagnostic=_exception_diagnostic(TokenBudgetExhaustedError(message), metric_type),
+        )
     return AgentEvalTaskScore(
         id=_score_id(run_id, task.id, trial.id, metric_type),
         run_id=run_id,

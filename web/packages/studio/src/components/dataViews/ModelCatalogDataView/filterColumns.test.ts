@@ -29,17 +29,23 @@ describe('toModelEntityFilter', () => {
   it('maps column filters to the Models API filter', () => {
     expect(
       toModelEntityFilter({
-        customizable: { fine_tunable: true },
         lora: 'adapters',
         family: ' llama ',
         model_providers: 'default/nvidia-build',
       })
     ).toEqual({
-      fileset: true,
       adapters: true,
       family: { $like: 'llama' },
       model_providers: 'default/nvidia-build',
     });
+  });
+
+  it('adds fileset: true on the Fine-tunable tab', () => {
+    expect(toModelEntityFilter(undefined, undefined, true)).toEqual({ fileset: true });
+  });
+
+  it('drops the Fine-tunable column filter that old links carry', () => {
+    expect(toModelEntityFilter({ customizable: { fine_tunable: true } })).toBeUndefined();
   });
 
   it('maps metadata filters to any-of matches, a size range, and a minimum context length', () => {
@@ -79,16 +85,13 @@ describe('toModelEntityFilter', () => {
 
   it('ignores Fine-tunable and Has adapters while Customizer is disabled', () => {
     mockEnvironment.customizerEnabled = false;
-    expect(
-      toModelEntityFilter({ customizable: { fine_tunable: true }, lora: 'adapters' })
-    ).toBeUndefined();
+    expect(toModelEntityFilter({ lora: 'adapters' }, undefined, true)).toBeUndefined();
   });
 });
 
 describe('isSupportedFilter', () => {
   it('accepts offered LoRA options and other filters', () => {
     expect(isSupportedFilter({ id: 'lora', value: 'adapters' })).toBe(true);
-    expect(isSupportedFilter({ id: 'customizable', value: { fine_tunable: true } })).toBe(true);
     expect(isSupportedFilter({ id: 'family', value: 'llama' })).toBe(true);
   });
 
@@ -97,9 +100,12 @@ describe('isSupportedFilter', () => {
     expect(isSupportedFilter({ id: 'lora', value: 'unknown' })).toBe(false);
   });
 
+  it('rejects the Fine-tunable column filter, now a tab', () => {
+    expect(isSupportedFilter({ id: 'customizable', value: { fine_tunable: true } })).toBe(false);
+  });
+
   it('rejects Customizer-only filters while Customizer is disabled', () => {
     mockEnvironment.customizerEnabled = false;
-    expect(isSupportedFilter({ id: 'customizable', value: { fine_tunable: true } })).toBe(false);
     expect(isSupportedFilter({ id: 'lora', value: 'adapters' })).toBe(false);
     expect(isSupportedFilter({ id: 'lora', value: 'lora_enabled' })).toBe(true);
   });
@@ -116,12 +122,10 @@ describe('makeFilterColumns', () => {
 
   interface ColumnDef {
     id: string;
-    enableColumnFilter?: boolean;
   }
 
   it('orders filters to match the Models API spec', () => {
     expect(getColumns().map((col) => col.id)).toEqual([
-      'customizable',
       'lora',
       'family',
       'model_providers',
@@ -132,11 +136,5 @@ describe('makeFilterColumns', () => {
       'created_at',
       'updated_at',
     ]);
-  });
-
-  it('keeps Fine-tunable out of the filter panel, leaving it to the toolbar', () => {
-    expect(getColumns().find((col) => col.id === 'customizable')?.enableColumnFilter).toBe(false);
-    mockEnvironment.customizerEnabled = false;
-    expect(getColumns().map((col) => col.id)).not.toContain('customizable');
   });
 });

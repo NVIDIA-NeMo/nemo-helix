@@ -4229,7 +4229,8 @@ components:
           allOf:
           - $ref: '#/components/schemas/FrozenTasksRef'
           description: The file that holds the job's tasks and trials, set when the
-            job keeps them outside its record. Helix deletes it once the job succeeds.
+            job keeps them outside its record. Helix deletes it once the job succeeds;
+            the result bundle keeps a copy, `frozen_tasks.json`.
       type: object
       title: AgentEvalOutputSpec
       description: 'An agent evaluation as its job stores and returns it.
@@ -6458,6 +6459,17 @@ components:
           title: Reward Key
           description: Key read from each rollout record.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
+          default: gym
       additionalProperties: false
       type: object
       required:
@@ -6765,6 +6777,12 @@ components:
           description: Harbor agent-phase timeout multiplier, applied to every trial.
           type: number
           exclusiveMinimum: 0.0
+        verifier_timeout_multiplier:
+          title: Verifier Timeout Multiplier
+          description: Harbor verifier-phase timeout multiplier, applied to every
+            trial.
+          type: number
+          exclusiveMinimum: 0.0
       additionalProperties: false
       type: object
       title: HarborRunnerTarget
@@ -6811,6 +6829,21 @@ components:
             holds the permission. It answers for the profile only: submitting a run
             also needs the permission to create taskset runs. With authentication
             off no restricted profile can be used.'
+        backend:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Backend
+          description: 'Where the profile''s sandboxes run: a registered sandbox backend,
+            by name, or null for the platform''s OpenSandbox server. A backend runs
+            single-container tasks only.'
+        platform_egress:
+          type: boolean
+          title: Platform Egress
+          description: True when the profile's sandboxes run under their platform's
+            own network rules rather than egress_allow and agent_channel, which are
+            then empty. Only tasks with public network access run on it.
+          default: false
         egress_allow:
           items:
             type: string
@@ -6841,22 +6874,25 @@ components:
             agent is already installed on the task''s image, or when egress_verification
             is off.'
         egress_verification:
-          type: string
-          enum:
-          - strict
-          - default_action
-          - 'off'
+          oneOf:
+          - type: string
+            enum:
+            - 'off'
+            - default_action
+            - strict
+          - type: 'null'
           title: Egress Verification
-          description: 'How the egress rules are checked on each sandbox after it
-            is created. With strict and default_action the sandbox''s egress policy
-            is read back, and the trial fails if it can''t be read or its default
-            isn''t deny. strict also fails the trial if a requested rule is missing
-            or the sandbox allows a host that wasn''t requested; an extra deny rule
-            is accepted. default_action only logs those two differences. off: the
-            rules are still sent to the sandbox, but its policy is never read back,
-            so nothing confirms the sandbox enforces them; it is for a cluster whose
-            sandboxes can''t run the egress sidecar. Treat such a profile''s rules
-            as unenforced.'
+          description: 'How the egress rules are checked on each OpenSandbox sandbox
+            after it is created; null on a backend profile, whose backend applies
+            the rules itself and isn''t read back. With strict and default_action
+            the sandbox''s egress policy is read back, and the trial fails if it can''t
+            be read or its default isn''t deny. strict also fails the trial if a requested
+            rule is missing or the sandbox allows a host that wasn''t requested; an
+            extra deny rule is accepted. default_action only logs those two differences.
+            off: the rules are still sent to the sandbox, but its policy is never
+            read back, so nothing confirms the sandbox enforces them; it is for a
+            cluster whose sandboxes can''t run the egress sidecar. Treat such a profile''s
+            rules as unenforced.'
         max_cpus:
           oneOf:
           - type: integer
@@ -10824,6 +10860,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -10967,6 +11008,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'

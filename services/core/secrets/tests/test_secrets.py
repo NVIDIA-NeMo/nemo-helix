@@ -40,6 +40,20 @@ async def test_create_secret(test_client):
     assert "_data" not in secret
 
 
+async def test_a_recreated_secret_gets_a_new_id_and_rotation_keeps_it(test_client):
+    """Jobs bind the Secrets they may read to these IDs, so a replacement under the same name is a different Secret."""
+    base = "/apis/secrets/v2/workspaces/default/secrets"
+    created = test_client.post(base, json={"name": "bound", "value": "v1"}).json()
+    assert created["id"]
+    assert test_client.get(f"{base}/bound").json()["id"] == created["id"]
+
+    assert test_client.patch(f"{base}/bound", json={"value": "v2"}).json()["id"] == created["id"]
+
+    assert test_client.delete(f"{base}/bound").status_code == 204
+    recreated = test_client.post(base, json={"name": "bound", "value": "v3"}).json()
+    assert recreated["id"] != created["id"]
+
+
 async def test_create_and_list_secrets(test_client):
     secret_name_1 = "test-secret-1"
     secret_name_2 = "test-secret-2"

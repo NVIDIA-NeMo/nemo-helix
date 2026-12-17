@@ -297,6 +297,8 @@ class JobDryRunValidationErrorResponse(RootModel[HTTPValidationError | JobDryRun
 class HelixJobResponse(BaseModel):
     """Response model for a platform job."""
 
+    created_by: str | None = Field(default=None, description="Authenticated principal that created the job")
+
     id: str
     attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     name: str

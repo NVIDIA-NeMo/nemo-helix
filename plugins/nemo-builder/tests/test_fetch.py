@@ -113,6 +113,40 @@ class TestWhatTheSandboxSees:
         assert count == len(FILESET) and written == sorted(FILESET)
 
 
+class _StreamOnlyFiles(FakeFiles):
+    """Fails a whole-body read, and records the chunk size each download streams in."""
+
+    def __init__(self, files: dict[str, bytes]) -> None:
+        super().__init__(files)
+        self.chunk_sizes: list[int | None] = []
+
+    def download_file(self, *, workspace: str, name: str, path: str):
+        content = self.files[path]
+        chunk_sizes = self.chunk_sizes
+
+        class _Body:
+            def read(self) -> bytes:
+                raise AssertionError("fetch read a whole file into memory")
+
+            @contextmanager
+            def stream(self, chunk_size: int | None = None) -> Generator[Iterator[bytes], None, None]:
+                chunk_sizes.append(chunk_size)
+                yield iter([content[i : i + 3] for i in range(0, len(content), 3)])
+
+        return _Body()
+
+
+class TestFilesetFilesStream:
+    def test_a_file_larger_than_a_chunk_is_written_without_reading_it_whole(self, tmp_path: Path) -> None:
+        content = b"FROM a-base-image-name-longer-than-one-chunk"
+        files = _StreamOnlyFiles({"Dockerfile": content})
+        source = ContextSource(fileset="default/fs-a")
+        fetch_source(cast(FilesClient, files), WorkLayout(PurePosixPath(tmp_path)), source, workspace="default")
+
+        assert (_sandbox_context(tmp_path, source) / "Dockerfile").read_bytes() == content
+        assert files.chunk_sizes == [fetch._CHUNK]
+
+
 class TestEachRunStartsClean:
     def test_an_earlier_runs_contexts_and_layouts_are_removed(self, tmp_path: Path) -> None:
         layout = WorkLayout(PurePosixPath(tmp_path))

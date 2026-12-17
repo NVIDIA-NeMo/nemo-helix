@@ -158,6 +158,9 @@ def app(env, monkeypatch):
     app.state.service_configs = {FilesConfig: env.config}
     for dependency in (endpoints.get_entity_client, endpoints.get_nemo_client, endpoints.get_auth_client):
         app.dependency_overrides[dependency] = lambda: MagicMock()
+    app.dependency_overrides[endpoints.get_auth_client] = lambda: MagicMock(
+        scoped_workspace_id=MagicMock(return_value=None)
+    )
     fileset = SimpleNamespace(
         storage=env.storage.config, name="test", workspace="default", updated_at=None, custom_fields={}
     )

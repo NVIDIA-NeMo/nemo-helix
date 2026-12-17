@@ -379,6 +379,40 @@ def test_evaluate_job_survives_result_persistence_failure(tmp_path: Path, mocker
     assert aggregate_scores[0]["name"] == "exact-match.exact-match"
 
 
+@pytest.mark.parametrize("all_failed", [False, True])
+def test_evaluate_job_saves_ignored_budget_failures_and_reports_counts(
+    tmp_path: Path, mocker: MockerFixture, all_failed: bool
+) -> None:
+    exhausted = {"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]}
+    answer = {"choices": [{"message": {"content": "Paris"}}]}
+    mocker.patch(
+        "nhx_evals_sdk.execution.benchmark_execution.make_inference_request",
+        new=AsyncMock(side_effect=[exhausted, exhausted if all_failed else answer]),
+    )
+    config = EvaluateSpec.model_validate(
+        {
+            "metrics": [
+                _bundle_payload(ExactMatchMetric(reference="{{item.expected}}", candidate="{{sample.output_text}}"))
+            ],
+            "dataset": [{"question": "Capital of France?", "expected": "Paris"}] * 2,
+            "target": Model(url="https://model.test/v1/chat/completions", name="target"),
+            "params": RunConfigOnlineModel(parallelism=1, ignore_request_failure=True),
+            "prompt_template": {"messages": [{"role": "user", "content": "{{item.question}}"}]},
+        }
+    ).model_dump(mode="json")
+    result = _run_evaluate_job(config, tmp_path)
+    assert result["status"] == ("failed" if all_failed else "completed")
+    assert result["evaluation"]["total"] == 2
+    assert result["evaluation"]["errored"] == (2 if all_failed else 1)
+    assert result["evaluation"]["scored"] == (0 if all_failed else 1)
+    payload = _load_artifact_payload(result)
+    assert len(payload["row_scores"]) == 2
+    message = payload["row_scores"][0]["sample"]["inference_error"]
+    assert "params.inference.max_tokens" in message and "PRIVATE" not in message
+    if not all_failed:
+        assert payload["aggregate_scores"]["scores"][0]["mean"] == 1.0
+
+
 def test_evaluate_job_fails_when_no_row_scored(tmp_path: Path, mocker: MockerFixture) -> None:
     """The dataset-driven path: ``ignore_request_failure`` leaves every row a NaN
     placeholder, and the job must report that instead of completing on an empty aggregate."""

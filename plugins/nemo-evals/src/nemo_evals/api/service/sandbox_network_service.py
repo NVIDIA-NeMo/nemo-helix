@@ -170,8 +170,9 @@ async def preview_sandbox_network(
 
     Raises:
         UnknownSandboxProfileError: The deployment has no such profile.
-        TasksetRunResolutionError: Runs are off, the platform can't run the profile, the taskset or a member
-            is missing, a member isn't a Harbor task, or its task.toml config is invalid.
+        TasksetRunResolutionError: Runs are off, the platform can't run the profile, the profile runs on a sandbox
+            backend, the taskset or a member is missing, a member isn't a Harbor task, or its task.toml config is
+            invalid.
         HTTPException: The caller can't read the taskset or one of its tasks (403).
     """
     if harbor is None:
@@ -183,6 +184,15 @@ async def preview_sandbox_network(
         policy = resolve_sandbox_policy(harbor, platform, SandboxSelection(profile=profile))
     except SandboxPolicyError as exc:
         raise TasksetRunResolutionError(str(exc)) from exc
+
+    # The preview describes OpenSandbox's rules: how they're verified and the setup window. A backend sets a
+    # sandbox's network itself, so its profiles have no egress_verification to report.
+    verification = policy.egress_verification
+    if verification is None:
+        raise TasksetRunResolutionError(
+            f"sandbox profile {profile!r} runs on the {policy.backend!r} sandbox backend, and the network preview "
+            "covers OpenSandbox profiles only"
+        )
 
     source_workspace, name, _ = parse_subentity_ref(taskset.root, workspace)
     await authorize(
@@ -218,8 +228,8 @@ async def preview_sandbox_network(
     return SandboxNetworkPreview(
         profile=policy.profile,
         taskset=f"{source_workspace}/{name}#{revision.content_hash}",
-        egress_verification=policy.egress_verification,
-        enforced=policy.egress_verification != "off",
+        egress_verification=verification,
+        enforced=verification != "off",
         agent_setup_hosts=agent_setup_hosts(policy, agent_preinstalled=False),
         tasks=tasks,
     )

@@ -58,6 +58,7 @@ HARBOR_CARRIED_VALUES = {
     "reward_key": "score",
     "agent_setup_timeout_multiplier": 12.0,
     "agent_timeout_multiplier": 5.0,
+    "verifier_timeout_multiplier": 3.0,
 }
 HARBOR_REJECTED_VALUES = {
     "job_name": "existing-job",
@@ -65,7 +66,6 @@ HARBOR_REJECTED_VALUES = {
     "quiet": False,
     "agent_dir": Path("local-agent"),
     "timeout_multiplier": 2.0,
-    "verifier_timeout_multiplier": 2.0,
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
     # Local directories: a submitted run names a skills FileSet on its source instead.
@@ -327,6 +327,7 @@ def _configured() -> GymRuntimeConfig:
         collection_timeout_s=3600.0,
         shutdown_grace_s=45.0,
         reward_key="score",
+        scoring="external",
     )
 
 

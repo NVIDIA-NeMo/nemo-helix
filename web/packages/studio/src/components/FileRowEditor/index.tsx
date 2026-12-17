@@ -134,18 +134,19 @@ export const FileRowEditor: FC<FileRowEditorProps> = ({
     columnPinning: COLUMN_PINNING,
   });
 
-  const { debouncedSearchBar, debouncedColumnFilters } = dataViewState;
+  const { state: searchBar } = dataViewState.searchBar;
+  const { state: columnFilters } = dataViewState.columnFiltering;
   const sorting = dataViewState.sorting.state;
   const { pageIndex, pageSize } = dataViewState.pagination.state;
 
   const processedRows = useMemo(
     () =>
       deriveRows(rows, {
-        search: debouncedSearchBar,
-        columnFilters: debouncedColumnFilters,
+        search: searchBar,
+        columnFilters: columnFilters,
         sorting,
       }),
-    [rows, debouncedSearchBar, debouncedColumnFilters, sorting]
+    [rows, searchBar, columnFilters, sorting]
   );
   // The hook resets pagination to page 1 when search/filters change; clamp the slice so
   // shrinking results (e.g. after a delete) never render an out-of-range empty page.
