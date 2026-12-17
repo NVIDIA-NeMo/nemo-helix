@@ -2760,6 +2760,7 @@ def test_schedule_nemo_job_secrets_format_same_and_cross_workspace(kubernetes_jo
                     from_secret=HelixJobSecretEnvironmentVariableRef(name="other-ws/shared-secret"),
                 ),
             ],
+            secret_ids={"default/local-secret": "secret-local", "other-ws/shared-secret": "secret-shared"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -2771,13 +2772,13 @@ def test_schedule_nemo_job_secrets_format_same_and_cross_workspace(kubernetes_jo
     env_vars = {env.name: env.value for env in main_container.env}
 
     nemo_secrets = env_vars.get("NEMO_JOB_SECRETS", "")
-    assert "LOCAL_SECRET=default/local-secret" in nemo_secrets
-    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret" in nemo_secrets
+    assert "LOCAL_SECRET=default/local-secret#secret-local" in nemo_secrets
+    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared" in nemo_secrets
     parts = [p.strip() for p in nemo_secrets.split(",")]
     assert len(parts) == 2
     assert set(parts) == {
-        "LOCAL_SECRET=default/local-secret",
-        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret",
+        "LOCAL_SECRET=default/local-secret#secret-local",
+        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared",
     }
 
 

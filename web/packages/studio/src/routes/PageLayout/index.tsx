@@ -7,6 +7,7 @@ import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { HelixAssistant } from '@studio/components/HelixAssistant';
+import { ConnectionBanner } from '@studio/components/Layouts/ConnectionBanner';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
@@ -57,9 +58,9 @@ const AuthErrorView = ({
   };
 
   return (
-    <main className="min-h-screen bg-surface-sunken text-primary">
+    <main className="min-h-0 flex-1 overflow-y-auto bg-surface-sunken text-primary">
       <ErrorMessage
-        height="100vh"
+        height="100%"
         header="Unable to verify session"
         message={
           canSignIn
@@ -117,7 +118,14 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   }
 
   if (isAuthError) {
-    return <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />;
+    // The banner stays mounted here: the session query fails when the server is down, and the
+    // banner's probe is what refetches it on recovery.
+    return (
+      <div className="flex h-screen flex-col">
+        <ConnectionBanner />
+        <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />
+      </div>
+    );
   }
 
   if (isAuthPending) {
@@ -128,8 +136,8 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   const hideSideNav = workspaceCheckActive && (isWorkspaceLoading || isWorkspaceUnauthorized);
 
   const gridAreas = hideSideNav
-    ? "[grid-template-areas:'logobar_navbar''content_content']"
-    : "[grid-template-areas:'logobar_navbar''sidebar_content']";
+    ? "[grid-template-areas:'banner_banner''logobar_navbar''content_content']"
+    : "[grid-template-areas:'banner_banner''logobar_navbar''sidebar_content']";
 
   // Rendered as direct grid children; the provider adds no DOM of its own, so
   // it can wrap the page and the floating assistant while keeping a single
@@ -137,7 +145,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   const content = (
     <>
       <GlobalNav sideNav={hideSideNav ? undefined : sideNav} />
-      <div className="bg-surface-sunken transition-colors relative h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:content]">
+      <div className="bg-surface-sunken transition-colors relative min-h-0 overflow-y-auto [grid-area:content]">
         <WorkspaceGuard>
           <SuspenseOutlet />
         </WorkspaceGuard>
@@ -164,8 +172,10 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
 
   return (
     <div
-      className={`min-h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr] ${gridAreas}`}
+      className={`h-screen relative grid size-full text-primary grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] ${gridAreas}`}
     >
+      {/* Outside the workspace-keyed provider: a remount would reset an active outage and stop its recovery polling. */}
+      <ConnectionBanner />
       {layout}
     </div>
   );

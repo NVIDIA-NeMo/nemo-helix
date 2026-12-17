@@ -23,6 +23,7 @@ from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, ScopeSpans, Sp
 
 SERVICE_NAME = "nemo-evals"
 OPENINFERENCE_SPAN_KIND = "openinference.span.kind"
+JOB_ATTEMPT_ATTRIBUTE = "nemo.evals.job_attempt_id"
 
 _SCOPE = InstrumentationScope(name="nemo_evals.gateway.spans")
 
@@ -56,6 +57,8 @@ def _nanos(at: datetime) -> int:
 
 def _trial_attributes(trial: TrialClaims) -> dict[str, object]:
     attributes: dict[str, object] = {SESSION_ID_ATTRIBUTE: trial.session}
+    if trial.job_attempt_id is not None:
+        attributes[JOB_ATTEMPT_ATTRIBUTE] = trial.job_attempt_id
     if trial.evaluation:
         attributes[EVALUATION_NAME_ATTRIBUTE] = trial.evaluation
     if trial.task:

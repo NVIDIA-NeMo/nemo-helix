@@ -10,6 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
+import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { suppressConsoleError } from '@nemo/testing/utils/suppress-console';
 import { ROUTES } from '@studio/constants/routes';
@@ -56,7 +57,9 @@ const mockModel: ModelEntity = {
   spec: {},
 } as ModelEntity;
 
-vi.mock('@nemo/common/src/api/entity-store/useBaseModels', () => ({
+vi.mock('@nemo/common/src/api/entity-store/useBaseModels', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/common/src/api/entity-store/useBaseModels')>()),
+  useBaseModelsCount: () => undefined,
   useBaseModels: ({ filter }: { filter?: unknown }) => {
     mockCatalog.filter = filter;
     return {
@@ -176,6 +179,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
     overviewProps,
     onTabChange,
     onOpenChange,
+    onModelDeleted,
   }: {
     open?: boolean;
     defaultTab?: string;
@@ -185,6 +189,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
     };
     onTabChange?: (tab: string) => void;
     onOpenChange?: (open: boolean) => void;
+    onModelDeleted?: () => void;
   }) => (
     <div
       data-testid="model-panel"
@@ -200,6 +205,9 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
           </button>
           <button type="button" onClick={() => onTabChange?.(ModelDetailTab.Chat)}>
             Open chat tab
+          </button>
+          <button type="button" onClick={() => onModelDeleted?.()}>
+            Delete model
           </button>
         </>
       )}
@@ -278,6 +286,22 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     });
     expect(panel).toHaveAttribute('data-model-name', 'my-model');
     expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Chat);
+  });
+
+  it("refreshes the deleted model's workspace lists and counts after a delete", async () => {
+    const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+
+    render(
+      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model/details">
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete model' }));
+
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: getBaseModelsQueryKeyPrefix('ws1'),
+    });
   });
 
   it('opens model panel with the details tab when the tab segment is details', async () => {

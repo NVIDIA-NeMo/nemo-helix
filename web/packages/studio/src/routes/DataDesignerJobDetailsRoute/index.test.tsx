@@ -82,7 +82,7 @@ const mockFiles = (paths: string[]) =>
 
 const renderPage = () =>
   renderRoute(undefined, {
-    history: '/workspaces/default/data-designer/my-job',
+    history: '/workspaces/default/data-designer/jobs/my-job',
     routes: [
       { path: ROUTES.workspace.dataDesignerJobDetails, element: <DataDesignerJobDetailsRoute /> },
     ],

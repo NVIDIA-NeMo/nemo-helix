@@ -8,7 +8,6 @@ import {
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import {
   ANONYMIZER_ENABLED,
-  ASSISTANT_STUDIO_ENABLED,
   CUSTOMIZER_ENABLED,
   DASHBOARD_ROUTE_ENABLED,
   EVALS_BENCHMARKS_ENABLED,
@@ -86,9 +85,6 @@ export const gateVirtualModelsRoutes = (routes: RouteObject | RouteObject[]) =>
 export const gateMembersRoutes = (routes: RouteObject | RouteObject[]) =>
   gateRoutes(MEMBERS_ENABLED, routes);
 
-export const gateAssistantStudioRoutes = (routes: RouteObject | RouteObject[]) =>
-  gateRoutes(ASSISTANT_STUDIO_ENABLED, routes);
-
 export const gateOptimizerRoutes = (routes: RouteObject | RouteObject[]) =>
   gateRoutes(OPTIMIZER_ENABLED, routes);
 
@@ -104,6 +100,10 @@ type ModelRouteParams = {
 const getModelRouteParamsFromEntityRef = (model: NamedEntityRef): ModelRouteParams => {
   const { workspace, name } = getPartsFromNamedEntityRef(model);
   return { modelNamespace: workspace, modelName: name };
+};
+
+export const getCustomizationRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.customization, { workspace });
 };
 
 export const getCustomizationJobListRoute = (workspace: string) => {
@@ -691,6 +691,10 @@ export const getGenerateJobReportRoute = (workspace: string, safeSynthesizerJobN
   });
 };
 
+export const getDataDesignerRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.dataDesigner, { workspace });
+};
+
 export const getDataDesignerJobListRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.dataDesignerJobList, { workspace });
 };
@@ -727,6 +731,16 @@ export const getAnonymizerJobRoute = (workspace: string, anonymizerJobName: stri
   return generatePath(ROUTES.workspace.anonymizerJob, { workspace, anonymizerJobName });
 };
 
+export const getAnonymizerEvaluateJobRoute = (
+  workspace: string,
+  anonymizerEvaluateJobName: string
+) => {
+  return generatePath(ROUTES.workspace.anonymizerEvaluateJob, {
+    workspace,
+    anonymizerEvaluateJobName,
+  });
+};
+
 export const getModelChatRoute = (model: NamedEntityRef) => {
   const { modelNamespace, modelName } = getModelRouteParamsFromEntityRef(model);
   return generatePath(ROUTES.models.modelChat, { modelNamespace, modelName });
@@ -740,10 +754,6 @@ export const getAgentsListRoute = (workspace: string, options?: { register?: New
     return `${base}?${new URLSearchParams({ [REGISTER_AGENT_SEARCH_PARAM]: options.register })}`;
   }
   return base;
-};
-
-export const getAssistantChatRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.assistantChat, { workspace });
 };
 
 export const getAgentDetailRoute = (workspace: string, agentName: string) => {

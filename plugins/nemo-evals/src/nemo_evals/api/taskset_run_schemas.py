@@ -21,6 +21,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunMemberEntity,
     TasksetRunPhase,
 )
+from nemo_evals.taskset_runs.model_usage import TaskModelUsage
 from nemo_evals.taskset_runs.progress import TasksetRunProgress
 from nemo_evals.taskset_runs.specs import TASK_BUNDLE_FILES
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialProgress
@@ -496,6 +497,11 @@ class TasksetRunTask(BaseModel):
     )
     bundle_ref: str | None = Field(
         default=None, description="The task's result bundle, accepted from its Job when the task succeeded."
+    )
+    model_usage: TaskModelUsage | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Saved gateway usage when include_model_usage is requested and the merged bundle is ready.",
     )
 
 

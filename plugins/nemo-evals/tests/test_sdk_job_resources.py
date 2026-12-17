@@ -382,6 +382,24 @@ def test_wait_until_done_raises_for_unexpected_terminal_status(
         _raise_for_terminal_status(unexpected)
 
 
+async def test_progress_cannot_mask_a_failed_job(
+    job_resource: EvaluatorJobResource, async_job_resource: AsyncEvaluatorJobResource, mocker: MockerFixture
+) -> None:
+    def edit_snapshot(status: HelixJobStatusResponse) -> None:
+        assert status.error_details is not None
+        status.error_details.clear()
+        status.status = HelixJobStatus.COMPLETED
+
+    for resource in (job_resource, async_job_resource):
+        mocker.patch.object(
+            resource, "get_job_status", return_value=_status_response("error", error_details={"message": "failed row"})
+        )
+    with pytest.raises(RuntimeError, match="failed row"):
+        job_resource.wait_until_done(on_progress=edit_snapshot)
+    with pytest.raises(RuntimeError, match="failed row"):
+        await async_job_resource.wait_until_done(on_progress=edit_snapshot)
+
+
 def test_wait_until_done_does_not_sleep_after_timeout(
     job_resource: EvaluatorJobResource,
     mocker: MockerFixture,
@@ -882,4 +900,5 @@ async def test_async_wait_until_done_returns_after_completed_status(
         timeout=2.0,
         pending_timeout=1.0,
         poll_interval=0.1,
+        on_progress=None,
     )
