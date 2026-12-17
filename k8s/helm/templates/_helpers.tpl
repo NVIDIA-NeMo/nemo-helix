@@ -193,6 +193,16 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.workloadIdentityEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
@@ -209,6 +219,12 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/* Truncate fullname before appending suffix so long release names do not collide at 63 chars. */}}
+{{- define "nemo-helix.suffixedName" -}}
+{{- $maxPrefix := sub 63 (len .suffix) | int -}}
+{{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
+{{- end -}}
 
 {{/*
 Create the name of the configmap to use
@@ -1031,3 +1047,63 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- define "nemo-helix.modelsFilesAuthSecretName" -}}
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
+
+{{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
+{{- if kindIs "bool" .explicit -}}
+{{- if .explicit }}true{{- end -}}
+{{- else if not .workloadAuth -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
+{{- $namespaces := list .releaseNamespace -}}
+{{- range .extraNamespaces | default list -}}
+{{- $ns := toString . | trim -}}
+{{- if and $ns (not (has $ns $namespaces)) -}}
+{{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/* Reject builder.namespace so generic jobs-egress cannot block the build supervision step's Kubernetes API access. */}}
+{{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
+{{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
+{{- if .Values.builder.enabled -}}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- if has $buildNamespace $namespaces -}}
+{{- fail (printf "networkPolicies.jobs.extraNamespaces must not include builder.namespace (%s); builder steps are managed separately via networkPolicies.builder and networkPolicies.api.builderSteps" $buildNamespace) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
+{{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $enabled := true -}}
+{{- if kindIs "bool" $tls.enabled -}}
+{{- $enabled = $tls.enabled -}}
+{{- end -}}
+{{- $peers := $tls.peers | default list -}}
+{{- $blocks := $tls.ipBlocks | default list -}}
+{{- if and $enabled (or $peers $blocks) -}}
+- to:
+    {{- with $peers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $block := $blocks }}
+    - ipBlock:
+        cidr: {{ $block.cidr | quote }}
+        {{- with $block.except }}
+        except:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
+  {{- with $tls.ports }}
+  ports:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+{{- end -}}
