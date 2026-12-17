@@ -63,6 +63,8 @@ def test_kai_scheduler_renders_kai_settings_without_volcano_rbac() -> None:
     assert jobs["distributed_scheduler"] == "kai"
     kubernetes_job = jobs["executor_defaults"]["kubernetes_job"]
     assert (kubernetes_job["scheduler_name"], kubernetes_job["queue"]) == ("kai-scheduler", "default-queue")
+    assert kubernetes_job["queue_label_key"] == "kai.scheduler/queue"
+    assert "priority_class_name" not in kubernetes_job
     assert kubernetes_job["ttl_seconds_waiting_for_capacity"] == 3600
     assert not manages_volcano
 
@@ -80,6 +82,20 @@ def test_kai_settings_are_configurable() -> None:
     assert (kubernetes_job["queue"], kubernetes_job["scheduler_name"]) == ("team-a", "custom-kai")
     assert "ttl_seconds_waiting_for_capacity" not in kubernetes_job
     assert kubernetes_job["enable_multi_node_networking"] is True
+
+
+def test_kai_settings_for_nvidia_runai() -> None:
+    jobs, _ = _render(
+        "scheduling.scheduler=kai",
+        "scheduling.kai.schedulerName=runai-scheduler",
+        "scheduling.kai.queueLabelKey=runai/queue",
+        "scheduling.kai.queue=helix",
+        "scheduling.kai.priorityClassName=train",
+    )
+
+    job = jobs["executor_defaults"]["kubernetes_job"]
+    assert (job["scheduler_name"], job["queue_label_key"], job["queue"]) == ("runai-scheduler", "runai/queue", "helix")
+    assert job["priority_class_name"] == "train"
 
 
 @pytest.mark.parametrize(
@@ -107,6 +123,7 @@ def test_scheduler_selects_volcano_rbac(
         (["scheduling.scheduler=other"], "scheduling.scheduler must be 'volcano', 'kai' or 'none'"),
         (["scheduling.scheduler=kai", "scheduling.kai.queue="], "scheduling.kai.queue must be set"),
         (["scheduling.scheduler=kai", "scheduling.kai.schedulerName="], "scheduling.kai.schedulerName must be set"),
+        (["scheduling.scheduler=kai", "scheduling.kai.queueLabelKey="], "scheduling.kai.queueLabelKey must be set"),
         (["scheduling.scheduler=kai", "rbac.volcanoEnabled=true"], "contradicts scheduling.scheduler"),
         (["scheduling.scheduler=none", "rbac.volcanoEnabled=true"], "contradicts scheduling.scheduler"),
     ],

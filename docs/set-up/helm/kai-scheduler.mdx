@@ -81,12 +81,14 @@ scheduling:
   kai:
     queue: default-queue
     schedulerName: kai-scheduler
+    queueLabelKey: kai.scheduler/queue
+    priorityClassName: ""
     waitForCapacitySeconds: 3600
 ```
 
 With `scheduler: kai` the chart:
 
-- Sets `schedulerName` and the queue label (`kai.scheduler/queue`) on every Kubernetes Job created through the built-in profiles. Custom execution profiles must set `scheduler_name` and `queue` themselves.
+- Sets `schedulerName` and the queue label (`queueLabelKey`, `kai.scheduler/queue` by default) on every Kubernetes Job created through the built-in profiles. When `priorityClassName` is set, it also sets the `priorityClassName` label KAI reads to choose a job's priority. Custom execution profiles must set `scheduler_name`, `queue`, `queue_label_key` and `priority_class_name` themselves.
 - Runs multi-node (`gpu_distributed`) jobs as an indexed Kubernetes Job with a headless Service.
 - Omits the Volcano RBAC.
 
@@ -163,6 +165,32 @@ The jobs controller does not create these egress policies. Delete each one when 
 When a group does not fit, KAI marks its pods `Unschedulable`. A node autoscaler (Cluster Autoscaler, Karpenter) reads that condition and adds nodes. Volcano does not report this, so multi-node jobs on Volcano never trigger scale-up.
 
 While the group waits for nodes, the step stays `pending`, and `status_details.waiting_for_capacity` is `true` with KAI's reason in `status_details.scheduling_message`. The step fails once it has been pending for `waitForCapacitySeconds` (default 3600) or `ttl_seconds_before_active` (default 1800), whichever is longer, so a smaller value changes nothing. This applies to every step that runs on the built-in Kubernetes Job profiles, not only multi-node ones. Set it to cover your node start-up time. Set `scheduling.kai.waitForCapacitySeconds: null` to use the regular pending timeout, `ttl_seconds_before_active`, instead.
+
+### Preemption
+
+KAI preempts a running job by deleting its pods when a higher-priority job, or a queue under its quota, needs the capacity. The platform treats this as a pause: the step goes to `pausing` with `status_details.pause_reason: preempted`, checkpoints if its task still runs, becomes `paused`, and is resumed. It stays `pending` until there is capacity, then continues from its checkpoint.
+
+`status_details.preemption_count` counts these. After `max_preemptions` (default 5, in the execution profile) the step fails with an error that names the preemption. A step without `lifecycle.pause_deadline_seconds` cannot pause, so it fails the first time. When `priorityClassName` is set, job pods get a termination grace period of `pause_deadline_seconds` plus 15 seconds to checkpoint.
+
+## NVIDIA Run:ai
+
+[NVIDIA Run:ai](https://run-ai-docs.nvidia.com) embeds KAI Scheduler, so the same chart settings apply. Create a Run:ai project for the deployment (it is the queue) and install the chart **into the project's namespace**, `runai-<project>`:
+
+```yaml
+scheduling:
+  scheduler: kai
+  kai:
+    schedulerName: runai-scheduler
+    queueLabelKey: runai/queue   # not kai.scheduler/queue
+    queue: helix                 # the project name
+    priorityClassName: train     # must exist in the cluster
+```
+
+Run:ai treats every Kubernetes Job it did not create as **preemptible**, whatever its priority class, so `build` does not protect a platform job or limit it to the project's quota.
+
+The platform labels steps without `lifecycle.pause_deadline_seconds` `kai.scheduler/preemptibility: non-preemptible` (tested on Run:ai 3.0.30), since a preemption would fail them. Steps with a pause deadline stay preemptible, pause, and resume. To override, set the label through `job_metadata` and `pod_metadata` in the execution profile.
+
+A project over its quota leaves the step `pending` with `status_details.waiting_for_capacity: true` and Run:ai's reason in `status_details.scheduling_message`. Both clear when pods run. Run:ai honors the pods' termination grace period when it preempts.
 
 ## Multiple deployments in one cluster
 

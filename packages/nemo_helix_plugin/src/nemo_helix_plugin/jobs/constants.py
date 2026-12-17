@@ -34,6 +34,10 @@ TERMINAL_EXIT_CODES = (0, 137)
 # sysexits EX_TEMPFAIL. A pausable step exits with this after it writes its pause checkpoint.
 PAUSE_EXIT_CODE = 75
 
+# Hold SIGTERM for a pause when a scheduler can preempt the pod.
+SIGTERM_MODE_ENVVAR = "NHX_SIGTERM_MODE"
+SIGTERM_MODE_PAUSE = "pause"
+
 # Default OpenShell job task image, and where every OpenShell job image carries the launcher.
 OPENSHELL_JOB_TASK_IMAGE = "nhx-tasks-openshell"
 OPENSHELL_JOB_LAUNCHER_PATH = "/tools/jobs-launcher"

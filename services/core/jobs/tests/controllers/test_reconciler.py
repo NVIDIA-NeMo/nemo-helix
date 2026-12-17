@@ -1558,3 +1558,25 @@ def test_rerun_recovery_excludes_initial_attempts_before_pagination(backend_regi
             controller._recover_unstarted_reruns()
         assert store.get_by_id(HelixJobAttempt, rerun.id).status == HelixJobStatus.ERROR
         assert all(store.get_by_id(HelixJobAttempt, attempt.id).status == HelixJobStatus.CREATED for attempt in initial)
+
+
+@pytest.mark.parametrize(
+    ("status", "details", "conflict", "resumed"),
+    [
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, False, True),
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, True, True),  # 409: the user moved on
+        (HelixJobStatus.PAUSED, {}, False, False),  # the user paused it
+        (HelixJobStatus.PAUSING, {"pause_reason": "preempted"}, False, False),  # still saving its checkpoint
+    ],
+)
+def test_only_a_step_paused_by_a_preemption_is_resumed(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing, status, details, conflict, resumed
+):
+    if conflict:
+        response = httpx.Response(409, request=httpx.Request("POST", "http://test"))
+        mock_jobs_client.resume_job.side_effect = NemoHTTPError(response)
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+
+    reconciler._resume_if_preempted(test_step_pausing, SimpleNamespace(status=status, status_details=details))
+
+    assert mock_jobs_client.resume_job.called is resumed

@@ -4374,6 +4374,20 @@ async def test_resume_refuses_storage_marked_after_its_check(
 
 
 @pytest.mark.asyncio
+async def test_resume_clears_the_preemption_reason_but_keeps_the_count(
+    mock_dispatcher: JobDispatcher, sample_platform_job_request: CreateHelixJobRequest
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    details = {"pause_reason": "preempted", "preemption_count": 2}
+    paused, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSED, details)
+
+    resumed, _ = await mock_dispatcher.update_job_status_from_step(paused, HelixJobStatus.RESUMING)
+
+    assert {k: v for k, v in resumed.status_details.items() if k in details} == {"preemption_count": 2}
+
+
+@pytest.mark.asyncio
 async def test_accepted_delete_blocks_rerun_until_cleanup(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,

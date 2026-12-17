@@ -107,6 +107,68 @@ def test_single_node_step_is_a_plain_job(kai_backend, test_step_pending):
     kai_backend._core_v1.create_namespaced_service.assert_not_called()
 
 
+def test_runai_labels_and_profile_labels_reach_the_job_and_its_pods(
+    mock_nemo_client, kube, mock_platform_config, test_step_pending
+):
+    """Run:ai reads `runai/queue`. Any profile label is added as well."""
+    metadata = {"labels": {"team": "nlp"}}
+    config = {**KAI_CONFIG, "queue_label_key": "runai/queue", "priority_class_name": "build"}
+    backend = _backend(
+        mock_nemo_client, kube, mock_platform_config, **config, job_metadata=metadata, pod_metadata=metadata
+    )
+
+    backend.schedule(_provider(), test_step_pending)
+
+    job = _created_job(backend)
+    for labels in (job.metadata.labels, job.spec.template.metadata.labels):
+        assert (labels["runai/queue"], labels["priorityClassName"]) == ("team-a", "build")
+        assert labels["team"] == "nlp"
+        assert "kai.scheduler/queue" not in labels
+
+
+def _preemptibility(job: client.V1Job) -> tuple[str | None, str | None]:
+    return (
+        job.metadata.labels.get("kai.scheduler/preemptibility"),
+        job.spec.template.metadata.labels.get("kai.scheduler/preemptibility"),
+    )
+
+
+def test_a_step_that_cannot_pause_is_kept_non_preemptible(kai_backend, test_step_pending):
+    """A preemption fails such a step, so the scheduler is told not to preempt it, on the Job and its pods."""
+    kai_backend.schedule(_provider(num_nodes=1), test_step_pending)
+
+    assert _preemptibility(_created_job(kai_backend)) == ("non-preemptible", "non-preemptible")
+
+
+def test_a_step_that_can_pause_stays_preemptible(kai_backend, test_step_pending):
+    kai_backend.schedule(_provider(num_nodes=1), _preemptible_step(test_step_pending, deadline=600))
+
+    assert _preemptibility(_created_job(kai_backend)) == (None, None)
+
+
+def test_a_profile_label_overrides_the_default_preemptibility(
+    mock_nemo_client, kube, mock_platform_config, test_step_pending
+):
+    metadata = {"labels": {"kai.scheduler/preemptibility": "preemptible"}}
+    backend = _backend(
+        mock_nemo_client, kube, mock_platform_config, **KAI_CONFIG, job_metadata=metadata, pod_metadata=metadata
+    )
+
+    backend.schedule(_provider(num_nodes=1), test_step_pending)
+
+    assert _preemptibility(_created_job(backend)) == ("preemptible", "preemptible")
+
+
+def test_a_step_without_a_scheduler_gets_no_preemptibility_label(
+    mock_nemo_client, kube, mock_platform_config, test_step_pending
+):
+    backend = _backend(mock_nemo_client, kube, mock_platform_config, scheduler_name="")
+
+    backend.schedule(_provider(num_nodes=1), test_step_pending)
+
+    assert _preemptibility(_created_job(backend)) == (None, None)
+
+
 def test_a_job_that_asks_for_no_gpus_gets_none(kai_backend, test_step_pending):
     kai_backend.schedule(_provider(num_gpus=0), test_step_pending)
 
@@ -142,7 +204,9 @@ def test_job_is_deleted_when_its_service_cannot_be_created(kai_backend, test_ste
 # --- status: a fake cluster drives sync() ------------------------------------------------------------
 
 
-def _pod(index: int, phase: str, *, unschedulable: str | None = None, exit_code: int = 0) -> client.V1Pod:
+def _pod(
+    index: int, phase: str, *, unschedulable: str | None = None, exit_code: int = 0, deleting: bool = False
+) -> client.V1Pod:
     """A pod of the indexed Job. Kubernetes 1.28+ sets the index as a label, older versions as an annotation."""
     source = {JOB_COMPLETION_INDEX_KEY: str(index)}
     state = {
@@ -158,6 +222,7 @@ def _pod(index: int, phase: str, *, unschedulable: str | None = None, exit_code:
             name=f"pod-{index}",
             namespace="test-namespace",
             uid=f"uid-{index}",
+            deletion_timestamp=datetime.datetime.now(datetime.timezone.utc) if deleting else None,
             **{"labels" if index % 2 == 0 else "annotations": source},
         ),
         status=client.V1PodStatus(
@@ -446,3 +511,106 @@ def test_a_step_waiting_for_nodes_gets_the_capacity_ttl(
     else:
         assert update.status == HelixJobStatus.ERROR
         assert expected in update.error_details["message"]
+
+
+# --- preemption: the scheduler takes the pods away, and the step pauses to resume later -----------------
+
+
+def _preemptible_step(step, *, deadline: int = 600, **details):
+    step = step.model_copy(deep=True)
+    step.step_spec.lifecycle = StepLifecycle(pause_deadline_seconds=deadline)
+    step.status_details = details
+    return step
+
+
+def _failed_job(step) -> client.V1Job:
+    job = _indexed_job(step)
+    job.status = client.V1JobStatus(failed=1, conditions=[client.V1JobCondition(type="Failed", status="True")])
+    return job
+
+
+def _evict_events(kube, step) -> None:
+    event = MagicMock(type="Normal", reason="Evict", message="Preempted by a higher priority workload", count=1)
+    event.involved_object.name = f"pg-{name_for_step(step)}-uid"
+    kube["core_v1"].list_namespaced_event.return_value = MagicMock(items=[event])
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["pods deleting", "pod already removed"])
+def test_evicted_pods_pause_the_step_for_automatic_resume(cluster, kube, test_step_active, removed):
+    """The Job controller fails the Job when a pod is lost, so the Evict event may be the only evidence left."""
+    step = _preemptible_step(test_step_active)
+    _evict_events(kube, step)
+    pods, job = (
+        ([_pod(1, "Failed", exit_code=137)], _failed_job(step))
+        if removed
+        else ([_pod(0, "Running", deleting=True)], None)
+    )
+
+    update = cluster.sync(step, pods, job)
+
+    assert update.status == HelixJobStatus.PAUSING
+    assert (update.status_details["pause_reason"], update.status_details["preemption_count"]) == ("preempted", 1)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "why"),
+    [({"deadline": 0}, "cannot be paused"), ({"preemption_count": 5}, "max_preemptions (5)")],
+)
+def test_a_preempted_step_that_cannot_resume_fails_naming_the_preemption(cluster, test_step_active, kwargs, why):
+    step = _preemptible_step(test_step_active, **kwargs)
+
+    update = cluster.sync(step, [_pod(0, "Running", deleting=True)])
+
+    assert update.status == HelixJobStatus.ERROR
+    assert "preempted" in update.error_details["message"]
+    assert why in update.error_details["message"]
+
+
+@pytest.mark.parametrize(("reason", "paused"), [("preempted", True), (None, False)])
+def test_a_killed_task_has_paused_only_when_the_scheduler_preempted_it(cluster, test_step_pausing, reason, paused):
+    """The scheduler's SIGKILL leaves exit 137, not 75. Resume still restores the last checkpoint."""
+    step = _preemptible_step(test_step_pausing, pause_requested_at=datetime.datetime.now(datetime.UTC).isoformat())
+    step.status_details["pause_reason"] = reason
+
+    update = cluster.sync(step, [_pod(1, "Failed", exit_code=137)], _failed_job(step))
+
+    assert (update.status == HelixJobStatus.PAUSED) is paused
+
+
+def test_the_wait_for_capacity_is_cleared_once_pods_run(cluster, test_step_active):
+    step = _preemptible_step(test_step_active, waiting_for_capacity=True, scheduling_message=GANG_MESSAGE)
+
+    update = cluster.sync(step, [_pod(i, "Running") for i in range(NODES)])
+
+    assert update.status == HelixJobStatus.ACTIVE
+    assert (update.status_details["waiting_for_capacity"], update.status_details["scheduling_message"]) == (False, None)
+
+
+def test_a_single_node_step_with_a_priority_class_gets_the_pause_grace_period(
+    mock_nemo_client, kube, mock_platform_config, test_step_pending
+):
+    backend = _backend(mock_nemo_client, kube, mock_platform_config, **KAI_CONFIG, priority_class_name="train")
+
+    backend.schedule(_provider(num_nodes=1), _preemptible_step(test_step_pending, deadline=600))
+
+    assert _created_job(backend).spec.template.spec.termination_grace_period_seconds == 615
+
+
+def _sigterm_mode(backend) -> list[str]:
+    task = next(
+        c for c in _created_job(backend).spec.template.spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME
+    )
+    return [e.value for e in task.env or [] if e.name == "NHX_SIGTERM_MODE"]
+
+
+def test_a_pausable_step_under_a_scheduler_holds_sigterm_for_the_pause(kai_backend, test_step_pending):
+    kai_backend.schedule(_provider(num_nodes=1), _preemptible_step(test_step_pending, deadline=600))
+
+    assert _sigterm_mode(kai_backend) == ["pause"]
+    assert _created_job(kai_backend).spec.template.spec.termination_grace_period_seconds == 615
+
+
+def test_a_step_that_cannot_pause_keeps_the_plain_sigterm(kai_backend, test_step_pending):
+    kai_backend.schedule(_provider(num_nodes=1), test_step_pending)
+
+    assert _sigterm_mode(kai_backend) == []

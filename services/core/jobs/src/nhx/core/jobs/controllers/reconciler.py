@@ -19,6 +19,7 @@ from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.group_types import JobGroupMemberChange, JobGroupMembersUpdateRequest
 from nemo_helix_plugin.jobs.types import (
     HelixJobStatusUpdateRequest,
+    HelixJobStepResponse,
     HelixJobStepWithContext,
     JobStatusDetailsQueryParams,
     JobStatusDetailsUpdate,
@@ -31,6 +32,8 @@ from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.common.observability import scoped_app_ctx, start_span_with_ctx
 from nhx.core.jobs.app.constants import (
     JOB_TASK_CLEANUP_PENDING_KEY,
+    PAUSE_REASON,
+    PAUSE_REASON_PREEMPTED,
     STOPPED_AT,
     STORAGE_RECLAIMED_AT,
     STORAGE_SWEPT_AT,
@@ -252,7 +255,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                             logger=self._logger,
                             context="step transitioned to error during reconciliation",
                         )
-                    self._update_step_status_with_timing(
+                    updated = self._update_step_status_with_timing(
                         step=step,
                         provider=provider,
                         profile=profile,
@@ -260,6 +263,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                         status_details=job_update.status_details,
                         error_details=job_update.error_details,
                     )
+                    self._resume_if_preempted(step, updated)
             except NemoHTTPError as e:
                 # In cases when attempting to update job step status results in a conflict (409),
                 # log a warning and continue processing other steps.
@@ -282,6 +286,17 @@ class JobReconciler(HeartbeatMixin, Controller):
                 # Working through the queue is progress whether or not an
                 # individual step could be reconciled.
                 self.emit_heartbeat()
+
+    def _resume_if_preempted(self, step: HelixJobStepWithContext, updated: HelixJobStepResponse) -> None:
+        """Resume a step that just paused because the scheduler preempted it (``max_preemptions`` bounds this)."""
+        if updated.status != HelixJobStatus.PAUSED or (updated.status_details or {}).get(PAUSE_REASON) != (
+            PAUSE_REASON_PREEMPTED
+        ):
+            return
+        try:
+            self._jobs.resume_job(name=step.job, workspace=step.workspace)
+        except NemoHTTPError as exc:  # 409: the job moved on (cancelled, reclaimed or resumed by the user)
+            logger.warning("Could not resume a preempted job step: %s", exc, extra={"job": step.job})
 
     def _record_step_error(self, error_type: str) -> None:
         self._step_reconciliation_errors.add(1, attributes={"error_type": error_type})

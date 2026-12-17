@@ -50,6 +50,7 @@ from nhx.core.jobs.app.constants import (
     IMAGE_DIGEST_AT_SAVE,
     IMAGE_DIGEST_STEP,
     JOB_TASK_CLEANUP_PENDING_KEY,
+    PAUSE_REASON,
     STORAGE_RECLAIMED_AT,
 )
 from nhx.core.jobs.app.lifecycle import (
@@ -1370,6 +1371,7 @@ class JobDispatcher:
                 step_to_save.error_details = error_details
             if status == HelixJobStatus.RESUMING:
                 clear_image_comparison(step_to_save.status_details)
+                step_to_save.status_details.pop(PAUSE_REASON, None)
             if status_details:
                 step_to_save.status_details = self._update_status_details_object(
                     step_to_save.status_details, status_details
