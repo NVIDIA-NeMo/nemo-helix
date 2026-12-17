@@ -92,7 +92,16 @@ def test_schedule_starts_process_and_stages_environment(
     mock_jobs_client.update_attempt_step_task.assert_called()
 
 
-@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_PRINCIPAL",
+        "NEMO_JOB_SECRETS",
+        NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
+    ],
+)
 def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, name
 ):
@@ -460,11 +469,6 @@ def test_schedule_preserves_uds_otlp_metadata_in_runtime_env(mock_nemo_client, t
     )
     backend = _subprocess_backend(mock_nemo_client, tmp_path, platform_config)
     step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "true"])
-    step.step_spec.environment = [
-        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR, value="http://other.example"),
-        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR, value="tcp"),
-        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR, value="/tmp/other.sock"),
-    ]
     captured_env = {}
 
     def fake_create_otel_logger(*, env, **_kwargs):
