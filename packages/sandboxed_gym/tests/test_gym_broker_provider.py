@@ -62,6 +62,8 @@ async def test_borrow_exec_transfer_and_close_over_broker(broker, tmp_path, monk
     assert len(specs) == 1 and specs[0].resources.cpu == 2 and specs[0].resources.memory_mib == 8192
     assert specs[0].ready_timeout_s == 210 and specs[0].ttl_s == 9000
     descriptor = json.loads(json.dumps(await owner.serialize(scope="operate")))
+    assert descriptor["sandbox_id"] == owner.sandbox_id
+    assert descriptor["sandbox_id"].startswith("ep_")
     assert "test-token" not in str(descriptor) and "http:" not in str(descriptor)
     guest = await gym.AsyncSandbox.connect(descriptor, provider=provider())
     assert await guest.status() == gym.SandboxStatus.RUNNING
