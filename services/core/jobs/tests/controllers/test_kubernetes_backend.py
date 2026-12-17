@@ -1376,6 +1376,8 @@ def test_kubernetes_job_rejects_reserved_step_auth_env_vars(kubernetes_job, cpu_
     [
         ("NHX_PRINCIPAL", None, "NHX_PRINCIPAL"),
         ("NEMO_JOB_SECRETS", None, "NEMO_JOB_SECRETS"),
+        ("NEMO_JOB_UID", None, "NEMO_JOB_UID"),
+        ("NEMO_JOB_ATTEMPT_ID", None, "NEMO_JOB_ATTEMPT_ID"),
         (
             NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
             None,
@@ -1531,6 +1533,21 @@ def test_schedule_from_resuming_existing_job(kubernetes_job, cpu_execution_provi
     kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
     kubernetes_job._batch_v1.patch_namespaced_job.assert_called_once()
     assert kubernetes_job._batch_v1.patch_namespaced_job.call_args.kwargs["body"] == {"spec": {"suspend": False}}
+
+
+def test_resume_rejects_reserved_step_env_before_unsuspending_job(
+    kubernetes_job, cpu_execution_provider, test_step_resuming
+):
+    kubernetes_job._batch_v1.read_namespaced_job.return_value.spec.suspend = True
+    test_step_resuming.step_spec.environment.append(
+        HelixJobEnvironmentVariable(name="NEMO_JOB_ATTEMPT_ID", value="other-attempt")
+    )
+
+    with pytest.raises(ValueError, match="NEMO_JOB_ATTEMPT_ID"):
+        kubernetes_job.schedule(cpu_execution_provider, test_step_resuming)
+
+    kubernetes_job._batch_v1.patch_namespaced_job.assert_not_called()
+    kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
 
 
 def test_schedule_from_resuming_finished_job_is_replaced(kubernetes_job, cpu_execution_provider, test_step_resuming):
@@ -4300,6 +4317,24 @@ def test_schedule_fails_closed_when_network_policy_cannot_be_created(
     with pytest.raises(FailedToScheduleError):
         kubernetes_job.schedule(cpu_execution_provider, _step_with_network(test_step_pending))
 
+    kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
+
+
+def test_schedule_refuses_a_reserved_step_env_name_before_creating_any_resource(
+    kubernetes_job, cpu_execution_provider, test_step_pending
+):
+    kubernetes_job._execution_profile_config.step_network_policies_enabled = True
+    kubernetes_job._core_v1 = MagicMock()
+    kubernetes_job._networking_v1 = MagicMock()
+    step = _step_with_network(test_step_pending)
+    assert step.step_spec is not None
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name="NEMO_JOB_UID", value="id-other")]
+
+    with pytest.raises(ValueError, match="NEMO_JOB_UID"):
+        kubernetes_job.schedule(cpu_execution_provider, step)
+
+    kubernetes_job._core_v1.create_namespaced_config_map.assert_not_called()
+    kubernetes_job._networking_v1.create_namespaced_network_policy.assert_not_called()
     kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
 
 

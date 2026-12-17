@@ -56,6 +56,7 @@ from nhx.core.jobs.controllers.backends.base import (
     require_staleness_timeout_seconds,
     staleness_error_message,
     step_ttl_seconds_active,
+    validate_step_environment,
 )
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
@@ -225,6 +226,11 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         With ``num_nodes > 1`` the Job is an indexed Job with one pod per node, plus a headless
         Service so the pods can reach the leader (index 0) by name.
         """
+
+        # A suspended Job resumes without rebuilding its pod template. Validate before
+        # unsuspending it or creating a ConfigMap and NetworkPolicy for a new Job.
+        environment = step.step_spec.environment if step.step_spec else None
+        validate_step_environment(environment or [], source="Job step environment keys")
 
         job_name = name_for_step(step)
         multi_node = num_nodes > 1

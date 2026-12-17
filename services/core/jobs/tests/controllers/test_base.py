@@ -12,7 +12,16 @@ from urllib.parse import urlunsplit
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
 from nhx.common.config import HelixConfig
-from nhx.common.jobs.constants import EPHEMERAL_TASK_STORAGE_PATH_ENVVAR, PERSISTENT_JOB_STORAGE_PATH_ENVVAR
+from nhx.common.jobs.constants import (
+    EPHEMERAL_TASK_STORAGE_PATH_ENVVAR,
+    NEMO_JOB_ATTEMPT_ID_ENVVAR,
+    NEMO_JOB_ID_ENVVAR,
+    NEMO_JOB_STEP_ENVVAR,
+    NEMO_JOB_TASK_ENVVAR,
+    NEMO_JOB_UID_ENVVAR,
+    NEMO_JOB_WORKSPACE_ENVVAR,
+    PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
+)
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.providers import ContainerSpec, CPUExecutionProvider
@@ -121,6 +130,25 @@ class TestManagedJobReservedEnvironment:
     def test_step_validation_rejects_reserved_names_for_plain_and_secret_entries(self, name):
         for entry in (
             HelixJobEnvironmentVariable(name=name, value="x"),
+            HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name="s")),
+        ):
+            with pytest.raises(ValueError, match=name):
+                validate_step_environment([entry], source="Job step environment keys")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            NEMO_JOB_ID_ENVVAR,
+            NEMO_JOB_UID_ENVVAR,
+            NEMO_JOB_ATTEMPT_ID_ENVVAR,
+            NEMO_JOB_WORKSPACE_ENVVAR,
+            NEMO_JOB_STEP_ENVVAR,
+            NEMO_JOB_TASK_ENVVAR,
+        ],
+    )
+    def test_step_validation_rejects_job_identity_names(self, name):
+        for entry in (
+            HelixJobEnvironmentVariable(name=name, value="other-job"),
             HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name="s")),
         ):
             with pytest.raises(ValueError, match=name):

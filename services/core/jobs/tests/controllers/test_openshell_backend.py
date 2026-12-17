@@ -530,7 +530,7 @@ class TestSchedule:
         env = dict(request.spec.environment)
         assert env["NHX_BASE_URL"] == "http://localhost:8080"
 
-    @pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+    @pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS", "NEMO_JOB_UID", "NEMO_JOB_ATTEMPT_ID"])
     def test_step_env_cannot_override_platform_injected_names(
         self, mock_nemo_client, mock_platform_config, test_step_pending, name
     ) -> None:
