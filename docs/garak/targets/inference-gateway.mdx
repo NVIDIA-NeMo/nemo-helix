@@ -97,4 +97,6 @@ target = garak.targets.create(
 )
 ```
 
-This is fine for one-off testing. Use a generator that honors `uri`, such as `nim.NVOpenAIChat`; `openai.OpenAIGenerator` ignores it. For anything you expect to re-run as the platform's providers evolve, prefer `nhx_uri_spec` so the indirection is preserved.
+This is fine for one-off testing. Use a generator that honors `uri`, such as `nim.NVOpenAIChat`; `openai.OpenAIGenerator` ignores it.
+
+`nim.NVOpenAIChat` sends the `NIM_API_KEY` environment variable as its API key. If your endpoint requires authentication, set `NIM_API_KEY` in the environment that runs the audit. Targets routed through `nhx_uri_spec` don't need it, because the Inference Gateway uses the provider's configured key. For anything you expect to re-run as the platform's providers evolve, prefer `nhx_uri_spec` so the indirection is preserved.
