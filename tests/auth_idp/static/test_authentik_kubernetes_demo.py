@@ -1468,7 +1468,8 @@ def test_authentik_runner_rejects_removed_bare_compose_and_k8s_aliases() -> None
 
 def test_authentik_ci_workflow_uses_explicit_test_actions() -> None:
     workflow = _load_yaml(Path(".github/workflows/e2e.yaml"))
-    matrix_include = workflow["jobs"]["python-auth-idp-e2e-test"]["strategy"]["matrix"]["include"]
+    job = workflow["jobs"]["python-auth-idp-e2e-test"]
+    matrix_include = job["strategy"]["matrix"]["include"]
 
     commands_by_runtime = {
         entry["runtime"]: entry["command"] for entry in matrix_include if entry.get("provider") == "authentik"
@@ -1476,9 +1477,14 @@ def test_authentik_ci_workflow_uses_explicit_test_actions() -> None:
 
     assert commands_by_runtime == {
         "authentik-compose": "test compose --gateway-port 18080",
-        "authentik-compose-id-token": "test compose --gateway-port 18080",
         "authentik-kubernetes": "test k8s --runtime kind --gateway-port 18082",
     }
+
+    id_token_step = next(
+        step for step in job["steps"] if step.get("env", {}).get("NHX_AUTHENTIK_COMPOSE_ID_TOKEN") == "1"
+    )
+    assert id_token_step["if"] == "matrix.runtime == 'authentik-compose'"
+    assert "contrib/auth/authentik/run.sh test compose" in id_token_step["run"]
 
 
 def test_authentik_ci_workflow_does_not_carry_separate_k3d_runner() -> None:

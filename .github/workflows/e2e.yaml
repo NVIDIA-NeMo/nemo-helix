@@ -802,11 +802,6 @@ jobs:
             command: test compose --gateway-port 18080
             namespace: nemo-authentik
           - provider: authentik
-            runtime: authentik-compose-id-token
-            backend: compose
-            command: test compose --gateway-port 18080
-            namespace: nemo-authentik
-          - provider: authentik
             runtime: authentik-kubernetes
             backend: kubernetes
             command: test k8s --runtime kind --gateway-port 18082
@@ -917,7 +912,6 @@ jobs:
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
           IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
           BAKE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
-          NHX_AUTHENTIK_COMPOSE_ID_TOKEN: ${{ matrix.runtime == 'authentik-compose-id-token' && '1' || '0' }}
           NHX_AUTHENTIK_COMPOSE_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET }}
@@ -925,6 +919,18 @@ jobs:
           NHX_ZITADEL_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_ZITADEL_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_ZITADEL_K8S_IMAGE_PULL_SECRET }}
           NHX_ZITADEL_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}
+      - name: Run Authentik Compose ID-token test
+        if: matrix.runtime == 'authentik-compose'
+        run: >
+          contrib/auth/authentik/run.sh test compose --gateway-port 18080
+          --image "${IMAGE_REGISTRY}/nhx-api:${BAKE_TAG}"
+        env:
+          _TYPER_FORCE_DISABLE_TERMINAL: "1"
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs/id-token
+          IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+          BAKE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+          NHX_AUTHENTIK_COMPOSE_ID_TOKEN: "1"
+          NHX_AUTHENTIK_COMPOSE_JUNIT_XML: report-auth-idp-authentik-compose-id-token.xml
       # run.sh writes cluster diagnostics into E2E_SERVICES_LOG_DIR before it deletes the cluster.
       - name: Upload test artifacts
         if: always()
@@ -935,6 +941,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             report-auth-idp-${{ matrix.runtime }}.xml
+            report-auth-idp-authentik-compose-id-token.xml
             ${{ runner.temp }}/e2e-services-logs/
       - name: Delete kind cluster
         if: always() && matrix.backend == 'kubernetes'
