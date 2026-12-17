@@ -119,3 +119,25 @@ ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Cancel entr
 - Throw from `onCancel` instead of toasting your own error, so a failure closes the modal with one error toast that shows the API detail. The modal shows no success toast: announce the result from the mutation, e.g. with `useAnnounceCancellation`.
 
 ESLint (`no-restricted-syntax`) fails on a modal other than `CancelConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Cancel.
+
+### Rows that open a page
+
+A table row that opens another page names that page, so hovering or focusing the row starts loading its code. Use `useRowLinks` from `@nemo/common/src/hooks/useRowNavigation` and spread the result onto the data view; the click also opens a new tab on Cmd, Ctrl, or middle click.
+
+```tsx
+const rowLinks = useRowLinks((row: EvaluateJob) =>
+  row.name ? getEvaluationResultDetailsRoute(workspace, row.name) : undefined
+);
+
+<StudioDataView<EvaluateJob>
+  {...rowLinks}
+  dataViewState={dataViewState}
+  makeColumns={makeColumns}
+/>;
+```
+
+- When the click does more than open the page, such as priming the detail query (see `VirtualModelsDataView`), keep `onRowClick` and also pass `getRowHref`.
+- When a table hands row clicks to its parent page, give it a matching href prop, such as `getAgentRowHref` on `AgentsTable` or `getModelHref` on `CustomModelsDataView`, and pass it on as `getRowHref`.
+- A row that opens a panel on the current page, such as Deployments, needs neither.
+
+ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on `navigate` or `openRow` inside an `onRowClick` when the element passes no `get…Href` prop.
