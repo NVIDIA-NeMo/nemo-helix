@@ -110,6 +110,11 @@ def frozen_tasks_bytes(spec: dict) -> bytes:
     return canonical.encode("utf-8")
 
 
+def snapshot_bytes(spec: AgentEvalSpec) -> bytes:
+    """Serialize the resolved inputs shared by agent-evaluate jobs and taskset runs."""
+    return frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS)))
+
+
 def frozen_tasks_digest(spec: dict) -> str:
     """The versioned digest of ``spec``'s ``tasks`` and ``trials``, as JSON (``model_dump(mode="json")``).
 
@@ -152,7 +157,7 @@ async def freeze_tasks_in_file(
         name=f"{FROZEN_TASKS_FILESET_PREFIX}{secrets.token_hex(8)}",
         path=FROZEN_TASKS_PATH,
         # The same JSON the step config's digest was computed from, so the file's bytes match it.
-        body=frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS))),
+        body=snapshot_bytes(spec),
         description=f"Tasks frozen for {job}.",
         what="frozen tasks",
     )

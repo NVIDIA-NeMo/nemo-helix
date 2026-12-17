@@ -719,7 +719,15 @@ The bundle:
 agent-eval-results/
   report.html     # summary and every score; open in a browser
   summary.json    # the scores `runs results` shows
+  frozen_tasks.json  # all planned tasks in submission order, even for partial results
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
+```
+
+Compare the SHA-256 of `frozen_tasks.json` with `run.frozen_tasks_digest` in run status. The bundle omits the file for older runs without a digest or when `result_ignore_patterns` excludes it.
+
+```bash
+nemo evals runs status "$RUN_ID" --workspace "$WS" --json | jq -r '.run.frozen_tasks_digest'
+shasum -a 256 "$RUN_ID/agent-eval-results/frozen_tasks.json"
 ```
 
 Read the trials in Python:
