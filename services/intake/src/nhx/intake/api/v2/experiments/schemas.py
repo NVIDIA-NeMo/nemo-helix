@@ -184,6 +184,9 @@ class EvaluationPatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_id: str | None = Field(
+        default=None, description="Reject the patch with 409 if the name now refers to a different Evaluation ID."
+    )
     experiment_ids: list[str] | None = Field(
         default=None,
         description=(
@@ -192,7 +195,11 @@ class EvaluationPatchRequest(BaseModel):
         ),
     )
     source_link: AnyUrl | None = Field(default=None, description="Optional URL for the source evaluation.")
-    metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata.")
+    metadata: dict[str, str] | None = Field(default=None, description="Replace all producer metadata. Null clears it.")
+    metadata_updates: dict[str, str] | None = Field(
+        default=None,
+        description="Set only these metadata keys, preserving other keys. Cannot be combined with metadata.",
+    )
     description: str | None = Field(default=None, description="Human-readable description.")
     parent_evaluation_id: str | None = Field(
         default=None,
@@ -203,6 +210,12 @@ class EvaluationPatchRequest(BaseModel):
         default=None,
         description="Human- or agent-authored explanation of the evaluation's outcome (e.g. why it was killed).",
     )
+
+    @model_validator(mode="after")
+    def _check_metadata_update(self) -> Self:
+        if self.metadata_updates is not None and "metadata" in self.model_fields_set:
+            raise ValueError("metadata and metadata_updates are mutually exclusive.")
+        return self
 
 
 class ExperimentResponse(BaseModel):
