@@ -1062,6 +1062,7 @@ def test_docker_job_schedule_with_secrets(docker_job, docker_client_mock):
                     ),
                 ),
             ],
+            secret_ids={"default/test-secret": "secret-test"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -1087,14 +1088,14 @@ def test_docker_job_schedule_with_secrets(docker_job, docker_client_mock):
     # Ensure environment variables include the secret content
     env_vars = container_args.get("environment", {})
     assert "NEMO_JOB_SECRETS" in env_vars
-    assert "SECRET_ENV_VAR=default/test-secret" in env_vars["NEMO_JOB_SECRETS"]
+    assert env_vars["NEMO_JOB_SECRETS"] == "SECRET_ENV_VAR=default/test-secret#secret-test"
 
 
 def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job, docker_client_mock):
     """NEMO_JOB_SECRETS is correctly formatted for same-workspace and cross-workspace secret refs.
 
     Jobs can reference secrets from other workspaces when the user has permissions.
-    Format must be ENV_VAR=workspace/secret_name per SECRETS.md; cross-workspace refs
+    Format must be ENV_VAR=workspace/secret_name#secret_id per SECRETS.md; cross-workspace refs
     use the explicit workspace/secret_name from from_secret.name.
     """
     provider = CPUExecutionProvider(container=ContainerSpec(image="test-image:latest"))
@@ -1124,6 +1125,7 @@ def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job,
                     from_secret=HelixJobSecretEnvironmentVariableRef(name="other-ws/shared-secret"),
                 ),
             ],
+            secret_ids={"default/local-secret": "secret-local", "other-ws/shared-secret": "secret-shared"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -1140,15 +1142,15 @@ def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job,
     nemo_secrets = env_vars.get("NEMO_JOB_SECRETS", "")
 
     # Same-workspace ref (no "/" in name) uses step workspace: default/local-secret
-    assert "LOCAL_SECRET=default/local-secret" in nemo_secrets
+    assert "LOCAL_SECRET=default/local-secret#secret-local" in nemo_secrets
     # Cross-workspace ref ("other-ws/shared-secret") is passed through as other-ws/shared-secret
-    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret" in nemo_secrets
+    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared" in nemo_secrets
     # Comma-separated, order may vary
     parts = [p.strip() for p in nemo_secrets.split(",")]
     assert len(parts) == 2
     assert set(parts) == {
-        "LOCAL_SECRET=default/local-secret",
-        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret",
+        "LOCAL_SECRET=default/local-secret#secret-local",
+        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared",
     }
 
 
