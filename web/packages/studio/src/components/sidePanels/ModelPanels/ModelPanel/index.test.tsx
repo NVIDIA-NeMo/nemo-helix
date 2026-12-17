@@ -4,7 +4,7 @@
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
 import { ModelPanel } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
+import { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { render, screen } from '@testing-library/react';
@@ -100,7 +100,7 @@ describe('ModelPanel', () => {
           <MemoryRouter>
             <ModelPanel
               model={minimalModelEntity}
-              defaultTab={ModelDetailTab.Chat}
+              defaultTab={ModelPanelTab.Chat}
               open
               onOpenChange={() => {}}
               {...props}

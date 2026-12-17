@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
@@ -20,6 +21,7 @@ import {
   getWorkspaceCustomizationJobListRoute,
   getWorkspaceInferenceProvidersRoute,
   getBaseModelDetailRoute,
+  getModelCompareRoute,
   getModelDetailRoute,
   getNewFilesetRoute,
 } from '@studio/routes/utils';
@@ -141,7 +143,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: ModelDetailTab.Chat,
+        tab: ModelPanelTab.Chat,
       })
     ).toBe('/workspaces/my-workspace/base-models/my-model/chat');
   });
@@ -150,7 +152,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: ModelDetailTab.Details,
+        tab: ModelPanelTab.Details,
       })
     ).toBe('/workspaces/my-workspace/base-models/my-model/details');
   });
@@ -173,7 +175,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: ModelDetailTab.Chat,
+        tab: ModelPanelTab.Chat,
         searchParams,
       })
     ).toBe('/workspaces/my-workspace/base-models/my-model/chat?s=llama');
@@ -208,7 +210,7 @@ describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
       getWorkspaceCustomizationJobListRoute(workspace, {
         model: 'my-model',
         adapter: 'my-adapter',
-        tab: ModelDetailTab.Chat,
+        tab: ModelPanelTab.Chat,
       })
     ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/adapters/my-adapter/chat');
   });
@@ -310,6 +312,15 @@ describe('getDatasetDetailRoute', () => {
   });
 });
 
+describe('getModelCompareRoute', () => {
+  it('opens the Playground, preselecting a model when given', () => {
+    expect(getModelCompareRoute('ws')).toBe('/workspaces/ws/playground');
+    expect(getModelCompareRoute('ws', { model: 'ws/my-model' })).toBe(
+      '/workspaces/ws/playground?model=ws%2Fmy-model'
+    );
+  });
+});
+
 describe('getModelDetailRoute', () => {
   it('builds model and adapter paths under fine-tune', () => {
     expect(getModelDetailRoute('ws', 'my-model')).toBe('/workspaces/ws/fine-tune/models/my-model');
@@ -323,8 +334,11 @@ describe('getModelDetailRoute', () => {
       '/workspaces/ws/fine-tune/models/my-model/training'
     );
     expect(
-      getModelDetailRoute('ws', 'my-model', { adapterName: 'my-adapter', tab: ModelDetailTab.Chat })
-    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/chat');
+      getModelDetailRoute('ws', 'my-model', {
+        adapterName: 'my-adapter',
+        tab: ModelDetailTab.Evaluations,
+      })
+    ).toBe('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter/evaluations');
     expect(getModelDetailRoute('ws', 'my-model', { tab: ModelDetailTab.Details })).toBe(
       '/workspaces/ws/fine-tune/models/my-model'
     );

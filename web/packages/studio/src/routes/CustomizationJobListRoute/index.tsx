@@ -96,12 +96,8 @@ export const CustomizationJobListRoute: FC = () => {
           workspace={workspace}
           onRowClick={(model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => {
             if (MODEL_DETAILS_ENABLED) {
-              navigate(
-                getModelDetailRoute(workspace, model.name, {
-                  adapterName: adapter?.name,
-                  tab,
-                })
-              );
+              // The detail page's Details tab holds the chat too, so both panel tabs land there.
+              navigate(getModelDetailRoute(workspace, model.name, { adapterName: adapter?.name }));
               return;
             }
             navigate(

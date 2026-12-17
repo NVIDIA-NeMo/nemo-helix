@@ -11,8 +11,8 @@ import { Empty } from '@studio/components/Empty';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { LIVE_STATUSES } from '@studio/hooks/useBaseModelDeploymentReadiness';
 import type { DeploymentIndicatorState } from '@studio/hooks/useModelDeploymentStatuses';
+import { LineageCard } from '@studio/routes/ModelDetailRoute/DeploymentTab/LineageCard';
 import { ServedView } from '@studio/routes/ModelDetailRoute/DeploymentTab/ServedView';
-import { LineageCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/LineageCard';
 import { getWorkspaceDeploymentDetailsRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 

@@ -38,10 +38,15 @@ export const ModelDetailActions: FC<ModelDetailActionsProps> = ({
 
   switch (selectedTab) {
     case ModelDetailTab.Details:
-      // A base model can only be deleted while no provider serves it.
-      return parent === 'catalog' ? (
-        <DetailsActions model={model} canDelete={!adapter && !model.model_providers?.length} />
-      ) : null;
+      return (
+        <DetailsActions
+          model={model}
+          adapter={adapter}
+          parent={parent}
+          baseDeployment={lineage.baseDeployment}
+          runEvaluationRoute={runEvaluationRoute}
+        />
+      );
     case ModelDetailTab.Deployment:
       return (
         <DeploymentActions model={model} adapter={adapter} deployment={lineage.baseDeployment} />

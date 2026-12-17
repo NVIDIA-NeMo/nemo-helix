@@ -49,11 +49,10 @@ import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModels
 import { FinetuningTypeFilterField } from '@studio/components/dataViews/CustomModelsDataView/FinetuningTypeFilterField';
 import { KindTag } from '@studio/components/dataViews/CustomModelsDataView/KindTag';
 import { BaseModelSearchFilterField } from '@studio/components/FilterFields';
-import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
+import { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { DELETE_ADAPTER_DESCRIPTION, DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { useCustomizationJobsForModels } from '@studio/hooks/useCustomizationJobsForModels';
 import { useModelDeploymentStatuses } from '@studio/hooks/useModelDeploymentStatuses';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getNewCustomizationJobRoute,
   getWorkspaceCustomizationJobDetailsRoute,
@@ -420,7 +419,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                         label: 'Model details',
                         onSelect: () => {
                           const adapter = adapterMap.get(parentModel.id)?.get(row.name);
-                          onRowClick?.(parentModel, ModelDetailTab.Details, adapter);
+                          onRowClick?.(parentModel, ModelPanelTab.Details, adapter);
                         },
                       },
                       ...jobEntries,
@@ -440,11 +439,11 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                     actions: [
                       {
                         label: 'Model details',
-                        onSelect: () => onRowClick?.(row, ModelDetailTab.Details),
+                        onSelect: () => onRowClick?.(row, ModelPanelTab.Details),
                       },
                       {
                         label: 'Chat Playground',
-                        onSelect: () => onRowClick?.(row, ModelDetailTab.Chat),
+                        onSelect: () => onRowClick?.(row, ModelPanelTab.Chat),
                       },
                       ...jobEntries,
                       ...deployEntries,
@@ -488,9 +487,9 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
         onRowClick={(row: ModelTableRow) => {
           if (row._parentModel) {
             const adapter = adapterMap.get(row._parentModel.id)?.get(row.name);
-            onRowClick?.(row._parentModel, ModelDetailTab.Details, adapter);
+            onRowClick?.(row._parentModel, ModelPanelTab.Details, adapter);
           } else {
-            onRowClick?.(row, ModelDetailTab.Details);
+            onRowClick?.(row, ModelPanelTab.Details);
           }
         }}
         attributes={{

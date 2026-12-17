@@ -144,6 +144,24 @@ export const modelsHandlers = [
     }
   ),
 
+  // Get a single model, from the list's models or the fully-populated model detail fixtures
+  http.get<{ workspace: string; name: string }, never, ModelEntity>(
+    `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models/:name`,
+    async ({ params: { workspace, name } }) => {
+      const listed = await import('@studio/mocks/entity-store/models');
+      const { modelDetailFixtures } =
+        await import('@studio/mocks/entity-store/modelDetailFixtures');
+      const model = [
+        listed.entityStoreBaseModel1,
+        listed.entityStorePromptTunedModel1,
+        listed.entityStoreCustomizedModel1,
+        listed.entityStoreModelWithFileset,
+        ...modelDetailFixtures,
+      ].find((candidate) => candidate.workspace === workspace && candidate.name === name);
+      return model ? HttpResponse.json(model) : new HttpResponse(null, { status: 404 });
+    }
+  ),
+
   // OPTIONS preflight request for CORS
   http.options(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models`, () => {
     return new HttpResponse(null, { status: 204 });

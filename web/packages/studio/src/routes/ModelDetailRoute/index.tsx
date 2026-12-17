@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
-import { toInferenceModelName } from '@nemo/common/src/utils/models';
+import {
+  isBaseModel,
+  toInferenceModelEntityId,
+  toInferenceModelName,
+} from '@nemo/common/src/utils/models';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
-import { Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
+import { Anchor, Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { CustomizationOverview } from '@studio/components/CustomizationOverview';
-import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import { EvaluationResultsDataView } from '@studio/components/dataViews/EvaluationResultsDataView';
 import { DetailPageLayout, type DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -24,7 +29,7 @@ import { useModelLineage } from '@studio/hooks/useModelLineage';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { LogsTab } from '@studio/routes/CustomizationJobDetailsRoute/LogsTab';
-import { ChatTab } from '@studio/routes/ModelDetailRoute/ChatTab';
+import { AdaptersTab } from '@studio/routes/ModelDetailRoute/AdaptersTab';
 import { type ModelDetailParent, ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeploymentTab } from '@studio/routes/ModelDetailRoute/DeploymentTab';
 import { DetailsTab } from '@studio/routes/ModelDetailRoute/DetailsTab';
@@ -75,7 +80,12 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
         ? { href: getWorkspaceBaseModelsRoute(workspace), slotLabel: 'Model Catalog' }
         : { href: getCustomizationJobListRoute(workspace), slotLabel: 'Fine-tuning' },
       ...(adapterName
-        ? [{ href: getModelDetailRoute(workspace, modelName), slotLabel: modelName }]
+        ? [
+            {
+              href: getModelDetailRoute(workspace, modelName, { tab: ModelDetailTab.Adapters }),
+              slotLabel: modelName,
+            },
+          ]
         : []),
       { slotLabel: name },
     ],
@@ -83,9 +93,11 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
 
   // The job tabs stay visible but disabled while the lookup runs, and go away if there is no job.
   const hasJobTabs = job.isLoading || Boolean(job.jobName);
+  // Adapters are trained on base models, and an adapter has none of its own.
+  const hasAdaptersTab = !adapterName && Boolean(model && isBaseModel(model));
   const tabs: DetailPageTab<ModelDetailTab>[] = [
     { value: ModelDetailTab.Details, label: 'Details' },
-    { value: ModelDetailTab.Chat, label: 'Chat' },
+    ...(hasAdaptersTab ? [{ value: ModelDetailTab.Adapters, label: 'Adapters' }] : []),
     { value: ModelDetailTab.Evaluations, label: 'Evaluations' },
     { value: ModelDetailTab.Files, label: 'Files' },
     { value: ModelDetailTab.Deployment, label: 'Deployment' },
@@ -218,8 +230,10 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
   const finetuningType = adapter?.finetuning_type ?? model.finetuning_type;
   const tags = [
     finetuningType ? formatFinetuningType(finetuningType) : undefined,
-    adapter ? `Model: ${model.name}` : model.base_model && `Base: ${model.base_model}`,
+    !adapter && model.base_model ? `Base: ${model.base_model}` : undefined,
   ].filter(Boolean);
+  // The name code sends: workspace-qualified, and for an adapter the gateway's composite.
+  const inferenceModelId = toInferenceModelEntityId(model, adapter);
 
   return (
     <AccessibleTitle title={`Model details for ${name}`}>
@@ -227,15 +241,27 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
         title={name}
         slotBadges={
           <>
-            <DeploymentStatusBadge state={lineage.deployment} isAdapter={Boolean(adapter)} />
+            <CopyButton
+              kind="tertiary"
+              color="neutral"
+              aria-label="Copy model name for inference"
+              title={`Copy ${inferenceModelId}`}
+              text={inferenceModelId}
+            />
             {tags.map((tag) => (
               <Badge key={tag} kind="solid" color="gray">
                 {tag}
               </Badge>
             ))}
+            {adapter && (
+              <Anchor kind="standalone" asChild>
+                <Link to={getModelDetailRoute(workspace, model.name)}>
+                  Base model: {model.name}
+                </Link>
+              </Anchor>
+            )}
           </>
         }
-        slotDescription={(adapter ?? model).description}
         tabs={tabs}
         selectedTab={selectedTab}
         onTabChange={(tab) => navigate(getTabRoute(tab))}
@@ -252,19 +278,20 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
       >
         <TabsContent
           value={ModelDetailTab.Details}
-          className="min-h-0 flex-1 overflow-y-auto p-0 pt-6"
+          // The whole view scrolls. A size container, so the sticky chat can match its height.
+          className="min-h-0 flex-1 overflow-y-auto p-0 py-6 [container-type:size]"
         >
           <DetailsTab model={model} adapter={adapter} lineage={lineage} jobRecord={jobDetails} />
         </TabsContent>
 
-        <TabsContent value={ModelDetailTab.Chat} className="flex min-h-0 flex-1 p-0 pt-6">
-          <ChatTab
-            // The baseline panel is seeded once, so start over on another model or adapter.
-            key={`${model.workspace}/${model.name}:${adapter?.name ?? ''}`}
-            model={model}
-            adapter={adapter}
-          />
-        </TabsContent>
+        {hasAdaptersTab && (
+          <TabsContent
+            value={ModelDetailTab.Adapters}
+            className="flex min-h-0 flex-1 flex-col items-stretch overflow-y-auto p-0 pt-6"
+          >
+            <AdaptersTab model={model} />
+          </TabsContent>
+        )}
 
         <TabsContent
           value={ModelDetailTab.Evaluations}

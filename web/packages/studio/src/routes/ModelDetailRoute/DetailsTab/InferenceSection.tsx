@@ -2,23 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { DetailSection } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailSection';
-import { FieldGrid } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/FieldGrid';
+import type { KeyValueGroupItemData } from '@nvidia/foundations-react-core';
+import { CopyableValue } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/CopyableValue';
+import { DetailKVSection } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailKVSection';
 import type { FC } from 'react';
 
-export const InferenceSection: FC<{ model: ModelEntity }> = ({ model }) => {
+export interface InferenceSectionProps {
+  model: ModelEntity;
+}
+
+/** The external endpoint the model is served from; renders nothing when it has none. */
+export const InferenceSection: FC<InferenceSectionProps> = ({ model }) => {
   const { url, model_id: modelId } = model.api_endpoint ?? {};
-  return (
-    <DetailSection
-      heading="Inference"
-      description="The external endpoint this model is served from."
-    >
-      <FieldGrid
-        fields={[
-          { label: 'API Endpoint', value: url },
-          { label: 'Model ID', value: modelId },
-        ]}
-      />
-    </DetailSection>
-  );
+  const rows: KeyValueGroupItemData[] = [
+    ...(url
+      ? [
+          {
+            slotLabel: 'API Endpoint',
+            slotValue: <CopyableValue value={url} label="API endpoint" />,
+          },
+        ]
+      : []),
+    ...(modelId
+      ? [{ slotLabel: 'Model ID', slotValue: <CopyableValue value={modelId} label="model ID" /> }]
+      : []),
+  ];
+
+  return <DetailKVSection title="Inference" rows={rows} />;
 };
