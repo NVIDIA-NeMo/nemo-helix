@@ -9,9 +9,8 @@ labels: [NeMo]
 
 This container runs NeMo Gym environments inside the sandbox a NeMo Helix GRPO
 training job provisions. It carries the NeMo Gym version the NeMo Helix RL
-training container runs, the sandbox host runtime, and prefetched environments
-for the policy model server and the built-in math environment. Build custom
-Gym environment images from it.
+training container runs, the sandbox host runtime, and a prefetched environment
+for the policy model server. Build custom Gym environment images from it.
 
 ### Resources
 

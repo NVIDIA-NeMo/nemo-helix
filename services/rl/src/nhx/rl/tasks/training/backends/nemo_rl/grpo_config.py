@@ -37,6 +37,7 @@ from nhx.rl.tasks.training.backends.nemo_rl.dpo_config import (
     _megatron_cfg_disabled,
 )
 from nhx.rl.tasks.training.backends.nemo_rl.sandbox_config import (
+    GYM_HOST_LAUNCHER,
     NemoGymSandboxedConfig,
     SandboxConfig,
     SandboxNetworkPolicy,
@@ -443,6 +444,9 @@ def _build_nemo_gym_env_config(
 
         sandbox = SandboxConfig(
             image=runtime_image,
+            # Named here, not left to the image's CMD, which OpenSandbox does not run. An
+            # environment image is built FROM nhx-gym-host-rl, so it has the launcher too.
+            entrypoint=[GYM_HOST_LAUNCHER],
             env_mount_path=SANDBOX_ENVIRONMENT_PATH,
             dataset_mount_path=SANDBOX_DATASET_PATH,
             # Sandbox mount is /job/work; ephemeral host work prefers /scratch or /tmp.
