@@ -130,6 +130,38 @@ describe('useBaseModelsCount', () => {
     expect(batchSizes).toEqual([50, 50, 20]);
   });
 
+  it('sends at most 4 overlap batches at a time', async () => {
+    const names = Array.from(
+      { length: 400 },
+      (_, index) => `model-${String(index).padStart(3, '0')}`
+    );
+    mockCatalog({ ws1: models(...names), default: models('only-default') });
+    const listModels = vi.mocked(modelsListModels).getMockImplementation();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(modelsListModels).mockImplementation(async (workspace, params) => {
+      const isOverlapBatch = !!(params as ListParams | undefined)?.filter?.name?.$in;
+      if (isOverlapBatch) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      try {
+        return await listModels!(workspace, params);
+      } finally {
+        if (isOverlapBatch) {
+          inFlight -= 1;
+        }
+      }
+    });
+
+    const { result } = renderHook(() => useBaseModelsCount({ workspace: 'ws1' }), createWrapper());
+
+    await waitFor(() => expect(result.current).toBe(401));
+    expect(listCalls('default').filter((params) => params.filter?.name?.$in)).toHaveLength(8);
+    expect(maxInFlight).toBe(4);
+  });
+
   it('reads every page of workspace names', async () => {
     const names = Array.from({ length: 1001 }, (_, index) => `model-${index}`);
     mockCatalog({ ws1: models(...names), default: models('only-default') });

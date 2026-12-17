@@ -5,6 +5,7 @@ import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
 import { DEFAULT_NAMESPACE } from '@nemo/common/src/constants';
 import { DEFAULT_PAGE_SIZE, QUERY_PREFIX_ENTITY_STORE } from '@nemo/common/src/constants/api';
 import { isBaseModel } from '@nemo/common/src/utils/models';
+import { runWithConcurrency } from '@nemo/common/src/utils/runWithConcurrency';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import type {
   ModelEntity,
@@ -192,6 +193,7 @@ export function useBaseModels({
 
 const MODEL_NAMES_PAGE_SIZE = 1000;
 const OVERLAP_NAMES_BATCH_SIZE = 50;
+const OVERLAP_REQUEST_CONCURRENCY = 4;
 
 const listAllModelNames = async (workspace: string, filter: ModelEntityFilter) => {
   const names: string[] = [];
@@ -216,13 +218,14 @@ const countModelsNamed = async (workspace: string, filter: ModelEntityFilter, na
   for (let start = 0; start < names.length; start += OVERLAP_NAMES_BATCH_SIZE) {
     batches.push(names.slice(start, start + OVERLAP_NAMES_BATCH_SIZE));
   }
-  const pages = await Promise.all(
-    batches.map((batch) =>
+  const pages = await runWithConcurrency(
+    batches,
+    (batch) =>
       modelsListModels(workspace, {
         filter: { ...filter, name: { $in: batch } } as ModelEntityFilter,
         page_size: 1,
-      })
-    )
+      }),
+    OVERLAP_REQUEST_CONCURRENCY
   );
   return pages.reduce((total, page) => total + getTotalResults(page), 0);
 };

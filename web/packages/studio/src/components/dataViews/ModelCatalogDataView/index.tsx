@@ -14,10 +14,7 @@ import {
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import type { StudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import {
-  FINE_TUNABLE_MODEL_FILTER,
-  getModelEntityChatStatus,
-} from '@nemo/common/src/utils/models';
+import { FINE_TUNABLE_MODEL_FILTER, getModelEntityChatStatus } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Select, Spinner } from '@nvidia/foundations-react-core';
 import { BaseModelCard } from '@studio/components/BaseModelCard';
