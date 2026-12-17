@@ -32,6 +32,7 @@ from controller import (
     clean_jobs,
     clean_results,
     execute_steps,
+    is_active,
     run_job_prefix,
     selected_steps,
     step_summary,
@@ -358,7 +359,7 @@ def clean_results_command(
             _verify_bundle_context(run_dir, base_url)
             if cluster.verify_run_fileset():
                 prefix = run_job_prefix(sweep.run_key)
-                active = any(job.status not in TERMINAL for job in cluster.jobs(prefix))
+                active = any(is_active(job) for job in cluster.jobs(prefix))
                 if has_gym and not active:
                     active = any(job.status not in TERMINAL for job in cluster.gym_jobs(prefix))
                 if active:

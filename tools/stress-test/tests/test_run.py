@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from cluster import ClusterWriteError, JobView
 from config import PodSize, Step, Sweep
-from controller import _release_barrier, _wait, clean_results, execute_steps, selected_steps
+from controller import _release_barrier, _wait, clean_jobs, clean_results, execute_steps, is_active, selected_steps
 from helix import ContextError
 from job_profile import ProfileFacts
 from records import cohort_path, marker_path, read_json, record_path, write_json
@@ -466,6 +466,45 @@ def test_unconfirmed_or_unknown_deletion_status_blocks_the_marker(
         )
     assert _run(tmp_path, _sweep(step), cluster, None, budget=10) == 1
     assert not marker_path(tmp_path, step.id).is_file()
+
+
+def test_unrecorded_draining_job_blocks_the_marker(tmp_path: Path) -> None:
+    class Stray(FakeCluster):
+        def create_job(
+            self,
+            name: str,
+            environment: dict[str, str],
+            pod: PodSize,
+            profile_name: str,
+            provider: str = "cpu",
+            image: str | None = None,
+        ) -> bool:
+            ok = super().create_job(name, environment, pod, profile_name, provider, image)
+            self.jobs_state["stress-exit-01-2"] = "deletion_pending"
+            return ok
+
+    step = _exit("exit-01", 1)
+    cluster = Stray()
+    cluster.delete_status = "deletion_pending"
+    assert _run(tmp_path, _sweep(step), cluster, None) == 1
+    assert not marker_path(tmp_path, step.id).is_file()
+
+
+def test_clean_jobs_treats_a_job_that_is_deleting_as_removed() -> None:
+    cluster = FakeCluster()
+    cluster.delete_status = "deletion_pending"
+    cluster.jobs_state.update({"stress-exit-01-1": "completed", "stress-exit-01-2": "error"})
+    clock = Clock()
+    assert clean_jobs(cluster, "stress-", clock=clock, sleep=lambda seconds: cluster.sleep(seconds, clock), budget=10)
+    assert set(cluster.jobs_state.values()) == {"deletion_pending"}
+
+
+@pytest.mark.parametrize(
+    ("status", "active"),
+    [("active", True), ("queued", True), ("completed", False), ("deletion_pending", False)],
+)
+def test_only_running_jobs_count_as_active(status: str, active: bool) -> None:
+    assert is_active(JobView("stress-exit-01-1", status)) is active
 
 
 def test_replacing_one_step_does_not_duplicate_another(tmp_path: Path) -> None:

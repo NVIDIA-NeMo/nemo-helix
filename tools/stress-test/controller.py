@@ -36,7 +36,7 @@ from records import (
 )
 
 TERMINAL = frozenset({"completed", "error", "cancelled"})
-DELETION_PENDING = "deletion_pending"
+DELETION_PENDING_STATUS = "deletion_pending"
 POLL_SECONDS = 2.0
 _CLOCK_ID = uuid4().hex
 log = logging.getLogger("stress")
@@ -183,7 +183,7 @@ def execute_step(
     workspace_clusters: Mapping[str, Cluster] | None = None,
     internal_base_url: str | None = None,
 ) -> bool:
-    """Finalize leftovers, submit the configured count once, then require an empty list."""
+    """Finalize leftovers, submit the configured count once, then require no unaccounted jobs."""
     owners = _owners(sweep, step, cluster, fileset, clusters, workspaces, workspace_clusters)
     spaces = list(owners)
     assignments = _assignments(sweep, step, spaces)
@@ -362,20 +362,20 @@ def clean_jobs(
     budget: float,
     poll_seconds: float = POLL_SECONDS,
 ) -> bool:
-    """Cancel non-terminal jobs, delete them, and fail if any prefix job remains."""
+    """Cancel non-terminal jobs, delete them, and fail if any prefix job is neither gone nor deleting."""
     started = clock()
     while True:
-        live = _live(cluster, prefix)
+        live = _undeleted(cluster, prefix)
         if not live:
             return True
         for job in live:
             if job.status not in TERMINAL:
                 cluster.cancel(job.name)
-        live = _live(cluster, prefix)
+        live = _undeleted(cluster, prefix)
         if live and all(job.status in TERMINAL for job in live):
             for job in live:
                 cluster.delete(job.name)
-            return not _live(cluster, prefix)
+            return not _undeleted(cluster, prefix)
         if clock() - started >= budget:
             return False
         sleep(poll_seconds)
@@ -404,6 +404,14 @@ def run_job_prefix(run_key: str) -> str:
 
 def _live(cluster: Cluster, prefix: str) -> list[JobView]:
     return [job for job in cluster.jobs(prefix) if job.name.startswith(prefix)]
+
+
+def is_active(job: JobView) -> bool:
+    return job.status not in TERMINAL and job.status != DELETION_PENDING_STATUS
+
+
+def _undeleted(cluster: Cluster, prefix: str) -> list[JobView]:
+    return [job for job in _live(cluster, prefix) if job.status != DELETION_PENDING_STATUS]
 
 
 def _marker_differs(run_dir: Path, step: Step, workspaces: int) -> bool:
@@ -450,7 +458,7 @@ def _step_jobs(
 
 def _drained(payload: dict[str, object], job: JobView) -> bool:
     """A job the platform is deleting after this run already saw it terminal."""
-    return job.status == DELETION_PENDING and any(status in TERMINAL for status in _history(payload))
+    return job.status == DELETION_PENDING_STATUS and any(status in TERMINAL for status in _history(payload))
 
 
 def _has_blocking_jobs(
@@ -463,6 +471,7 @@ def _has_blocking_jobs(
     for name, (_workspace, job, _observed_at) in _step_jobs(owners, prefix, clock).items():
         path = record_path(run_dir, step_id, name)
         if not path.is_file() or not _drained(read_json(path), job):
+            log.error("error %s: still listed as %s", name, job.status)
             return True
     return False
 
