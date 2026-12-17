@@ -15,6 +15,7 @@ from unittest.mock import patch
 import click
 import httpx
 import pytest
+import respx
 import typer
 from nemo_agents_plugin.cli import (
     MAX_ETHOS_STAGED_BYTES,
@@ -305,6 +306,30 @@ def test_agent_jobs_do_not_register_legacy_run_submit_verbs() -> None:
             assert f"No such command '{legacy_verb}'" in legacy_result.output
 
 
+def test_evaluate_warns_on_submit_and_preserves_job_and_json_output() -> None:
+    from nemo_agents_plugin.jobs.evaluate_agent import EvaluateAgentJob
+    from nemo_helix_plugin.commands import add_job_commands
+
+    cli = AgentsCLI()
+    app = cli.get_cli()
+    add_job_commands(app, {"agents.evaluate": EvaluateAgentJob}, cli=cli)
+    with respx.mock as router:
+        submit = router.post("http://localhost:8080/apis/agents/v2/workspaces/default/jobs/evaluate").respond(
+            201, json={"name": "eval-1"}
+        )
+        result = CliRunner().invoke(app, ["evaluate", "--agent", "calc", "--eval-config", "config.yml"])
+        assert result.exit_code == 0, result.output
+        assert submit.call_count == 1
+        assert json.loads(submit.calls.last.request.content) == {"spec": {"agent": "calc", "eval_config": "config.yml"}}
+    assert json.loads(result.stdout) == {"name": "eval-1"}
+    assert "deprecated" in result.stderr
+    assert result.stderr.count("nemo evals agent-evaluate") == 1
+    explain = CliRunner().invoke(app, ["evaluate", "explain"])
+    assert explain.exit_code == 0, explain.output
+    assert "deprecated" not in explain.stderr
+    assert "nemo evals agent-evaluate" in explain.stdout
+
+
 def test_create_rejects_the_pre_register_config_form() -> None:
     # `create` registered an agent from a config until it was renamed `register`; it now creates
     # an agent of a plugin-managed type, so the old form must fail rather than do something else.
@@ -443,7 +468,9 @@ def test_register_resolves_default_model_placeholder(tmp_path, placeholder: str)
     import json as _json
 
     config = tmp_path / "agent.yml"
-    config.write_text(f"llms:\n  llm:\n    _type: openai\n    model_name: {placeholder}\n")
+    config.write_text(
+        f"config_format: nat-workflow-v1\nllms:\n  llm:\n    _type: openai\n    model_name: {placeholder}\n"
+    )
 
     captured: dict[str, Any] = {}
 
@@ -504,14 +531,15 @@ def test_register_reports_invalid_agent_config_without_traceback(tmp_path, confi
 
 
 @pytest.mark.parametrize("with_registration", [False, True])
-def test_register_validates_platform_agent_config_before_post(tmp_path, with_registration: bool) -> None:
+@pytest.mark.parametrize("tagged", [False, True])
+def test_register_validates_platform_agent_config_before_post(tmp_path, with_registration: bool, tagged: bool) -> None:
     import json as _json
 
     config = tmp_path / "agent.yaml"
     config.write_text(
         "\n".join(
             [
-                "config_format: nemo-agents-spec-v1",
+                "config_format: nemo-agents-spec-v1" if tagged else "",
                 "name: fabric-agent",
                 "default_harness: hermes",
                 "harnesses:",
@@ -576,7 +604,8 @@ def test_register_validates_platform_agent_config_before_post(tmp_path, with_reg
     assert result.exit_code == 0, result.stderr
     sent = _json.loads(captured["body"])
     assert captured["base_dir"] == tmp_path
-    assert captured["validated_config"]["config_format"] == "nemo-agents-spec-v1"
+    if tagged:
+        assert captured["validated_config"]["config_format"] == "nemo-agents-spec-v1"
     assert captured["validated_config"]["models"]["default"]["model"] == "user-default-model"
     # The block is lifted out before validation and sent as the agent's own fields.
     assert "helix_registration" not in captured["validated_config"]
@@ -952,6 +981,7 @@ def test_register_nat_does_not_upload_ethos_fileset(tmp_path, with_reference: bo
         assert req.method == "POST"
         body = json.loads(req.content)
         assert body["config_format"] == "nat-workflow-v1"
+        assert "config_format" not in body["config"]
         assert "reference" not in body["config"]
         if with_reference:
             assert body["reference"] == {"container_image": "nvcr.io/my-org/agent:1.0"}
@@ -965,10 +995,24 @@ def test_register_nat_does_not_upload_ethos_fileset(tmp_path, with_reference: bo
         patch("nemo_agents_plugin.cli._upload_ethos_fileset") as mock_upload,
         patch("nemo_agents_plugin.utils.get_default_model", return_value="nvidia-nemotron-3-super-v3"),
     ):
-        result = CliRunner().invoke(app, ["register", "--name", "calc", "--agent-config", str(config)])
+        result = CliRunner().invoke(
+            app, ["register", "--name", "calc", "--agent-config", str(config), "--config-format", "nat-workflow-v1"]
+        )
 
     assert result.exit_code == 0, result.stderr
     mock_upload.assert_not_called()
+
+
+def test_register_untagged_nat_workflow_explains_opt_in(tmp_path: Path) -> None:
+    config = tmp_path / "workflow.yml"
+    config.write_text("workflow:\n  _type: react_agent\n")
+    with patch("nemo_agents_plugin.cli._register_agent_from_validated_config") as register:
+        result = CliRunner().invoke(
+            AgentsCLI().get_cli(), ["register", "--name", "calc", "--agent-config", str(config)]
+        )
+    assert result.exit_code == 1
+    assert "--config-format nat-workflow-v1" in result.stderr
+    register.assert_not_called()
 
 
 def test_register_rejects_unsupported_config_format(tmp_path) -> None:

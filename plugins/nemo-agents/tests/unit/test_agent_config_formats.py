@@ -33,6 +33,16 @@ def test_nat_config_validation_preserves_legacy_payload() -> None:
     assert validated is config
 
 
+def test_explicit_nat_format_is_not_forwarded_to_native_workflow() -> None:
+    config = {"config_format": NAT_WORKFLOW_CONFIG_FORMAT, "workflow": {"_type": "react_agent"}}
+    resolved = resolve_agent_config_for_deployment(
+        NAT_WORKFLOW_CONFIG_FORMAT, config, workspace="default", agent_name="calc"
+    )
+    assert "config_format" not in resolved
+    assert resolved["workflow"] == config["workflow"]
+    assert config["config_format"] == NAT_WORKFLOW_CONFIG_FORMAT
+
+
 def test_nemo_agents_config_validation_normalizes_payload() -> None:
     validated = validate_agent_config(NEMO_AGENTS_SPEC_CONFIG_FORMAT, _nemo_agents_config())
 

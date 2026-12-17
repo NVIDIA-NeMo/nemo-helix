@@ -13,10 +13,10 @@ See [service credentials in OpenShell sandboxes](docs/provider-fulfillments.md) 
 
 The plugin supports two agent flows:
 
-- **Platform-backed agents** use the Platform-managed `nemo-agents-spec-v1`
-  `agent.yaml` contract. This is the recommended flow for new agents.
+- **Fabric agents** use the `nemo-agents-spec-v1` contract, the default for new registrations.
 - **NVIDIA Agent Toolkit (NAT) workflows** use the legacy `nat-workflow-v1`
-  configuration format and remain supported for existing agents.
+  configuration format. [Specify the format explicitly](MIGRATION.md#registration-and-evaluation)
+  when registering a NAT workflow.
 
 Both flows provide:
 
@@ -744,8 +744,7 @@ guide while the recommended flow becomes the primary user-facing walkthrough.
 | Requirement | Notes |
 |---|---|
 | Python ≥ 3.11 | |
-| NVIDIA Agent Toolkit runtime | installed by this plugin as `nvidia-nat-core >= 1.5.0, < 2.0` and `nvidia-nat-langchain >= 1.5.0, < 2.0` |
-| NVIDIA Agent Toolkit eval/optimizer | installed by this plugin as `nvidia-nat-eval >= 1.5.0, < 2.0` and `nvidia-nat-config-optimizer >= 1.5.0, < 2.0` |
+| NVIDIA Agent Toolkit runtime and extensions | Installed by this plugin. See [NAT dependencies](MIGRATION.md#nat-dependencies) for the compatibility requirements. |
 | NVIDIA API key | set `NVIDIA_API_KEY` |
 
 Install the plugin from the repo root, after `uv sync`. This also installs the
@@ -836,6 +835,7 @@ nemo models list
 export NEMO_DEFAULT_MODEL=your-model-entity-name
 nemo agents register \
     --name react-agent \
+    --config-format nat-workflow-v1 \
     --agent-config examples/react-agent/react-agent.yml
 
 # Deploy waits for the agent to reach a running or failed state.
@@ -903,8 +903,10 @@ see [Cleanup](#cleanup-optional) to tear everything down.
 
 ### Evaluation
 
-Evaluation delegates to `nat eval`, which sends dataset questions to the
-agent's `/generate/full` endpoint and scores responses with a judge LLM.
+`nemo agents evaluate` is deprecated. For new evaluations use
+[`nemo evals agent-evaluate` with a registered Fabric agent](MIGRATION.md#registration-and-evaluation).
+The legacy command still delegates to `nat eval`, which sends dataset questions
+to the agent's `/generate/full` endpoint and scores responses with a judge LLM.
 
 The agent must be deployed and running (see NAT Step 3 above) before evaluating.
 The supplied config pins separate agent and judge models. Check that both
@@ -975,8 +977,8 @@ runtime version.
 
 ### Agent config format
 
-Agent configs are standard NAT workflow YAML files. The platform stores them
-as `nat-workflow-v1` entities. All NAT component types are supported.
+For standard NAT workflow YAML files, pass `--config-format nat-workflow-v1`
+to `register` and `redeploy`. The platform stores the format alongside the workflow.
 
 **ReAct agent with tools** (`examples/react-agent/react-agent.yml`):
 

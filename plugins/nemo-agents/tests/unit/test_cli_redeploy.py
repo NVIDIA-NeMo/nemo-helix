@@ -56,7 +56,7 @@ def _page(data: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _write_config(tmp_path: Path, *, config_format: str | None = None) -> Path:
+def _write_config(tmp_path: Path, *, config_format: str | None = "nat-workflow-v1") -> Path:
     """Write a minimal NAT-workflow agent config (no ethos fileset upload)."""
     cfg = tmp_path / "agent.yaml"
     lines = ["workflow:", "  _type: react_agent"]
@@ -447,6 +447,14 @@ def test_redeploy_checks_fileset_before_teardown(
         assert rec.calls == [("GET", fileset_path)]
 
 
+def test_redeploy_rejects_conflicting_format_before_teardown(tmp_path: Path, make_cli_state) -> None:
+    rec = _Recorder(deployments=[])
+    result = _redeploy(tmp_path, make_cli_state, rec, "--config-format", "nemo-agents-spec-v1")
+    assert result.exit_code == 1
+    assert "config_format must match config.config_format" in result.output
+    assert rec.calls == []
+
+
 def test_redeploy_bad_config_aborts_before_teardown(tmp_path: Path, make_cli_state) -> None:
     """An unsupported config_format aborts with zero destructive calls."""
     rec = _Recorder(deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running"}])
@@ -824,9 +832,10 @@ def test_redeploy_recovery_hint_on_recreate_failure(tmp_path: Path, make_cli_sta
         deployments=[{"name": "dep-1", "agent": "my-agent", "status": "running", "gateway_read_timeout_seconds": 900}],
         create_agent_status=500,
     )
-    result = _redeploy(tmp_path, make_cli_state, rec)
+    result = _redeploy(tmp_path, make_cli_state, rec, "--config-format", "nat-workflow-v1")
     assert result.exit_code != 0
     assert "agents redeploy --agent my-agent" in result.output
+    assert "--config-format nat-workflow-v1" in result.output
     assert "--gateway-read-timeout-seconds 900" in result.output
     # It got as far as delete but recreate failed (no deploy).
     assert rec.ordered_ops() == ["undeploy", "delete", "create"]

@@ -58,6 +58,9 @@ class _NatWorkflowConfigHandler:
         agent_name: str,
     ) -> dict[str, Any]:
         resolved = inject_gateway_url(config, workspace)
+        # NAT forbids unknown workflow fields. Keep the Helix tag on the
+        # stored agent, outside the native runtime's workflow.
+        resolved.pop("config_format", None)
         resolved = inject_default_model(resolved)
         inject_nemo_trace_fields(resolved, workspace=workspace, agent_name=agent_name)
         return resolved
