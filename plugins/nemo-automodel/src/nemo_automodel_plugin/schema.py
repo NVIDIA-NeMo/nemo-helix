@@ -51,6 +51,25 @@ class ValidationError(ValueError):
     """Raised when automodel job input validation fails."""
 
 
+def _check_deepep_layout(dispatcher: str | None, expert_parallel_size: int, num_gpus_per_node: int) -> None:
+    """Reject a DeepEP expert group that spans partial nodes.
+
+    DeepEP treats every 8 consecutive ranks as one NVLink domain, so an expert group larger
+    than one node works only on full 8-GPU nodes, in multiples of 8.
+    """
+    if dispatcher != "deepep" or expert_parallel_size <= num_gpus_per_node:
+        return
+    if num_gpus_per_node == 8 and expert_parallel_size % 8 == 0:
+        return
+    raise ValidationError(
+        f"dispatcher 'deepep' cannot split an expert group across nodes with {num_gpus_per_node} GPUs per node "
+        f"(expert_parallel_size={expert_parallel_size}). DeepEP treats every 8 consecutive ranks as one NVLink "
+        "domain, so across nodes it needs num_gpus_per_node=8 and expert_parallel_size a multiple of 8. Keep "
+        "expert_parallel_size within one node, use full 8-GPU nodes, or use dispatcher 'hybridep', which detects "
+        "the NVLink domain size."
+    )
+
+
 class AutomodelSchema(NamespacedModel):
     """Backend base: every Automodel-owned model emits an ``Automodel``-prefixed
     OpenAPI schema name (``TrainingSpec`` -> ``AutomodelTrainingSpec``), so it
@@ -149,6 +168,9 @@ class ExportSpec(AutomodelSchema):
 
 # Removed so the ONNX graph can't pool differently from how the model trained; retrieval.pooling sets both.
 _REMOVED_EXPORT_FIELDS = ("pooling", "normalize")
+
+# Accepted once, but never built into the training image.
+_REMOVED_DISPATCHERS = ("uccl_ep",)
 
 
 def _removed_export_fields(data: object) -> list[str]:
@@ -265,10 +287,12 @@ class BackendSpec(AutomodelSchema):
         description="MoE expert compute kernel. 'torch_mm' is the grouped-matmul path used by the large MoE "
         "recipes; 'gmm' is a deprecated alias for it.",
     )
-    dispatcher: Literal["torch", "deepep", "hybridep", "uccl_ep"] | None = Field(
+    dispatcher: Literal["torch", "deepep", "hybridep"] | None = Field(
         default=None,
-        description="How MoE tokens are routed between expert-parallel ranks. 'deepep' is the "
-        "high-throughput path and requires the DeepEP library on the node.",
+        description="How MoE tokens are routed between expert-parallel ranks. Defaults to 'torch' for "
+        "MoE models. 'deepep' and 'hybridep' are the high-throughput paths; the training image ships "
+        "both, and they need Hopper or Blackwell GPUs. With expert_parallel_size larger than "
+        "num_gpus_per_node, 'deepep' needs 8 GPUs per node; use 'hybridep' for partial nodes.",
     )
     fake_balanced_gate: bool | None = Field(
         default=None,
@@ -691,8 +715,9 @@ class AutomodelJobOutput(AutomodelSchema):
         """Drop fields from jobs stored before they were removed, so those jobs still render.
 
         :class:`AutomodelJobInput` still rejects them: ``dataset.validation`` (the dataset fileset holds
-        the validation files) and ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
-        way the model trained).
+        the validation files), ``training.retrieval.export.pooling``/``normalize`` (ONNX pools the
+        way the model trained), and ``training.backend.dispatcher: uccl_ep`` (the training image does
+        not build UCCL-EP, so such a job could not train; a rerun uses the default dispatcher).
         """
         if isinstance(data, dict) and isinstance(data.get("dataset"), dict) and "validation" in data["dataset"]:
             dataset = {key: value for key, value in data["dataset"].items() if key != "validation"}
@@ -702,6 +727,16 @@ class AutomodelJobOutput(AutomodelSchema):
             retrieval = training["retrieval"]
             export = {key: value for key, value in retrieval["export"].items() if key not in _REMOVED_EXPORT_FIELDS}
             data = {**data, "training": {**training, "retrieval": {**retrieval, "export": export}}}
+        training = data.get("training") if isinstance(data, dict) else None
+        backend = training.get("backend") if isinstance(training, dict) else None
+        if (
+            isinstance(data, dict)
+            and isinstance(training, dict)
+            and isinstance(backend, dict)
+            and backend.get("dispatcher") in _REMOVED_DISPATCHERS
+        ):
+            backend = {key: value for key, value in backend.items() if key != "dispatcher"}
+            data = {**data, "training": {**training, "backend": backend}}
         return data
 
     def validate_for_training(self) -> None:
@@ -745,3 +780,6 @@ class AutomodelJobOutput(AutomodelSchema):
                     f"Tensor parallelism (tensor_parallel_size={tp}) is not supported for MoE models "
                     f"when expert_parallel_size > 1 ({ep}); tensor_parallel_size must be 1."
                 )
+            _check_deepep_layout(
+                self.training.backend.dispatcher if self.training.backend else None, ep, num_gpus_per_node
+            )

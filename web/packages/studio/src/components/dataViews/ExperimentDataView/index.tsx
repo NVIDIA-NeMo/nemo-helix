@@ -16,6 +16,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
@@ -57,7 +58,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAgentRunEvaluationRoute, getEvaluationDetailRoute } from '@studio/routes/utils';
 import { tooltipClassName } from '@studio/styles/common';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 export type { EvaluationRow };
 
@@ -293,7 +294,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     workspace,
     experimentId,
     filter: dataViewState.apiFilter.filter,
-    search: dataViewState.debouncedSearchBar,
+    search: dataViewState.searchBar.state,
     page,
     pageSize,
     sort: sortParam,
@@ -313,8 +314,8 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   // One score column per evaluator: the names found across the loaded rows, plus any evaluator
   // with an active filter (so its column survives a zero-result filter — see deriveEvaluatorNames).
   const evaluatorNames = useMemo(
-    () => deriveEvaluatorNames(orderedData, dataViewState.debouncedColumnFilters),
-    [orderedData, dataViewState.debouncedColumnFilters]
+    () => deriveEvaluatorNames(orderedData, dataViewState.columnFiltering.state),
+    [orderedData, dataViewState.columnFiltering.state]
   );
 
   // One column per metadata key: keys are lowercased so case variants (e.g. "status"
@@ -687,7 +688,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     group.evaluation_count != null &&
     group.evaluation_count <= pageSize &&
     page === 1 &&
-    !dataViewState.debouncedSearchBar &&
+    !dataViewState.searchBar.state &&
     !hasActiveFilter;
   const completeEvaluationSet = groupFitsOnePage && !isLoading ? orderedData : undefined;
   const preloadPending = groupFitsOnePage && isLoading;

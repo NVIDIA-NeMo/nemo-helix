@@ -9,6 +9,7 @@ from collections.abc import Callable, Coroutine, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Any
 from urllib.parse import quote
 
@@ -58,6 +59,7 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_source,
     target_agent_identity,
 )
+from nemo_evals.jobs.attempt_tasks import snapshot_bytes
 from nemo_evals.jobs.gateway_models import open_book_notice, platform_gateway_url_override, require_closed_book_route
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
@@ -649,6 +651,7 @@ class TasksetRunService:
             )
             acceptance = RunAcceptance(
                 plan=plan,
+                frozen_tasks_digest=sha256(snapshot_bytes(plan.spec)).hexdigest(),
                 idempotency_key=req.idempotency_key,
                 request_digest=digest,
                 accepted_at=accepted_at,

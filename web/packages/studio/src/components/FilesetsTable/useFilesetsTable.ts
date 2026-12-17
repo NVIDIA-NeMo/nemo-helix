@@ -78,10 +78,10 @@ export function useFilesetsTable({
   }, [enablePurposeFilter, dataViewState.columnFiltering]);
 
   // The seeded default doesn't count as the user filtering, so empty states stay "no filesets yet".
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (f) => !(f.id === 'purpose' && isDefaultPurposeFilter(f.value))
   );
-  const hasSearchOrFilters = !!(dataViewState.debouncedSearchBar || hasActiveFilters);
+  const hasSearchOrFilters = !!(dataViewState.searchBar.state || hasActiveFilters);
 
   const [modalDataset, setModalDataset] = useState<Dataset>();
   const [modalOpen, setModalOpen] = useState<ModalOpenState>();

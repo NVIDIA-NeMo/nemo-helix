@@ -1030,11 +1030,15 @@ class _NemoConfigMeta(ModelMetaclass):
                     # start, avoiding the stale-schema issue that arises when
                     # model_config is mutated after the fact. ***
                     prefix = _get_plugin_env_prefix(plugin_name)
+                    own_config = namespace.get("model_config", {})
                     namespace["model_config"] = SettingsConfigDict(
                         env_prefix=prefix,
                         env_nested_delimiter="_",
                         extra="allow",
                         populate_by_name=True,
+                        # The one setting a plugin config may set itself, so a value its validation
+                        # refuses, such as a credential, isn't printed in the error.
+                        hide_input_in_errors=own_config.get("hide_input_in_errors", False),
                     )
 
                     # Wire global_settings_key before the class is finalised.

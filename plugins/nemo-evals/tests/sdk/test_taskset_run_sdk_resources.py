@@ -600,10 +600,12 @@ def completed(index: int, **extra: Any) -> dict[str, Any]:
 
 def test_results_joins_succeeded_tasks_with_their_records(make_runs):
     platform = Platform(
+        run=run_status(frozen_tasks_digest="d" * 64),
         rows=[completed(0), row(1, job=f"{RUN_ID}-task-1", job_status="active")],
         results={f"{RUN_ID}-task-0": result_record(f"{RUN_ID}-task-0")},
     )
     results = make_runs(platform).results(RUN_ID)
+    assert results.run.frozen_tasks_digest == "d" * 64
     assert platform.count(f"{RUNS}/{RUN_ID}") == 1
     assert [(t.name, t.result is not None) for t in results.tasks] == [
         ("hello", True),

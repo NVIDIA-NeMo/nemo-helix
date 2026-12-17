@@ -6,10 +6,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from nemo_helix_plugin.auth.access_keys.types import AccessKeyCreateResponse
+from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
+from nhx.common.auth.models import Principal
+from nhx.common.config import AuthConfig
+from nhx.common.config.base import AccessKeyConfig
 from nhx.common.entities import EntityNotFoundError
+from nhx.core.auth.api.v2.access_keys.endpoints import get_access_key_issuer, router
 from nhx.core.auth.app.access_key_credentials import AccessKeyCredentialAdapter
-from nhx.core.auth.app.access_keys import AccessKeyRegistry
+from nhx.core.auth.app.access_keys import AccessKeyNotFoundError, AccessKeyRegistry, PersistentAccessKeyIssuer
 from nhx.core.auth.entities import AccessKeyEntity
 from nhx.core.entities.app.repository import (
     AccountCredentialStore,
@@ -141,9 +148,8 @@ async def test_a_legacy_record_never_vouches_for_service_attributes(credential_b
     legacy_client.get.return_value = forged
     registry = AccessKeyRegistry(legacy_client, adapter)
 
-    rotatable = await registry.get_rotatable("ak_legacy", "alice")
-
-    assert rotatable.service_attributes == {}
+    assert (await registry.get_status("ak_legacy", "alice")).service_attributes == {}
+    assert (await registry.get_rotatable("ak_legacy", "alice")).service_attributes == {}
 
 
 @pytest.mark.asyncio
@@ -195,3 +201,57 @@ async def test_service_bound_key_is_not_issued_for_an_identity_disabled_after_it
         await registry.add(service_key("ak_second"), owner_principal="alice", owner_account_id=owner_account_id)
 
     assert await registry.is_active("ak_second", "alice") is False
+
+
+async def test_access_key_resources_survive_lifecycle_writes_and_replacement_lookup(credential_backend):
+    adapter, owner_account_id = credential_backend
+    registry = AccessKeyRegistry(AsyncMock(), adapter)
+    resources = {"workspace": ["workspace-123", "workspace-456"]}
+    await registry.add(_key(), owner_account_id=owner_account_id, resources=resources)
+
+    await registry.suspend("ak_new", "alice")
+    await registry.unsuspend("ak_new", "alice")
+
+    assert (await registry.get_rotatable("ak_new", "alice")).resources == resources
+    assert (await registry.get_for_rotation("ak_new", "alice")).resources == resources
+    await registry.revoke("ak_new", "alice")
+    assert (await registry.get_status("ak_new", "alice")).resources == resources
+
+
+async def test_resource_key_cannot_rotate_from_generic_entity_fallback(credential_backend):
+    adapter, _ = credential_backend
+    client = AsyncMock()
+    registry = AccessKeyRegistry(client, adapter)
+    jti = "ak_00000000000080008000000000000000"
+
+    with pytest.raises(AccessKeyNotFoundError, match="no protected credential record"):
+        await registry.get_rotatable(jti, "alice")
+    client.get.assert_not_awaited()
+
+
+async def test_resource_key_cannot_rotate_after_metadata_is_lost(credential_backend):
+    adapter, owner_id = credential_backend
+    registry = AccessKeyRegistry(AsyncMock(), adapter)
+    jti = "ak_00000000000080008000000000000000"
+    await registry.add(_key(jti), owner_account_id=owner_id)
+
+    issuer = PersistentAccessKeyIssuer(
+        AuthConfig(access_keys=AccessKeyConfig(enabled=True)),
+        Principal(id="alice"),
+        registry,
+        AsyncMock(spec=AsyncWorkspacesClient),
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_access_key_issuer] = lambda: issuer
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        create = await client.post("/v2/access-keys", json={"rotates": jti})
+        rotate = await client.post(f"/v2/access-keys/{jti}/rotate")
+
+    assert create.status_code == 400
+    assert "rotates references a Scoped Access Key" in create.json()["detail"]
+    assert rotate.status_code == 404
+    assert "no protected resource limits" in rotate.json()["detail"]
+    records, _ = await adapter.list_for_owner(owner_id, include_service_accounts=False, offset=0, limit=10)
+    assert [record.name for record in records] == [jti]
+    assert await registry.revoke(jti, "alice")

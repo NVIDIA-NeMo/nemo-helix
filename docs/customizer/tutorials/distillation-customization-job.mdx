@@ -382,7 +382,7 @@ teacher_job = customization.automodel.jobs.create(
 )
 
 TRAINED_TEACHER_NAME = TEACHER_OUTPUT_NAME
-print(f"Teacher training job: {teacher_job.job.name}")
+print(f"Teacher training job: {teacher_job.data().name}")
 print(f"Output teacher model: {TRAINED_TEACHER_NAME}")
 
 ```
@@ -634,7 +634,7 @@ kd_job = customization.automodel.jobs.create(
 )
 
 DISTILLED_STUDENT_NAME = KD_OUTPUT_NAME
-print(f"Distillation job: {kd_job.job.name}")
+print(f"Distillation job: {kd_job.data().name}")
 print(f"Output student model: {DISTILLED_STUDENT_NAME}")
 
 ```
@@ -708,6 +708,8 @@ print(f"\nSample student output: {student_completions[0]}")
 Compare the base student (before distillation) and the distilled student against the ground-truth reference completions using ROUGE metrics.
 
 ```python
+%pip install evaluate rouge_score
+
 import evaluate
 
 rouge = evaluate.load("rouge")
@@ -791,7 +793,7 @@ KD loads both models, so OOM is more likely than with SFT:
 
 **Deployment fails:**
 - Verify output model exists: `client.models.get_model(name=DISTILLED_STUDENT_NAME)`
-- Check job logs: `client.jobs.list_job_logs(name=kd_job.job.name).items()`
+- Check job logs: `client.jobs.list_job_logs(name=kd_job.data().name).items()`
 - Check student deployment status: `client.models.get_deployment(name=student_deployment.name)`
 - The distilled model has the same size as the student, so GPU requirements match the student model
 

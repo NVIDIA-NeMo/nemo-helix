@@ -125,6 +125,9 @@ spec:
             - name: config
               mountPath:  /etc/nhx/config.yaml
               subPath: config.yaml
+            {{- if include "nemo-helix.tokenSigningWorkloadMountEnabled" . }}
+            {{- include "nemo-helix.tokenSigningVolumeMount" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.core.controller.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -132,6 +135,9 @@ spec:
         - name: config
           configMap:
             name: {{ include "nemo-helix.platform-configmap" . }}
+        {{- if include "nemo-helix.tokenSigningWorkloadMountEnabled" . }}
+        {{- include "nemo-helix.tokenSigningVolume" . | nindent 8 }}
+        {{- end }}
         {{- with .Values.core.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

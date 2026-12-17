@@ -42,7 +42,7 @@ auth:
 
 The binding is created by `platform-seed`, not by auth service startup alone. Helm deployments run the platform-seed Job by default. For source installs, set `platform.seed_on_startup: true`, export `NHX_SEED_ON_STARTUP=true` before `nemo services run`, or run `uv run python -m nhx.platform_seed` after services are healthy. If platform seed has not run, `admin_email` users can authenticate but still receive `403 Forbidden` because their HelixAdmin binding does not exist.
 
-Platform seed also creates the default wildcard workspace bindings: `Editor` on the default workspace, `Viewer` on `system`, and `WorkspaceCreator` on `system`. That last binding is what preserves open workspace creation by default. Remove or replace it if you want workspace creation restricted to designated users or groups.
+Platform seed also creates the default wildcard workspace bindings: `Editor` on the default workspace, `Viewer` on `system`, and `WorkspaceCreator` on `system`. The `WorkspaceCreator` binding is what preserves open workspace creation by default. Remove or replace it if you want workspace creation restricted to designated users or groups. The `Viewer` binding also gates cross-workspace list routes (`/workspaces/-/...`) for direct callers: if you revoke it, users without the list permissions in `system` receive `403` on those lists, including `nemo ... --workspace -`.
 
 This page covers the auth-specific configuration fields you need to enable and operate authorization. Auth-related values are found under `platformConfig.auth` in the values file.
 
@@ -180,6 +180,12 @@ auth:
    max_expires_in_seconds: 2592000
    rotation_grace_period_seconds: 172800
 ```
+
+Workspace-restricted keys carry signed workspace IDs. Use `nemo auth access-keys create --allow-workspace NAME` and repeat the option to allow more than one workspace. Issuance resolves each name to its current workspace ID. Rotation by key ID preserves those IDs, including IDs of deleted workspaces.
+
+Use a matching CLI and server. Before issuing workspace-restricted keys, upgrade every gateway, validator, service and credential writer to a version that supports workspace limits. Earlier versions can ignore the signed claim or discard it from credential metadata during a write.
+
+A workspace-restricted key can read an allowed workspace's details and list or read registered Models there when the owner has permission. Model reads include adapters in the requested workspace, and Model lists cannot override the workspace or filter on adapter relationships. Limited keys can also list Jobs and read Job details, and list or read Filesets and update Fileset metadata. File operations on Local or S3 require Fileset ID–based storage. Scoped downloads from external storage skip the shared cache, and operations that need storage secrets return `403`. Fileset creation, Model mutations, Job submission and mutations, and workspace-less routes return `403`. Use an authorized management credential to manage the restricted key itself. Rotation of a restricted key needs its original limits in the protected credential record. Older keys can still rotate by ID through the legacy lifecycle path.
 
 Equivalent environment overrides:
 
@@ -320,9 +326,13 @@ auth:
      scope: "openid email groups"
 ```
 
-Create the RSA signing key and mount it on the API before you add
-`auth.oidc.workload`. When the API, authentication and workload exchange are
-enabled, the Helm chart grants the API ServiceAccount permission to read
+On Helm deployments, the chart automatically provisions and mounts the shared
+RSA signing key (and preserves it across upgrades) when `auth.oidc.workload` is
+configured without an explicit `private_key_file`, or you can point
+`secrets.tokenSigning.existingSecret.name` at a pre-existing Kubernetes Secret.
+For non-Helm deployments, create the RSA signing key and mount it before you
+add `auth.oidc.workload`. When the API, authentication and workload exchange
+are enabled, the Helm chart grants the API ServiceAccount permission to read
 individual pods in the release namespace and in the build namespace when the
 builder is enabled. If a Kubernetes execution profile runs jobs in another
 namespace, grant the API ServiceAccount pod-read access there. See

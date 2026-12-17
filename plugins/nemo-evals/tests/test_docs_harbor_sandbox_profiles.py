@@ -136,7 +136,8 @@ def test_recipes_in_order_keep_profiles_valid_and_connected() -> None:
         config = HarborTaskJobsConfig.model_validate(harbor)
         for name, profile in config.sandbox_profiles.items():
             assert API_HOST in profile.agent_channel, f"{name} can't reach the gateway from no-network tasks"
-            assert profile.agent_setup_egress, f"{name} can't install agents"
+            # A backend profile has no setup window: agents install under the backend's own network rules.
+            assert profile.agent_setup_egress or profile.backend is not None, f"{name} can't install agents"
     assert config.default_sandbox_profile == "harbor-web"
     assert config.sandbox_profiles["harbor-standard"].max_cpus == 8  # the ceiling check in "Apply and verify"
 

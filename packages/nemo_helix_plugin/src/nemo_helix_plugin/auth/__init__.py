@@ -145,6 +145,7 @@ class RuntimeAuthClient(Protocol):
 
         Trust boundary: a grant shows that ``service:<service>`` created the Job for the token's subject,
         because no Job workload holds a service identity that could rewrite a Job's stored auth context.
+        The ``secrets`` grant is the exception: the Jobs controller sets it on every step, replacing any other.
         A grant also doesn't prove immediate revocation, one attempt at a time, or the subject's current
         access, so a route that admits one needs its own write rules.
         """

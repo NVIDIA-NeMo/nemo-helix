@@ -537,7 +537,7 @@ async def _ext_authz_bearer_token(
         issuer_boundary,
         original_path,
     )
-    if get_auth_config().oidc.workload is not None or resolved.require_api_scope:
+    if get_auth_config().oidc.workload is not None or resolved.require_api_scope or resolved.access_key_resources:
         # Forward the original bearer so the service can enforce the grant even when it has no scopes.
         return Response(status_code=status.HTTP_200_OK)
     return Response(status_code=status.HTTP_200_OK, headers=resolved.principal_headers())

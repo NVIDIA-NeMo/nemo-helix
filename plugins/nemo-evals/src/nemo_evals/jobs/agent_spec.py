@@ -36,6 +36,7 @@ from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSo
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -515,6 +516,12 @@ class HarborRunnerTarget(_EvalTarget):
     agent_timeout_multiplier: float | None = Field(
         default=None, gt=0, description="Harbor agent-phase timeout multiplier, applied to every trial."
     )
+    verifier_timeout_multiplier: float | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Harbor verifier-phase timeout multiplier, applied to every trial.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -766,6 +773,7 @@ class GymRunnerTarget(_EvalTarget):
         description="Grace period for the Gym subprocess group to exit on SIGTERM before escalating to SIGKILL.",
     )
     reward_key: str = Field(default="reward", description="Key read from each rollout record.")
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("environment")
     @classmethod
@@ -1369,7 +1377,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix deletes it once the job succeeds.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")

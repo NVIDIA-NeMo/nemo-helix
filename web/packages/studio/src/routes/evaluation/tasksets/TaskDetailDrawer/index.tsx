@@ -3,6 +3,7 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { KeyValueGrid } from '@nemo/common/src/components/KeyValueGrid';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import {
   getEvalsGetTaskQueryOptions,
   getEvalsGetTaskRevisionQueryOptions,
@@ -14,7 +15,6 @@ import { TaskMetricsPanel } from '@studio/routes/evaluation/tasks/TaskDefinition
 import { getTaskDetailRoute } from '@studio/routes/utils';
 import { useQuery } from '@tanstack/react-query';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 interface TaskDetailDrawerProps {
   /** The member ref to show; the drawer is closed when unset. */

@@ -436,6 +436,14 @@ async def resolve_storage_secrets_for_user(
     auth_client: AuthClient,
 ) -> dict[str, str]:
     """Resolve storage secrets as ``service:files`` acting on behalf of the current user."""
+    token = auth_client.resolved_bearer_token
+    if token is not None and token.access_key_resources is not None:
+        if storage.get_secret_references():
+            raise HTTPException(
+                status_code=403,
+                detail="Workspace-restricted keys cannot delegate storage secret access",
+            )
+        return {}
     return await resolve_storage_secrets(storage, workspace, delegated_secrets_client(client, auth_client))
 
 
