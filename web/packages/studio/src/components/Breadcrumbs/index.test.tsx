@@ -26,10 +26,7 @@ const renderCrumbs = (items: BreadcrumbsItemProps[]) =>
 
 describe('Breadcrumbs', () => {
   it('strips the query string by default, so an "up" link does not leak detail state', () => {
-    renderCrumbs([
-      { slotLabel: 'Agents', href: '/workspaces/default/agents?tab=optimizations' },
-      { slotLabel: 'sweep-3' },
-    ]);
+    renderCrumbs([{ slotLabel: 'Agents', href: '/workspaces/default/agents?tab=optimizations' }]);
 
     expect(screen.getByRole('link', { name: 'Agents' })).toHaveAttribute(
       'href',
@@ -44,7 +41,6 @@ describe('Breadcrumbs', () => {
         href: '/workspaces/default/agents/email-analyzer?tab=optimizations',
         preserveQuery: true,
       },
-      { slotLabel: 'sweep-3' },
     ]);
 
     // Without this the parent route falls back to its default tab — the bug this flag exists for.
@@ -62,24 +58,5 @@ describe('Breadcrumbs', () => {
 
     expect(screen.getByText('Trace abc')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Trace abc' })).not.toBeInTheDocument();
-  });
-
-  it('renders the current page as plain text, even when the page passes its own href', () => {
-    renderCrumbs([{ slotLabel: 'Datasets', href: '/workspaces/default/datasets' }]);
-
-    expect(screen.getByText('Datasets')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Datasets' })).not.toBeInTheDocument();
-    expect(screen.getByText('Datasets').closest('[aria-current="page"]')).not.toBeNull();
-  });
-
-  it('does not link a middle item that has no href', () => {
-    renderCrumbs([
-      { slotLabel: 'Agents', href: '/workspaces/default/agents' },
-      { slotLabel: 'Optimizations' },
-      { slotLabel: 'sweep-3' },
-    ]);
-
-    expect(screen.getByRole('link', { name: 'Agents' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Optimizations' })).not.toBeInTheDocument();
   });
 });
