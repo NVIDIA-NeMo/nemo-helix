@@ -29,7 +29,7 @@ def test_create_entrypoint_uses_creator_credentials(
             )
         )
         with (
-            patch.object(bridge, "_get_ctx", side_effect=capture.context),
+            patch.object(bridge, "build_ctx_from_env", side_effect=capture.context),
             patch.object(bridge, "run_step_config", return_value={"exit_code": 0}),
         ):
             bridge.run()
