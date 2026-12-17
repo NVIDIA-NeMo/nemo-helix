@@ -76,6 +76,7 @@ def test_single_namespace_defaults_render_core_and_workload_policies() -> None:
         (None, "customer-nemo-helix-core-controller-ingress"),
         (None, "customer-nemo-helix-jobs-egress"),
         (None, "customer-nemo-helix-deployments-ingress"),
+        (None, "customer-nemo-helix-deployments-fabric-agents-ingress"),
         (None, "customer-nemo-helix-deployments-egress"),
     }
 
@@ -663,6 +664,7 @@ def test_missing_new_policy_sections_in_reused_values_skip_cleanly() -> None:
         (None, "customer-nemo-helix-envoy-ingress"),
         (None, "customer-nemo-helix-clickhouse-ingress"),
         (None, "customer-nemo-helix-deployments-ingress"),
+        (None, "customer-nemo-helix-deployments-fabric-agents-ingress"),
         (None, "customer-nemo-helix-deployments-egress"),
         ("helix-builds", "customer-nemo-helix-builder-sandbox"),
         ("helix-builds", "customer-nemo-helix-builder-steps-ingress"),
@@ -757,7 +759,13 @@ def test_long_fullname_preserves_distinct_network_policy_suffixes() -> None:
     release_names = {name for ns, name in np_keys if ns is None}
     build_names = {name for ns, name in np_keys if ns == "helix-builds"}
 
-    for suffix in ("-deployments-ingress", "-deployments-egress", "-envoy-ingress", "-clickhouse-ingress"):
+    for suffix in (
+        "-deployments-ingress",
+        "-deployments-fabric-agents-ingress",
+        "-deployments-egress",
+        "-envoy-ingress",
+        "-clickhouse-ingress",
+    ):
         matches = [name for name in release_names if name.endswith(suffix)]
         assert len(matches) == 1, f"Expected exactly one release policy ending with {suffix}, got {release_names}"
 
@@ -790,3 +798,112 @@ def test_ci_workload_identity_example_wires_ingress_controller_to_envoy_and_tls_
         ingress_controller_peer in rule.get("from", []) and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
         for rule in envoy_policy["spec"].get("ingress", [])
     )
+
+
+def test_fabric_agents_ingress_allows_core_controller_in_release_and_extra_namespaces() -> None:
+    controller_selector = {
+        "app.kubernetes.io/component": "nhx-core-controller",
+        "app.kubernetes.io/name": "nemo-helix",
+        "app.kubernetes.io/instance": "customer",
+    }
+    expected_pod_selector = {
+        "matchLabels": {
+            "managed-by": "nemo-deployments",
+            "nemo.agents/runtime": "fabric",
+        }
+    }
+
+    # Single-namespace layout: release namespace admits core controller on TCP 8000 for Fabric pods only.
+    single_ns = network_policies(render("--set", "networkPolicies.enabled=true", namespace="helix"))
+    release_fabric = single_ns[(None, "customer-nemo-helix-deployments-fabric-agents-ingress")]
+    assert release_fabric["spec"]["podSelector"] == expected_pod_selector
+    assert release_fabric["spec"]["policyTypes"] == ["Ingress"]
+    assert release_fabric["spec"]["ingress"] == [
+        {
+            "from": [{"podSelector": {"matchLabels": controller_selector}}],
+            "ports": [{"protocol": "TCP", "port": 8000}],
+        }
+    ]
+    # Generic deployments-ingress still excludes the core controller (only API pods admitted).
+    assert {"podSelector": {"matchLabels": controller_selector}} not in ingress_peers(
+        single_ns[(None, "customer-nemo-helix-deployments-ingress")]
+    )
+
+    # Multi-namespace layout: both release namespace and extraNamespaces admit the core controller.
+    multi_ns = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "networkPolicies.deployments.extraNamespaces={agents-ns}",
+            namespace="helix",
+        )
+    )
+    assert (None, "customer-nemo-helix-deployments-fabric-agents-ingress") in multi_ns
+    extra_fabric = multi_ns[("agents-ns", "customer-nemo-helix-deployments-fabric-agents-ingress")]
+    assert extra_fabric["spec"]["podSelector"] == expected_pod_selector
+    assert extra_fabric["spec"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "helix"}},
+                    "podSelector": {"matchLabels": controller_selector},
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8000}],
+        }
+    ]
+
+    # Port follows platformConfig.agents.deployments.container_port and can be overridden explicitly.
+    from_platform_cfg = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.agents.deployments.container_port=8123",
+            "--set",
+            "core.controller.componentLabel=custom-controller",
+            namespace="helix",
+        )
+    )
+    custom_fabric = from_platform_cfg[(None, "customer-nemo-helix-deployments-fabric-agents-ingress")]
+    assert custom_fabric["spec"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/component": "custom-controller",
+                            "app.kubernetes.io/name": "nemo-helix",
+                            "app.kubernetes.io/instance": "customer",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8123}],
+        }
+    ]
+
+    explicit_port = network_policies(
+        render(
+            "--set",
+            "networkPolicies.enabled=true",
+            "--set",
+            "platformConfig.agents.deployments.container_port=8123",
+            "--set",
+            "networkPolicies.deployments.ingress.coreController.port=9001",
+            namespace="helix",
+        )
+    )
+    assert explicit_port[(None, "customer-nemo-helix-deployments-fabric-agents-ingress")]["spec"]["ingress"][0][
+        "ports"
+    ] == [{"protocol": "TCP", "port": 9001}]
+
+    # Omitted when explicitly disabled, when deployment ingress is disabled, or when core is disabled.
+    for flag in (
+        "networkPolicies.deployments.ingress.coreController.enabled=false",
+        "networkPolicies.deployments.ingress.enabled=false",
+        "core.enabled=false",
+    ):
+        disabled = network_policies(render("--set", "networkPolicies.enabled=true", "--set", flag, namespace="helix"))
+        assert (None, "customer-nemo-helix-deployments-fabric-agents-ingress") not in disabled

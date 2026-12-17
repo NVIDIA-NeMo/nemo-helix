@@ -499,7 +499,7 @@ networkPolicies:
     podSelector:
       matchLabels:
         managed-by: nemo-deployments
-    # -- Ingress isolation for managed deployment pods. Admits only Platform API pods by default, preventing lateral workload-to-workload traffic.
+    # -- Ingress isolation for managed deployment pods. Admits Platform API pods by default, plus Core Controller pods on the Fabric agent serving port, preventing lateral workload-to-workload traffic.
     ingress:
       # -- Create the managed deployments ingress policy.
       enabled: true
@@ -507,6 +507,12 @@ networkPolicies:
       platformApi:
         # -- Enable ingress from Platform API pods.
         enabled: true
+      # -- Allow Core Controller pods in the release namespace to reach Fabric agent pods (`nemo.agents/runtime: fabric`) on the agent serving port for runtime restart health checks (`GET /health`) and session cleanup (`DELETE /v1/sessions/{id}`).
+      coreController:
+        # -- Enable ingress from Core Controller pods to Fabric agent pods.
+        enabled: true
+        # -- Optional NetworkPolicy port for Fabric agent serving. Empty uses platformConfig.agents.deployments.container_port (default 8000).
+        port: ""
       # -- Extra NetworkPolicy ingress rules appended to the managed deployments ingress policy (for monitoring, direct gateways, or node-level probe CIDRs on CNIs such as kube-router).
       extraIngress: []
     # -- Egress isolation for managed deployment pods.

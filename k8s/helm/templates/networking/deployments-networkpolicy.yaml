@@ -13,6 +13,16 @@ SPDX-License-Identifier: Apache-2.0
 {{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
 {{- $ingressApi := $ingress.platformApi | default (dict "enabled" true) -}}
 {{- $ingressApiAllowed := and .Values.api.enabled (ternary $ingressApi.enabled true (kindIs "bool" $ingressApi.enabled)) -}}
+{{- $ingressController := $ingress.coreController | default (dict "enabled" true) -}}
+{{- $ingressControllerAllowed := and .Values.core.enabled (ternary $ingressController.enabled true (kindIs "bool" $ingressController.enabled)) -}}
+{{- $platformConfig := .Values.platformConfig | default dict -}}
+{{- $agentsConfig := $platformConfig.agents | default dict -}}
+{{- $agentDeploymentsConfig := $agentsConfig.deployments | default dict -}}
+{{- $agentServingPort := default (default 8000 $agentDeploymentsConfig.container_port) $ingressController.port -}}
+{{- $fabricPodSelector := dict "matchLabels" (merge (dict "nemo.agents/runtime" "fabric") (deepCopy (($deployments.podSelector | default dict).matchLabels | default dict))) -}}
+{{- with (($deployments.podSelector | default dict).matchExpressions) -}}
+{{- $_ := set $fabricPodSelector "matchExpressions" . -}}
+{{- end -}}
 {{- $egressApi := $egress.platformApi | default dict -}}
 {{- $egressApiAllowed := and .Values.api.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $egressApi.enabled "workloadAuth" $workloadAuth)) -}}
 {{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
@@ -66,6 +76,48 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- end }}
+{{- end }}
+{{- if and $ingressEnabled $ingressControllerAllowed }}
+{{- if $emitted }}
+---
+{{- end }}
+{{- $emitted = true }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" $ "suffix" "-deployments-fabric-agents-ingress") }}
+  {{- if ne $ns $.Release.Namespace }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/component: nhx-deployments
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $fabricPodSelector | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    # The agent controller runs in the core controller pod and probes Fabric agent
+    # pods directly on GET /health (restart detection) and DELETE /v1/sessions/{id}.
+    - from:
+        {{- if eq $ns $.Release.Namespace }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.core.controller.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.core.controller.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $agentServingPort }}
 {{- end }}
 {{- if $egressEnabled }}
 {{- if $emitted }}

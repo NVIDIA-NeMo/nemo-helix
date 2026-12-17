@@ -64,6 +64,15 @@ spec:
               apiVersion: networking.k8s.io/v1
               kind: NetworkPolicy
               metadata:
+                name: nemo-helix-deployments-fabric-agents-ingress
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
                 name: nemo-helix-deployments-egress
               spec:
                 policyTypes:
