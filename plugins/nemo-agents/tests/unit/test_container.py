@@ -3318,6 +3318,22 @@ class TestInstallableContractVersion:
 
         assert "carries a local build identifier and is a developmental release" in str(excinfo.value)
 
+    def test_rejection_names_the_working_checkout_commands(self) -> None:
+        from nemo_agents_plugin.container.template import (
+            WHEEL_BUILD_COMMAND,
+            WHEEL_ENV,
+            WHEEL_LATEST,
+            require_installable_contract_version,
+        )
+
+        with pytest.raises(ValueError) as excinfo:
+            require_installable_contract_version("0.3.0.post402.dev0+062f0ac6e8")
+
+        message = str(excinfo.value)
+        assert WHEEL_BUILD_COMMAND in message
+        assert f"export {WHEEL_ENV}={WHEEL_LATEST}" in message
+        assert "nemo services run" in message
+
     @pytest.mark.parametrize("version", ["0.3.0", "0.4.0", "1.0.0.post1", "0.4.0rc1"])
     def test_published_versions_are_accepted(self, version: str) -> None:
         from nemo_agents_plugin.container.template import require_installable_contract_version
@@ -3574,6 +3590,20 @@ class TestFabricWheelInstall:
 
         with pytest.raises(ValueError, match="needs a source checkout"):
             builder.build_fabric_agent_image(fabric_agent_config, skip_validation=True, agent_author="x")
+
+    def test_latest_in_a_checkout_without_dist_names_the_build_command(
+        self, fabric_agent_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from nemo_agents_plugin.container import builder
+        from nemo_agents_plugin.container.template import WHEEL_BUILD_COMMAND, WHEEL_ENV, WHEEL_LATEST
+
+        monkeypatch.setattr(builder, "_source_checkout_dist_dir", lambda: tmp_path / "dist")
+        monkeypatch.setenv(WHEEL_ENV, WHEEL_LATEST)
+
+        with pytest.raises(ValueError, match="no nemo-helix wheels") as raised:
+            builder.build_fabric_agent_image(fabric_agent_config, skip_validation=True, agent_author="x")
+
+        assert WHEEL_BUILD_COMMAND in str(raised.value)
 
     def test_latest_with_an_empty_dist_names_the_build_command(
         self, fabric_agent_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

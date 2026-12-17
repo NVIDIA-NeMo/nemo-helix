@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import yaml
+from nemo_agents_plugin.container.template import WHEEL_ENV, WHEEL_LATEST
 from nemo_agents_plugin.entities import NAT_WORKFLOW_CONFIG_FORMAT, NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent
 from nemo_agents_plugin.jobs.package_agent import (
     PACKAGE_RESULT_NAME,
@@ -205,7 +206,15 @@ class TestToSpec:
         assert (spec.tag, spec.allow_root, spec.python_version) == ("custom:1.0", True, "3.12")
 
 
+_DEV_VERSION = "0.12.0.post12.dev0+21de6cd5c8"
+
+
 class TestCompile:
+    @pytest.fixture(autouse=True)
+    def _released_contract(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(WHEEL_ENV, raising=False)
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: "0.12.0")
+
     async def _compile(self, **kwargs: Any) -> Any:
         return await PackageAgentJob.compile(
             workspace="default",
@@ -274,6 +283,27 @@ class TestCompile:
         error = NemoResponseValidationError(httpx.Response(200, json=[{"backend": "unknown"}]), ValueError("bad"))
         with _patch_profiles(error):
             with pytest.raises(NemoResponseValidationError):
+                await self._compile()
+
+    async def test_dev_contract_without_a_wheel_fails_at_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match=f"export {WHEEL_ENV}={WHEEL_LATEST}"):
+                await self._compile()
+
+    async def test_dev_contract_with_a_wheel_compiles(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        monkeypatch.setenv(WHEEL_ENV, str(tmp_path / "nemo_helix-0.12.0-py3-none-any.whl"))
+        with _patch_profiles([_subprocess_profile()]):
+            await self._compile()
+
+    async def test_latest_without_a_built_wheel_fails_at_submit(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.builder._source_checkout_dist_dir", lambda: tmp_path / "dist")
+        monkeypatch.setenv(WHEEL_ENV, WHEEL_LATEST)
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match="no nemo-helix wheels"):
                 await self._compile()
 
     async def test_missing_sdk_does_not_promise_a_retry(self) -> None:

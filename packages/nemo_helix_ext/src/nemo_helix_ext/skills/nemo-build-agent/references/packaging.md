@@ -58,7 +58,7 @@ Do not use `--skip-validation`. For a source checkout, build the current
 Platform wheel and point packaging at it:
 
 ```bash
-uv build --package nemo-helix --wheel --out-dir dist
+mise exec -- uv build --package nemo-helix --wheel --out-dir dist
 NEMO_AGENTS_WHEEL=LATEST nemo agents package \
   --agent "agents/$AGENT_NAME/agent.yaml" \
   --pyproject "agents/$AGENT_NAME/pyproject.toml" \

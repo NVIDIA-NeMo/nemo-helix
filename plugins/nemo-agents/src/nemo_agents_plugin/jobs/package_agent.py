@@ -317,6 +317,7 @@ class PackageAgentJob(NemoJob):
         cls._require_namespaceable_workspace(workspace)
         resolved_profile = profile or _DEFAULT_PROFILE
         await cls._require_subprocess_profile(resolved_profile, async_sdk)
+        cls._require_installable_contract()
 
         spec_dict = spec.model_dump(mode="json")
         # URL workspace is the auth boundary; overwrite whatever to_spec set.
@@ -343,6 +344,21 @@ class PackageAgentJob(NemoJob):
                 ),
             ],
         )
+
+    @staticmethod
+    def _require_installable_contract() -> None:
+        """Reject the submission when the build would install a nemo-helix no index serves.
+
+        The job inherits this process's environment, so it resolves the same wheel and version.
+        """
+        from nemo_agents_plugin.container.builder import resolve_env_wheel
+        from nemo_agents_plugin.container.template import get_contract_version, require_installable_contract_version
+
+        try:
+            wheel = resolve_env_wheel()
+            require_installable_contract_version(get_contract_version(), pins_contract_version=wheel is None)
+        except ValueError as exc:
+            raise HelixJobCompilationError(str(exc)) from exc
 
     @staticmethod
     def _require_namespaceable_workspace(workspace: str) -> None:
