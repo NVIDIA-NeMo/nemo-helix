@@ -10,7 +10,8 @@ import json
 import logging
 import tarfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from inspect import isawaitable, iscoroutine
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -143,9 +144,9 @@ def _raise_for_terminal_status(status: HelixJobStatusResponse) -> None:
     if status_value in _TERMINAL_FAILURE_STATUSES:
         error_details = status.error_details or "Unknown error"
         raise RuntimeError(
-            f"NeMo Helix metric job {status.name!r} finished with status {status_value!r}: {error_details}"
+            f"NeMo Helix evaluation job {status.name!r} finished with status {status_value!r}: {error_details}"
         )
-    raise RuntimeError(f"NeMo Helix metric job {status.name!r} reached unexpected terminal status {status_value!r}")
+    raise RuntimeError(f"NeMo Helix evaluation job {status.name!r} reached unexpected terminal status {status_value!r}")
 
 
 def _status_is_complete(status: HelixJobStatusResponse, raise_if_not_complete: bool) -> bool:
@@ -154,16 +155,16 @@ def _status_is_complete(status: HelixJobStatusResponse, raise_if_not_complete: b
     if status_value == _TERMINAL_SUCCESS_STATUS:
         return True
     if status_value in _TERMINAL_FAILURE_STATUSES:
-        msg = f"NeMo Helix metric job {status.name!r} stopped with status {status_value!r}"
+        msg = f"NeMo Helix evaluation job {status.name!r} stopped with status {status_value!r}"
         if raise_if_not_complete:
             error_details = status.error_details or "Unknown error"
             raise RuntimeError(f"{msg}: {error_details}")
         return False
     if status_value in _QUEUED_STATUSES | _RUNNING_STATUSES:
         if raise_if_not_complete:
-            raise RuntimeError(f"NeMo Helix metric job {status.name!r} is not complete; status is {status_value!r}")
+            raise RuntimeError(f"NeMo Helix evaluation job {status.name!r} is not complete; status is {status_value!r}")
         return False
-    msg = f"NeMo Helix metric job {status.name!r} is in an unknown state: {status_value!r}"
+    msg = f"NeMo Helix evaluation job {status.name!r} is in an unknown state: {status_value!r}"
     if raise_if_not_complete:
         raise RuntimeError(msg)
     log.error(msg)
@@ -177,6 +178,7 @@ def _poll_until_terminal(
     timeout: float,
     pending_timeout: float,
     poll_interval: float,
+    on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
 ) -> HelixJobStatusResponse:
     """Synchronously poll an evaluator job until it reaches a terminal status."""
     elapsed = 0.0
@@ -198,6 +200,13 @@ def _poll_until_terminal(
         if details:
             log_payload["status_details"] = dict(details)
         log.info(json.dumps(log_payload, separators=(",", ":")))
+        if on_progress is not None:
+            # The callback must not be able to change the terminal result or its error details.
+            result = on_progress(status_response.model_copy(deep=True))
+            if isawaitable(result):
+                if iscoroutine(result):
+                    result.close()
+                raise TypeError("on_progress must be synchronous for this job. Use AsyncEvaluator for async callbacks.")
 
         if status in _TERMINAL_STATUSES:
             return status_response
@@ -296,8 +305,12 @@ class AgentEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
     ) -> None:
         """Block until the job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -309,6 +322,7 @@ class AgentEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -363,8 +377,12 @@ class EvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], None] | None = None,
     ) -> None:
         """Block until the evaluator job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -376,6 +394,7 @@ class EvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -481,8 +500,12 @@ class AsyncAgentEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], Awaitable[None] | None] | None = None,
     ) -> None:
         """Wait until the job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Awaitable results are awaited. Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -497,6 +520,7 @@ class AsyncAgentEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
@@ -551,8 +575,12 @@ class AsyncEvaluatorJobResource:
         poll_interval_seconds: float = _DEFAULT_POLL_INTERVAL_SECONDS,
         job_timeout_seconds: float = _DEFAULT_JOB_TIMEOUT_SECONDS,
         pending_timeout_seconds: float = _DEFAULT_PENDING_TIMEOUT_SECONDS,
+        on_progress: Callable[[HelixJobStatusResponse], Awaitable[None] | None] | None = None,
     ) -> None:
         """Wait until the evaluator job reaches a terminal platform status.
+
+        ``on_progress`` receives each status response, including the terminal one.
+        Awaitable results are awaited. Callback errors stop the wait and propagate to the caller.
 
         Raises:
             RuntimeError: If the job reaches a terminal failure status.
@@ -567,6 +595,7 @@ class AsyncEvaluatorJobResource:
             timeout=job_timeout_seconds,
             pending_timeout=pending_timeout_seconds,
             poll_interval=poll_interval_seconds,
+            on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
 
