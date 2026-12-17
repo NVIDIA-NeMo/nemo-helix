@@ -342,6 +342,32 @@ describe('CreateInferenceProviderSidePanel', () => {
         expect(within(modal).getByRole('heading', { name: 'Create Secret' })).toBeInTheDocument();
       });
     });
+
+    it('prefills the secret name and description, then selects the created secret', async () => {
+      const user = userEvent.setup();
+      render(<CreateInferenceProviderSidePanel {...defaultProps} defaultPreset="build" />);
+      const panel = await screen.findByTestId('nv-side-panel-content');
+
+      await user.click(within(panel).getByRole('combobox', { name: /api key secret/i }));
+      await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+
+      const modal = await screen.findByTestId('nv-modal-content');
+      const name = within(modal).getByRole('textbox', { name: 'Name' });
+      const description = within(modal).getByRole('textbox', { name: 'Description (optional)' });
+      expect(name).toHaveValue('build-api-key');
+      expect(description.tagName).toBe('INPUT');
+      expect(description).toHaveValue(`Created on ${new Date().toLocaleDateString('en-CA')}`);
+
+      // Default MSW handler responds with a secret named `test-secret`.
+      await user.type(within(modal).getByLabelText('Value', { selector: 'input' }), 'sk-123');
+      await user.click(within(modal).getByRole('button', { name: 'Create' }));
+
+      await waitFor(() =>
+        expect(within(panel).getByRole('combobox', { name: /api key secret/i })).toHaveTextContent(
+          'test-secret'
+        )
+      );
+    });
   });
 
   describe('defaultPreset prop', () => {
