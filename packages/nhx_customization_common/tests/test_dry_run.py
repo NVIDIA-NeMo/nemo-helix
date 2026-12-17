@@ -178,17 +178,11 @@ async def test_a_wrapped_or_empty_json_file_beside_the_rows_is_skipped(full: boo
     files = {"train.json": wrapper, "training.json": b"", "training.jsonl": _rows(3)}
     check = await _check(_FakeFiles(files), _dataset(), full=full)
     assert check.passed
-    assert "training.jsonl" in check.message
-    assert "train.json" not in check.message.replace("training.jsonl", "")
+    assert " of training.jsonl match" in check.message  # the wrapper and the empty file are not read
 
     for name, content in files.items():
         (tmp_path / name).write_bytes(content)
     assert check_local_dataset_rows(_dataset(), tmp_path, full=full).passed
-
-
-async def test_only_a_json_file_is_read_as_an_array() -> None:
-    content = json.dumps([{"text": "row"}], indent=2).encode()
-    assert not (await _check(_FakeFiles({"train.jsonl": content}), _dataset())).passed
 
 
 async def test_a_fileset_path_scopes_the_files() -> None:

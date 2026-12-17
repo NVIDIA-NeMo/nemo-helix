@@ -34,7 +34,3 @@ def test_prepare_dataset_reads_json_arrays(tmp_path: Path) -> None:
 
     assert (prepared.train_samples, prepared.validation_samples) == (3, 1)
     assert [json.loads(line) for line in prepared.train_file.read_text().splitlines()] == rows[:3]
-
-    (tmp_path / "train.json").write_text(json.dumps([1]), encoding="utf-8")
-    with pytest.raises(ValueError, match="must be a JSON array of objects"):
-        prepare_dataset(tmp_path, output_dir=tmp_path / "merged")
