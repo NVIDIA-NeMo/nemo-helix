@@ -332,7 +332,7 @@ async def access_secret(
         if is_default_ngc_api_key(platform_config, workspace, name):
             default_key = _require_default_ngc_api_key(platform_config, workspace, name)
             _require_granted(grant, default_key)
-            return schemas.HelixSecretAccessResponse(name=name, workspace=workspace, value=default_key._data)
+            return schemas.HelixSecretAccessResponse(id=None, name=name, workspace=workspace, value=default_key._data)
 
         try:
             secret = await entity_store.get(HelixSecret, workspace=workspace, name=name)
@@ -361,6 +361,7 @@ async def access_secret(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected error retrieving secret"
             )
         return schemas.HelixSecretAccessResponse(
+            id=secret.id,
             name=secret.name,
             workspace=secret.workspace,
             value=secret_data,

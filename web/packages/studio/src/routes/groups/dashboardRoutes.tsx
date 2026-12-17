@@ -3,45 +3,20 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { Apps } from '@nemo/icons/icons';
-import { DASHBOARD_ROUTE_ENABLED, DASHBOARD_SANDBOX_ENABLED } from '@studio/constants/environment';
+import { DASHBOARD_ROUTE_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
-import {
-  gateAssistantStudioRoutes,
-  gateDashboardRoutes,
-  getWorkspaceDashboardRoute,
-} from '@studio/routes/utils';
+import { gateDashboardRoutes, getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import type { RouteObject } from 'react-router';
 
-const DashboardLandingRoute = lazyRoute(() =>
-  import('@studio/routes/DashboardLandingRoute').then((module) => ({
-    default: module.DashboardLandingRoute,
-  }))
-);
 const WorkspaceDashboardHomeRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceDashboardHomeRoute').then((module) => ({
     default: module.WorkspaceDashboardHomeRoute,
   }))
 );
-const AssistantChatRoute = lazyRoute(() =>
-  import('@studio/routes/agents/AssistantChatRoute').then((module) => ({
-    default: module.AssistantChatRoute,
-  }))
-);
 
-/**
- * Picks which page renders at `/workspaces/:workspace/dashboard`. The side-nav row prefetches the
- * same pick, so it never loads a dashboard the route will not render.
- */
-const getDashboardPage = () => {
-  if (DASHBOARD_SANDBOX_ENABLED) {
-    return WorkspaceDashboardHomeRoute;
-  }
-  return DashboardLandingRoute;
-};
-
-const DashboardPage = getDashboardPage();
+const DashboardPage = WorkspaceDashboardHomeRoute;
 
 export const dashboardRoutes: RouteObject[] = gateDashboardRoutes([
   {
@@ -49,13 +24,6 @@ export const dashboardRoutes: RouteObject[] = gateDashboardRoutes([
     element: <DashboardPage />,
     errorElement: <RouteErrorPanel title="Workspace" />,
   },
-  ...gateAssistantStudioRoutes([
-    {
-      path: ROUTES.workspace.assistantChat,
-      element: <AssistantChatRoute />,
-      errorElement: <RouteErrorPanel title="NeMo Assistant" />,
-    },
-  ]),
 ]);
 
 export const getDashboardSideNavItems = (workspace: string) =>

@@ -68,6 +68,58 @@ def test_create_deployment_config_rejects_caller_selected_proxy_identity(
     mock_entity_client.create.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "label_key",
+    [
+        "nemo.agents/deployment",
+        "nemo.agents/mode",
+        "nemo.agents/runtime",
+    ],
+)
+def test_create_deployment_config_rejects_reserved_agent_labels(
+    client: TestClient, mock_entity_client: AsyncMock, label_key: str
+) -> None:
+    resp = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={
+            "name": "cfg1",
+            "containers": [{"name": "main", "image": "nginx"}],
+            "labels": {label_key: "spoofed"},
+        },
+    )
+
+    assert resp.status_code == 422
+    assert label_key in resp.text
+    assert "reserved platform prefix" in resp.text
+    mock_entity_client.create.assert_not_awaited()
+
+
+def test_create_deployment_config_allows_non_reserved_labels(client: TestClient, mock_entity_client: AsyncMock) -> None:
+    mock_entity_client.create.side_effect = lambda config: config
+
+    resp = client.post(
+        "/apis/deployments/v2/workspaces/default/deployment-configs",
+        json={
+            "name": "cfg1",
+            "containers": [{"name": "main", "image": "nginx"}],
+            "labels": {"app": "demo", "team": "platform"},
+        },
+    )
+
+    assert resp.status_code == 201
+    created_config = mock_entity_client.create.await_args.args[0]
+    assert created_config.labels == {"app": "demo", "team": "platform"}
+
+
+def test_internal_deployment_config_entity_still_allows_agent_labels() -> None:
+    config = configs_module.DeploymentConfig(
+        name="agent-cfg",
+        workspace="default",
+        labels={"nemo.agents/deployment": "my-agent"},
+    )
+    assert config.labels == {"nemo.agents/deployment": "my-agent"}
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("exchange", [False, True])
 @pytest.mark.parametrize("legacy_flags", [{}, {"authProxySidecar": False}, {"auth_proxy_sidecar": True}])

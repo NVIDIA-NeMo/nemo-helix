@@ -15,6 +15,10 @@ Cursor/Claude skills for this monorepo live under **`web/.agents/skills/`** (for
 
 The `kaizen-ui` skill is not committed — it is synced from the `@nvidia/foundations-react-core` design system package on `pnpm install` (root `sync-skills` script) and is gitignored. To refresh it after upgrading the package, run `pnpm sync-skills` from `web/`.
 
+### Cross-reference KUI before choosing a component or variant
+
+Before using or restyling a KUI component, check its documentation for what each variant is for, and prefer the intended variant over custom wrappers and spacing. Read the `kaizen-ui` skill first; if it does not cover the component, check the [public Kaizen UI docs](https://design.nvidia.com/design-system/docs) (append `.md` to a component page, such as `/components/banner.md`, for a compact version), then the types in `node_modules/@nvidia/foundations-react-core/dist/<Component>/index.d.ts`.
+
 ## Package Overview
 
 - **packages/studio** — Main React frontend application

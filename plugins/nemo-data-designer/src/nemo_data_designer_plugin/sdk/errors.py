@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import suppress
 
 import httpx
 from data_designer.errors import DataDesignerError
+
+logger = logging.getLogger(__name__)
 
 
 class DataDesignerClientError(DataDesignerError):
@@ -39,15 +42,21 @@ def extract_http_error_info(exc: httpx.HTTPStatusError) -> tuple[int, str]:
 
     Tries to parse the response body as JSON and use its ``detail`` field (the
     convention used by FastAPI / NeMo Helix); falls back to the raw body
-    text if that isn't available.
+    text if that isn't available. If the body can't be read (for example, the
+    connection closed partway through), falls back to the reason phrase.
     """
     response = exc.response
     try:
         response.read()
     except Exception:
-        pass
+        # Broad on purpose: reading an async-stream response synchronously raises
+        # RuntimeError rather than an httpx error.
+        logger.debug("Failed to read Data Designer error response body.", exc_info=True)
 
-    detail = response.text
+    try:
+        detail = response.text
+    except httpx.ResponseNotRead:
+        return response.status_code, response.reason_phrase or f"HTTP {response.status_code}"
     body = None
     with suppress(Exception):
         body = response.json()

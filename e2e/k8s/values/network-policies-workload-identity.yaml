@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Overlay for the NetworkPolicy Chainsaw smoke test exercising workload identity auth
+# with a TLS-terminating proxy forwarding HTTPS :443 to Envoy :8080 while blocking
+# direct managed-job -> API pod traffic.
+platformConfig:
+  platform:
+    base_url: https://nhx-np-tls-gateway:443
+  auth:
+    enabled: true
+    policy_decision_point_provider: embedded
+    admin_email: "admin@example.com"
+    oidc:
+      workload:
+        client_id: nhx-np-smoke
+
+envoyProxy:
+  enabled: true
+
+platformSeedJob:
+  enabled: false
+
+networkPolicies:
+  enabled: true
+  tlsEndpoint:
+    peers:
+      - podSelector:
+          matchLabels:
+            app: nhx-np-tls-gateway
+  envoyProxy:
+    extraIngress:
+      - from:
+          - podSelector:
+              matchLabels:
+                app: nhx-np-tls-gateway
+        ports:
+          - protocol: TCP
+            port: 8080

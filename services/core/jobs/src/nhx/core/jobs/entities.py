@@ -81,7 +81,7 @@ class HelixJob(EntityBase):
     custom_fields: Optional[Dict[str, Any]] = Field(default=None, description="Custom fields")
     ownership: Optional[Dict[str, Any]] = Field(default=None, description="Ownership info")
 
-    # Auth context from the request that created this job. Used to propagate auth for task execution.
+    # Identity for the current Job definition. An edit never changes an existing attempt's identity.
     _auth_context: Optional[AuthContext] = PrivateAttr(default=None)
 
     _storage_deletion: _StorageDeletionProgress = PrivateAttr(default_factory=_StorageDeletionProgress)
@@ -113,7 +113,7 @@ class HelixJob(EntityBase):
 class HelixJobAttempt(EntityBase):
     """A single execution attempt of a job.
 
-    Captures the job specification at the time of the attempt (immutable copy).
+    Captures the job specification and execution identity at the time of the attempt.
     Parent-scoped: unique within (workspace, entity_type, parent=job).
     """
 
@@ -126,6 +126,22 @@ class HelixJobAttempt(EntityBase):
     status: HelixJobStatus = Field(default=HelixJobStatus.CREATED, description="Attempt status")
     status_details: Dict[str, Any] = Field(default_factory=dict, description="Details about the job status")
     error_details: Optional[Dict[str, Any]] = Field(default=None, description="Error details if applicable")
+
+    _auth_context: AuthContext | None = PrivateAttr(default=None)
+
+    @property
+    def auth_context(self) -> AuthContext | None:
+        return self._auth_context
+
+    def with_auth_context(self, auth_context: AuthContext | None) -> Self:
+        self._auth_context = auth_context
+        return self
+
+    def execution_auth_context(self, job: HelixJob) -> AuthContext | None:
+        # The Job cannot supply the identity of a previous standalone attempt.
+        if self._auth_context is None and (job.parent is not None or job.current_attempt_id == self.id):
+            return job.auth_context
+        return self._auth_context
 
     @model_validator(mode="after")
     def set_parent_from_job(self):
