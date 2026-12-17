@@ -22,7 +22,7 @@ interface AssistantAvailabilityGateProps {
  *
  * Hidden while the check is loading, when it fails, and when the agent is not running, so the
  * launcher never invites a chat that cannot be answered. A confirmed "running" answer is kept
- * for the page's lifetime. Anything else (not running yet, or a transient error) is re-checked
+ * for the page's lifetime, even across workspace switches. Anything else (not running yet, or a transient error) is re-checked
  * every minute, so a blip at load or a deployment that comes up later still shows the launcher.
  * It is never refetched on focus. Unmounting `children` also closes the chat panel. Chat state
  * lives in the provider above this gate, so it is still there when the assistant comes back.
@@ -34,6 +34,8 @@ export const AssistantAvailabilityGate: FC<AssistantAvailabilityGateProps> = ({
   const { data: available } = useQuery({
     queryKey: getAssistantStatusQueryKey(workspace),
     queryFn: () => getAssistantStatus(workspace),
+    // The gate unmounts when the workspace changes; keep the answer so coming back doesn't re-ask.
+    gcTime: Infinity,
     staleTime: (query) => (query.state.data === true ? Infinity : RECHECK_INTERVAL_MS),
     refetchInterval: (query) => (query.state.data === true ? false : RECHECK_INTERVAL_MS),
     refetchOnWindowFocus: false,

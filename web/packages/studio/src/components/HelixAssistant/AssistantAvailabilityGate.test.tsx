@@ -3,6 +3,7 @@
 
 import { AssistantAvailabilityGate } from '@studio/components/HelixAssistant/AssistantAvailabilityGate';
 import { TestProviders } from '@studio/tests/util/TestProviders';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({ getAssistantStatus: vi.fn() }));
@@ -58,6 +59,31 @@ describe('AssistantAvailabilityGate', () => {
 
     await waitFor(() => expect(mocks.getAssistantStatus).toHaveBeenCalled());
     expect(screen.queryByTestId('launcher')).not.toBeInTheDocument();
+  });
+
+  it('keeps a confirmed answer when the gate unmounts, so coming back does not re-ask', async () => {
+    mocks.getAssistantStatus.mockResolvedValue(true);
+    // Inactive queries are collected immediately unless the gate opts out.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    });
+    const tree = (
+      <QueryClientProvider client={queryClient}>
+        <AssistantAvailabilityGate workspace="team-a">
+          <div data-testid="launcher" />
+        </AssistantAvailabilityGate>
+      </QueryClientProvider>
+    );
+
+    const view = render(tree);
+    await screen.findByTestId('launcher');
+    view.unmount();
+    // Let the (disabled) garbage-collection timer run.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    render(tree);
+
+    expect(await screen.findByTestId('launcher')).toBeInTheDocument();
+    expect(mocks.getAssistantStatus).toHaveBeenCalledTimes(1);
   });
 
   describe('re-checking', () => {
