@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Test that a global Localhost seccomp profile does not leak its localhostProfile into the
-# RuntimeDefault profile the API, Envoy, seed job and key generation hook set by default
+# RuntimeDefault profile the API, controller, Envoy, seed job and key generation hook set by default
 
 securityContext:
   seccompProfile:

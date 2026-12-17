@@ -873,9 +873,11 @@ Usage:
 {{- $global := .global | default dict -}}
 {{- $local := .local | default dict -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
-{{- /* Resolve seccompProfile as a unit: a recursive merge of a global Localhost profile with a local
-       RuntimeDefault one would keep localhostProfile, which Kubernetes rejects with RuntimeDefault. */ -}}
-{{- if kindIs "map" $local.seccompProfile }}
+{{- /* A component seccompProfile that sets its own type replaces the global one as a unit: a recursive
+       merge of a global Localhost profile with a local RuntimeDefault one would keep localhostProfile,
+       which Kubernetes rejects with RuntimeDefault. A local profile without a type (for example only
+       localhostProfile) still merges onto the global type. */ -}}
+{{- if and (kindIs "map" $local.seccompProfile) (hasKey $local.seccompProfile "type") }}
 {{- $_ := set $merged "seccompProfile" (deepCopy $local.seccompProfile) }}
 {{- end }}
 {{- if $merged }}

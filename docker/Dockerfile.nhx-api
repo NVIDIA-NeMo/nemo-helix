@@ -124,8 +124,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Empty writable directories for the non-root nvs user (UID 1000, GID 0 so
 # OpenShift's arbitrary UIDs, which always get GID 0, can write too). COPY --chown
 # only sets ownership on directories it creates, so seed them from here.
-RUN mkdir -p /nvs-skel/home/nvs/.cache /nvs-skel/app/.anonymizer-artifacts && \
-    chmod -R g=u /nvs-skel/home/nvs /nvs-skel/app/.anonymizer-artifacts
+RUN mkdir -p /nvs-skel/home/nvs/.cache /nvs-skel/app/.anonymizer-artifacts /nvs-skel/data && \
+    chmod -R g=u /nvs-skel/home/nvs /nvs-skel/app/.anonymizer-artifacts /nvs-skel/data
 # The runtime image copies the third-party venv as its own layer, which stays
 # the same blob while uv.lock is unchanged, then the overlay of what this stage
 # added or changed, then removes what it removed.
@@ -170,8 +170,11 @@ ENV USERNAME=nvs \
 # working-directory artifacts must be writable when the pod runs as UID 1000.
 COPY --chown=1000:0 --from=builder /nvs-skel/home/nvs/ /home/nvs/
 COPY --chown=1000:0 --from=builder /nvs-skel/app/.anonymizer-artifacts/ /app/.anonymizer-artifacts/
+# The default data dir (files storage at /data/files_storage). Docker seeds a new named
+# volume mounted here with this ownership, so it is writable without running as root.
+COPY --chown=1000:0 --from=builder /nvs-skel/data/ /data/
 # COPY creates the destination directories 755; make them group-writable too.
-RUN chmod g=u /home/nvs /app/.anonymizer-artifacts
+RUN chmod g=u /home/nvs /app/.anonymizer-artifacts /data
 # DuckDB extension cache (aws, httpfs) for S3 log storage
 COPY --chown=1000:1000 --from=builder /root/.duckdb /home/nvs/.duckdb
 COPY --from=builder /usr/share/nemo-helix/source-distributions/rebuilt-wandb/ /usr/share/nemo-helix/source-distributions/rebuilt-wandb/
@@ -197,8 +200,9 @@ ARG NHX_CODE_REVISION=
 ENV NHX_PLATFORM_VERSION=${NHX_PLATFORM_VERSION}
 ENV NHX_CODE_REVISION=${NHX_CODE_REVISION}
 EXPOSE 8080
-# Run as the non-root nvs user. A volume mounted at /data must be writable by UID 1000
-# (or GID 0); runners that need root, such as macOS quickstart, set `user` explicitly.
+# Run as the non-root nvs user. A new named volume at /data inherits the image's /data
+# ownership; an existing root-owned volume or a bind mount there must be made writable by
+# UID 1000 (or GID 0), or the container run with an explicit `user`.
 USER 1000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health/ready')"]

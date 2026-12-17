@@ -128,9 +128,22 @@ seccomp_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
   --set platformConfig.auth.enabled=true \
   --show-only templates/proxy/envoy-deployment.yaml \
   --show-only templates/platform-seed-job.yaml \
-  --show-only templates/api/api-deployment.yaml)
+  --show-only templates/api-env-secret-generator.yaml \
+  --show-only templates/api/api-deployment.yaml \
+  --show-only templates/core/controller-deployment.yaml)
 if grep -Fq 'localhostProfile' <<<"${seccomp_output}"; then
   echo "a global Localhost seccomp profile leaks localhostProfile into a RuntimeDefault component profile" >&2
+  exit 1
+fi
+
+# A component seccompProfile without a type (only localhostProfile) still merges onto the global type.
+seccomp_partial_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/39-global-localhost-seccomp.yaml" \
+  --set postgresql.securityContext.seccompProfile.localhostProfile=profiles/postgres.json \
+  --show-only templates/postgres/postgres-statefulset.yaml)
+if ! grep -Fq 'type: Localhost' <<<"${seccomp_partial_output}" ||
+  ! grep -Fq 'localhostProfile: profiles/postgres.json' <<<"${seccomp_partial_output}"; then
+  echo "a component localhostProfile override drops the global seccomp type" >&2
   exit 1
 fi
 
