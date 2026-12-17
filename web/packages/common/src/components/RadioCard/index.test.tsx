@@ -80,4 +80,25 @@ describe('RadioCard', () => {
 
     expect(screen.getByRole('radio', { name: 'Option A' })).toBeDisabled();
   });
+
+  it('Calls the deprecated per-card onValueChange as well as the group handler', async () => {
+    const user = userEvent.setup();
+    const groupOnValueChange = vi.fn();
+    const cardOnValueChange = vi.fn();
+    render(
+      <RadioGroupRoot name="legacy-group" value="a" onValueChange={groupOnValueChange}>
+        <RadioCard value="a" label="Option A" />
+        <RadioCard
+          value="b"
+          label="Option B"
+          attributes={{ RadioGroupInput: { value: 'b', onValueChange: cardOnValueChange } }}
+        />
+      </RadioGroupRoot>
+    );
+
+    await user.click(screen.getByText('Option B'));
+
+    expect(cardOnValueChange).toHaveBeenCalledWith('b');
+    expect(groupOnValueChange).toHaveBeenCalledWith('b');
+  });
 });

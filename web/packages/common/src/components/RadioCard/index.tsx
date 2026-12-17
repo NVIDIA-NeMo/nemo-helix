@@ -86,7 +86,7 @@ export const RadioCard: FC<RadioCardProps> = ({
   value,
   labelId,
   labelSide = 'right',
-  showIndicator = true,
+  showIndicator: showIndicatorProp = true,
   checked,
   disabled,
   className,
@@ -108,10 +108,21 @@ export const RadioCard: FC<RadioCardProps> = ({
           ? { defaultChecked: group.defaultValue === value }
           : {};
 
-  const { onChange: inputOnChange, ...inputAttributes } = attributes.RadioGroupInput ?? {};
+  // Props only KUI's RadioGroupInput understood are handled here, not passed to the native input.
+  const {
+    onChange: inputOnChange,
+    onValueChange: inputOnValueChange,
+    showIndicator: inputShowIndicator,
+    danger: inputDanger,
+    error: inputError,
+    ...inputAttributes
+  } = attributes.RadioGroupInput ?? {};
+  // The old RadioGroupInput let its attributes override the card's own prop.
+  const showIndicator = inputShowIndicator ?? showIndicatorProp;
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     inputOnChange?.(event);
     if (event.target.checked) {
+      inputOnValueChange?.(value);
       group.onValueChange?.(value);
     }
   };
@@ -152,6 +163,8 @@ export const RadioCard: FC<RadioCardProps> = ({
           value={value}
           disabled={disabled ?? group.disabled}
           required={group.required}
+          data-danger={inputDanger || undefined}
+          aria-invalid={(inputError ?? group.error) || undefined}
           aria-labelledby={id}
           {...checkedProps}
           {...inputAttributes}
