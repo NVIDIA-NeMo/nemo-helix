@@ -8,6 +8,7 @@ import '@nemo/common/src/components/DataView/StudioDataView.css';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/DataView/StudioDataViewToolbar';
 import {
   type RowClickHandler,
+  type RowHrefGetter,
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
@@ -60,6 +61,12 @@ interface Props<DataType> {
    * Add `data-no-row-click` to any element to opt it out of row-click delegation.
    */
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   /**
    * Maximum number of text lines to show in each data cell before truncating
    * with an ellipsis. Prebuilt columns (row-selection, row-actions) are not affected.
@@ -118,6 +125,7 @@ export const StudioDataView = <DataType,>({
   makeColumns,
   dataViewState,
   onRowClick,
+  getRowHref,
   maxTwoLines = true,
   renderBulkActions,
   scrollContainerRef,
@@ -139,8 +147,10 @@ export const StudioDataView = <DataType,>({
     wrapColumns,
     onClick: rowClickHandler,
     onAuxClick: rowAuxClickHandler,
+    onMouseOver: rowPrefetchHandler,
+    onFocus: rowFocusHandler,
     className: rowClickClassName,
-  } = useRowClick(onRowClick, data);
+  } = useRowClick(onRowClick, data, getRowHref);
 
   const isLoading = attributes?.DataViewRoot?.requestStatus === 'loading';
 
@@ -225,6 +235,8 @@ export const StudioDataView = <DataType,>({
                 stickyTableHeader={attributes?.DataViewTableContent?.stickyTableHeader ?? true}
                 onClick={rowClickHandler}
                 onAuxClick={rowAuxClickHandler}
+                onMouseOver={rowPrefetchHandler}
+                onFocus={rowFocusHandler}
                 renderEmptyState={() => (
                   <Block className="h-full">
                     <TableEmptyState
