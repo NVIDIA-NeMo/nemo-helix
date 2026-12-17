@@ -179,7 +179,6 @@ export const ROUTES = {
     /** Workspace members and role-based access (Entities role bindings) */
     members: `/workspaces/:${P.workspace}/members`,
     agentsList: `/workspaces/:${P.workspace}/agents`,
-    assistantChat: `/workspaces/:${P.workspace}/dashboard/assistant`,
     agentDetail: `/workspaces/:${P.workspace}/agents/:${P.agentName}`,
     agentEvaluationNew: `/workspaces/:${P.workspace}/agents/:${P.agentName}/evaluations/new`,
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,
