@@ -60,6 +60,20 @@ class OTELSettings(BaseSettings):
     log_internal_requests: bool = False
 
     @property
+    def logs_export_protocol(self) -> str:
+        return self.otel_exporter_otlp_logs_protocol or self.otel_exporter_otlp_protocol
+
+    @property
+    def logs_export_endpoint(self) -> str | None:
+        if self.otel_exporter_otlp_logs_endpoint:
+            return self.otel_exporter_otlp_logs_endpoint
+
+        endpoint = self.otel_exporter_otlp_endpoint
+        if endpoint and self.logs_export_protocol == "http/protobuf":
+            return endpoint.rstrip("/") + "/v1/logs"
+        return endpoint
+
+    @property
     def otel_exporter_otlp_traces_insecure(self) -> bool:
         return self.otel_exporter_otlp_insecure or _get_env_bool("OTEL_EXPORTER_OTLP_TRACES_INSECURE")
 

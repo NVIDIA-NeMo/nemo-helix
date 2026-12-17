@@ -100,6 +100,7 @@ from nhx.core.jobs.controllers.backends.base import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
     JobBackend,
     JobUpdate,
+    get_job_log_export_envvars,
     get_job_runtime_shared_envvars,
     get_logs_endpoint_from_fileset,
     step_ttl_seconds_active,
@@ -469,6 +470,7 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
 
         # Thread through shared platform envvars (NHX_*_URL etc.).
         env.update(get_job_runtime_shared_envvars(platform_config, loopback_address=loopback_address))
+        env.update(get_job_log_export_envvars(env, step_spec.environment or ()))
 
         # The sandbox reaches the platform only at the egress host: the policy
         # allows exactly that host:port, and the controller's own base URL is
