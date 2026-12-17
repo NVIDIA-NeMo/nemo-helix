@@ -119,13 +119,14 @@ class HelixBrokerProvider:
 
     async def serialize_handle(self, handle: SandboxHandle, *, scope: str | None = None) -> dict[str, Any]:
         """Share identity only. The broker authenticates every operation."""
-        return {"episode_id": _episode_id(handle.sandbox_id), "job_id": handle.raw}
+        # DeepSWE reads sandbox_id from the serialized descriptor before lending it to Codex.
+        return {"sandbox_id": _episode_id(handle.sandbox_id), "job_id": handle.raw}
 
     async def connect(self, descriptor: Mapping[str, Any]) -> SandboxHandle:
         job = await self._job()
         if descriptor.get("job_id") != job:
             raise ValueError("Episode descriptor belongs to another job")
-        handle = SandboxHandle(sandbox_id=_episode_id(descriptor.get("episode_id")), provider_name=self.name, raw=job)
+        handle = SandboxHandle(sandbox_id=_episode_id(descriptor.get("sandbox_id")), provider_name=self.name, raw=job)
         if await self.status(handle) != SandboxStatus.RUNNING:
             raise RuntimeError("Broker episode is no longer running")
         return handle

@@ -41,6 +41,7 @@ from pathlib import Path
 from select import select
 from subprocess import check_output
 from subprocess import run as run_process
+from sysconfig import get_path as python_install_path
 from types import SimpleNamespace
 from typing import Any
 
@@ -931,8 +932,8 @@ def _container_gym_venv() -> Path | None:
     """The virtualenv this host runs in, which carries Gym and Gym's dependency closure.
 
     The runtime image activates it (``VIRTUAL_ENV``); ``sys.prefix`` is the same place when the
-    host was started with that interpreter directly. It only counts if it looks like a venv Gym
-    can activate: Gym's skip check needs both ``bin/python`` and ``bin/activate``.
+    host was started with that interpreter directly. Check for an activatable venv here.
+    The image build supplies Gym's completion marker after validating the installation.
     """
     candidate = Path(os.environ.get("VIRTUAL_ENV") or sys.prefix)
     if (candidate / "bin" / "python").exists() and (candidate / "bin" / "activate").exists():
@@ -1016,8 +1017,8 @@ def _link_wheels_v1_component_venvs(
     into it from a package index, which is slow, duplicates the image, and fails outright
     under a sandbox that allows no index egress.
 
-    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv path
-    already holds ``bin/python`` and ``bin/activate``. So for every package server directory
+    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv has
+    Python, an activation script and the setup completion marker. For every package server directory
     Gym can discover (one holding an install marker), the venv path is made a symlink to the
     container's own venv. Gym activates it and runs the entrypoint; the server's extra
     dependencies come from ``PYTHONPATH``. A venv that already exists at that path, such as an
@@ -1096,6 +1097,24 @@ def _verify_staged_package(package: EnvironmentPackage, expected_digest: str) ->
     print(f"gym-host: verified environment sha256={expected_digest}", flush=True)
 
 
+def _prepare_private_model_checkout(config: dict[str, Any], package: EnvironmentPackage | None) -> None:
+    """Wheel-only hosts need a writable copy of the image's model server before package staging."""
+    if not config.get("_nhx_private_model"):
+        return
+    if package is not None and (package.root / "responses_api_models").exists():
+        raise EnvironmentPackageError("A private model must come from the host image")
+    if _image_gym_search_root() is not None:
+        return
+    model = Path("responses_api_models") / "openai_model"
+    source = Path(python_install_path("purelib")) / model
+    if not (source / "app.py").is_file():
+        raise RuntimeError("Missing pinned Gym model")
+    checkout = Path(tempfile.mkdtemp(prefix="gym-private-"))
+    atexit.register(shutil.rmtree, checkout, ignore_errors=True)
+    shutil.copytree(source, checkout / model)
+    os.environ[IMAGE_GYM_SRC_ENV_KEY] = str(checkout)
+
+
 def _install_private_model(config: dict[str, Any]) -> None:
     """Keep the model implementation in the image, outside the environment FileSet."""
     if not config.pop("_nhx_private_model", False):
@@ -1108,6 +1127,8 @@ def _install_private_model(config: dict[str, Any]) -> None:
         raise RuntimeError("Missing pinned Gym model")
     with (server / "nhx_model.py").open("xb") as out:
         out.write(Path(__file__).with_name("private_openai_model.py").read_bytes())
+    # An explicit default_host overrides Gym's per-server address selection, even on loopback.
+    config.pop("default_host", None)
     config.update(use_absolute_ip=True, absolute_ip_server_types=["responses_api_models"])
     model = config.setdefault("policy_model", {}).setdefault("responses_api_models", {}).setdefault("openai_model", {})
     model.update(entrypoint="nhx_model.py", port=21001, num_workers=1)
@@ -1324,6 +1345,7 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         raise EnvironmentPackageError("Codex runtime requires an approved package")
     if expected_digest and environment_package is None:
         raise EnvironmentPackageError("An approved package was required but is missing")
+    _prepare_private_model_checkout(global_config, environment_package)
     if environment_package is not None:
         # Copy shipped servers onto the writable checkout, then search that checkout first.
         # A FileSet directory that merely holds requirements.txt is not a tree Gym can launch.
@@ -1331,7 +1353,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         _prepend_environment_search_root(str(environment_package.root), checkout_first=checkout_first)
         if expected_digest:
             _verify_staged_package(environment_package, expected_digest)
-
+    elif global_config.get("_nhx_private_model"):
+        _prepend_environment_search_root(str(_image_gym_search_root()))
     _install_private_model(global_config)
     # Before the wheels-v1 install, which uses the uv cache too.
     _ensure_writable_uv_dirs(global_config, os.environ.get("NHX_WORK_PATH", "/job/work"))

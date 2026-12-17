@@ -2686,6 +2686,7 @@ def _fake_container_venv(tmp_path, monkeypatch):
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text("", encoding="utf-8")
     (venv / "bin" / "activate").write_text("", encoding="utf-8")
+    (venv / ".nemo-gym-setup-complete").touch()
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
     # The caller's opt-in; Evaluator sets it, GRPO does not.
     monkeypatch.setenv(runtime.REUSE_IMAGE_GYM_INSTALL_ENV_KEY, "true")
@@ -2711,8 +2712,7 @@ def test_without_the_callers_opt_in_wheels_v1_servers_build_their_own_venvs(tmp_
 def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path, monkeypatch):
     """The wheelhouse carries only the servers' extras; Gym itself comes from the image.
 
-    Gym skips a component's venv build when the venv path already holds bin/python and
-    bin/activate, so each package server's venv path is pointed at the container venv.
+    Each package server must see the image venv's interpreter, activation script and marker.
     """
     servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
     package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
@@ -2728,6 +2728,7 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.
         assert (venv_path / "bin" / "python").exists() and (venv_path / "bin" / "activate").exists()
+        assert (venv_path / ".nemo-gym-setup-complete").is_file()
     # The root was writable, so Gym keeps reading it from the same config key.
     assert config[runtime.UV_VENV_DIR_KEY] == str(venv_root)
 
@@ -3158,14 +3159,41 @@ def test_model_gate_stays_in_the_image_checkout_only(monkeypatch, tmp_path):
     model.mkdir(parents=True)
     (model / "app.py").write_text("# built-in")
     monkeypatch.setattr(runtime, "_image_gym_search_root", lambda: str(tmp_path))
-    cfg: dict[str, Any] = {}
+    cfg: dict[str, Any] = {"default_host": "127.0.0.1"}
     runtime._install_private_model(cfg)
+    assert cfg["default_host"] == "127.0.0.1"
     assert not (model / "nhx_model.py").exists()
     cfg["_nhx_private_model"] = True
     runtime._install_private_model(cfg)
     assert (model / "app.py").read_text() == "# built-in"
     assert "ModelGate" in (model / "nhx_model.py").read_text()
     assert "_nhx_private_model" not in cfg
+    assert "default_host" not in cfg
     settings = cfg["policy_model"]["responses_api_models"]["openai_model"]
     assert settings["entrypoint"] == "nhx_model.py" and settings["port"] == 21001
     assert cfg["use_absolute_ip"] and cfg["absolute_ip_server_types"] == ["responses_api_models"]
+
+
+def test_private_model_from_wheel_only_image(monkeypatch, tmp_path):
+    model = Path("responses_api_models/openai_model")
+    source = tmp_path / "site-packages" / model
+    source.mkdir(parents=True)
+    (source / "app.py").write_text("# pinned")
+    monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(tmp_path / "absent"))
+    monkeypatch.setattr(runtime, "python_install_path", lambda name: str(tmp_path / "site-packages"))
+    cfg = {"_nhx_private_model": True}
+    runtime._prepare_private_model_checkout(cfg, None)
+    runtime._install_private_model(cfg)
+    checkout = Path(os.environ[runtime.IMAGE_GYM_SRC_ENV_KEY])
+    assert (checkout / model / "app.py").read_text() == "# pinned"
+    assert (checkout / model / "nhx_model.py").exists()
+    assert not (source / "nhx_model.py").exists()
+
+
+def test_private_model_prevents_package_overlay(tmp_path):
+    package = tmp_path / "package"
+    _write_manifest(package, format="native-v1", config_paths=["responses_api_models/openai_model/configs/task.yaml"])
+    loaded = load_environment_package(package)
+    runtime._prepare_private_model_checkout({}, loaded)
+    with pytest.raises(runtime.EnvironmentPackageError, match="must come from the host image"):
+        runtime._prepare_private_model_checkout({"_nhx_private_model": True}, loaded)
