@@ -46,6 +46,14 @@ filesets need no cleanup, and cleanup failures are logged.
 | Agent job | `nemo.jobs:evals.agent-evaluate` | Runs or rescores task-driven agent trials |
 | Skill | `nemo.skills:evals` | Publishes the evaluator agent skill |
 
+## Find the job behind an agent evaluation
+
+After an `evals.agent-evaluate` job publishes results to Intake, use the
+Evaluation's `metadata["job_id"]` to fetch the job in the same workspace.
+This UUID stays the same across retries, even if the job name is later reused.
+The field is optional. Local runs and tasks that share an Evaluation do not
+set it, and a failed metadata update leaves the published results available.
+
 ## Developer setup
 
 This plugin is a `uv` workspace member. From the repository root:

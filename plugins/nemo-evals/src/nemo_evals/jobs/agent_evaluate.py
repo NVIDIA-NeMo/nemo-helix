@@ -311,8 +311,8 @@ class _AgentEvalJobBase(NemoJob):
     #: Delete a registered agent's files snapshot after a successful run. A taskset run's task Jobs
     #: share one snapshot, so they keep it. TODO(M4 story 8): the run controller deletes it.
     discard_agent_files: ClassVar[bool] = True
-    #: Stamp the run's and the publish's durations onto the Evaluation after publishing. A taskset run's
-    #: task Jobs share one Evaluation, so they leave it to the run controller.
+    #: Record the job ID and durations after publishing. Taskset jobs share one Evaluation,
+    #: so only the run controller updates its metadata.
     record_publication_durations: ClassVar[bool] = True
 
     @classmethod
@@ -979,6 +979,7 @@ class _AgentEvalJobBase(NemoJob):
                 target=spec.target,
                 workspace=ctx.workspace,
                 intake=intake,
+                job_uid=ctx.job_uid,
                 record_durations=self.record_publication_durations,
                 usage_superseded_by_gateway=trial_issuer is not None and trial_issuer.records_calls,
             )

@@ -18,7 +18,7 @@ import pytest
 import respx
 from nemo_evals.api.schemas import MetricInline
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
-from nemo_evals.intake.publish import publish_to_intake
+from nemo_evals.intake.publish import PublishReport, publish_to_intake
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalInputSpec,
@@ -276,8 +276,7 @@ def test_publishes_and_reports_what_landed(intake: InMemoryIntakeService, mocker
     assert outcome.trial_count == 1
     assert outcome.evaluator_result_count == 1
     assert outcome.error is None
-    # Twice: this path needs the entity to stamp durations onto, and ``publish_to_intake``
-    # re-checks for itself because it is public and cannot assume its caller did.
+    # Once to validate before ingest, then again to merge metadata after ingest.
     assert [lookup["name"] for lookup in intake.evaluation_lookups] == ["eval-1", "eval-1"]
 
 
@@ -290,8 +289,23 @@ def test_durations_are_stamped_without_dropping_existing_metadata(intake: InMemo
     # PATCH replaces the metadata dict wholesale, so stamping the durations has to merge with what
     # the producer already wrote. A blind write would silently drop `eval_config_fileset`.
     assert metadata["eval_config_fileset"] == "fs-1"
+    assert "job_id" not in metadata
     assert float(metadata[EVAL_DURATION_KEY]) > 0
     assert float(metadata[PUBLISH_DURATION_KEY]) >= 0
+
+
+def test_publication_preserves_metadata_added_during_ingest(
+    intake: InMemoryIntakeService, mocker: MockerFixture
+) -> None:
+    async def publish(result: AgentEvalResult, **kwargs: Any) -> PublishReport:
+        report = await publish_to_intake(result, **kwargs)
+        intake.evaluation_metadata["producer"] = "studio"
+        return report
+
+    mocker.patch("nemo_evals.jobs.publication.publish_to_intake", side_effect=publish)
+    _publish(intake.client())
+
+    assert intake.evaluation_metadata["producer"] == "studio"
 
 
 def test_a_taskset_task_job_publishes_without_touching_the_shared_evaluation(intake: InMemoryIntakeService) -> None:
@@ -302,6 +316,7 @@ def test_a_taskset_task_job_publishes_without_touching_the_shared_evaluation(int
         target=None,
         workspace="default",
         intake=intake.client(),
+        job_uid="task-job-uid",
         record_durations=False,
     )
     assert outcome.status == HelixJobStatus.COMPLETED and outcome.trial_count == 1
@@ -331,12 +346,12 @@ def test_a_started_at_only_result_does_not_count_publish_time_as_run_time(intake
     assert float(metadata[EVAL_DURATION_KEY]) < publish_sec / 2
 
 
-def test_a_failed_duration_stamp_does_not_fail_the_publish(intake: InMemoryIntakeService) -> None:
+def test_a_failed_metadata_patch_does_not_fail_the_publish(intake: InMemoryIntakeService) -> None:
     intake.patch_failure = httpx.ConnectError("patch failed")
     client = intake.client()
     outcome = _publish(client, required=True)
 
-    # The durations are informational and the trials already landed, so losing them must not turn a
+    # The metadata is informational and the trials already landed, so losing it must not turn a
     # successful publish into a failed job — which is what every caller-side handler would do.
     assert outcome.status == HelixJobStatus.COMPLETED
     assert outcome.trial_count == 1
@@ -375,6 +390,7 @@ def test_required_failure_raises_with_partial_outcome(intake: InMemoryIntakeServ
     outcome = excinfo.value.outcome
     assert outcome.status == HelixJobStatus.ERROR
     assert outcome.trial_count == 0
+    assert intake.evaluation_patches == []
 
 
 def test_optional_failure_returns_outcome_instead_of_raising(intake: InMemoryIntakeService) -> None:
@@ -532,6 +548,28 @@ def test_job_publishes_through_the_real_sync_bridge(
         "skipped": [],
     }
     assert len(intake.atif_requests) == 1
+
+
+def test_agent_evaluation_links_to_the_same_job_across_attempts(
+    tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
+) -> None:
+    mocker.patch.object(AsyncAgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    mocker.patch("nemo_helix_plugin.jobs.client.AsyncJobsClient.update_attempt_status_details")
+    job_uid = "b824b0ea-4745-43db-b30f-c7e85374ba4a"
+    for attempt in ("attempt-1", "attempt-2"):
+        attempt_path = tmp_path / attempt
+        attempt_path.mkdir()
+        ctx = _job_context(attempt_path, job_id="reusable-name")
+        ctx.job_uid = job_uid
+        ctx.attempt_id = attempt
+
+        AsyncAgentEvalJob().run(_job_spec().model_dump(), ctx=ctx, async_client=intake.client())
+
+        metadata = intake.evaluation_metadata
+        assert metadata["job_id"] == job_uid
+        assert metadata["eval_config_fileset"] == "fs-1"
+        assert EVAL_DURATION_KEY in metadata and PUBLISH_DURATION_KEY in metadata
+    assert len(intake.evaluation_patches) == 2
 
 
 def test_job_keeps_the_bundle_when_required_publication_fails(
@@ -694,6 +732,7 @@ def test_evaluate_job_publishes_rows_through_the_real_sync_bridge(
     assert result["publication"]["status"] == HelixJobStatus.COMPLETED
     assert result["publication"]["trial_count"] == 1
     assert len(intake.atif_requests) == 1
+    assert "job_id" not in intake.evaluation_metadata
     # The run identity is the job id, so re-publishing the same job replaces rather than duplicates.
     # The trial half is the row content hash, stable across runs and dataset reorderings.
     session_id = intake.atif_requests[0]["session_id"]
