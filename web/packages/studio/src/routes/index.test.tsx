@@ -60,6 +60,7 @@ const stubAllFeatureFlagsOff = () => {
 };
 
 const customizationRoutes = [
+  ROUTES.workspace.customization,
   ROUTES.workspace.customizationJobList,
   ROUTES.workspace.customizationJobDetails,
 ];
@@ -120,6 +121,7 @@ describe('Routes', () => {
         ROUTES.workspace.baseModels,
         ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
+        ROUTES.workspace.dataDesigner,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
         ROUTES.workspace.dataDesignerJobNew,

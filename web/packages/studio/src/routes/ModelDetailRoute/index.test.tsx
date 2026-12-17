@@ -144,7 +144,7 @@ describe('ModelDetailRoute', () => {
     expect(await screen.findByText('training content')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Open Job' })).toHaveAttribute(
       'href',
-      expect.stringContaining('/fine-tune/job-1')
+      expect.stringContaining('/fine-tune/jobs/job-1')
     );
   });
 
@@ -413,7 +413,7 @@ describe('ModelDetailRoute', () => {
     await screen.findByTestId('nv-page-header-heading');
     expect(useBreadcrumbs).toHaveBeenLastCalledWith({
       items: [
-        { href: '/workspaces/ws/fine-tune', slotLabel: 'Fine-tuning' },
+        { href: '/workspaces/ws/fine-tune/models', slotLabel: 'Fine-tuning' },
         { slotLabel: 'my-model' },
       ],
     });
