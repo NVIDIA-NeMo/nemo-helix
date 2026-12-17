@@ -69,6 +69,8 @@ type DeleteState =
 
 export interface CombinedAgentsTableProps {
   onAgentRowClick?: (agent: AgentTableRow, event: React.MouseEvent) => void;
+  /** The page an agent's row opens; hovering or focusing the row starts loading its code. */
+  getAgentRowHref?: (agent: AgentTableRow) => string | undefined;
   onCreateDeployment?: (agentName: string) => void;
   onCloneAgent?: (agent: AgentTableRow) => void;
   onAgentsLoaded?: (agents: Agent[]) => void;
@@ -77,6 +79,7 @@ export interface CombinedAgentsTableProps {
 
 export const AgentsTable: FC<CombinedAgentsTableProps> = ({
   onAgentRowClick,
+  getAgentRowHref,
   onCreateDeployment,
   onCloneAgent,
   onAgentsLoaded,
@@ -331,6 +334,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
         onRowClick={(row: AgentTableRow, _index, event) => {
           onAgentRowClick?.(row, event);
         }}
+        getRowHref={getAgentRowHref}
         attributes={{
           DataViewRoot: {
             data: tableData,

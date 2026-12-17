@@ -69,8 +69,9 @@ export const AgentsListRoute: FC = () => {
     },
   ]);
 
+  const agentHref = (agent: AgentTableRow) => getAgentDetailRoute(workspace, agent.name);
   const handleOpenDetails = (agent: AgentTableRow, event?: React.MouseEvent) =>
-    openRow(event, getAgentDetailRoute(workspace, agent.name));
+    openRow(event, agentHref(agent));
 
   if (!pluginsLoaded && !pluginsError) {
     return null;
@@ -105,6 +106,7 @@ export const AgentsListRoute: FC = () => {
         />
         <AgentsTable
           onAgentRowClick={handleOpenDetails}
+          getAgentRowHref={agentHref}
           onCreateDeployment={(agentName) => setCreateDeploymentAgent(agentName)}
           onCloneAgent={setCloneSource}
         />

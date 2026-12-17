@@ -9,6 +9,7 @@ import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataV
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { useEvalsListTasks } from '@nemo/sdk/generated/evals/evals-plugin-tasks-routes';
@@ -21,10 +22,9 @@ import { tagNames } from '@studio/routes/evaluation/tasksets/helpers';
 import { getTaskDetailRoute } from '@studio/routes/utils';
 import { keepPreviousData } from '@tanstack/react-query';
 import type { ComponentProps, FC } from 'react';
-import { useNavigate } from 'react-router';
 
 export const TasksDataView: FC<{ workspace: string }> = ({ workspace }) => {
-  const navigate = useNavigate();
+  const rowLinks = useRowLinks((task: Task) => getTaskDetailRoute(task.workspace, task.name));
   const dataViewState = useStudioDataViewState<TaskListFilters>({
     defaultSort: [{ id: 'updated_at', desc: true }],
   });
@@ -114,7 +114,7 @@ export const TasksDataView: FC<{ workspace: string }> = ({ workspace }) => {
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={(task) => navigate(getTaskDetailRoute(task.workspace, task.name))}
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: { placeholder: 'Search tasks...' },
         DataViewRoot: {

@@ -69,6 +69,16 @@ export const CustomizationJobListRoute: FC = () => {
     navigate(getWorkspaceCustomizationJobListRoute(workspace, { searchParams }));
   };
 
+  const modelHref = (model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) =>
+    MODEL_DETAILS_ENABLED
+      ? getModelDetailRoute(workspace, model.name, { adapterName: adapter?.name, tab })
+      : getWorkspaceCustomizationJobListRoute(workspace, {
+          model: model.name,
+          adapter: adapter?.name,
+          tab,
+          searchParams,
+        });
+
   if ((modelName || modelTab !== undefined) && !isValidTab) {
     return (
       <Navigate
@@ -94,25 +104,8 @@ export const CustomizationJobListRoute: FC = () => {
         <InProgressCustomizationsTable workspace={workspace} />
         <CustomModelsDataView
           workspace={workspace}
-          onRowClick={(model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => {
-            if (MODEL_DETAILS_ENABLED) {
-              navigate(
-                getModelDetailRoute(workspace, model.name, {
-                  adapterName: adapter?.name,
-                  tab,
-                })
-              );
-              return;
-            }
-            navigate(
-              getWorkspaceCustomizationJobListRoute(workspace, {
-                model: model.name,
-                adapter: adapter?.name,
-                tab,
-                searchParams,
-              })
-            );
-          }}
+          onRowClick={(model, tab, adapter) => navigate(modelHref(model, tab, adapter))}
+          getModelHref={modelHref}
         />
       </Stack>
 

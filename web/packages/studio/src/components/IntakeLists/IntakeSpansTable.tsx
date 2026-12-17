@@ -136,18 +136,20 @@ export const IntakeSpansTable: FC<IntakeSpansTableProps> = ({
   const workspace = workspaceProp ?? routeWorkspace;
   const hasWorkspace = Boolean(workspace);
   const requestWorkspace = workspace ?? '';
+  const spanHref = (span: SpanTableRow) =>
+    span.trace_id
+      ? getIntakeSessionTraceRoute(requestWorkspace, span.session_id, span.trace_id, {
+          spanId: span.span_id,
+        })
+      : undefined;
   const handleRowClick =
     onRowClick === null
       ? undefined
       : (onRowClick ??
         ((span: SpanTableRow, _index: number, event: React.MouseEvent) => {
-          if (span.trace_id) {
-            openRow(
-              event,
-              getIntakeSessionTraceRoute(requestWorkspace, span.session_id, span.trace_id, {
-                spanId: span.span_id,
-              })
-            );
+          const href = spanHref(span);
+          if (href) {
+            openRow(event, href);
           }
         }));
 
@@ -358,6 +360,7 @@ export const IntakeSpansTable: FC<IntakeSpansTableProps> = ({
       slotEndPortalTargetId={slotEndPortalTargetId}
       toolbarSlotEnd={<IntakeColumnsMenu />}
       onRowClick={handleRowClick}
+      getRowHref={onRowClick === undefined ? spanHref : undefined}
       attributes={{
         DataViewRoot: {
           data: tableData,

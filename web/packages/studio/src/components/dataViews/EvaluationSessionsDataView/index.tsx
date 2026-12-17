@@ -8,7 +8,7 @@ import {
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { formatEvaluatorScore, snakeCaseToTitleCase } from '@nemo/common/src/utils/formatters';
@@ -123,7 +123,17 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
   experimentName,
 }) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: SessionRow) =>
+    row.trace_id
+      ? getEvaluationSessionTraceDetailRoute(
+          workspace,
+          experimentName,
+          evaluationName,
+          row.session_id,
+          row.trace_id
+        )
+      : undefined
+  );
   const dataViewState = useStudioDataViewState<EvaluationSessionFilter>({
     columnVisibility: {},
     multiSort: true,
@@ -318,20 +328,7 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
       dataViewState={dataViewState}
       makeColumns={makeColumns}
       searchField="test_case_name"
-      onRowClick={(row, _index, event) => {
-        if (row.trace_id) {
-          openRow(
-            event,
-            getEvaluationSessionTraceDetailRoute(
-              workspace,
-              experimentName,
-              evaluationName,
-              row.session_id,
-              row.trace_id
-            )
-          );
-        }
-      }}
+      {...rowLinks}
       toolbarSlotEnd={
         <EditColumnsMenu
           kind="secondary"
