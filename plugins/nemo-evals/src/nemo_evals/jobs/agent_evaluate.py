@@ -905,6 +905,8 @@ class _AgentEvalJobBase(NemoJob):
             )
             bundle_dir = ctx.storage.persistent / AGENT_BUNDLE_DIR
             if bundle_dir.exists():
+                if isinstance(target, HarborAgentTaskRunner):
+                    target.validate_task_agent_kwargs(tasks)
                 shutil.rmtree(bundle_dir)
             run_config = AgentEvalRunConfig(
                 params=params,

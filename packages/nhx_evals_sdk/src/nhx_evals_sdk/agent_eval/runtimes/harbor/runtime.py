@@ -424,6 +424,26 @@ class HarborAgentTaskRunner:
             },
         )
 
+    def _task_dataset(self, tasks: Sequence[AgentEvalTask], typed_paths: list[Path] | None) -> Path:
+        dataset_path = self._dataset_path or _dataset_path_from_tasks(tasks)
+        if typed_paths is not None:
+            dataset_path = dataset_path.absolute()
+            if len(typed_paths) == 1 and dataset_path == typed_paths[0]:
+                dataset_path = dataset_path.parent
+            if dataset_path != typed_paths[0].parent:
+                raise ValueError("Harbor dataset override differs from typed source directories")
+        return dataset_path
+
+    def validate_task_agent_kwargs(self, tasks: Sequence[AgentEvalTask]) -> None:
+        """Check task-dependent argument conflicts before a caller removes previous results."""
+        if self._config is None or "mcp_servers" not in self._config.agent_kwargs:
+            return
+        from nhx_evals_sdk.execution.metric_execution import run_sync
+
+        dataset_path = self._task_dataset(tasks, _typed_task_dirs(tasks))
+        task_names = _harbor_folder_names(tasks) or self._task_names
+        run_sync(lambda: _validate_task_mcp_servers(dataset_path, task_names))
+
     async def run_tasks(
         self,
         tasks: Sequence[AgentEvalTask],
@@ -463,14 +483,9 @@ class HarborAgentTaskRunner:
         if self._config is not None:
             _require_jobs_dir(self._config)
             typed_paths = _typed_task_dirs(tasks)
-            dataset_path = self._dataset_path or _dataset_path_from_tasks(tasks)
+            dataset_path = self._task_dataset(tasks, typed_paths)
             folder_names = _harbor_folder_names(tasks)
             if typed_paths is not None:
-                dataset_path = Path(dataset_path).absolute()
-                if len(typed_paths) == 1 and dataset_path == typed_paths[0]:
-                    dataset_path = dataset_path.parent
-                if dataset_path != typed_paths[0].parent:
-                    raise ValueError("Harbor dataset override differs from typed source directories")
                 from harbor.models.job.config import DatasetConfig
 
                 selected = await DatasetConfig(path=dataset_path, task_names=folder_names).get_task_configs()
@@ -1076,6 +1091,20 @@ def _trial_network_plan(task_config: Any, agent: Any, environment: Any, step: An
     return resolve_trial_network_plan(task_config, agent, environment, step, verifier_mode=verifier_mode)
 
 
+async def _validate_task_mcp_servers(dataset_path: Path, task_names: Sequence[str] | None) -> None:
+    """Harbor overwrites the custom kwarg only for trials whose tasks supply servers."""
+    from harbor.job import DatasetConfig  # ty: ignore[unresolved-import,unused-ignore-comment]
+    from harbor.models.task.task import Task  # ty: ignore[unresolved-import,unused-ignore-comment]
+
+    dataset = DatasetConfig(path=dataset_path, task_names=list(task_names) if task_names else None)
+    for entry in await dataset.get_task_configs():
+        if entry.path is not None and Task(entry.path).config.environment.mcp_servers:
+            raise ValueError(
+                f"agent_kwargs.mcp_servers conflicts with MCP servers declared by task {entry.path.name!r}. "
+                "Remove the kwarg and configure servers on the task or run."
+            )
+
+
 def _build_native_job(
     config: HarborRuntimeConfig,
     dataset_path: Path,
@@ -1155,18 +1184,8 @@ def _build_native_job(
         except ModuleNotFoundError as exc:
             raise ModuleNotFoundError(_HARBOR_EXTRA_REQUIRED_MESSAGE) from exc
 
-        # Harbor injects this kwarg only for trials with servers. Check the same task selection
-        # before clearing any results, including when a custom environment skips Docker setup.
         if "mcp_servers" in config.agent_kwargs:
-            from harbor.models.task.task import Task  # ty: ignore[unresolved-import,unused-ignore-comment]
-
-            dataset = DatasetConfig(path=dataset_path, task_names=list(task_names) if task_names else None)
-            for entry in await dataset.get_task_configs():
-                if entry.path is not None and Task(entry.path).config.environment.mcp_servers:
-                    raise ValueError(
-                        f"agent_kwargs.mcp_servers conflicts with MCP servers declared by task {entry.path.name!r}. "
-                        "Remove the kwarg and configure servers on the task or run."
-                    )
+            await _validate_task_mcp_servers(dataset_path, task_names)
 
         if effective_force_rerun and job_dir.exists():
             rmtree(job_dir)
