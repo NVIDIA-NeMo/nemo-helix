@@ -110,10 +110,7 @@ export const GlobalNav: FC<Props> = ({ sideNav }) => {
         }
       />
       {sideNav && (
-        <div
-          className="h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:sidebar]"
-          data-tour="sidebar"
-        >
+        <div className="min-h-0 overflow-y-auto [grid-area:sidebar]" data-tour="sidebar">
           {sideNav(!expanded)}
         </div>
       )}

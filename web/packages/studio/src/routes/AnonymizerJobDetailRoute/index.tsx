@@ -2,24 +2,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { KVPair } from '@nemo/common/src/components/KVPair';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { logStatusForJob } from '@nemo/common/src/utils/logs';
 import {
+  anonymizerDownloadRunJobResult,
   useAnonymizerGetRunJob,
   useAnonymizerGetRunJobLogs,
   useAnonymizerListRunJobResults,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
+import { HelixJobStatus } from '@nemo/sdk/generated/anonymizer/schema/HelixJobStatus';
 import { Banner, Grid, PageHeader, Panel, Stack } from '@nvidia/foundations-react-core';
 import { AnonymizerJobActionsMenu } from '@studio/components/AnonymizerJobActionsMenu';
+import { EMPTY_FIELD_VALUE } from '@studio/constants/constants';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
+import { EvaluationsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/EvaluationsPanel';
 import { FailedRecordsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/FailedRecordsPanel';
 import { JobSummaryPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/JobSummaryPanel';
 import { ResultsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPanel';
 import { ResultsPreviewPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPreviewPanel';
-import { ANONYMIZER_POLLING_INTERVAL_MS } from '@studio/routes/AnonymizerJobDetailRoute/util';
+import {
+  ANONYMIZER_POLLING_INTERVAL_MS,
+  jobSource,
+  jobStrategy,
+} from '@studio/routes/AnonymizerJobDetailRoute/util';
 import { getWorkspaceAnonymizerRoute } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import { isJobTerminated } from '@studio/util/safeSynthesizer';
@@ -80,6 +89,7 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                 job ? (
                   <AnonymizerJobActionsMenu
                     job={job}
+                    includeRunEvaluation
                     pageCommands
                     onDeleted={() => navigate(getWorkspaceAnonymizerRoute(workspace))}
                   />
@@ -94,7 +104,17 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
             ) : (
               <Stack gap="density-2xl" className="w-full min-w-0">
                 <Grid cols={{ base: 1, xl: 2 }} gap="density-2xl">
-                  {job && !isLoadingJob ? <JobSummaryPanel job={job} /> : null}
+                  {job && !isLoadingJob ? (
+                    <JobSummaryPanel
+                      heading="Job Details"
+                      job={job}
+                      slotFields={
+                        <KVPair label="Strategy" value={jobStrategy(job) ?? EMPTY_FIELD_VALUE} />
+                      }
+                    >
+                      <KVPair label="Source" value={jobSource(job) ?? EMPTY_FIELD_VALUE} />
+                    </JobSummaryPanel>
+                  ) : null}
                   <ResultsPanel
                     workspace={workspace}
                     jobName={anonymizerJobName}
@@ -102,8 +122,12 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                     isLoading={isLoadingResults}
                     isTerminal={isTerminal}
                     loadError={!!resultsError}
+                    downloadResult={anonymizerDownloadRunJobResult}
                   />
                 </Grid>
+                {job?.status === HelixJobStatus.completed ? (
+                  <EvaluationsPanel workspace={workspace} runJobName={anonymizerJobName} />
+                ) : null}
                 {isTerminal && artifactUrl ? (
                   <>
                     <ResultsPreviewPanel workspace={workspace} artifactUrl={artifactUrl} />
