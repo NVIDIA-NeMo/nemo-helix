@@ -15,7 +15,11 @@ from nemo_fabric import Fabric, FabricConfig, InstructionsConfig, McpConfig, Mcp
 from nemo_fabric.models import EnvironmentConfig, InstructionConfig
 from nemo_user_sim_plugin.gateway import TOKEN_ENV, UNAUTHENTICATED
 
-# Deep Agents built-ins. Blocked so the agent can act only through UserSim's simulated tools.
+# The one harness UserSim runs. Tools are blocked by name, and each harness names its built-ins differently.
+DEEPAGENTS_ADAPTER_ID = "nvidia.fabric.langchain.deepagents"
+
+# Every Deep Agents built-in, as the Fabric adapter lists them. Blocked so the agent can act only through
+# UserSim's simulated tools.
 DEEPAGENTS_BUILTINS = (
     "write_todos",
     "ls",
@@ -27,7 +31,17 @@ DEEPAGENTS_BUILTINS = (
     "grep",
     "task",
     "execute",
+    "start_async_task",
+    "check_async_task",
+    "update_async_task",
+    "cancel_async_task",
+    "list_async_tasks",
 )
+
+
+def runs_on_deepagents(config: FabricConfig) -> bool:
+    """Whether the agent's harness is Deep Agents, the only one whose built-in tools UserSim can block."""
+    return config.harness is not None and config.harness.adapter_id == DEEPAGENTS_ADAPTER_ID
 
 
 def agent_base_dir(config: FabricConfig) -> tempfile.TemporaryDirectory:
@@ -115,14 +129,16 @@ class AssistantSession(Protocol):
 class FabricAssistant:
     """One live Fabric runtime per conversation, so the agent keeps its history across turns.
 
-    By default the agent's own MCP servers are replaced, so it acts only through UserSim's tools. With
-    ``keep_own_tools`` it keeps them next to UserSim's, for runs whose tools are safe to call for real, such
-    as search. The Deep Agents built-ins stay blocked either way.
+    By default the agent's own MCP servers and tool definitions are replaced, so it acts only through
+    UserSim's tools. With ``keep_own_tools`` it keeps them next to UserSim's, for runs whose tools are safe
+    to call for real, such as search. The Deep Agents built-ins stay blocked either way.
     """
 
     uses_mcp = True
 
     def __init__(self, config: FabricConfig, *, keep_own_tools: bool = False):
+        if not runs_on_deepagents(config):
+            raise ValueError("UserSim runs agents on the Deep Agents harness only.")
         self._config = config
         self._keep_own_tools = keep_own_tools
         self._usersim_tools: set[str] = set()
@@ -136,13 +152,8 @@ class FabricAssistant:
             raise ValueError("An agent reaches UserSim's tools over MCP, so it needs the bridge's URL.")
         self._usersim_tools = {tool["function"]["name"] for tool in tools}
         own = self._config.mcp.servers if self._keep_own_tools and self._config.mcp else {}
-        own_blocked = self._config.tools.blocked if self._config.tools else []
         servers = {**own, "usersim": McpServerConfig(transport="streamable-http", url=mcp_url)}
-        update: dict[str, Any] = {
-            "mcp": McpConfig(servers=servers),
-            # The built-ins, plus whatever the agent's own config already blocks.
-            "tools": ToolsConfig(blocked=list(dict.fromkeys([*DEEPAGENTS_BUILTINS, *own_blocked]))),
-        }
+        update: dict[str, Any] = {"mcp": McpConfig(servers=servers), "tools": self._tools_policy()}
         # The agent's process inherits this one's environment, where UserSim's own models read the client's
         # gateway token. Shadow it, so the agent and its tools never see it.
         environment = self._config.environment or EnvironmentConfig()
@@ -155,6 +166,25 @@ class FabricAssistant:
         self._root = agent_base_dir(self._config)
         self._runtime = await Fabric().start_runtime(
             self._config.model_copy(deep=True, update=update), base_dir=Path(self._root.name)
+        )
+
+    def _tools_policy(self) -> ToolsConfig:
+        """The agent's own tools policy with UserSim's rules merged in, so its other settings survive.
+
+        The built-ins are blocked on top of what the agent already blocks. An allowlist stays an allowlist,
+        with UserSim's tools added so the agent can still reach them. The agent's tool definitions are kept
+        only with ``keep_own_tools``, and UserSim's tool wins a name clash.
+        """
+        own = self._config.tools or ToolsConfig()
+        definitions = own.definitions if self._keep_own_tools else {}
+        return own.model_copy(
+            update={
+                "definitions": {n: d for n, d in definitions.items() if n not in self._usersim_tools},
+                "enabled": None
+                if own.enabled is None
+                else list(dict.fromkeys([*own.enabled, *sorted(self._usersim_tools)])),
+                "blocked": list(dict.fromkeys([*DEEPAGENTS_BUILTINS, *own.blocked])),
+            }
         )
 
     async def invoke(self, user_text: str) -> str:
