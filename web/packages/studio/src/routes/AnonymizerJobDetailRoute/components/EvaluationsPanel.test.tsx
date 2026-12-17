@@ -81,7 +81,12 @@ describe('EvaluationsPanel', () => {
     );
     await userEvent.click(await screen.findByRole('button', { name: /next page/i }));
 
-    expect(await screen.findByText('eval-0')).toBeInTheDocument();
-    expect(screen.getByText('Evaluations')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /previous page/i })).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      )
+    );
+    expect(screen.getByText('eval-0')).toBeInTheDocument();
   });
 });
