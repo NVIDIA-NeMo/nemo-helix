@@ -18,9 +18,9 @@ from typing import Any
 from filesets import AsyncFilesetFileSystem, parse_fileset_ref
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
-from nemo_evals.jobs.attempt_tasks import snapshot_bytes
+from nemo_evals.jobs.attempt_tasks import frozen_tasks_bytes
 from nemo_evals.jobs.harbor_scoring import harbor_scoring_task
-from nemo_evals.taskset_runs.plan_storage import load_plan
+from nemo_evals.taskset_runs.plan_storage import read_verified_bytes
 from nemo_evals.taskset_runs.specs import TASK_BUNDLE_FILES, AcceptedTaskOutput, TasksetBundleSpec, TasksetRunPlan
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.file_manager import AsyncFilesetFileManager
@@ -116,17 +116,25 @@ def merge_task_bundles(spec: TasksetBundleSpec, plan: TasksetRunPlan, parts: lis
     )
 
 
-async def write_taskset_bundle(spec: TasksetBundleSpec, out_dir: Path, *, files: AsyncFilesClient) -> AgentEvalResult:
-    """Read the plan and every accepted task bundle, then write the merged bundle to ``out_dir``."""
-    plan = await load_plan(files, spec.plan_ref, expected_digest=spec.plan_digest)
-    frozen_tasks = None
-    if spec.frozen_tasks_digest is not None and not matches_ignore_patterns(
+async def _load_bundle_plan(spec: TasksetBundleSpec, files: AsyncFilesClient) -> tuple[TasksetRunPlan, bytes | None]:
+    """Validate the plan for merging and verify the snapshot against the submission digest."""
+    raw_plan = json.loads(await read_verified_bytes(files, spec.plan_ref, expected_digest=spec.plan_digest))
+    plan = TasksetRunPlan.model_validate(raw_plan)
+    if spec.frozen_tasks_digest is None or matches_ignore_patterns(
         Path(FROZEN_TASKS_FILENAME), plan.spec.result_ignore_patterns
     ):
-        frozen_tasks = snapshot_bytes(plan.spec)
-        if sha256(frozen_tasks).hexdigest() != spec.frozen_tasks_digest:
-            raise ValueError("Frozen tasks digest mismatch")
+        return plan, None
 
+    # Re-serializing the validated model would add any defaults introduced since submission.
+    frozen_tasks = frozen_tasks_bytes(raw_plan["spec"])
+    if sha256(frozen_tasks).hexdigest() != spec.frozen_tasks_digest:
+        raise ValueError("Frozen tasks digest mismatch")
+    return plan, frozen_tasks
+
+
+async def write_taskset_bundle(spec: TasksetBundleSpec, out_dir: Path, *, files: AsyncFilesClient) -> AgentEvalResult:
+    """Read the plan and every accepted task bundle, then write the merged bundle to ``out_dir``."""
+    plan, frozen_tasks = await _load_bundle_plan(spec, files)
     with tempfile.TemporaryDirectory(prefix="taskset-bundle-") as scratch:
         parts = [await read_task_bundle(files, accepted, Path(scratch)) for accepted in spec.accepted]
     result = merge_task_bundles(spec, plan, parts)

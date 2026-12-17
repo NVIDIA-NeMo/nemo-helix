@@ -172,6 +172,30 @@ async def test_merged_bundle_has_the_docker_layout(
     assert merged.metadata.duration_sec == 300
 
 
+async def test_snapshot_preserves_tasks_before_a_field_was_added(
+    harbor_plan, harbor_run, task_bundles, tmp_path, files_client, files_service, monkeypatch
+):
+    # Simulate a submission before the worker's task model added metadata with a default of [].
+    plan = harbor_plan.model_dump(mode="json")
+    for task in plan["spec"]["tasks"]:
+        del task["metadata"]
+    body = json.dumps(plan).encode()
+    files_service.filesets[("default", "run-plan")] = {"plan.json": body}
+    expected = frozen_tasks_bytes(plan["spec"])
+    directory, accepted = task_bundles[0]
+    spec = spec_for(harbor_plan, harbor_run, [accepted]).model_copy(
+        update={"plan_digest": sha256(body).hexdigest(), "frozen_tasks_digest": sha256(expected).hexdigest()}
+    )
+    monkeypatch.setattr(
+        bundle_writer, "read_task_bundle", AsyncMock(return_value=load_task_bundle(directory, accepted))
+    )
+
+    out = tmp_path / "merged"
+    await write_taskset_bundle(spec, out, files=files_client)
+
+    assert (out / "frozen_tasks.json").read_bytes() == expected
+
+
 @pytest.mark.parametrize("bad_plan", [True, False], ids=["plan", "snapshot"])
 async def test_digest_mismatch_stops_before_reading_children(
     harbor_plan, harbor_run, task_bundles, tmp_path, files_client, monkeypatch, bad_plan
