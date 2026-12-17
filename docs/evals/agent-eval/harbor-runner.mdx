@@ -627,7 +627,9 @@ completed
   Harbor's `--ak key=value` flags. Values must be JSON (strings, numbers, booleans, lists, mappings).
   Harbor supplies `extra_env`, `model_name`, and `logs_dir` itself. Use `env_vars` for literal settings,
   `env_secrets` for credentials, and `agent_model_name` for the model. Select the agent with
-  `agent_name` or `agent_import_path`.
+  `agent_name` or `agent_import_path`. For `acp:<entry>`, the name already selects the registry
+  entry, so omit `registry_spec`. A custom agent can receive `agent_kwargs["mcp_servers"]` only
+  when neither the run nor any selected task declares MCP servers.
   Do not put secrets here. Harbor copies its config into the job directory's `config.json` and
   `lock.json` and into every trial's `config.json`, `lock.json`, `result.json` and agent run spec, and
   needs the real value to construct the agent, so there is no later point at which the value can be

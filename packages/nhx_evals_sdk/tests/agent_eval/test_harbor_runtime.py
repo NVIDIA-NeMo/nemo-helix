@@ -961,15 +961,11 @@ def test_runtime_config_refuses_an_issued_token_under_an_innocuous_key() -> None
 
 
 @pytest.mark.asyncio
-async def test_run_refuses_credentials_injected_after_validation(tmp_path: Path) -> None:
-    """The guard is re-run where Harbor is handed the kwargs, not only where the config is built.
-
-    ``model_copy(update=...)`` and ``model_construct`` skip validators, and the repo already uses the
-    former to vary a config between runs — so a validator alone leaves a supported in-process route
-    to the same six files.
-    """
+@pytest.mark.parametrize(("key", "value"), [("api_key", "nvapi-not-a-real-key"), ("model_name", "other-model")])
+async def test_run_refuses_invalid_agent_kwargs_injected_after_validation(tmp_path: Path, key: str, value: str) -> None:
+    """Recheck credentials and factory collisions at launch because ``model_copy`` skips validators."""
     config = HarborRuntimeConfig(jobs_dir=tmp_path / "jobs", job_name="j").model_copy(
-        update={"agent_kwargs": {"api_key": "nvapi-not-a-real-key"}}
+        update={"agent_kwargs": {key: value}}
     )
 
     completed = tmp_path / "jobs" / "j" / "trial"
@@ -979,7 +975,7 @@ async def test_run_refuses_credentials_injected_after_validation(tmp_path: Path)
         config.model_copy(update={"force_rerun": True}), tmp_path / "dataset", None, job_name="j", env_templates={}
     )
 
-    with pytest.raises(ValueError, match="api_key"):
+    with pytest.raises(ValueError, match=key):
         await run_job()
 
     # The guard runs before `force_rerun` clears the job dir: refusing must not cost completed trials.
@@ -1339,6 +1335,47 @@ async def test_agent_kwargs_and_env_reach_harbor_agent_config_unchanged(
         assert agent_config.name == "oracle"
     else:
         assert agent_config.import_path is not None and agent_config.import_path.endswith(":WrappedAgent")
+
+
+def test_run_mcp_servers_cannot_overwrite_agent_kwargs() -> None:
+    server = HarborMcpServer(name="docs", url="https://mcp.example.com/sse")
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.mcp_servers"):
+        HarborRuntimeConfig(agent_name="codex", mcp_servers=[server], agent_kwargs={"mcp_servers": []})
+
+
+@pytest.mark.asyncio
+async def test_only_selected_tasks_with_mcp_servers_conflict_with_agent_kwargs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.harbor import runtime as harbor_runtime
+
+    dataset = tmp_path / "dataset"
+    _harbor_task(dataset, "plain")
+    _harbor_task(dataset, "tools", '[[environment.mcp_servers]]\nname = "docs"\nurl = "https://mcp.example.com/sse"\n')
+    config = HarborRuntimeConfig(
+        jobs_dir=tmp_path / "jobs",
+        job_name="kept",
+        agent_import_path="custom:Agent",
+        agent_kwargs={"mcp_servers": ["custom"]},
+        force_rerun=True,
+    )
+    created: list[Any] = []
+
+    async def create(job_config: Any) -> _FakeJob:
+        created.append(job_config)
+        return _FakeJob()
+
+    monkeypatch.setattr(harbor_runtime, "_create_harbor_job", create)
+    job_dir, run_job = _build_native_job(config, dataset, ["plain"], env_templates={})
+    await run_job()
+    assert created[0].agents[0].kwargs == {"mcp_servers": ["custom"]}
+
+    job_dir.mkdir(parents=True, exist_ok=True)
+    _, run_job = _build_native_job(config, dataset, None, env_templates={})
+    with pytest.raises(ValueError, match=r"agent_kwargs\.mcp_servers.*tools"):
+        await run_job()
+    assert job_dir.is_dir()
+    assert len(created) == 1
 
 
 @pytest.mark.asyncio

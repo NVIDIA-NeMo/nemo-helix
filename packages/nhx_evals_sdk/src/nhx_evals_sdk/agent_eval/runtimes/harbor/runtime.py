@@ -268,7 +268,10 @@ class HarborRuntimeConfig(BaseModel):
     def _validate_agent_kwargs(self) -> HarborRuntimeConfig:
         require_no_plaintext_credentials(self.agent_kwargs, field="agent_kwargs", alternative="env_secrets")
         validate_harbor_agent_kwargs(
-            self.agent_kwargs, agent_name=self.agent_name, agent_import_path=self.agent_import_path
+            self.agent_kwargs,
+            agent_name=self.agent_name,
+            agent_import_path=self.agent_import_path,
+            has_mcp_servers=bool(self.mcp_servers),
         )
         return self
 
@@ -1122,7 +1125,10 @@ def _build_native_job(
         # deleting the job dir has destroyed completed trials to reach the same refusal.
         require_no_plaintext_credentials(config.agent_kwargs, field="agent_kwargs", alternative="env_secrets")
         validate_harbor_agent_kwargs(
-            config.agent_kwargs, agent_name=config.agent_name, agent_import_path=config.agent_import_path
+            config.agent_kwargs,
+            agent_name=config.agent_name,
+            agent_import_path=config.agent_import_path,
+            has_mcp_servers=bool(config.mcp_servers),
         )
         # Local Docker trials of every run of this user share these, so concurrent setups don't time out. Read
         # before the force_rerun rmtree too: a bad slot count must refuse the run before it deletes anything.
@@ -1148,6 +1154,19 @@ def _build_native_job(
             )
         except ModuleNotFoundError as exc:
             raise ModuleNotFoundError(_HARBOR_EXTRA_REQUIRED_MESSAGE) from exc
+
+        # Harbor injects this kwarg only for trials with servers. Check the same task selection
+        # before clearing any results, including when a custom environment skips Docker setup.
+        if "mcp_servers" in config.agent_kwargs:
+            from harbor.models.task.task import Task  # ty: ignore[unresolved-import,unused-ignore-comment]
+
+            dataset = DatasetConfig(path=dataset_path, task_names=list(task_names) if task_names else None)
+            for entry in await dataset.get_task_configs():
+                if entry.path is not None and Task(entry.path).config.environment.mcp_servers:
+                    raise ValueError(
+                        f"agent_kwargs.mcp_servers conflicts with MCP servers declared by task {entry.path.name!r}. "
+                        "Remove the kwarg and configure servers on the task or run."
+                    )
 
         if effective_force_rerun and job_dir.exists():
             rmtree(job_dir)

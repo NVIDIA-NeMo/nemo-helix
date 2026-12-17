@@ -37,7 +37,7 @@ def harbor_env_templates(env_secrets: Mapping[str, SecretRef], source: EnvSecret
 
 
 def validate_harbor_agent_kwargs(
-    agent_kwargs: Mapping[str, object], *, agent_name: str | None, agent_import_path: str | None
+    agent_kwargs: Mapping[str, object], *, agent_name: str | None, agent_import_path: str | None, has_mcp_servers: bool
 ) -> None:
     """Reject arguments Harbor already supplies to its agent factory, without printing values."""
     # Harbor also accepts module:Class in the name field, except for its acp: registry shorthand.
@@ -49,6 +49,8 @@ def validate_harbor_agent_kwargs(
         "logs_dir": "Harbor chooses a log directory for each trial",
         "cls": "Harbor binds the factory class automatically",
     }
+    if has_mcp_servers:
+        reserved["mcp_servers"] = "Declare servers only in mcp_servers or source.mcp_servers"
     if imported:
         reserved["import_path"] = "Use agent_import_path or source.import_path"
     else:

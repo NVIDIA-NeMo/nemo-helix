@@ -761,6 +761,12 @@ class _AgentEvalJobBase(NemoJob):
         if isinstance(target, HarborRunnerTarget):
             target = upgrade_registered_agent_config(target)
             agent_kwargs = dict(target.agent_kwargs)
+            # Older jobs could supply both. Keep Harbor's original precedence on retry without
+            # changing the stored target. AgentEvalInputSpec rejects these pairs on new submissions.
+            if target.agent_name and target.agent_name.startswith("acp:"):
+                agent_kwargs.pop("registry_spec", None)
+            if target.mcp_servers:
+                agent_kwargs.pop("mcp_servers", None)
             staged = _staged_agent_files(target, ctx)
             # A registered agent's files are its Fabric config bundle; a built-in agent's are its run's skills.
             skills = [staged] if staged is not None and isinstance(target.source, HarborBuiltinAgentSource) else []

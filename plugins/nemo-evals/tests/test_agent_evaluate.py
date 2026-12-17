@@ -1212,6 +1212,35 @@ def test_harbor_rejects_colliding_kwargs_on_submit_but_can_read_old_jobs() -> No
     assert AgentEvalOutputSpec(target=target, task_count=1).target == target
 
 
+def test_stored_acp_job_keeps_the_registry_entry_from_its_name_on_retry(tmp_path: Path) -> None:
+    target = HarborRunnerTarget(
+        source=HarborBuiltinAgentSource(name="acp:example"), agent_kwargs={"registry_spec": "ignored", "debug": True}
+    )
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.registry_spec"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+
+    runner, _, _ = AgentEvalJob._resolve_target(target, _job_context(tmp_path))
+    assert isinstance(runner, HarborAgentTaskRunner) and runner._config is not None
+    assert runner._config.agent_name == "acp:example"
+    assert runner._config.agent_kwargs == {"debug": True}
+    assert target.agent_kwargs["registry_spec"] == "ignored"
+
+
+def test_stored_job_keeps_run_mcp_servers_on_retry(tmp_path: Path) -> None:
+    source = HarborBuiltinAgentSource.model_validate(
+        {"name": "codex", "mcp_servers": [{"name": "docs", "url": "https://mcp.example.com/sse"}]}
+    )
+    target = HarborRunnerTarget(source=source, agent_kwargs={"mcp_servers": []})
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.mcp_servers.*source\.mcp_servers"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+
+    runner, _, _ = AgentEvalJob._resolve_target(target, _job_context(tmp_path))
+    assert isinstance(runner, HarborAgentTaskRunner) and runner._config is not None
+    assert runner._config.mcp_servers == source.mcp_servers
+    assert "mcp_servers" not in runner._config.agent_kwargs
+    assert target.agent_kwargs == {"mcp_servers": []}
+
+
 def test_harbor_target_refuses_plaintext_credentials_in_agent_kwargs() -> None:
     """A submitted spec carrying a credential in ``agent_kwargs`` is refused at the API, not mid-job.
 
