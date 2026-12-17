@@ -12,6 +12,22 @@ FROM ${NHX_PYTHON_BASE} AS builder
 # Copy the host's standalone dependency manifest and lockfile.
 COPY docker/locks/nhx-gym-host /app/docker/locks/nhx-gym-host
 
+# Gym installs the parent's exact PEP 610 Git reference in external server venvs.
+# Give it a local origin that also works with a fresh, unprivileged uv cache.
+RUN python - <<'PY'
+import subprocess
+import tomllib
+from pathlib import Path
+
+project = tomllib.loads(Path("/app/docker/locks/nhx-gym-host/pyproject.toml").read_text())
+gym = project["tool"]["uv"]["sources"]["nemo-gym"]
+subprocess.run(["git", "init", "--bare", "--initial-branch=pinned", "/opt/gym.git"], check=True)
+subprocess.run(
+    ["git", "-C", "/opt/gym.git", "fetch", "--depth=1", "--no-tags", gym["git"], f"{gym['rev']}:refs/heads/pinned"],
+    check=True,
+)
+PY
+
 # Copy local sources used by the standalone lock, including build-system requirements.
 COPY packages/nhx_build_tools /app/packages/nhx_build_tools
 
@@ -29,7 +45,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --locked \
         --no-dev \
         --no-install-project \
-        --no-editable
+        --no-install-package nemo-gym \
+        --no-editable && \
+    uv pip install --python /opt/gym-host-venv/bin/python --no-deps \
+        "nemo-gym @ git+file:///opt/gym.git@$(git -C /opt/gym.git rev-parse HEAD)"
 
 # The lock enforces the cryptography floor. Verify the installed version as
 # well so the old post-sync override cannot downgrade a newer locked build.
@@ -119,6 +138,9 @@ COPY --from=builder /usr/local/bin/uv /usr/local/bin/uv
 RUN --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     python3 /tmp/update-python-trust.py --root /usr/local --bundles-only
 # Copy the locked host Python environment; this supplies Gym and sandboxed_gym.
+COPY --from=builder /opt/gym.git /opt/gym.git
+# Git checks ownership even when fetching from a read-only, root-owned repository.
+RUN git config --system --add safe.directory /opt/gym.git
 COPY --from=builder /usr/share/nemo-helix/source-distributions/rebuilt-wandb/ /usr/share/nemo-helix/source-distributions/rebuilt-wandb/
 COPY --from=builder /opt/gym-host-venv /opt/gym-host-venv
 COPY --from=builder /opt/gym-host-overrides.txt /opt/gym-host-overrides.txt
@@ -143,6 +165,11 @@ from nemo_gym.server_utils import BaseServerConfig, HEAD_SERVER_KEY_NAME
 from sandboxed_gym.runtime import gym_host_runtime
 if not gym_host_runtime.image_gym_revision():
     raise SystemExit("Missing Gym commit provenance")
+# A successful import check certifies this image venv for wheels-v1 component reuse.
+from pathlib import Path
+import sys
+from nemo_gym.utils.venv_setup import SETUP_COMPLETE_MARKER
+(Path(sys.prefix) / SETUP_COMPLETE_MARKER).touch()
 PY
 RUN --network=none set -eu; \
     for component in responses_api_agents/simple_agent responses_api_models/inference_provider \
@@ -224,5 +251,19 @@ RUN gym --help >/dev/null \
         -path '*/ray/jars/*' -print -quit)" \
     && python -c \
         'import importlib.metadata as m; import nemo_gym, pydantic, yaml; from sandboxed_gym.runtime import gym_host_runtime; print({"nemo-gym": m.version("nemo-gym"), "nemo-sandboxed-gym": m.version("nemo-sandboxed-gym"), "pydantic": pydantic.__version__, "pyyaml": yaml.__version__, "runtime": gym_host_runtime.__name__})'
+
+# Exercise Gym's setup decisions with a read-only host venv and an empty user cache.
+USER 1000:1000
+ENV HOME=/tmp
+WORKDIR /tmp
+RUN --network=none --mount=type=bind,source=docker/gym-host,target=/smoke \
+    --mount=type=bind,source=e2e/data/gym_greeting_env,target=/job/environment \
+    timeout 120 python /smoke/smoke_custom_server.py greeting_verifier
+# Only the public package index and loopback model may bypass the closed proxy.
+RUN --mount=type=bind,source=docker/gym-host,target=/smoke \
+    --mount=type=bind,source=plugins/nemo-evals/examples/finance_gym/environment,target=/job/environment \
+    GIT_ALLOW_PROTOCOL=file HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
+    NO_PROXY=pypi.org,files.pythonhosted.org,127.0.0.1 \
+    timeout 600 python /smoke/smoke_custom_server.py finance_qa
 
 FROM runtime

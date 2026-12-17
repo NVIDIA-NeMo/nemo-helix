@@ -333,6 +333,7 @@ def test_gym_host_build_requires_offline_servers_before_publishing() -> None:
         assert component in published
     assert "import_module" in published
     assert "from nemo_gym.cli.env import RunHelper" in published
+    assert "SETUP_COMPLETE_MARKER" in published
     assert "from nemo_gym.rollout_collection import RolloutCollectionHelper" in published
 
 

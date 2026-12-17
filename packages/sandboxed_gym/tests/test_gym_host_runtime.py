@@ -2686,6 +2686,7 @@ def _fake_container_venv(tmp_path, monkeypatch):
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text("", encoding="utf-8")
     (venv / "bin" / "activate").write_text("", encoding="utf-8")
+    (venv / ".nemo-gym-setup-complete").touch()
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
     # The caller's opt-in; Evaluator sets it, GRPO does not.
     monkeypatch.setenv(runtime.REUSE_IMAGE_GYM_INSTALL_ENV_KEY, "true")
@@ -2711,8 +2712,7 @@ def test_without_the_callers_opt_in_wheels_v1_servers_build_their_own_venvs(tmp_
 def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path, monkeypatch):
     """The wheelhouse carries only the servers' extras; Gym itself comes from the image.
 
-    Gym skips a component's venv build when the venv path already holds bin/python and
-    bin/activate, so each package server's venv path is pointed at the container venv.
+    Each package server must see the image venv's interpreter, activation script and marker.
     """
     servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
     package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
@@ -2728,6 +2728,7 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.
         assert (venv_path / "bin" / "python").exists() and (venv_path / "bin" / "activate").exists()
+        assert (venv_path / ".nemo-gym-setup-complete").is_file()
     # The root was writable, so Gym keeps reading it from the same config key.
     assert config[runtime.UV_VENV_DIR_KEY] == str(venv_root)
 
