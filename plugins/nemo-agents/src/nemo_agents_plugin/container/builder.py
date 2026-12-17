@@ -58,6 +58,7 @@ def docker_build(
     build_args: dict[str, str] | None = None,
     platforms: list[str] | None = None,
     push: bool = False,
+    labels: dict[str, str] | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> str:
     """Build a Docker image and return the tag.
@@ -74,6 +75,7 @@ def docker_build(
             to one entry — multi-arch builds via buildx are not yet
             implemented and are rejected at the CLI layer.
         push: Push the image as part of the build (single round-trip).
+        labels: Extra image labels, on top of those the Dockerfile sets.
         on_progress: Sink for progress lines; defaults to the module logger.
 
     Returns:
@@ -104,6 +106,7 @@ def docker_build(
             build_args=build_args or {},
             platforms=platforms or None,
             push=push,
+            labels=labels or {},
         )
     except Exception as exc:
         raise ImageBuildError(f"Docker build failed: {exc}") from exc
@@ -449,6 +452,7 @@ def build_fabric_agent_image(
     wheel: Path | None = None,
     contract_version: str | None = None,
     cache_scope: str | None = None,
+    labels: dict[str, str] | None = None,
 ) -> str:
     """Build a Fabric-backed NeMo agent image.
 
@@ -462,6 +466,8 @@ def build_fabric_agent_image(
     This is intentionally separate from ``build_nat_agent_image`` so Fabric
     packaging can grow without inheriting NAT-specific args such as
     ``nat_version`` or ``NAT_CONFIG_FILE``.
+
+    *labels* are added to the image on top of those the Dockerfile sets.
 
     *tag_namespace* prefixes the final reference, supplied or derived, so callers
     that do not own the daemon cannot repoint a reference somebody else owns.
@@ -616,6 +622,7 @@ def build_fabric_agent_image(
                 build_args=build_args,
                 platforms=platforms,
                 push=push,
+                labels=labels,
                 on_progress=on_progress,
             )
 
@@ -681,6 +688,7 @@ def build_fabric_agent_image(
             build_args=build_args,
             platforms=platforms,
             push=push,
+            labels=labels,
             on_progress=on_progress,
         )
     finally:

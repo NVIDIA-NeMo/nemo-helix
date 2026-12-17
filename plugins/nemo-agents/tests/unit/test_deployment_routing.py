@@ -9,6 +9,7 @@ import pytest
 from nemo_agents_plugin.config import AgentsConfig, DeploymentsRunnerConfig
 from nemo_agents_plugin.deployment_routing import get_deployment_transport
 from nemo_agents_plugin.entities import AgentDeployment, DeploymentMode, Endpoint
+from nemo_agents_plugin.runner.deployments_backend import docker_resource_scope
 from nemo_deployments_plugin.config import DeploymentsConfig, ExecutorConfigEntry
 from nemo_deployments_plugin.endpoint_transport import DIRECT
 
@@ -56,3 +57,19 @@ def test_container_mode_follows_the_executor_the_deploy_path_chose(executors: No
     assert get_deployment_transport(_deployment("docker")) is DIRECT
     assert get_deployment_transport(_deployment("k8s")) is DIRECT
     assert get_deployment_transport(_deployment("openshell")).connect_base == "https://openshell.openshell.svc:8080"
+
+
+def test_docker_resource_scope_follows_the_docker_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+    deployments = DeploymentsConfig(
+        executors=[ExecutorConfigEntry(name="local-docker", backend="docker", config={"resource_scope": "team-a"})],
+        default_executor="local-docker",
+    )
+    monkeypatch.setattr(DeploymentsConfig, "get", classmethod(lambda cls: deployments))
+
+    assert docker_resource_scope(AgentsConfig()) == "team-a"
+
+
+def test_docker_resource_scope_defaults_without_a_docker_executor(executors: None) -> None:
+    agents = AgentsConfig(deployments=DeploymentsRunnerConfig(docker_executor="local-k8s"))
+
+    assert docker_resource_scope(agents) == "default"
