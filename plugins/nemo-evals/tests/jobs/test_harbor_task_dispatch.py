@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -25,8 +26,8 @@ from nemo_evals.config import HarborSandboxProfileConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.harbor.agent_setup_egress import INNER_AGENT_KWARG, SETUP_EGRESS_AGENT, SETUP_HOSTS_KWARG
 from nemo_evals.harbor.compose.models import ComposeError
-from nemo_evals.harbor.remote.profile import ResourceOverrides, resource_defaults
-from nemo_evals.jobs import run_outcome
+from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, ResourceOverrides, resource_defaults
+from nemo_evals.jobs import harbor_task_dispatch, run_outcome
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
@@ -38,6 +39,7 @@ from nemo_evals.jobs.agent_spec import (
 from nemo_evals.jobs.gateway_agents import GATEWAY_PLACEHOLDER_KEY
 from nemo_evals.jobs.gateway_models import GATEWAY_URL_OVERRIDE_ENVVAR
 from nemo_evals.jobs.harbor_task_dispatch import (
+    BACKEND_ENVIRONMENT,
     DISPATCH_COMMAND,
     OPENSANDBOX_ENVIRONMENT,
     ExecutionDeadlinePassedError,
@@ -49,6 +51,7 @@ from nemo_evals.jobs.harbor_task_dispatch import (
     check_sandbox_server,
     configure_runtime,
     image_entrypoints,
+    image_workdirs,
     prepared_compose_services,
 )
 from nemo_evals.jobs.harbor_task_spec import (
@@ -66,6 +69,9 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.runtimes.harbor.tasks import HARBOR_TASK_DIR_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.values import ModelRef
+from nhx_sandbox import harbor_backend_environment
+from nhx_sandbox.backends import registry
+from nhx_sandbox.backends.registry import ENTRY_POINT_GROUP
 from pydantic import ValidationError
 
 NOW = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
@@ -77,6 +83,13 @@ ENVIRONMENT = PreparedHarborEnvironment(task_revision_digest="r", archive_digest
 @pytest.fixture
 def task_spec(harbor_plan, harbor_run) -> HarborTaskJobSpec:
     return build_task_job_input(harbor_plan, harbor_run, 1, ENVIRONMENT)
+
+
+def _opensandbox_domain(spec: HarborTaskJobSpec) -> str:
+    """The OpenSandbox server the run was accepted for."""
+    connection = spec.sandbox_policy.connection
+    assert connection is not None
+    return connection.domain
 
 
 def test_input_runs_only_its_task_and_leaves_the_plan_alone(harbor_plan, task_spec):
@@ -104,7 +117,7 @@ def test_a_publishing_run_gives_each_task_job_the_runs_evaluation_never_required
     publication = build_task_job_input(plan, harbor_run, 1, ENVIRONMENT).spec.publication
     assert publication is not None and publication.intake is not None
     # Named after the run record, not the plan: a keyless run's id can change during acceptance.
-    assert publication.intake.evaluation_id == harbor_run.name
+    assert publication.intake.evaluation_name == harbor_run.name
     # The version is left to each trial's own trajectory (codex records its release).
     assert (publication.intake.agent_name, publication.intake.agent_version) == ("codex", "unknown")
     # A failed publish must not fail the task Job and drop its scored result from the run's bundle.
@@ -205,7 +218,7 @@ def test_dispatcher_refuses_another_sandbox_server(task_spec, monkeypatch):
     monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", "other.svc")
     with pytest.raises(SandboxServerChangedError, match="sandbox_server_changed"):
         check_sandbox_server(task_spec)
-    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", task_spec.sandbox_policy.connection.domain)
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", _opensandbox_domain(task_spec))
     check_sandbox_server(task_spec)
 
 
@@ -241,7 +254,7 @@ def test_runtime_selects_opensandbox_with_frozen_policy_and_no_key(task_spec, tm
     configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), ctx, task_spec)
     assert configured.environment is not None and configured.environment.import_path == OPENSANDBOX_ENVIRONMENT
     kwargs = configured.environment.kwargs
-    assert kwargs["domain"] == task_spec.sandbox_policy.connection.domain
+    assert kwargs["domain"] == _opensandbox_domain(task_spec)
     assert kwargs["trusted_allowed_hosts"] == ["igw.svc.cluster.local"]
     assert kwargs["agent_channel_hosts"] == []
     assert kwargs["sandbox_timeout_sec"] == 30_600 and kwargs["use_server_proxy"] is True
@@ -255,6 +268,7 @@ def test_runtime_selects_opensandbox_with_frozen_policy_and_no_key(task_spec, tm
 def _ctx() -> JobContext:
     ctx = MagicMock(spec=JobContext)
     ctx.job_id = "run-0123456789abcdef-task-1"
+    ctx.attempt_id = "platform-job-attempt-1"
     return ctx
 
 
@@ -544,7 +558,7 @@ def test_bind_leaves_a_compose_tasks_files_alone(tmp_path):
 
 def test_a_no_network_task_off_the_agent_channel_stops_before_any_sandbox(task_spec, harbor_resolved_task, monkeypatch):
     """Its sandbox would deny every call the agent makes to its gateway model, so no trial is worth starting."""
-    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", task_spec.sandbox_policy.connection.domain)
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", _opensandbox_domain(task_spec))
     monkeypatch.setenv("NHX_INTERNAL_BASE_URL", "http://nemo-api.ns.svc:8080")
     spec = task_spec.spec.model_copy(
         update={
@@ -733,3 +747,179 @@ def test_runtime_passes_compose_services_to_the_environment(task_spec, tmp_path)
     assert with_services.environment is not None and without.environment is not None
     assert with_services.environment.kwargs["compose_services"] == services
     assert "compose_services" not in without.environment.kwargs
+
+
+BACKEND_OPTIONS = {"project": "evals", "token_file": "/etc/sandbox/token"}
+
+
+def _on_backend(spec: HarborTaskJobSpec, **policy: Any) -> HarborTaskJobSpec:
+    """``spec`` with its run's sandbox profile moved to a registered sandbox backend."""
+    backend = ResolvedHarborSandboxPolicy.model_validate(
+        spec.sandbox_policy.model_dump()
+        | {
+            "connection": None,
+            "egress_verification": None,
+            "backend": "test-backend",
+            "backend_options": BACKEND_OPTIONS,
+        }
+        | policy
+    )
+    return spec.model_copy(update={"sandbox_policy": backend})
+
+
+def test_a_backend_profile_runs_on_the_backend_with_the_runs_limits(task_spec, tmp_path):
+    """A backend run's trials get the backend environment with the same limits, network rules and labels as an OpenSandbox run."""
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), _on_backend(task_spec))
+
+    assert configured.environment is not None and configured.environment.import_path == BACKEND_ENVIRONMENT
+    assert configured.environment.kwargs == {
+        "backend": "test-backend",
+        "backend_options": BACKEND_OPTIONS,
+        "ready_timeout_sec": 600,
+        "sandbox_timeout_sec": 30_600,
+        "sandbox_expires_at": task_spec.execution_deadline_at.isoformat(),
+        "trusted_allowed_hosts": ["igw.svc.cluster.local"],
+        "agent_channel_hosts": [],
+        "platform_egress": False,
+        "enforce_disk_limit": True,
+        "max_disk_mb": 131_072,
+        "agent_resource_overrides": {},
+        "sandbox_resource_defaults": {"cpus": 1, "memory_mb": 2048},
+        "metadata": {
+            "nemo-run": task_spec.run_id,
+            "nemo-task-index": "1",
+            "nemo-job": "run-0123456789abcdef-task-1",
+            "nemo-attempt": "platform-job-attempt-1",
+        },
+        "inject_skills": False,
+    }
+    assert configured.n_concurrent_trials == 1
+
+
+def test_a_backend_gets_each_recorded_images_workdir(harbor_plan, harbor_run, tmp_path):
+    """Each image's recorded WORKDIR reaches the backend; an image with none recorded is left out."""
+    agent = AGENT.model_copy(update={"runtime_config": ImageRuntimeConfig(working_dir="/app")})
+    verifier = VERIFIER.model_copy(update={"runtime_config": ImageRuntimeConfig(entrypoint=["/bin/sh"])})
+    environment = ENVIRONMENT.model_copy(update={"agent": agent, "verifier": verifier})
+    spec = _on_backend(build_task_job_input(harbor_plan, harbor_run, 1, environment))
+
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), spec)
+
+    assert configured.environment is not None
+    # The verifier's image sets no WORKDIR, so the backend starts its commands where it always does.
+    assert configured.environment.kwargs["image_workdirs"] == {AGENT.image_ref: "/app"}
+    assert image_workdirs(ENVIRONMENT) == {}
+
+
+def test_a_backend_asks_for_the_skills_directory_only_when_the_run_gives_skills(task_spec, tmp_path):
+    """A run with skills asks the backend to make the skills directory writable."""
+    spec = _on_backend(task_spec)
+    with_skills = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path, skills=[tmp_path]), _ctx(), spec)
+    assert with_skills.environment is not None and with_skills.environment.kwargs["inject_skills"] is True
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "codex"])
+def test_an_agent_on_a_backend_installs_under_the_sandboxs_own_network(task_spec, tmp_path, agent):
+    """A backend profile opens no setup hosts, so the agent isn't wrapped in the OpenSandbox setup window."""
+    configured = configure_runtime(
+        HarborRuntimeConfig(jobs_dir=tmp_path, agent_name=agent, agent_kwargs={"version": "2.1.0"}),
+        _ctx(),
+        _on_backend(task_spec),
+    )
+    assert configured.agent_import_path is None and configured.agent_name == agent
+    assert configured.agent_kwargs == {"version": "2.1.0"}
+
+
+def test_a_backend_run_checks_no_opensandbox_server(task_spec, monkeypatch):
+    """A backend run uses no OpenSandbox server, so a different one on the platform doesn't stop it."""
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", "other.svc")
+    check_sandbox_server(_on_backend(task_spec))
+
+
+@pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
+def test_harbor_builds_the_backend_environment_from_the_dispatchers_config(task_spec, tmp_path, monkeypatch):
+    """Every kwarg the dispatcher sends is one SandboxBackendEnvironment takes; no backend is created yet."""
+    found = [EntryPoint(name="test-backend", value="tests.unused:create", group=ENTRY_POINT_GROUP)]
+    monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), _on_backend(task_spec))
+
+    sandbox = _sandbox(configured, tmp_path, "trial-x", EnvironmentConfig(docker_image=AGENT.image_ref))
+
+    assert isinstance(sandbox, harbor_backend_environment.SandboxBackendEnvironment)
+
+
+@pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
+def test_harbor_builds_a_platform_egress_environment_from_the_dispatchers_config(task_spec, tmp_path, monkeypatch):
+    """The environment refuses any trusted or channel host under platform_egress, so the dispatcher must send none."""
+    found = [EntryPoint(name="test-backend", value="tests.unused:create", group=ENTRY_POINT_GROUP)]
+    monkeypatch.setattr(registry, "entry_points", lambda group: [ep for ep in found if ep.group == group])
+    spec = _on_backend(task_spec, platform_egress=True, egress_allow=(), agent_channel=())
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), spec)
+
+    sandbox = _sandbox(configured, tmp_path, "trial-x", EnvironmentConfig(docker_image=AGENT.image_ref))
+
+    assert configured.environment is not None and configured.environment.kwargs["platform_egress"] is True
+    assert configured.environment.kwargs["trusted_allowed_hosts"] == []
+    assert isinstance(sandbox, harbor_backend_environment.SandboxBackendEnvironment)
+
+
+def _sweeping_job(spec: HarborTaskJobSpec, monkeypatch: pytest.MonkeyPatch, events: list[str], harbor: Any) -> None:
+    """Record each sweep's labels in ``events``, and run ``harbor`` in place of the agent evaluation."""
+    monkeypatch.setattr(
+        harbor_task_dispatch,
+        "delete_labelled_sandboxes",
+        lambda backend, options, labels: events.append(f"sweep {backend} {options == BACKEND_OPTIONS} {labels}"),
+    )
+    monkeypatch.setattr(HarborTaskAgentEvalJob, "_run_with_client", lambda self, *args, **kwargs: harbor())
+
+
+def _live_backend_spec(task_spec: HarborTaskJobSpec) -> HarborTaskJobSpec:
+    """``task_spec`` on a backend, with a deadline still ahead so the Job gets past its checks."""
+    return _on_backend(task_spec).model_copy(
+        update={"execution_deadline_at": datetime.now(timezone.utc) + timedelta(hours=1)}
+    )
+
+
+def test_a_backend_task_job_sweeps_the_task_before_harbor_and_its_own_attempt_after(task_spec, monkeypatch):
+    """Before Harbor, every attempt's leftovers; after, only this attempt's, so a rerun's sandboxes are safe."""
+    spec = _live_backend_spec(task_spec)
+    events: list[str] = []
+    _sweeping_job(spec, monkeypatch, events, lambda: events.append("harbor") or {"ok": True})
+
+    assert HarborTaskAgentEvalJob().run(spec.model_dump(mode="json"), ctx=_ctx(), async_client=MagicMock()) == {
+        "ok": True
+    }
+
+    task = {"nemo-run": spec.run_id, "nemo-task-index": "1"}
+    attempt = {**task, "nemo-attempt": "platform-job-attempt-1"}
+    assert events == [f"sweep test-backend True {task}", "harbor", f"sweep test-backend True {attempt}"]
+
+
+@pytest.mark.parametrize("stopped", [RuntimeError("harbor failed"), SystemExit(143)])
+def test_a_backend_task_job_sweeps_its_attempt_when_harbor_fails_or_the_job_is_told_to_stop(
+    task_spec, monkeypatch, stopped
+):
+    """The task runner turns SIGTERM into SystemExit, so a cancelled Job unwinds through the same sweep."""
+    spec = _live_backend_spec(task_spec)
+    events: list[str] = []
+
+    def harbor() -> dict:
+        """Stand in for Harbor stopping, by an error or by the Job being told to stop."""
+        raise stopped
+
+    _sweeping_job(spec, monkeypatch, events, harbor)
+
+    with pytest.raises(type(stopped)):
+        HarborTaskAgentEvalJob().run(spec.model_dump(mode="json"), ctx=_ctx(), async_client=MagicMock())
+    assert len(events) == 2 and "nemo-attempt" in events[1]
+
+
+def test_an_opensandbox_task_job_sweeps_nothing(task_spec, monkeypatch):
+    """Sweeping by label is for backend runs only; an OpenSandbox run never calls it."""
+    spec = task_spec.model_copy(update={"execution_deadline_at": datetime.now(timezone.utc) + timedelta(hours=1)})
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", _opensandbox_domain(task_spec))
+    monkeypatch.setattr(harbor_task_dispatch, "delete_labelled_sandboxes", lambda *args: pytest.fail("swept"))
+    job = HarborTaskAgentEvalJob()
+    monkeypatch.setattr(job, "_run_with_client", lambda *args, **kwargs: {"ok": True})
+
+    assert job.run(spec.model_dump(mode="json"), ctx=MagicMock(), async_client=MagicMock()) == {"ok": True}

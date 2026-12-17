@@ -307,6 +307,7 @@ nemo auth access-keys create [OPTIONS]
 * `--service-account`: Bind the key to a non-human service account (HelixAdmin only).
 * `--scope`: Comma-separated service names to scope this key to, e.g. 'intake,entities'. Omit for an unscoped key.
 * `--rotate`: JTI of a previous Scoped Access Key owned by the caller to revoke once this key is created. Primarily for rotating personal keys, which have no service-account identity to correlate rotations against automatically.
+* `--allow-workspace`: Limit use to this workspace. Repeat for multiple workspaces.
 * `--workspace`: Grant the key's principal workspace membership, formatted '&lt;workspace>' or '&lt;workspace>:&lt;role1>,&lt;role2>' (role defaults to Editor). Repeat for multiple workspaces. Replaces a separate 'nemo workspaces members create' call.
 
 **Help:**
@@ -9580,6 +9581,7 @@ nemo anonymizer [OPTIONS] COMMAND [ARGS]...
 *Jobs:*
 
 * `list-jobs`: List this plugin's jobs, newest first.
+* `evaluate`: Run LLM-as-judge evaluation on a completed anonymizer run
 * `run`: Anonymize a dataset of records
 
 #### nemo anonymizer validate
@@ -9646,12 +9648,12 @@ nemo anonymizer preview [OPTIONS]
 
 Function Spec flags are generated from the PreviewRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 #### nemo anonymizer list-jobs
 
-List this plugin's jobs, newest first. Job types: run.
+List this plugin's jobs, newest first. Job types: evaluate, run.
 
 **Usage:**
 
@@ -9661,7 +9663,7 @@ nemo anonymizer list-jobs [OPTIONS]
 
 **Options:**
 
-* `--type, -t TYPE`: Only list jobs of this type, one of: run. Repeat for several. Default: all.
+* `--type, -t TYPE`: Only list jobs of this type, one of: evaluate, run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
 
@@ -9687,6 +9689,65 @@ nemo anonymizer list-jobs [OPTIONS]
 * `--page <INTEGER RANGE>`: Page number. Needs exactly one job type.
 * `--page-size <INTEGER RANGE>`: Page size.
 * `--all-pages`: Fetch all pages.
+
+#### nemo anonymizer evaluate
+
+Run LLM-as-judge evaluation on a completed anonymizer run
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate [OPTIONS] [COMMAND] [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Job Spec:**
+
+* `--job`: Name of a completed anonymizer run job in this workspace whose result is evaluated.
+* `--config.compute-detection-validity`: Override `config.compute_detection_validity` in the spec.
+
+**Spec Source:**
+
+* `--spec`: Spec as a JSON string. [default: \{}]
+* `--spec-file <PATH>`: Path to a YAML or JSON spec file (used as base; per-flag values override).
+
+**Submission:**
+
+* `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
+* `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
+* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
+* `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+Job Spec flags are generated from the EvaluateRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
+
+Some spec fields cannot be represented as CLI flags: `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+​
+
+**Commands:**
+
+* `explain`: Show input/output schemas.
+
+##### nemo anonymizer evaluate explain
+
+Show input/output schemas.
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate explain [OPTIONS]
+```
+
+**Options:**
+
+* `--profile`: Annotate the bundle with this profile.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
 
 #### nemo anonymizer run
 
@@ -9735,7 +9796,7 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AnonymizerRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -10047,6 +10108,7 @@ nemo evals runs sandbox-profiles [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `list`: List the deployment's sandbox profiles: their network...
+* `network`: Show the network each task of a taskset would get under a...
 
 ###### nemo evals runs sandbox-profiles list
 
@@ -10060,10 +10122,15 @@ needs a grant from a workspace admin: "restricted (granted)" means you may submi
 in this workspace, "restricted (no access)" means a submit with it is refused with 403
 restricted_sandbox_profile. Ask a workspace admin for the EvalsRestrictedSandbox role.
 
+RUNS ON is where the profile's sandboxes run: opensandbox, the platform's OpenSandbox server, or
+the name of a sandbox backend. A backend runs single-container tasks only.
+
 NETWORK is the profile's configured rule for tasks with public network access: the hosts their
 sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
 reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
 task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+A profile shows "platform rules" when its sandboxes run under their platform's own network rules:
+only tasks with public network access run on it.
 A task's own network policy can narrow a profile's rules, never widen them.
 
 EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
@@ -10071,7 +10138,8 @@ the sandbox's policy back, and a trial fails if it can't be read or doesn't deny
 strict also fails a trial if a requested rule is missing or the sandbox allows a host that
 wasn't requested; extra deny rules are accepted. default_action only logs those. off: the
 rules are still sent to the sandbox, but its policy is never read back, so nothing confirms
-the sandbox enforces them. Treat such a profile's rules as unenforced.
+the sandbox enforces them. Treat such a profile's rules as unenforced. A backend profile shows -:
+its backend applies the rules itself, and nothing reads them back.
 
 MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
 MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;
@@ -10090,6 +10158,60 @@ nemo evals runs sandbox-profiles list [OPTIONS]
 
 **Options:**
 
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+
+###### nemo evals runs sandbox-profiles network
+
+Show the network each task of a taskset would get under a sandbox profile, before a run.
+
+`sandbox-profiles list` shows a profile's configured rules. What a task's sandbox may reach
+also depends on the network mode in its task.toml, and this command combines the two the
+way task Jobs do: a public task gets the profile's hosts, an allowlist task its own hosts
+plus the profile's agent channel, and a no-network task the agent channel only.
+
+Tasks that get the same network share a row: TASKS is how many, TASK names the first.
+SANDBOX is agent for the sandbox the agent and, usually, the verifier run in. A task whose
+verifier has its own environment has a verifier row too, naming its steps for a multi-step
+task. Each sandbox keeps one network from start to finish. ALLOWED HOSTS is everything
+requested for the sandbox; none means no host.
+
+REFUSED says why a task's trials would fail, and the lines above the table give the detail:
+"hosts not covered" when an allowlist task asks for hosts the profile doesn't cover, which
+NOT COVERED lists; "network change" when task.toml gives the agent's run or the verifier a
+different network than its sandbox starts with, which a sandbox can't do after it starts.
+Pick another profile, fix the task, or ask your operator. Submit does not check either.
+A task with - under REFUSED passes these network checks only: it can still fail to run for
+other reasons, such as its image build.
+
+Host names only: each sandbox also denies private address ranges, except addresses the
+profile allows and the cluster's DNS resolver addresses, which aren't listed, so the
+preview doesn't show which private addresses a sandbox can reach. The one exception is a no-network
+task under a profile with no agent channel: its sandbox is denied everything. The JSON
+and YAML outputs list every task, sandbox and refusal separately.
+
+**Usage:**
+
+```shell
+nemo evals runs sandbox-profiles network [OPTIONS] PROFILE
+```
+
+**Arguments:**
+
+* `<PROFILE>`: Sandbox profile name, from `sandbox-profiles list`.
+
+**Options:**
+
+* `--taskset`: Stored Harbor taskset: name or workspace/name, optionally #revision.
+* `--task`: Show only this task of the taskset: its name or workspace/name.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
 **Help:**
@@ -10225,7 +10347,7 @@ nemo evals agent-evaluate [OPTIONS] [COMMAND] [ARGS]...
 
 * `--max-concurrent-tasks <INTEGER>`: Concurrency for this evaluation's SDK work. Harbor and Gym: concurrent scoring calls only (trials are bounded by the runner). Other runners: concurrent trials and scoring calls. For model and agent targets, target.params.parallelism bounds concurrent inference requests during trial generation. On Kubernetes runs it applies per task Job; the task-Job cap is execution.max_concurrent_task_jobs.
 * `--fail-fast`: Fail on the first metric error instead of recording an errored score. On Kubernetes runs it fails that task's Job.
-* `--publication.intake.evaluation-id`: Name of the existing Evaluation to publish under. Must already exist; the job does not create it.
+* `--publication.intake.evaluation-name`: Name of the existing Evaluation to publish under. Must already exist; the job does not create it.
 * `--publication.intake.agent-name`: Agent name recorded on each published trajectory. Derived from the target when it names one; required otherwise.
 * `--publication.intake.agent-version`: Agent version recorded on each published trajectory. Neither a Model nor an Agent carries a version, so this defaults to the version the agent's own trajectory records (a Harbor agent's, such as codex's), else 'unknown'.
 * `--publication.intake.required`: Fail the job when publication fails. Defaults to True so a run that asked to publish does not report success with nothing in Experiments. The result bundle is saved before publication runs, so a failed job still leaves the results intact to re-publish. Set False to keep the job successful and report the failure in its output instead.
@@ -10288,7 +10410,7 @@ nemo evals evaluate [OPTIONS] [COMMAND] [ARGS]...
 **Job Spec:**
 
 * `--prompt-template`: Optional prompt template for online target generation. This flag accepts the string form only; use `--spec` or `--spec-file` for the other union form(s).
-* `--publication.intake.evaluation-id`: Name of the existing Evaluation to publish under. Must already exist; the job does not create it.
+* `--publication.intake.evaluation-name`: Name of the existing Evaluation to publish under. Must already exist; the job does not create it.
 * `--publication.intake.agent-name`: Agent name recorded on each published trajectory. Derived from the target when it names one; required otherwise.
 * `--publication.intake.agent-version`: Agent version recorded on each published trajectory. Neither a Model nor an Agent carries a version, so this defaults to the version the agent's own trajectory records (a Harbor agent's, such as codex's), else 'unknown'.
 * `--publication.intake.required`: Fail the job when publication fails. Defaults to True so a run that asked to publish does not report success with nothing in Experiments. The result bundle is saved before publication runs, so a failed job still leaves the results intact to re-publish. Set False to keep the job successful and report the failure in its output instead.
@@ -12526,6 +12648,7 @@ nemo intake sessions [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `get`: Get Session
+* `delete`: Delete one session's current telemetry (workspace Admin...
 
 ##### nemo intake sessions get
 
@@ -12544,6 +12667,41 @@ nemo intake sessions get [OPTIONS] ID
 **Options:**
 
 * `--workspace`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo intake sessions delete
+
+Delete one session's current telemetry (workspace Admin required).
+
+An evaluation association found before the deletion writes blocks the request.
+Use `--yes` for explicit confirmation in scripts.
+
+After a storage failure, repeat the command with the same workspace and
+session ID to repair incomplete deletion, even if sessions get returns 404.
+
+Example: nemo intake sessions delete session-1 `--workspace` team-a `--yes`
+
+**Usage:**
+
+```shell
+nemo intake sessions delete [OPTIONS] ID
+```
+
+**Arguments:**
+
+* `<ID>`: Session whose entire current telemetry will be deleted.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
 
 **Help:**
 

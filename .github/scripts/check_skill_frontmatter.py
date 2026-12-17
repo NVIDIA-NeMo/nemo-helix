@@ -12,9 +12,8 @@
 """Check that new or modified canonical SKILL.md files carry `metadata.author` and `allowed-tools`,
 and stay within the SKILL.md token budget.
 
-Both fields are load-bearing per docs/contributing/skills-spec.mdx: `allowed-tools` is the
-safety signal the agent harness honors, and `metadata.author` is how a skill maintainer is
-found. This only checks files a PR actually touches, so it does not block unrelated work on
+Per docs/contributing/skills-spec.mdx, `allowed-tools` declares the expected tools
+and `metadata.author` identifies the skill maintainer. This only checks files a PR actually touches, so it does not block unrelated work on
 skills that predate the rule; it stops the gap from growing.
 
 The token budget mirrors SkillEvaluator (`len(entire SKILL.md) // 4`, frontmatter included); move
@@ -53,8 +52,7 @@ REQUIRED_FIELDS = ("metadata.author", "allowed-tools")
 # Estimated tokens (characters // 4) allowed in a whole SKILL.md, frontmatter included.
 MAX_SKILL_TOKENS = 5000
 
-# Comma-separated `allowed-tools` entries must be bare tool names (e.g. `Bash`, `mcp__nemo__list`),
-# not free text: this catches unparseable values like "Bash Read" (missing comma).
+# Helix uses bare tool names in the Agent Skills space-separated `allowed-tools` field.
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
@@ -122,13 +120,13 @@ def check_file(path: Path) -> list[Violation]:
     tools = data.get("allowed-tools")
     if not isinstance(tools, str) or not tools.strip():
         violations.append(
-            Violation(path, "missing or empty `allowed-tools` (must be a comma-separated string, e.g. Bash, Read)")
+            Violation(path, "missing or empty `allowed-tools` (must be a space-separated string, e.g. Bash Read)")
         )
-    elif not all(_TOOL_NAME_RE.match(entry.strip()) for entry in tools.split(",")):
+    elif not all(_TOOL_NAME_RE.fullmatch(entry) for entry in tools.split()):
         violations.append(
             Violation(
                 path,
-                f"invalid `allowed-tools` {tools!r} (must be a comma-separated list of tool names, e.g. Bash, Read)",
+                f"invalid `allowed-tools` {tools!r} (must be a space-separated list of tool names, e.g. Bash Read)",
             )
         )
 

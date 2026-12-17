@@ -119,8 +119,12 @@ def _effective_models(sdk: Any, config: dict, ctx: JobContext) -> WarGameModels 
 
     Reads the stored default from the manifest record (Studio path) and merges the per-run ``models`` from
     the spec over it, field by field. Returns ``None`` when neither side selects anything (so agent-hardener's
-    built-in defaults stay in force and nothing is injected).
+    built-in defaults stay in force and nothing is injected). A step compiled with ``pinned_models`` uses those
+    instead, since its Secrets grant covers only them.
     """
+    if "pinned_models" in config:
+        pinned = config["pinned_models"]
+        return WarGameModels.model_validate(pinned) if pinned else None
     stored_raw = _manifest_models(sdk, str(config["manifest_id"]), ctx) if config.get("manifest_id") else {}
     # `agent` was a group before the victim's LLM was ruled out of scope (it lives in the target's own
     # workflow). Stored values validate away silently, so say why they stopped applying.
@@ -275,6 +279,30 @@ async def _check_inputs(
         raise _compilation_error(exc) from exc
 
 
+async def _step_secrets(
+    manifest: AgentHardenerManifest | None, run_models: WarGameModels, *, workspace: str, async_sdk: object
+) -> tuple[list[str], dict[str, object]]:
+    """The step's ``secret_refs``, and the step config that pins the models and victim refs they were read from.
+
+    The models are the manifest's stored ones under *run_models*. The task uses the pinned ones rather than the
+    manifest's current ones, so an edit while the job is queued cannot point it at a Secret it may not read.
+    """
+    models = _merge_models(manifest.models if manifest else WarGameModels(), run_models)
+    try:
+        secret_refs = await _common.step_secret_refs(
+            AgentHardenerConfig.get(), models=models, manifest=manifest, workspace=workspace, async_sdk=async_sdk
+        )
+    except NemoClientError as exc:
+        raise HelixJobDependencyUnavailableError(
+            "The Secrets store could not be read to check this job's secrets. Retry shortly."
+        ) from exc
+    victim_refs = {**manifest.deployed_secret_refs, **manifest.secret_refs} if manifest else {}
+    return secret_refs, {
+        "pinned_models": models.model_dump(mode="json", exclude_none=True) if models else None,
+        "pinned_secret_refs": victim_refs,
+    }
+
+
 def _compilation_error(exc: AgentHardenerRunError) -> HelixJobCompilationError:
     """Carry a classified error's message and its fix into the submit response."""
     return HelixJobCompilationError(f"{exc} {exc.remediation}".strip())
@@ -344,6 +372,9 @@ class AgentHardenerRunJob(NemoJob):
         )
         _common.require_victim_image(executor, step="war-game", manifest=manifest)
         await _reject_bad_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+        secret_refs, pinned = await _step_secrets(
+            manifest, war_game.models or WarGameModels(), workspace=workspace, async_sdk=async_sdk
+        )
 
         # Pre-create the run record now (a Studio war-game submits a manifest_id + service driver) so the UI
         # can open its live view immediately; the worker reuses this record via `run_name` in the step config.
@@ -361,8 +392,13 @@ class AgentHardenerRunJob(NemoJob):
                 HelixJobStep(
                     name="war-game",
                     executor=executor,
-                    config={**war_game.model_dump(mode="json"), **({"run_name": run_name} if run_name else {})},
+                    config={
+                        **war_game.model_dump(mode="json"),
+                        **pinned,
+                        **({"run_name": run_name} if run_name else {}),
+                    },
                     environment=environment,
+                    secret_refs=secret_refs,
                 ),
             ],
         )
@@ -460,6 +496,8 @@ class AgentHardenerRunJob(NemoJob):
         models = _effective_models(sdk, config, ctx)
         if models is not None:
             config_overrides["models"] = models.model_dump(mode="json")
+        elif "pinned_models" in config:
+            config_overrides["models"] = {}
         runtime_env = _common.job_runtime_env(
             plugin_config, sdk=sdk, workspace=ctx.workspace, openshell_home=openshell_home
         )
@@ -470,7 +508,7 @@ class AgentHardenerRunJob(NemoJob):
         if config.get("manifest_id"):
             manifest_id = str(config["manifest_id"])
             manifest = _materialize_manifest(sdk, manifest_id, ctx, config_overrides)
-            secret_values = _manifest_secret_values(sdk, manifest_id, ctx)
+            secret_values = _manifest_secret_values(sdk, manifest_id, ctx, config.get("pinned_secret_refs"))
             stale_warning = _agent_staleness_warning(sdk, manifest_id, ctx)
             cached_suite = _cached_benign_suite(sdk, manifest_id, ctx)
             rounds = int(config["rounds"]) if config.get("rounds") else _manifest_rounds(sdk, manifest_id, ctx)

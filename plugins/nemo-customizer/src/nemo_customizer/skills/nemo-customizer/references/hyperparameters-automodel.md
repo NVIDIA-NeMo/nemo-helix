@@ -339,6 +339,19 @@ Dataset, collator, and export knobs for `bi_encoder` / `cross_encoder`. Use `tra
 
 **MoE:** If `expert_parallel_size > 1` and multiple GPUs, `tensor_parallel_size` must be **1**.
 
+### MoE dispatcher (`training.backend.dispatcher`)
+
+How MoE tokens move between expert-parallel ranks. **Leave it unset** (the compiler uses `torch`) unless the user asks for a faster dispatcher or a recipe sets one.
+
+| Value | Choose it when | Requirements |
+|-------|----------------|--------------|
+| `torch` (default) | Any MoE job | Any GPU, any layout |
+| `hybridep` | Hopper or Blackwell, including expert groups that span nodes with any number of GPUs per node | Across nodes: RDMA interfaces in the job pods, and the NVIDIA driver loaded with `PeerMappingOverride=1` |
+| `deepep` | Hopper or Blackwell, **and the job uses every GPU on each node** | Within one node: any GPU count. Across nodes (`expert_parallel_size` > `num_gpus_per_node`): `num_gpus_per_node` must be 8 and `expert_parallel_size` a multiple of 8 |
+
+- **Use `deepep` only when the job takes all 8 GPUs of each node it spans.** DeepEP treats every 8 consecutive ranks as one NVLink domain, so a job on part of each node (for example 4 GPUs on each of 2 nodes) with an expert group across nodes cannot work; the API rejects it. Use `hybridep` there: it detects the NVLink domain size.
+- **Never pick `deepep` or `hybridep` on A100 or older (SM 8.x).** The image builds them for SM 9.0 and later, and they fail with a CUDA error after the model loads.
+
 ### Automodel `integrations` (optional)
 
 See **Integrations (all backends)** in `hyperparameters.md`.

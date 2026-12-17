@@ -123,7 +123,7 @@ export const DataDesignerJobsDataView: FC = () => {
   );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   const resetFilters = useCallback(() => {
     dataViewState.resetFilters();

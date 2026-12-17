@@ -117,6 +117,12 @@ class AccessKeyCreateRequest(BaseModel):
             "Intended primarily for personal keys without a service-account identity."
         ),
     )
+    allowed_workspaces: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        json_schema_extra={"nullable": True},
+        description="Workspace names that limit where this key can be used. This option grants no memberships.",
+    )
     workspaces: list[AccessKeyWorkspaceGrant] | None = Field(
         default=None,
         json_schema_extra={"nullable": True},

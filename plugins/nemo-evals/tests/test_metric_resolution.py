@@ -23,11 +23,13 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.models.client import AsyncModelsClient, UnroutableModelError
 from nemo_helix_plugin.models.refs import ResolvedModelReference
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.ragas.metrics import TopicAdherenceMetric
 from nhx_evals_sdk.resolver_protocols import ModelResolver
 from nhx_evals_sdk.values import GenericAgent, Model, ModelRef
 from nhx_evals_sdk.values.common import SecretRef
+from nhx_evals_sdk.values.metrics import DecisionNoulQuestion
 from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
 from pytest_httpserver import HTTPServer
 from pytest_mock import MockerFixture
@@ -163,6 +165,37 @@ def test_gateway_models_point_at_the_job_proxy_for_the_block_and_are_restored(
 
     assert _url(ragas.judge_model) == _url(judge.model) == resolved
     assert ragas._llm_model is not None and ragas._llm_model["base_url"].startswith("http://nemo-api:8080/")
+
+
+def test_a_fallback_judge_nested_in_a_metric_points_at_the_job_proxy_too(
+    monkeypatch: pytest.MonkeyPatch, httpserver: HTTPServer
+) -> None:
+    """A decision judge's fallback calls its own model, so it needs the job's identity as well."""
+    monkeypatch.delenv("NHX_PRINCIPAL", raising=False)
+    monkeypatch.setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "/job/proof-token")
+    monkeypatch.setenv("NHX_BASE_URL", httpserver.url_for(""))
+    monkeypatch.setattr(
+        auth_proxy_server, "resolve_workload_exchange_provider", Mock(return_value=StaticToken("job-access-token"))
+    )
+    resolved = f"http://nemo-api:8080{JUDGE_ROUTE}"
+    decision_route = JUDGE_ROUTE.replace("judge", "decide")
+    decision = DecisionJudgeMetric(
+        model=Model(url=f"http://nemo-api:8080{decision_route}", name="decide"),
+        state_template="{{item.answer}}",
+        questions=[DecisionNoulQuestion(name="q", instructions="Is it right?")],
+        fallback=_judge(Model(url=resolved, name="judge")),
+        confidence_threshold=0.9,
+    )
+    assert decision.fallback is not None
+
+    with gateway_models_as_job([decision]):
+        proxied = urlsplit(_url(decision.fallback.model))
+        assert (proxied.hostname, proxied.path) == ("127.0.0.1", JUDGE_ROUTE)
+        moved = urlsplit(_url(decision.model))
+        assert (moved.hostname, moved.port, moved.path) == ("127.0.0.1", proxied.port, decision_route)
+
+    assert _url(decision.fallback.model) == resolved
+    assert _url(decision.model) == f"http://nemo-api:8080{decision_route}"
 
 
 def test_a_failed_rebind_still_restores_the_metrics_already_moved(

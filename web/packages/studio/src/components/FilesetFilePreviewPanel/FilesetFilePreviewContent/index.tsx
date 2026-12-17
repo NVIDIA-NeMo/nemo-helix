@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
-import { isImageExtension, getVideoMimeType } from '@nemo/common/src/utils/binaryFile';
+import {
+  isImageExtension,
+  getAudioMimeType,
+  getVideoMimeType,
+} from '@nemo/common/src/utils/binaryFile';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { FilesetFilePreviewHeader } from '@studio/components/FilesetFilePreviewPanel/components/FilesetFilePreviewHeader';
 import { FilesetImagePreview } from '@studio/components/FilesetFilePreviewPanel/FilesetImagePreview';
-import { FilesetVideoPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview';
+import { FilesetMediaPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetMediaPreview';
 import { useIsBinaryFile } from '@studio/components/filesets/hooks/useIsBinaryFile';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
 import type { FC } from 'react';
@@ -71,7 +75,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
 }) => {
   const { isBinary: binary, isLoading: isBinaryLoading } = useIsBinaryFile(filePath);
   const isImage = isImageExtension(filePath);
-  const videoMimeType = getVideoMimeType(filePath);
+  const mediaMimeType = getVideoMimeType(filePath) ?? getAudioMimeType(filePath);
 
   const {
     data: internalContent,
@@ -86,7 +90,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
       enabled &&
       !binary &&
       !isImage &&
-      !videoMimeType &&
+      !mediaMimeType &&
       !isBinaryLoading,
   });
 
@@ -106,11 +110,11 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
     if (isImage) {
       return <FilesetImagePreview {...selection} />;
     }
-    if (videoMimeType) {
+    if (mediaMimeType) {
       return (
-        <FilesetVideoPreview
+        <FilesetMediaPreview
           {...selection}
-          mimeType={videoMimeType}
+          mimeType={mediaMimeType}
           size={file?.path === filePath ? file.size : undefined}
         />
       );

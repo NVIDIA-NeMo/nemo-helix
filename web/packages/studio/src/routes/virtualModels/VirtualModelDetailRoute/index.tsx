@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
@@ -15,7 +16,7 @@ import {
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, matchPath, useLocation, useNavigate } from 'react-router';
+import { matchPath, useLocation, useNavigate } from 'react-router';
 
 /**
  * Detail page for a single virtual model. Replaces the former details side panel: the name lives

@@ -88,6 +88,8 @@ class AttemptTasks(NamedTuple):
     config: dict
     #: The job's tasks file; ``None`` when the tasks came from the attempt's spec or the config already held them.
     tasks_file: FrozenTasksRef | None
+    #: That file's exact bytes, which hash to its digest; ``None`` when there is no file.
+    tasks_bytes: bytes | None = None
 
 
 class StoredAttemptSpec(BaseModel):
@@ -106,6 +108,11 @@ def frozen_tasks_bytes(spec: dict) -> bytes:
     frozen = {key: spec.get(key) for key in _FROZEN_KEYS}
     canonical = json.dumps(frozen, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return canonical.encode("utf-8")
+
+
+def snapshot_bytes(spec: AgentEvalSpec) -> bytes:
+    """Serialize the resolved inputs shared by agent-evaluate jobs and taskset runs."""
+    return frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS)))
 
 
 def frozen_tasks_digest(spec: dict) -> str:
@@ -150,7 +157,7 @@ async def freeze_tasks_in_file(
         name=f"{FROZEN_TASKS_FILESET_PREFIX}{secrets.token_hex(8)}",
         path=FROZEN_TASKS_PATH,
         # The same JSON the step config's digest was computed from, so the file's bytes match it.
-        body=frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS))),
+        body=snapshot_bytes(spec),
         description=f"Tasks frozen for {job}.",
         what="frozen tasks",
     )
@@ -196,12 +203,12 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
     job, attempt_id = ctx.job_id, ctx.attempt_id
     try:
         if client is not None:
-            frozen, tasks_file = _frozen_tasks(
+            frozen, tasks_file, tasks_bytes = _frozen_tasks(
                 client, workspace=ctx.workspace, job=job, attempt=attempt_id, expected=expected
             )
         else:
             with get_task_nemo_client(TASK_SERVICE_NAME, workspace=ctx.workspace) as task_client:
-                frozen, tasks_file = _frozen_tasks(
+                frozen, tasks_file, tasks_bytes = _frozen_tasks(
                     task_client, workspace=ctx.workspace, job=job, attempt=attempt_id, expected=expected
                 )
     except AttemptTasksError:
@@ -209,7 +216,7 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
     except Exception as exc:
         raise AttemptTasksError(f"could not read the tasks of job {job!r} from its attempt {attempt_id!r}") from exc
     rest.update(frozen.model_dump())
-    return AttemptTasks(rest, tasks_file)
+    return AttemptTasks(rest, tasks_file, tasks_bytes)
 
 
 def discard_frozen_tasks_file(client: NemoClient | AsyncNemoClient, tasks_file: FrozenTasksRef) -> None:
@@ -240,15 +247,15 @@ def discard_frozen_tasks_file(client: NemoClient | AsyncNemoClient, tasks_file: 
 
 def _frozen_tasks(
     client: NemoClient, *, workspace: str, job: str, attempt: str, expected: str
-) -> tuple[FrozenTasks, FrozenTasksRef | None]:
+) -> tuple[FrozenTasks, FrozenTasksRef | None, bytes | None]:
     """The attempt's tasks and trials, from its spec or from the file its spec names, checked against ``expected``.
 
-    Also returns that file, or ``None`` when the spec holds the tasks.
+    Also returns that file and its exact bytes, or ``None`` for both when the spec holds the tasks.
     """
     spec = _attempt_spec(client, workspace=workspace, job=job, attempt=attempt)
     if spec.frozen_tasks is not None:
-        frozen = _read_frozen_tasks_file(client, spec.frozen_tasks, workspace=workspace, expected=expected)
-        return frozen, spec.frozen_tasks
+        frozen, body = _read_frozen_tasks_file(client, spec.frozen_tasks, workspace=workspace, expected=expected)
+        return frozen, spec.frozen_tasks, body
     if spec.tasks is None:
         raise AttemptTasksError(f"attempt {attempt!r} of job {job!r} has no task list in its spec")
     frozen = FrozenTasks(tasks=spec.tasks, trials=spec.trials)
@@ -258,12 +265,12 @@ def _frozen_tasks(
             f"the tasks on attempt {attempt!r} of job {job!r} don't match its step config "
             f"(expected {expected}, got {actual}); refusing to run them"
         )
-    return frozen, None
+    return frozen, None, None
 
 
 def _read_frozen_tasks_file(
     client: NemoClient, frozen_tasks: FrozenTasksRef, *, workspace: str, expected: str
-) -> FrozenTasks:
+) -> tuple[FrozenTasks, bytes]:
     """Download the file ``frozen_tasks`` names, check its exact bytes against ``expected``, then parse it.
 
     The file is stored and read the way a taskset run's plan is (:mod:`nemo_evals.taskset_runs.plan_storage`).
@@ -287,7 +294,7 @@ def _read_frozen_tasks_file(
             f"the frozen tasks file {ref!r} doesn't match its step config; refusing to run it"
         ) from exc
     try:
-        return FrozenTasks.model_validate_json(body)
+        return FrozenTasks.model_validate_json(body), body
     except ValidationError as exc:
         raise AttemptTasksError(f"the frozen tasks file {ref!r} doesn't hold a task list") from exc
 

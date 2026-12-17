@@ -421,6 +421,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         taskset_ref="default/sort-suite#" + "a" * 64,
         plan_ref="default/private-plan#plan.json",
         plan_digest="b" * 64,
+        frozen_tasks_digest="d" * 64 if populated else None,
         request_digest="c" * 64,
         phase=phase,
         result_state=result_state,
@@ -450,6 +451,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "run_id": "run-123",
         "workspace": "default",
         "taskset_ref": "default/sort-suite#" + "a" * 64,
+        **({"frozen_tasks_digest": "d" * 64} if populated else {}),
         "phase": phase,
         "result_state": result_state,
         "accepted_at": accepted,
@@ -526,7 +528,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         error="verifier exited 1\nfull diagnostic" if with_details else None,
         bundle_ref="default/run-selected-task-10#results" if with_details else None,
         create_sent_at=datetime(2026, 10, 12, tzinfo=timezone.utc) if with_details else None,
-        publication=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="e", trial_count=2)
+        publication=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="e", trial_count=2)
         if with_details
         else None,
         trial_counts=(
@@ -553,7 +555,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         "error": "verifier exited 1\nfull diagnostic" if with_details else None,
         "publication": {
             "status": HelixJobStatus.COMPLETED,
-            "evaluation_id": "e",
+            "evaluation_name": "e",
             "trial_count": 2,
             "evaluator_result_count": 0,
             "skipped": [],

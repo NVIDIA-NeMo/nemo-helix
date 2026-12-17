@@ -5,6 +5,22 @@ import asyncio
 
 import pytest
 from nhx_evals_sdk.resilience.api import _current_scheduler, run_with_resilience, use_resilience_session
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
+from nhx_evals_sdk.session import begin_evaluation_session
+from nhx_evals_sdk.values.params import RunConfig
+
+
+@pytest.mark.asyncio
+async def test_scheduler_shutdown_preserves_typed_error():
+    async def never_dispatched() -> None:
+        pytest.fail("Shutdown should prevent dispatch")
+
+    async with use_resilience_session():
+        scheduler = _current_scheduler.get()
+        assert scheduler is not None
+        await scheduler.shutdown()
+        with pytest.raises(ResilienceCancelledError, match="shutting down"):
+            await run_with_resilience("endpoint", never_dispatched, max_attempts=1)
 
 
 @pytest.mark.asyncio
@@ -19,7 +35,8 @@ async def test_use_resilience_session_isolates_scheduler_per_concurrent_task():
                 assert active is scheduler
                 return "ok"
 
-            result = await run_with_resilience(endpoint_key, op, max_attempts=1)
+            async with begin_evaluation_session(RunConfig(backoff_initial_ms=0)):
+                result = await run_with_resilience(endpoint_key, op, max_attempts=1)
             assert result == "ok"
             return id(scheduler), await scheduler.summary()
 

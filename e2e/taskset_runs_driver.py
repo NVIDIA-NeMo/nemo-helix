@@ -26,6 +26,7 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -45,7 +46,7 @@ from nemo_helix_plugin.client.oidc import NHXOIDCConfig
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
 from nemo_helix_plugin.jobs.client import JobsClient
 from nhx.testing import NemoRun
-from nhx_evals_sdk.agent_eval.persistence import read_trials
+from nhx_evals_sdk.agent_eval.persistence import FROZEN_TASKS_FILENAME, read_trials
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -57,6 +58,7 @@ PYTEST_TIMEOUT = BUDGET + CLEANUP + MARGIN
 
 TERMINAL_PHASES = frozenset({"completed", "failed", "cancelled", "expired"})
 BUNDLE_FILES = (
+    FROZEN_TASKS_FILENAME,
     "report.html",
     "summary.json",
     "tasks.jsonl",
@@ -1018,6 +1020,10 @@ def check_bundle(bundle_dir: Path, results: TasksetRunResults) -> None:
     """
     missing = [name for name in BUNDLE_FILES if not (bundle_dir / name).is_file()]
     assert not missing, f"[bundle] {bundle_dir} lacks {missing}"
+    manifest = json.loads((bundle_dir / "run.json").read_text())
+    assert manifest["artifacts"].get("frozen_tasks") == FROZEN_TASKS_FILENAME, "[bundle] wrong frozen tasks entry"
+    digest = sha256((bundle_dir / FROZEN_TASKS_FILENAME).read_bytes()).hexdigest()
+    assert digest == results.run.frozen_tasks_digest, "[bundle] frozen tasks digest mismatch"
     trials, scores = read_bundle(bundle_dir)
     assert len(trials) == len(EXPECTED_REWARDS), f"[bundle] expected 2 trials, got {len(trials)}"
     assert len({trial.task_id for trial in trials}) == len(trials), "[bundle] two trials of one task"

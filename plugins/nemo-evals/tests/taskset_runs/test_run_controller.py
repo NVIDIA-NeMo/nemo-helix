@@ -491,8 +491,9 @@ async def test_a_job_that_stops_reporting_trials_keeps_the_last_counts(harness, 
     assert member.trial_counts is not None and member.trial_counts.total == 1
 
 
-async def test_finished_tasks_get_one_bundle_then_a_ready_result(harness, harbor_plan, jobs):
-    run = await harness.submit(harbor_plan, name="run-a")
+@pytest.mark.parametrize("digest", [None, "a" * 64], ids=["legacy", "with-snapshot"])
+async def test_finished_tasks_get_one_bundle_then_a_ready_result(harness, harbor_plan, jobs, digest):
+    run = await harness.submit(harbor_plan, name="run-a", frozen_tasks_digest=digest)
     await harness.cycle()
     jobs.finish_all()
     await harness.cycle()
@@ -501,6 +502,12 @@ async def test_finished_tasks_get_one_bundle_then_a_ready_result(harness, harbor
     bundle = jobs.created[-1]
     assert bundle.name == f"{run.name}-bundle-1" and bundle.source == "evals.taskset-bundle"
     assert len(jobs.created) == 3  # once, although two cycles saw it
+    for payload in (bundle.spec, bundle.platform_spec.steps[0].config):
+        if digest is None:
+            # A pre-upgrade Job has no key in either payload. Adoption compares both exactly.
+            assert "frozen_tasks_digest" not in payload
+        else:
+            assert payload["frozen_tasks_digest"] == digest
     spec = TasksetBundleSpec.model_validate(bundle.spec)
     assert [(a.task_index, a.job) for a in spec.accepted] == [(0, task(run, 0)), (1, task(run, 1))]
     # The latest succeeded member's write: fixed once the members settle, so every pass sends the same request.
@@ -511,6 +518,7 @@ async def test_finished_tasks_get_one_bundle_then_a_ready_result(harness, harbor
     assert record.name == run.name and record.job_id == bundle.name and record.target_kind == "harbor"
     run = await harness.run(run)
     assert run.phase is TasksetRunPhase.COMPLETED and run.result_state is ResultState.READY
+    assert run.frozen_tasks_digest == digest and len(jobs.created) == 3
 
 
 async def test_errored_tasks_are_left_out_of_the_bundle_and_none_succeeded_fails(harness, harbor_plan, jobs):
@@ -578,9 +586,16 @@ def chosen_output(request: CreateHelixJobRequest) -> CreateHelixJobRequest:
     return request.model_copy(update={"output_location": "chosen-fileset"})
 
 
-@pytest.mark.parametrize("squat", [tampered, chosen_output])
+def wrong_snapshot(request: CreateHelixJobRequest) -> CreateHelixJobRequest:
+    other = request.model_copy(deep=True)
+    other.spec["frozen_tasks_digest"] = "b" * 64
+    other.platform_spec.steps[0].config["frozen_tasks_digest"] = "b" * 64
+    return other
+
+
+@pytest.mark.parametrize("squat", [tampered, chosen_output, wrong_snapshot])
 async def test_a_foreign_job_under_the_bundle_name_is_never_adopted(harness, harbor_plan, jobs, squat):
-    run = await harness.submit(harbor_plan, name="run-a")
+    run = await harness.submit(harbor_plan, name="run-a", frozen_tasks_digest="a" * 64)
     await harness.cycle()
     jobs.finish_all()
     await harness.cycle()
@@ -1060,7 +1075,7 @@ async def test_a_settled_task_records_what_its_job_published(harness, harbor_pla
     assert member.phase.value == phase
     assert member.publication is not None and member.publication.model_dump(exclude_defaults=True) == {
         "status": HelixJobStatus.COMPLETED,
-        "evaluation_id": "eval-1",
+        "evaluation_name": "eval-1",
         "trial_count": 2,
     }
 
@@ -1072,7 +1087,7 @@ async def test_a_publication_not_reported_or_unreadable_is_none_and_the_task_sti
     run = await harness.submit(sized(harbor_plan, 1), name="run-a")
     await harness.cycle()
     if reported is not None:
-        published(jobs, task(run, 0), reported)  # no evaluation_id: doesn't validate
+        published(jobs, task(run, 0), reported)  # no evaluation_name: doesn't validate
     jobs.finish(task(run, 0), "completed")
     await harness.cycle()
     (member,) = await harness.members(run)
@@ -1088,7 +1103,7 @@ async def test_a_task_settled_under_an_unreadable_plan_records_what_its_job_publ
     await harness.cycle()
     (member,) = await harness.members(run)
     assert member.phase is MemberPhase.FAILED and member.publication is not None
-    assert member.publication.evaluation_id == "eval-1"
+    assert member.publication.evaluation_name == "eval-1"
 
 
 async def test_a_cycle_reads_each_runs_jobs_with_one_list(make_harness, harbor_plan, jobs):
@@ -1283,7 +1298,7 @@ async def test_the_deadline_expires_queued_tasks_at_once_and_running_ones_when_t
 
 async def stopped_with_one_finished(harness, harbor_plan, jobs, stop: str) -> TasksetRunEntity:
     """A 2-task run: task 1 completed, then ``stop`` ("expired" or "cancelled"); its bundle Job is created."""
-    run = await harness.submit(sized(harbor_plan, 2), name="run-a")
+    run = await harness.submit(sized(harbor_plan, 2), name="run-a", frozen_tasks_digest="a" * 64)
     await harness.cycle()
     jobs.finish(task(run, 1), "completed")
     if stop == "cancelled":
@@ -1309,6 +1324,7 @@ async def test_a_stopped_run_keeps_its_phase_and_a_result_over_the_tasks_that_fi
     harness, harbor_plan, jobs, stop
 ):
     run = await stopped_with_one_finished(harness, harbor_plan, jobs, stop)
+    assert jobs.created[-1].spec["frozen_tasks_digest"] == "a" * 64
     assert (await harness.run(run)).phase is TasksetRunPhase.RUNNING  # open while it bundles
     jobs.finish(f"{run.name}-bundle-1", "completed")
     await harness.cycle()

@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile
+from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile, SandboxNetworkPreview
 from nemo_evals.sdk.resources import AsyncEvaluator, Evaluator
 from nemo_evals.sdk.sandbox_profile_resources import (
     AsyncEvaluatorSandboxProfilesResource,
@@ -30,6 +30,8 @@ PROFILES = [
         "is_default": True,
         "restricted": False,
         "can_use": True,
+        "backend": None,
+        "platform_egress": False,
         "egress_allow": ["api.svc"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": ["pypi.org"],
@@ -46,6 +48,8 @@ PROFILES = [
         "is_default": False,
         "restricted": True,
         "can_use": False,
+        "backend": None,
+        "platform_egress": False,
         "egress_allow": ["api.svc", "*.wikipedia.org"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": [],
@@ -123,6 +127,16 @@ def test_list_returns_the_servers_profiles(list_profiles: Callable[[Handler], Li
     assert [profile.name for profile in profiles if profile.is_default] == ["harbor-standard"]
 
 
+def test_an_older_servers_profiles_read_as_opensandbox_ones(list_profiles: Callable[[Handler], ListProfiles]) -> None:
+    """A server from before sandbox backends sends no backend: every one of its profiles ran on OpenSandbox."""
+    new_keys = {"backend", "platform_egress"}
+    older = [{key: value for key, value in profile.items() if key not in new_keys} for profile in PROFILES]
+
+    profiles = list_profiles(lambda request: httpx.Response(200, json={"data": older}))(workspace="team-a")
+
+    assert [(profile.backend, profile.platform_egress) for profile in profiles] == [(None, False), (None, False)]
+
+
 def test_list_uses_the_clients_workspace_when_none_is_given(list_profiles: Callable[[Handler], ListProfiles]) -> None:
     paths: list[str] = []
 
@@ -137,3 +151,65 @@ def test_list_uses_the_clients_workspace_when_none_is_given(list_profiles: Calla
 def test_list_raises_the_typed_error_for_a_denied_caller(list_profiles: Callable[[Handler], ListProfiles]) -> None:
     with pytest.raises(PermissionDeniedError):
         list_profiles(lambda _: httpx.Response(403, json={"detail": "Forbidden"}))()
+
+
+PREVIEW = {
+    "profile": "harbor-web",
+    "taskset": "team-a/suite#" + "0" * 64,
+    "egress_verification": "strict",
+    "enforced": True,
+    "agent_setup_hosts": ["pypi.org"],
+    "tasks": [
+        {
+            "task": "team-a/task-1",
+            "task_index": 0,
+            "refused": True,
+            "refusals": [
+                {
+                    "reason": "uncovered_hosts",
+                    "step": None,
+                    "role": "agent",
+                    "detail": "the agent sandbox asks for hosts the profile doesn't cover: pypi.org",
+                }
+            ],
+            "sandboxes": [
+                {
+                    "sandbox": "agent",
+                    "steps": [],
+                    "network_mode": "allowlist",
+                    "allowed_hosts": ["pypi.org", "api.svc"],
+                    "uncovered_hosts": ["pypi.org"],
+                }
+            ],
+        }
+    ],
+}
+
+
+def test_network_sends_the_profile_and_taskset_and_returns_the_preview() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=PREVIEW)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = NemoClient(base_url=BASE, http_client=http_client)
+        preview = Evaluator.from_client(client).taskset_runs.sandbox_profiles.network(
+            "harbor-web", taskset="team-a/suite", workspace="team-a"
+        )
+
+    (request,) = requests
+    assert request.method == "GET"
+    assert request.url.path == "/apis/evals/v2/workspaces/team-a/agent-evaluate/sandbox-profiles/harbor-web/network"
+    assert request.url.params["taskset"] == "team-a/suite"
+    assert isinstance(preview, SandboxNetworkPreview)
+    assert preview.model_dump(mode="json") == PREVIEW
+
+
+async def test_async_network_returns_the_preview() -> None:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=PREVIEW))) as http:
+        async_client = AsyncNemoClient(base_url=BASE, http_client=http)
+        resource = AsyncEvaluator.from_client(async_client).taskset_runs.sandbox_profiles
+        preview = await resource.network("harbor-web", taskset="team-a/suite", workspace="team-a")
+    assert preview.tasks[0].refused is True

@@ -184,7 +184,8 @@ ARG PACKAGE_FLOORS='{ \
     "filelock": "filelock>=4.2.1,<5", \
     "pillow": "pillow>=13.0.0,<14", \
     "msgpack": "msgpack>=1.2.3,<2", \
-    "dnspython": "dnspython>=2.9.0,<3" \
+    "dnspython": "dnspython>=2.9.0,<3", \
+    "soupsieve": "soupsieve>=4.0.0,<5" \
     }'
 
 # Packages left out of every uv sync, as a JSON array. Mooncake is unused by RL; its wheel bundles
@@ -226,6 +227,7 @@ RUN --mount=type=bind,source=docker/rl/patches/flashinfer-jit-cache-metadata.pat
         'flashinfer-jit-cache-sm89==0.7.0.post1' \
         'flashinfer-jit-cache-sm90a==0.7.0.post1' && \
     uv add --optional vllm --no-sync \
+        --upgrade-package "$(printf '%s' "${PACKAGE_FLOORS}" | jq -er '.soupsieve')" \
         'vllm==0.32.0' \
         'transformers==5.16.1' \
         'flashinfer-python==0.7.0.post1' \

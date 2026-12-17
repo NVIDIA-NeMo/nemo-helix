@@ -478,18 +478,26 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     return PERMISSION_CHOICES;
   }, [activePermission, activeDecision]);
 
-  const ensureSessionId = useCallback(async (): Promise<string> => {
-    if (sessionId) {
-      return sessionId;
-    }
-    // Only one run is active at a time (UI prevents concurrent submissions),
-    // so no race between concurrent callers here.
-    const nextSessionId = await createAssistantSession(workspace);
-    sessionIdRef.current = nextSessionId;
-    setSessionId(nextSessionId);
-    onSessionIdChange?.(nextSessionId);
-    return nextSessionId;
-  }, [sessionId, onSessionIdChange, workspace]);
+  // Resolves to null when the run was superseded while the session was being created.
+  const ensureSessionId = useCallback(
+    async (isCurrentRun: () => boolean): Promise<string | null> => {
+      if (sessionId) {
+        return sessionId;
+      }
+      const nextSessionId = await createAssistantSession(workspace);
+      // New chat (or loading another session) while this request was in flight aborts the run but
+      // not the request. Publishing its late response would make the abandoned session the active
+      // one, over whatever chat the user moved on to, and persist it as the one restored on reload.
+      if (!isCurrentRun()) {
+        return null;
+      }
+      sessionIdRef.current = nextSessionId;
+      setSessionId(nextSessionId);
+      onSessionIdChange?.(nextSessionId);
+      return nextSessionId;
+    },
+    [sessionId, onSessionIdChange, workspace]
+  );
 
   // Accepts an optional decision to cancel a pending navigation promise before
   // clearing, avoiding a spurious 'submitting' status on programmatic cancels.
@@ -593,7 +601,10 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
       activeInputRef.current = null;
       dispatchBlocking({ type: 'reset' });
       clearStudioNavigationRequest();
-      const activeSessionId = await ensureSessionId();
+      const activeSessionId = await ensureSessionId(isCurrentRun);
+      if (activeSessionId === null) {
+        return { status: CANCELLED_STATUS };
+      }
       let doneReceived = false;
 
       try {
@@ -677,6 +688,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
   const {
     appendUserMessage,
     handleReset: resetThread,
+    hasActiveRun,
     isRunning,
     replaceMessages,
     runtime,
@@ -887,6 +899,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     decisionRequest,
     decisionStatus,
     handleReset,
+    hasActiveRun,
     inputRequest: activeInput,
     inputStatus,
     isRunning,

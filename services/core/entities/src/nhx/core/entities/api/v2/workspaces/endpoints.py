@@ -32,6 +32,7 @@ from nhx.common.api.common import DeleteResponse, ErrorResponse, GenericSortFiel
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.core.entities.api.dependencies import AuthClientDep, EntityRepository, WorkspaceRepository
 from nhx.core.entities.api.v2.utils import (
     ROLE_BINDING_ENTITY_TYPE,
@@ -388,6 +389,7 @@ async def list_workspaces(
 
 @router.get(
     "/v2/workspaces/{name}",
+    dependencies=[workspace_scoped_access(workspace_parameter="name")],
     response_model=Workspace,
     tags=[API_TAG],
     summary="Get workspace by ID",
@@ -404,10 +406,16 @@ async def list_workspaces(
 async def get_workspace(
     name: str,
     repository: WorkspaceRepository,
+    auth_client: AuthClientDep,
 ) -> Workspace:
     """Get workspace by name."""
+    expected_id = auth_client.scoped_workspace_id()
     workspace = await repository.get_workspace_by_name(name=name)
-    if workspace is None or workspace._deletion_stage is not None:
+    if (
+        workspace is None
+        or workspace._deletion_stage is not None
+        or (expected_id is not None and workspace.id != expected_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Workspace '{name}' not found",

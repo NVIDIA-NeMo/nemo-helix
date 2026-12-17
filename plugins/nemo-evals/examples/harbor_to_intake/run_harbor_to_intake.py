@@ -328,7 +328,7 @@ async def _publish(
     report = await publish_to_intake(
         result,
         client=intake,
-        experiment_id=evaluation,
+        evaluation_name=evaluation,
         workspace=workspace,
         agent_name=agent,
         # oracle and nop never call a model, so publishing the --model default would record a

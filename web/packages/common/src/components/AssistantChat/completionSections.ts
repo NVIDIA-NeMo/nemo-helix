@@ -3,6 +3,7 @@
 
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react';
 import { createAssistantToolCallPart } from '@nemo/common/src/components/AssistantChat/toolParts';
+import type { AgentStep, AgentStepArtifact } from '@nemo/common/src/components/AssistantChat/types';
 import type { ChatCompletionChunk } from 'openai/resources/index.mjs';
 
 type ToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
@@ -10,6 +11,7 @@ type ToolCallPart = Extract<ThreadAssistantMessagePart, { type: 'tool-call' }>;
 
 export interface CompletionDeltaParts {
   readonly reasoning?: string;
+  readonly step?: AgentStep;
   readonly text?: string;
   readonly toolCalls?: readonly ToolCallDelta[];
 }
@@ -80,12 +82,51 @@ const appendToolCall = (
   return parts;
 };
 
+// A subagent's parts stay together, so parallel subagents each render as one group.
+const insertPart = (
+  parts: ThreadAssistantMessagePart[],
+  part: ToolCallPart
+): ThreadAssistantMessagePart[] => {
+  const last = part.parentId
+    ? parts.findLastIndex((other) => 'parentId' in other && other.parentId === part.parentId)
+    : -1;
+  return last < 0 ? [...parts, part] : parts.toSpliced(last + 1, 0, part);
+};
+
+const appendStep = (
+  parts: ThreadAssistantMessagePart[],
+  step: AgentStep
+): ThreadAssistantMessagePart[] => {
+  const index = parts.findIndex((part) => isToolCallPart(part) && part.toolCallId === step.id);
+  const parentId = step.agent_id ? `${step.agent_id}:${step.agent || 'subagent'}` : undefined;
+  const artifact: AgentStepArtifact = {
+    stepKind: step.kind,
+    durationMs: step.duration_ms,
+    errorType: step.error_type,
+    httpStatus: step.http_status,
+  };
+  const part: ToolCallPart = {
+    type: 'tool-call',
+    toolCallId: step.id,
+    toolName: step.name,
+    args: {},
+    argsText: '',
+    artifact,
+    parentId,
+    ...(step.status !== 'running' && { result: '', isError: step.status === 'failed' }),
+  };
+  return index < 0 ? insertPart(parts, part) : parts.with(index, part);
+};
+
 /** Folds one chat-completion delta into the assistant message parts, in stream order. */
 export const appendCompletionDeltaParts = (
   parts: readonly ThreadAssistantMessagePart[],
-  { reasoning, text, toolCalls = [] }: CompletionDeltaParts
+  { reasoning, step, text, toolCalls = [] }: CompletionDeltaParts
 ): readonly ThreadAssistantMessagePart[] => {
   let next = [...parts];
+  if (step) {
+    next = appendStep(next, step);
+  }
   if (reasoning) {
     next = appendReasoning(next, reasoning);
   }
