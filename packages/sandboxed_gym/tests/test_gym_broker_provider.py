@@ -157,3 +157,33 @@ async def test_pinned_deepswe_separates_provider_options_from_role_policy(broker
     )
     await owner.stop()
     assert not await backend.list_backend_ids("pilot")
+
+
+@pytest.mark.parametrize("live", [True, False])
+async def test_only_live_runtime_uses_bounded_puts(broker, tmp_path, monkeypatch, live):
+    from sandboxed_gym.runtime import codex_runtime
+
+    provider, backend = broker
+    monkeypatch.setattr(codex_runtime, "PART_BYTES", 4)
+    if live:
+        monkeypatch.setenv("DEEPSWE_CODEX_RUNTIME", "/job/work/runtime")
+    else:
+        monkeypatch.delenv("DEEPSWE_CODEX_RUNTIME", raising=False)
+    uploads = []
+
+    async def observe(backend_id, path, content):
+        uploads.append((path, content))
+
+    monkeypatch.setattr(backend, "upload_file", observe)
+    owner = gym.AsyncSandbox(provider())
+    await owner.start(gym.SandboxSpec(image="task:1", resources={"cpu": 2}))
+    source = tmp_path / "runtime.tar.gz"
+    source.write_bytes(b"abcdef")
+    target = "/tmp/nemo-gym-deepswe/.runtime-" + "b" * 32
+    try:
+        await owner.upload(source, target)
+        await owner.upload(source, "/repo/runtime.tar.gz")
+    finally:
+        await owner.stop()
+    expected = [(target + ".parts/0", b"abcd"), (target + ".parts/4", b"ef")] if live else [(target, b"abcdef")]
+    assert uploads == [*expected, ("/repo/runtime.tar.gz", b"abcdef")]

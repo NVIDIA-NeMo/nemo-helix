@@ -14,6 +14,7 @@ import base64
 import os
 import re
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -149,10 +150,31 @@ class HelixBrokerProvider:
         return SandboxExecResult(**EpisodeExecResponse.model_validate(response.json()).model_dump())
 
     async def upload_file(self, handle: SandboxHandle, source_path: Path, target_path: str) -> None:
-        data = await asyncio.to_thread(source_path.read_bytes)
+        if (
+            "DEEPSWE_CODEX_RUNTIME" in os.environ
+            and source_path.name == "runtime.tar.gz"
+            and target_path.startswith("/tmp/nemo-gym-deepswe/.runtime-")
+        ):
+            from sandboxed_gym.runtime.codex_runtime import transfer
+
+            await transfer(source_path, target_path, put=partial(self._put, handle), execute=partial(self.exec, handle))
+            return
+        await self._put(handle, target_path, await asyncio.to_thread(source_path.read_bytes))
+
+    async def _put(self, handle: SandboxHandle, target_path: str, data: bytes) -> None:
         request = EpisodeFileUploadRequest(path=target_path, content_b64=_encode(data))
+        # A buffered httpx request can keep the encoded part alive with the
+        # response until cyclic GC runs. Release it as soon as the stream drains.
+        body = request.model_dump_json().encode()
+
+        async def content():
+            yield body
+
         await self._request(
-            "PUT", f"/episodes/{_episode_id(handle.sandbox_id)}/files", json=request.model_dump(mode="json")
+            "PUT",
+            f"/episodes/{_episode_id(handle.sandbox_id)}/files",
+            headers={"Content-Type": "application/json", "Content-Length": str(len(body))},
+            content=content(),
         )
 
     async def download_file(self, handle: SandboxHandle, source_path: str, target_path: Path) -> None:
