@@ -115,7 +115,7 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
         cfg = AuthServiceConfig(
             enabled=mode != "no-auth",
             policy_decision_point_base_url="https://pdp.test",
-            bundle_cache_seconds=5,
+            policy_data_refresh_on_request=False,
             token_signing=TokenSigningConfig(key_id="test", private_key_file=str(key_path)),
             oidc=OIDCConfig(
                 enabled=mode == "token",

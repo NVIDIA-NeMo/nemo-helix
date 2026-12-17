@@ -14,6 +14,7 @@ from nhx.common.config import (
     get_platform_config,
 )
 from nhx.common.platform_endpoint import UDS_BASE_URL
+from pydantic import ValidationError
 
 
 class TestHelixConfig:
@@ -213,13 +214,9 @@ class TestAuthConfig:
         assert config.get_pdp_url("allow") == "http://localhost:8080/apis/auth/v2/authz/allow"
         assert config.auth_url == "http://localhost:8080/apis/auth/v2/authz/allow"
 
-    def test_get_pdp_url_for_opa_provider_normalizes_base_url(self):
-        config = AuthConfig(
-            policy_decision_point_base_url="http://opa:8181/",
-            policy_decision_point_provider="opa",
-        )
-
-        assert config.get_pdp_url("has_permissions") == "http://opa:8181/v1/data/authz/has_permissions"
+    def test_retired_external_provider_is_rejected(self):
+        with pytest.raises(ValidationError, match="embedded"):
+            AuthConfig.model_validate({"policy_decision_point_provider": "opa"})
 
     def test_get_pdp_url_for_uds_endpoint_uses_connect_base_url(self):
         config = AuthConfig(policy_decision_point_base_url="unix:///tmp/nemo-helix.sock")

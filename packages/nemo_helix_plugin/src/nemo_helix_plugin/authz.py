@@ -8,7 +8,7 @@ A plugin attaches :func:`path_rule` rules to its route handlers, referencing
 OAuth scope with ``@AuthzScope.read`` / ``@AuthzScope.write``. The platform derives
 the normalized policy — the permission catalog (id + description), the per-endpoint
 bindings, and the namespace — *entirely from the routes* (see
-:mod:`nemo_helix_plugin.authz_discovery`) when the OPA bundle is built; it can also be
+:mod:`nemo_helix_plugin.authz_discovery`) when authorization data is assembled; it can also be
 materialized into ``static-authz.yaml`` via ``auth-tools sync-plugins``.
 
 The permission rule (callers + permissions) and the OAuth scope gate are independent
@@ -374,7 +374,7 @@ def _attach_scope(scopes: list[str]) -> Callable[[_F], _F]:
     """Stamp a route's required OAuth scopes (``area:verb`` list) onto its handler.
 
     Backs ``@AuthzScope.read`` / ``@AuthzScope.write``. A route has a single scope
-    requirement (the wire format and the Rego scope check hold one scope list per
+    requirement (the wire format and the policy scope check hold one scope list per
     ``(path, method)``), so re-stamping the same scopes is idempotent but a *different*
     scope on the same handler is a :class:`ValueError`, surfaced at decoration rather than
     silently letting one win.

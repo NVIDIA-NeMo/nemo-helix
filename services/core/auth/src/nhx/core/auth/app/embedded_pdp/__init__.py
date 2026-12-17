@@ -1,16 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Embedded Policy Decision Point (PDP) using OPA WASM.
-
-This package provides an embedded policy evaluation engine that runs
-OPA policies compiled to WebAssembly, eliminating the need for an
-external OPA sidecar.
-"""
+"""Embedded Cedar Policy Decision Point (PDP)."""
 
 from .data import apply_embedded_policy_document, load_policy_data, refresh_workspace_role_bindings
 from .engine import (
-    OPAPolicy,
+    CedarPolicy,
     PolicyEngineError,
     evaluate,
     get_policy,
@@ -20,11 +15,10 @@ from .engine import (
     set_policy_data,
     validate_entrypoint,
 )
-from .policy_wasm import ensure_embedded_policy_wasm, policy_wasm_needs_build
 
 __all__ = [
     # Engine
-    "OPAPolicy",
+    "CedarPolicy",
     "PolicyEngineError",
     "evaluate",
     "get_policy",
@@ -33,8 +27,6 @@ __all__ = [
     "reload_policy",
     "set_policy_data",
     "validate_entrypoint",
-    "ensure_embedded_policy_wasm",
-    "policy_wasm_needs_build",
     "load_policy_data",
     "apply_embedded_policy_document",
     "refresh_workspace_role_bindings",

@@ -142,7 +142,7 @@ def auth_as_service(service: Optional[str] = None) -> Generator[None, None, None
     current async context without affecting concurrent code.
 
     The service principal (e.g., "service:auth") has elevated permissions in the
-    OPA policy, allowing internal service-to-service calls.
+    authorization policy, allowing internal service-to-service calls.
 
     This can be used both within request handlers (where auth context exists)
     and in background tasks/startup code (where it creates a fresh context).

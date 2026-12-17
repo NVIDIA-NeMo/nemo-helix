@@ -3,20 +3,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: plugin-authz
-description: 'Declares HTTP authorization on NeMo Helix plugin routes with @path_rule, AuthzScope, PermissionSet, and CallerKind. Use when adding or securing a plugin route, minting permission ids, choosing PRINCIPAL vs SERVICE_PRINCIPAL callers, fixing a hard_fail bundle build from an unruled route, or migrating off get_authz_contribution. Trigger keywords: authz, authorization, permission, path_rule, AuthzScope, PermissionSet, perm, CallerKind, SERVICE_PRINCIPAL, scope, hard_fail, on_invalid_plugin, unruled route, bundle build, get_authz_contribution.'
+description: 'Declares HTTP authorization on NeMo Helix plugin routes with @path_rule, AuthzScope, PermissionSet, and CallerKind. Use when adding or securing a plugin route, minting permission ids, choosing PRINCIPAL vs SERVICE_PRINCIPAL callers, fixing an unruled route that prevents authorization data from being published, or migrating off get_authz_contribution. Trigger keywords: authz, authorization, permission, path_rule, AuthzScope, PermissionSet, perm, CallerKind, SERVICE_PRINCIPAL, scope, hard_fail, on_invalid_plugin, unruled route, Cedar, get_authz_contribution.'
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
 
 # Plugin HTTP Authorization (path_rule / AuthzScope)
 
-Authz is derived *entirely from the routes*. Each handler carries two orthogonal decorators — a `@path_rule` (who may call + what they must hold) and an `@AuthzScope.read`/`.write` (the OAuth scope gate). The platform reads them off the mounted routes to build the permission catalog, the per-endpoint bindings, and the OPA bundle. There is no separate permission list to keep in sync.
+Authz is derived *entirely from the routes*. Each handler carries two orthogonal decorators — a `@path_rule` (who may call + what they must hold) and an `@AuthzScope.read`/`.write` (the OAuth scope gate). The platform reads them off the mounted routes to build the permission catalog and endpoint contracts used by the embedded Cedar PDP. There is no separate permission list to keep in sync.
 
 ## THE RULE
 
-Every plugin HTTP route MUST carry a `@path_rule` — directly, or via a route factory you passed `authz=` to. A route with no rule is a validation error: the offending routes are emitted as explicit **deny** markers (they override every allow, including the service `*` wildcard and the HelixAdmin bypass), and under the default `on_invalid_plugin="hard_fail"` the auth service **refuses to build the OPA bundle** — the platform 502s rather than silently fencing the route.
+Every plugin HTTP route MUST carry a `@path_rule` — directly, or via a route factory you passed `authz=` to. A route with no rule is a validation error: the offending routes are emitted as explicit **deny** markers (they override every allow, including the service `*` wildcard and the HelixAdmin bypass), and under the default `on_invalid_plugin="hard_fail"` the auth service **rejects the new authorization data**. On cold startup it cannot serve authorization decisions until it has a valid snapshot.
 
-If you add a route, you add a rule. If the platform starts 502-ing after you touch a plugin, suspect an unruled route first.
+If you add a route, you add a rule. If the auth service reports a policy refresh failure after a plugin change, check the validation error for the plugin and route.
 
 ## Recipe — hand-written route
 
@@ -78,7 +78,7 @@ Share one `AuthzScope` across a plugin's route modules (define it in a small `au
 
 ## Caller kinds — who may call the route
 
-`callers` is a required, non-empty list on every `@path_rule`; it names which kinds of authenticated caller the rule applies to (multiple are OR'd). Caller-kind is a PDP subject attribute enforced in Rego, not a permission.
+`callers` is a required, non-empty list on every `@path_rule`; it names which kinds of authenticated caller the rule applies to (multiple are OR'd). Caller-kind is a subject attribute enforced by the PDP, not a permission.
 
 | Set `callers` to | Satisfied by | Use it for |
 |---|---|---|
@@ -107,7 +107,7 @@ async def update_deployment_status(
 
 ## Route factories — pass `authz=` or the routes are UNRULED
 
-`add_job_routes` / `add_function_routes` stamp the rule for you, but the `authz=` kwarg **defaults to `None`** — omit it and every generated route is unruled (denied fail-closed at bundle time).
+`add_job_routes` / `add_function_routes` stamp the rule for you, but the `authz=` kwarg **defaults to `None`** — omit it and every generated route is unruled and fails validation.
 
 ```python
 from nemo_helix_plugin.jobs.routes import add_job_routes
@@ -138,7 +138,7 @@ The offending routes are *always* emitted as explicit denies; the auth-service c
 
 | Value | Behaviour |
 |---|---|
-| `hard_fail` (default) | Refuse to build the OPA bundle — fail closed at the platform level (platform 502s). |
+| `hard_fail` (default) | Reject the new authorization data; do not publish a partial snapshot. |
 | `quarantine` | Deny the whole offending plugin, but keep the platform up. |
 | `deny_route` | Deny only the bad routes. |
 
@@ -150,10 +150,10 @@ A deployment loading dynamically-discovered or third-party plugins CI never vett
 # From repo root, workspace installed. Reports 0 degraded plugins when every route is ruled:
 uv run python services/core/auth/scripts/auth-tools.py sync-plugins --dry-run
 
-make build-policy && make test-policy
+make test-policy
 ```
 
-> **Local dev:** `services/core/auth/.../assets/policy.wasm` is a gitignored build artifact. Run `make build-policy` after pulling authz/Rego changes, otherwise `test_embedded_pdp.py` fails against a stale copy (misleading `sprintf` / fence-fails-open errors).
+> **Local dev:** The embedded PDP loads packaged Cedar policies directly. `make test-policy` runs the embedded Cedar authorization contract and runtime tests; no separate policy build is required.
 
 For a fast in-process check with no running platform, add a `tests/test_authz.py` that derives your service's contribution and asserts it's clean (copy any plugin's `tests/test_authz.py`):
 

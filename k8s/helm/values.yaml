@@ -748,7 +748,7 @@ baseHelixConfig: |
     enabled: false
     policy_decision_point_provider: embedded
     policy_data_refresh_interval: 5
-    bundle_cache_seconds: 5
+    policy_data_refresh_on_request: false
     admin_email: "admin@example.com"
 
   # -- service is the common configuration for service settings on the platform

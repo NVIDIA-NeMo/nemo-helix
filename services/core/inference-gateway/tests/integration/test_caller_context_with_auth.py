@@ -66,7 +66,7 @@ def ctx(tmp_path_factory: pytest.TempPathFactory) -> Generator[ClientContext, No
             AuthServiceConfig: AuthServiceConfig(
                 **auth.model_dump(),
                 policy_data_refresh_interval=0.2,
-                bundle_cache_seconds=0.1,
+                policy_data_refresh_on_request=False,
                 admin_email=TEST_ADMIN_EMAIL,
                 allowed_service_principals=["integration-test"],
             ),

@@ -18,9 +18,8 @@ sequenceDiagram
     participant Gateway
     participant Auth as Auth Service
     participant Service as NeMo Helix Service
-    participant PDP as PDP (Embedded or OPA)
 
-    Note over Gateway,PDP: Trust Boundary
+    Note over Gateway,Service: Trust Boundary
 
     Client->>IdP: Validate credentials
     IdP-->>Client: JWT
@@ -28,8 +27,9 @@ sequenceDiagram
     Gateway->>Auth: /apis/auth/ext-authz
     Auth-->>Gateway: Success, with trusted headers or a replacement credential when applicable
     Gateway->>Service: Forward request with the applicable headers or credential
-    Service->>PDP: Check authorization
-    PDP-->>Service: Allow / deny
+    Service->>Auth: Check authorization
+    Auth->>Auth: Evaluate Cedar policy
+    Auth-->>Service: Allow / deny
 ```
 
 The request flow:
@@ -38,7 +38,7 @@ The request flow:
 2. In gateway deployments, **Gateway** calls the auth service's `/apis/auth/ext-authz` endpoint; otherwise, the first service validates the token directly.
 3. The validating component derives trusted `X-NHX-Principal-*` headers and
    `X-NHX-Scopes` when the token carries scope claims.
-4. **PDP** (Policy Decision Point) evaluates authorization — checks the principal's role bindings and token scopes against the operation's requirements.
+4. The auth service's embedded **PDP** (Policy Decision Point) evaluates authorization — checks the principal's role bindings and token scopes against the operation's requirements.
 5. If allowed, the service handles the request.
 
 <Note>
@@ -209,7 +209,7 @@ serialized. User-facing routes receive direct actor requirements and delegated
 subject requirements; service-only declarations receive only a direct branch.
 
 Every endpoint declaration in `static-authz.yaml` states its direct and delegated
-requirements explicitly. Bundle construction and the embedded policy loader require
+requirements explicitly. Authorization-data assembly and the embedded policy loader require
 explicit contracts and reject endpoint permission shorthand. They never convert
 legacy declarations or fill in a missing branch.
 
@@ -231,8 +231,7 @@ workspaces. The route authorization decision does not verify that filtering.
 Mutations retain their permission checks; a service's grants cannot supply the
 user's authority.
 
-Ship the consuming code, evaluator, endpoint declarations and compiled policy
-together. Verify generated policy matches its source and test the matched build.
+Ship the consuming code, endpoint declarations, Cedar policies, and schema together. Test the packaged policies with representative allow and deny requests.
 
 #### Job Credential Propagation
 
@@ -256,9 +255,7 @@ On top of RBAC, NeMo Helix supports **API scopes** as a second authorization lay
 1. **Scope check** (token level): When the JWT carries NeMo Helix API scopes, at least one scope must match the endpoint (for example, `platform:read` or `platform:write`). Direct OIDC access tokens must carry a matching API scope on scope-protected endpoints, even when their grant has no Helix API scopes. Scopes limit what the *token* can do.
 2. **Permission check** (role level): The principal must have the necessary permissions via role bindings in the workspace. Roles limit what the *user* can do.
 
-Both must pass when platform API scopes are present. Tokens with no scope claim,
-or only standard OIDC scopes such as `openid`, `profile`, and `email`, skip the
-scope check and rely on the permission check. An Editor can sign in with
+Both must pass when platform API scopes are present. If the credential does not require an API scope, a token with no scope claim or only standard OIDC scopes such as `openid`, `profile`, and `email` can rely on the permission check. This fallback does not apply to direct OIDC access on scope-protected endpoints. An Editor can sign in with
 `platform:read` only and use that token for monitoring scripts.
 
 For details, see [Authorization Concepts](/documentation/access-control/concepts), [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions), and [API Scopes](/documentation/access-control/authorization/api-scopes).
@@ -269,12 +266,12 @@ The following are explicitly out of scope for the current implementation:
 
 - **Multi-tenancy with database isolation.** Workspaces provide logical isolation, not separate databases or schemas per tenant.
 - **Service mesh mTLS.** Service-to-service encryption and mutual authentication are delegated to the customer's infrastructure (e.g., Istio, Linkerd).
-- **Built-in audit logging.** The embedded PDP does not produce a dedicated audit trail. If you need structured decision logs, use [External OPA](/documentation/access-control/authorization/policy-engine#external-opa) — OPA's [decision logging](https://www.openpolicyagent.org/docs/latest/management-decision-logs/) can export every authorization decision to your log aggregator.
+- **Built-in decision audit trail.** The auth service does not export a structured record of every PDP decision. Plan your deployment's audit logging separately.
 - **Custom RBAC at runtime.** Workspace role definitions are managed through [deployment configuration](/documentation/access-control/deployment/configuration#workspace-roles). The API manages role bindings.
 
 ## Related
 
 - [Authorization Concepts](/documentation/access-control/concepts) — Workspaces, roles, bindings, and the RBAC model.
-- [Auth Configuration](/documentation/access-control/deployment) — Enabling auth, PDP provider, OIDC settings.
+- [Auth Configuration](/documentation/access-control/deployment) — Enabling auth, policy refresh, and OIDC settings.
 - [Gateway Integration](/documentation/access-control/deployment/gateway-integration) — Gateway-level auth and header configuration.
 - [Production Hardening](/documentation/access-control/deployment/production-hardening) — Security checklist for production deployments.

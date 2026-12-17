@@ -26,7 +26,7 @@ auth:
   policy_decision_point_provider: embedded
   policy_decision_point_base_url: "http://localhost:8080"
   policy_data_refresh_interval: 2
-  bundle_cache_seconds: 15
+  policy_data_refresh_on_request: false
   admin_email: "admin@example.com"
 
 entities: {}

@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
-from nhx.core.auth.app.bundle import build_authorization_data as _real_build_authorization_data
+from nhx.core.auth.app.authorization_data import build_authorization_data as _real_build_authorization_data
 from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.inference_gateway.service import InferenceGatewayService
 from nhx.core.models.service import ModelsService
@@ -512,9 +512,9 @@ async def _build_authorization_data_igw_scope_explicit(
 
 @contextmanager
 def patched_authz_data(build_fn):
-    """Patch build_authorization_data in both the bundle and embedded PDP modules."""
+    """Patch build_authorization_data in both the data builder and embedded PDP modules."""
     with (
-        patch("nhx.core.auth.app.bundle.build_authorization_data", side_effect=build_fn),
+        patch("nhx.core.auth.app.authorization_data.build_authorization_data", side_effect=build_fn),
         patch("nhx.core.auth.app.embedded_pdp.data.build_authorization_data", side_effect=build_fn),
     ):
         yield

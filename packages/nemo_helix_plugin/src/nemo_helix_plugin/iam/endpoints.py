@@ -8,7 +8,7 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from nemo_helix_plugin.client.endpoint import delete, get, post
-from nemo_helix_plugin.client.types import BinaryContent, Paginated
+from nemo_helix_plugin.client.types import Paginated
 from nemo_helix_plugin.iam.types import (
     AuthzRequest,
     AuthzResponse,
@@ -17,6 +17,7 @@ from nemo_helix_plugin.iam.types import (
     RoleBindingDeleteResponse,
     RoleBindingInput,
     RolePropagationQueryParams,
+    WorkspaceGrantBoundary,
 )
 
 
@@ -49,6 +50,6 @@ def revoke_role_binding(
 def evaluate_authorization(*, entrypoint: str, body: AuthzRequest) -> AuthzResponse: ...
 
 
-@get("/apis/auth/v2/iam/opa-bundle.tar.gz", additional_success_status_codes=(304,))
+@get("/apis/auth/v2/iam/workspace-grant-boundaries/{name}")
 @abstractmethod
-def get_opa_bundle() -> BinaryContent: ...
+def get_workspace_grant_boundary(*, name: str) -> WorkspaceGrantBoundary: ...

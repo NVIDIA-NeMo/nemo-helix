@@ -380,7 +380,7 @@ Browser sessions issued before this check are not accepted, so users sign in aga
 
 <Note>
 
-For ordinary OIDC bearer validation, group values come from the configured `groups_claim`. They are included in the `X-NHX-Principal-Groups` header and OPA policy data, where they can match explicit workspace member or role-binding principals. Group names may contain dots, for example `employee.profile.read`. OAuth scopes from `scope` or `scp` do not become group principals; recognized NeMo Helix API scopes in those claims can still restrict API access. See [Managing Access](/documentation/access-control/authorization/managing-access).
+For ordinary OIDC bearer validation, group values come from the configured `groups_claim`. They are included in the trusted `X-NHX-Principal-Groups` header or derived from the validated token. The auth service can match these groups to explicit workspace role bindings. Group names may contain dots, for example `employee.profile.read`. OAuth scopes from `scope` or `scp` do not become group principals; recognized NeMo Helix API scopes in those claims can still restrict API access. See [Managing Access](/documentation/access-control/authorization/managing-access).
 
 </Note>
 

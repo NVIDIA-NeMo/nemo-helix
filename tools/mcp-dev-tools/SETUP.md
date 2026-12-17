@@ -65,7 +65,7 @@ Each tool is:
 - `make_target(target)` - Run allowlisted make targets:
   - test-unit, test-integration, test-all
   - refresh-openapi, update-sdk
-  - build-policy, check-policy
+  - test-policy (Cedar contract and runtime tests)
   - update-licenses
 
 ## Testing the Server

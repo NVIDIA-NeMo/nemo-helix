@@ -36,7 +36,6 @@ def platform(request):
         service_configs={SecretsService: config},
         workspaces=["private-bindings"],
         # The test changes secret metadata, not the seeded permission grants.
-        auth_bundle_cache_seconds=3600,
         auth_policy_data_refresh_interval=3600,
     ) as context:
         yield context, auth_enabled

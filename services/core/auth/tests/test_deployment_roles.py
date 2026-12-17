@@ -17,9 +17,8 @@ from nemo_helix_plugin.authz import AuthzContribution, AuthzEndpointMethod
 from nemo_helix_plugin.authz_discovery import PluginAuthzResult, clear_plugin_authz_cache
 from nemo_helix_plugin.discovery import discover_entry_points
 from nhx.common.config import Configuration
-from nhx.core.auth.app.bundle import build_authorization_data
-from nhx.core.auth.app.embedded_pdp import OPAPolicy
-from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
+from nhx.core.auth.app.authorization_data import build_authorization_data
+from nhx.core.auth.app.embedded_pdp import CedarPolicy
 from nhx.core.auth.app.roles import apply_configured_workspace_roles
 from nhx.core.auth.config import AuthServiceConfig, WorkspaceRoleConfig
 from nhx.core.auth.entities import RoleBindingEntity
@@ -97,14 +96,8 @@ def authorization_data(tmp_path_factory: pytest.TempPathFactory, editor_replaced
 
 
 @pytest.fixture(scope="module")
-def policy_wasm_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    wasm_path = tmp_path_factory.mktemp("deployment-role-policy") / "policy.wasm"
-    return ensure_embedded_policy_wasm(wasm_path=wasm_path)
-
-
-@pytest.fixture(scope="module")
-def policy(authorization_data: dict[str, Any], policy_wasm_path: Path) -> OPAPolicy:
-    policy = OPAPolicy(str(policy_wasm_path))
+def policy(authorization_data: dict[str, Any]) -> CedarPolicy:
+    policy = CedarPolicy()
     policy.set_data(authorization_data)
     return policy
 
@@ -122,7 +115,7 @@ def test_editor_binding_uses_deployed_role(authorization_data: dict[str, Any], e
 
 
 @pytest.mark.parametrize(("principal", "allowed"), [("viewer", False), ("editor", True)])
-def test_job_submission_policy(policy: OPAPolicy, principal: str, allowed: bool) -> None:
+def test_job_submission_policy(policy: CedarPolicy, principal: str, allowed: bool) -> None:
     decision = policy.evaluate(
         {"principal_id": principal, "method": "POST", "path": f"/apis/jobs/v2/workspaces/{WORKSPACE}/jobs"},
         entrypoint=0,
@@ -132,7 +125,7 @@ def test_job_submission_policy(policy: OPAPolicy, principal: str, allowed: bool)
 
 @pytest.mark.parametrize("principal", ["viewer", "editor"])
 @pytest.mark.parametrize("delegated", [False, True], ids=["direct", "delegated"])
-def test_secret_read_policy(policy: OPAPolicy, principal: str, delegated: bool, editor_replaced: bool) -> None:
+def test_secret_read_policy(policy: CedarPolicy, principal: str, delegated: bool, editor_replaced: bool) -> None:
     allowed = principal == "viewer" or not editor_replaced
     secret_path = f"/apis/secrets/v2/workspaces/{WORKSPACE}/secrets/example"
     if delegated:
@@ -229,7 +222,6 @@ def test_workspace_role_inheritance_must_fit_policy_depth(workspace_authz: dict[
 @pytest.mark.parametrize(("settings", "plugin_allowed"), [({}, True), ({"preserve_plugin_grants": False}, False)])
 async def test_chart_editor_override_controls_plugin_grants(
     monkeypatch: pytest.MonkeyPatch,
-    policy_wasm_path: Path,
     settings: dict[str, bool],
     plugin_allowed: bool,
 ) -> None:
@@ -259,7 +251,7 @@ async def test_chart_editor_override_controls_plugin_grants(
     )
     auth_config = AuthServiceConfig(roles={"Editor": role})
     monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [plugin])
-    monkeypatch.setattr("nhx.core.auth.app.bundle.get_service_config", lambda _config_class: auth_config)
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data.get_service_config", lambda _config_class: auth_config)
 
     bindings = [
         RoleBindingEntity(
@@ -277,7 +269,7 @@ async def test_chart_editor_override_controls_plugin_grants(
     assert "jobs.create" in data["authz"]["roles"]["Editor"]["permissions"]
     assert (plugin_permission in data["authz"]["roles"]["Editor"]["permissions"]) is plugin_allowed
 
-    policy = OPAPolicy(str(policy_wasm_path))
+    policy = CedarPolicy()
     policy.set_data(data)
     for binding in bindings:
         decision = policy.evaluate(
@@ -301,7 +293,7 @@ async def test_configured_custom_role_keeps_plugin_grants(monkeypatch: pytest.Mo
     )
     auth_config = AuthServiceConfig(roles={"JobSubmitter": WorkspaceRoleConfig(permissions=["jobs.create"])})
     monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [plugin])
-    monkeypatch.setattr("nhx.core.auth.app.bundle.get_service_config", lambda _config_class: auth_config)
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data.get_service_config", lambda _config_class: auth_config)
 
     authz = (await build_authorization_data())["authz"]
     assert authz["roles"]["JobSubmitter"]["permissions"] == ["jobs.create", plugin_permission]
@@ -330,7 +322,7 @@ async def test_configured_role_omits_only_discarded_quarantine_permissions(monke
         roles={"JobSubmitter": role, "Editor": WorkspaceRoleConfig(permissions=["jobs.create"])},
     )
     monkeypatch.setattr("nemo_helix_plugin.authz_discovery.discover_plugin_authz", lambda: [plugin])
-    monkeypatch.setattr("nhx.core.auth.app.bundle.get_service_config", lambda _config_class: auth_config)
+    monkeypatch.setattr("nhx.core.auth.app.authorization_data.get_service_config", lambda _config_class: auth_config)
 
     quarantined = (await build_authorization_data())["authz"]
     assert quarantined["roles"]["JobSubmitter"]["permissions"] == ["jobs.create"]

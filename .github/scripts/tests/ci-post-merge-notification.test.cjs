@@ -73,7 +73,7 @@ test("Safe Synthesizer failure alerts even when downstream e2e is skipped", asyn
 
 test("prerequisite failures, cancelled tests, and missing outcomes alert", async () => {
   for (const [job, result] of [
-    ["policy-wasm", "failure"],
+    ["build-api-images", "failure"],
     ["kind-cpu-e2e", "cancelled"],
     ["changes", undefined],
   ]) {

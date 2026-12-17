@@ -1,11 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stress tests for the WASM policy engine.
-
-Run with: uv run pytest -v services/auth/tests/test_policy_engine_stress.py
-Skip slow tests: uv run pytest -v services/auth/tests/test_policy_engine_stress.py -m "not slow"
-"""
+"""Stress tests for the embedded authorization engine."""
 
 import asyncio
 import gc
@@ -16,23 +12,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from nhx.common.config import Configuration
 from nhx.core.auth.app.embedded_pdp import engine as embedded_pdp_engine
 from nhx.core.auth.app.embedded_pdp import evaluate, reload_policy, set_policy_data
-from nhx.core.auth.config import AuthServiceConfig
-
-# Large-scale fixtures load multi‑MB JSON into OPA; default embedded PDP WASM memory (32 MiB) is too small.
-_STRESS_PDP_MEMORY_MB = 512
 
 
 @pytest.fixture(scope="module", autouse=True)
-def stress_embedded_pdp_memory_limit():
-    """Raise WASM memory for this module so large-scale policy data can load."""
-    cfg = AuthServiceConfig(embedded_pdp_memory_limit_mb=_STRESS_PDP_MEMORY_MB)  # type: ignore[misc]
-    Configuration.set_override(cfg)
+def reset_policy_state():
     embedded_pdp_engine._reset_policy_state_for_testing()
     yield
-    Configuration.clear_override(AuthServiceConfig)
     embedded_pdp_engine._reset_policy_state_for_testing()
 
 
@@ -347,12 +334,10 @@ def large_scale_policy_data():
 
     ctx = {
         "endpoints": endpoints,
-        "post_endpoints": [path for path in endpoints if "post" in data["authz"]["endpoints"][path]],
         "workspace_ids": [f"workspace-{i:05d}" for i in range(NUM_WORKSPACES)],
         "user_ids": [f"user{i:05d}@example.com" for i in range(NUM_USERS)],
         "rng": random.Random(SEED + 1),  # Separate RNG for test execution
     }
-    assert ctx["post_endpoints"], "expected at least one POST endpoint in static-authz"
 
     yield ctx
 
@@ -519,51 +504,28 @@ def test_large_scale_all_entrypoints(large_scale_policy_data):
 
 @pytest.mark.slow
 def test_large_scale_authorization_accuracy(large_scale_policy_data):
-    """Verify authorization decisions are correct with large-scale data."""
-    ctx = large_scale_policy_data
-    rng = ctx["rng"]
+    """Assert grants and denials on declared methods, independent of the timing tests' RNG state."""
+    admin, service, visitor = "admin@example.com", "service:test-svc", "unbound@example.com"
+    workspaces = random.Random(SEED).sample(large_scale_policy_data["workspace_ids"], 10)
+    for workspace in workspaces:
+        models = f"/apis/models/v2/workspaces/{workspace}/models"
+        entity = f"/apis/entities/v2/workspaces/{workspace}/entities/sample/object"
+        target = {"target": {"service": "entities", "entity_type": "sample"}}
+        secret = f"/apis/secrets/v2/workspaces/{workspace}/secrets/key/access"
+        for principal, method, path, facts, expected in [
+            (admin, "POST", models, {}, True),
+            (service, "POST", models, {}, True),
+            (visitor, "GET", models, {}, False),
+            (admin, "DELETE", models, {}, False),  # No DELETE contract on the collection.
+            (admin, "DELETE", entity, target, True),
+            (admin, "DELETE", entity, {}, False),  # Even an admin must supply the target.
+            (service, "DELETE", entity, target, True),
+            (visitor, "DELETE", entity, target, False),
+            (admin, "GET", secret, {}, False),  # Secret values are not a direct human grant.
+        ]:
+            result = evaluate("allow", {"principal_id": principal, "method": method, "path": path, **facts})
+            assert result["allowed"] is expected, (principal, method, path, facts)
 
-    # Endpoints that can deny platform admin (e.g. secrets value access)
-    deny_platform_admin_patterns = ["secrets", "access"]
-
-    def endpoint_allows_platform_admin(pattern: str) -> bool:
-        return not any(p in pattern for p in deny_platform_admin_patterns)
-
-    # Test 1: Platform admin should be allowed on paths that are not explicitly denied
-    allowed_endpoints = [e for e in ctx["endpoints"] if endpoint_allows_platform_admin(e)]
-    if not allowed_endpoints:
-        allowed_endpoints = ctx["endpoints"]
-    for _ in range(50):
-        workspace_id = rng.choice(ctx["workspace_ids"])
-        endpoint = rng.choice(allowed_endpoints)
-        path = _generate_random_path(endpoint, workspace_id, rng)
-        result = evaluate("allow", {"principal_id": "admin@example.com", "method": "DELETE", "path": path})
-        assert result["allowed"] is True, f"Platform admin should be allowed on {path!r}"
-
-    # Test 2: Service principals should be allowed on registered POST routes.
-    for _ in range(50):
-        workspace_id = rng.choice(ctx["workspace_ids"])
-        endpoint = rng.choice(ctx["post_endpoints"])
-        path = _generate_random_path(endpoint, workspace_id, rng)
-
-        result = evaluate("allow", {"principal_id": "service:test-svc", "method": "POST", "path": path})
-        assert result["allowed"] is True, f"Service principal should be allowed on {path!r}"
-
-    # Test 3: Health/status endpoints should always be allowed
     for path in ["/health/live", "/health/ready", "/status"]:
         result = evaluate("allow", {"path": path, "method": "GET"})
         assert result["allowed"] is True, f"{path} should always be allowed"
-
-    # Test 4: Unknown users should be denied on non-health endpoints
-    for _ in range(50):
-        workspace_id = rng.choice(ctx["workspace_ids"])
-        endpoint = rng.choice(ctx["endpoints"])
-        if "health" in endpoint.lower():
-            continue
-        path = _generate_random_path(endpoint, workspace_id, rng)
-
-        result = evaluate("allow", {"principal_id": "unknown@hacker.com", "method": "GET", "path": path})
-        # Unknown users should generally be denied (unless public workspace + viewer permissions)
-        # This is a soft check since some public workspaces may allow access
-
-    print("\nLarge-scale authorization accuracy: All checks passed")

@@ -191,5 +191,4 @@ await auth_client.authorize_request("GET", f"/apis/my-plugin/...")
 auth:
   enabled: true
   policy_decision_point_base_url: http://localhost:8080
-  policy_decision_point_provider: embedded  # or opa
 ```

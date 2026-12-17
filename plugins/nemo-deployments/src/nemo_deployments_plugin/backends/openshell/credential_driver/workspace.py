@@ -3,9 +3,7 @@
 
 """Prepare the private Helix workspace for gateway-owned credential values."""
 
-import io
 import re
-import tarfile
 
 from nemo_helix_plugin.auth import is_service_principal_id
 from nemo_helix_plugin.auth.client import AsyncAuthenticationClient
@@ -16,7 +14,7 @@ from nemo_helix_plugin.iam.types import AuthzRequest, RoleBindingInput
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 DEFAULT_OWNED_SECRETS_WORKSPACE = "openshell-internal"
 
@@ -25,37 +23,12 @@ class OwnedWorkspaceError(ValueError):
     """The owned-credential workspace cannot be used privately by this driver."""
 
 
-class _PrincipalRoles(BaseModel):
-    workspaces: dict[str, list[str]]
-
-
-class _AuthorizationPolicy(BaseModel):
-    principals: dict[str, _PrincipalRoles]
-
-
-class _PolicyBundle(BaseModel):
-    authz: _AuthorizationPolicy
-
-
-async def _private_policy(iam_client: AsyncIAMClient, workspace: str) -> set[str]:
-    # Workspace members omit static grants. The bundle includes both sources.
-    response = await iam_client.get_opa_bundle()
-    with tarfile.open(fileobj=io.BytesIO(await response.read()), mode="r:gz") as archive:
-        data = archive.extractfile("data.json")
-        if data is None:
-            raise OwnedWorkspaceError("Authorization bundle omitted its policy data.")
-        policy = _PolicyBundle.model_validate_json(data.read()).authz
-    administrators = {
-        principal
-        for principal, roles in policy.principals.items()
-        if principal != "*" and "HelixAdmin" in roles.workspaces.get("system", [])
-    }
-    if any(
-        roles.workspaces.get(workspace) and not is_service_principal_id(principal) and principal not in administrators
-        for principal, roles in policy.principals.items()
-    ):
+async def _require_private_grants(iam_client: AsyncIAMClient, workspace: str) -> None:
+    # Inspect fresh static AND persisted grants without exporting the policy graph.
+    # This is a point-in-time check, not a lock against future role changes.
+    boundary = (await iam_client.get_workspace_grant_boundary(name=workspace)).data()
+    if boundary.workspace != workspace or boundary.only_service_or_platform_admin_grantees is not True:
         raise OwnedWorkspaceError("Owned-credential workspace grants access to ordinary principals.")
-    return administrators
 
 
 async def ensure_owned_workspace(
@@ -69,7 +42,7 @@ async def ensure_owned_workspace(
         raise OwnedWorkspaceError("Invalid owned-credential workspace name.")
     try:
         return await _ensure_owned_workspace(secrets_client, auth_enabled=auth_enabled, workspace=workspace)
-    except (NemoClientError, ValidationError, tarfile.TarError, KeyError):
+    except (NemoClientError, ValidationError, KeyError):
         raise OwnedWorkspaceError("Could not validate the owned-credential workspace.") from None
 
 
@@ -77,7 +50,6 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
     workspaces_client = AsyncWorkspacesClient.from_client(secrets_client)
     iam_client = AsyncIAMClient.from_client(secrets_client)
     principal: str | None = None
-    administrators: set[str] = set()
     if auth_enabled:
         identity = (await AsyncAuthenticationClient.from_client(secrets_client).authenticate_bearer_token_get()).data()
         if (
@@ -88,7 +60,7 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
         ):
             raise OwnedWorkspaceError("Owned credentials require a direct internal service workload identity.")
         principal = identity.principal
-        administrators = await _private_policy(iam_client, workspace)
+        await _require_private_grants(iam_client, workspace)
 
     created = False
     try:
@@ -102,12 +74,6 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
     if not auth_enabled:
         return workspace
 
-    members = (await workspaces_client.list_workspace_members(workspace=workspace)).data()
-    if any(
-        member.roles and not is_service_principal_id(member.principal) and member.principal not in administrators
-        for member in members.data
-    ):
-        raise OwnedWorkspaceError("Owned-credential workspace grants access to ordinary principals.")
     if created:
         # Workspace creation grants Admin, which replaces a service's default
         # ServiceSystem role and does not include Secrets value access.
@@ -119,6 +85,9 @@ async def _ensure_owned_workspace(secrets_client: AsyncSecretsClient, *, auth_en
             )
         except ConflictError:
             pass
+    # Recheck after creation/role setup. The server includes static grants and
+    # fresh persisted bindings, unlike the paginated members view.
+    await _require_private_grants(iam_client, workspace)
     permissions = (
         await iam_client.evaluate_authorization(
             entrypoint="has_permissions",

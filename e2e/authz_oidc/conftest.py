@@ -149,18 +149,9 @@ def _platform_env(issuer_url: str, base_url: str, data_dir: Path, extra: dict[st
             "NHX_AUTH_OIDC__ISSUER": issuer_url,
             "NHX_AUTH_OIDC__AUDIENCE": DEFAULT_AUDIENCE,
             "NHX_AUTH_ADMIN_EMAIL": ADMIN_EMAIL,
-            # bundle_cache_seconds must stay NONZERO: at 0 every PDP eval
-            # rebuilds policy data, and degraded fixture plugins are never
-            # cached — each eval then re-runs full plugin derivation
-            # and entity paging, blowing the 5s PDP timeout platform-wide.
-            # Fast background refresh + settle-probes handle propagation.
-            "NHX_AUTH_BUNDLE_CACHE_SECONDS": "5",
+            # Refresh in the background; wait for role-binding propagation with the settle probes.
+            "NHX_AUTH_POLICY_DATA_REFRESH_ON_REQUEST": "false",
             "NHX_AUTH_POLICY_DATA_REFRESH_INTERVAL": "2",
-            # FINDING (harness-discovered): branch rego exceeds the default
-            # embedded-PDP fuel budget (100M; config docstring says typical
-            # evals are 20-25M) once seeded principal data is loaded — every
-            # request 502s. Raised here to unblock; flagged for the branch.
-            "NHX_AUTH_EMBEDDED_PDP_CPU_LIMIT": "2000",
             "NHX_AUTH_ALLOWED_SERVICE_PRINCIPALS": '["e2e-harness","probe"]',
         }
     )
@@ -317,7 +308,7 @@ def fixture_plugins() -> Iterator[None]:
     The fixtures register deliberately broken/unruled ``nemo.services`` entry points. Left
     installed in the shared venv, a later ordinary ``nemo services run`` in this checkout would
     discover them and — under the ``on_invalid_plugin=hard_fail`` default — refuse to build the
-    OPA bundle, wedging the platform for unrelated work (``e2e/services_pool.py`` fences its own
+    authorization dataset, wedging the platform for unrelated work (``e2e/services_pool.py`` fences its own
     children against exactly this, but a plain CLI run has no such fence). So we uninstall on
     teardown: both what we installed and any stragglers a previously-aborted run leaked, enforcing
     the invariant that the fixtures never outlive this suite.

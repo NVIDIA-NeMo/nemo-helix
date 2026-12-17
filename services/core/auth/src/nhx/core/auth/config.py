@@ -26,8 +26,7 @@ class AuthServiceConfig(SharedAuthConfig):
     """
     Configuration for the Auth Service.
 
-    Extends the shared AuthConfig (which has enabled, policy_decision_point_base_url,
-    policy_decision_point_provider) with auth-service-specific fields.
+    Extends shared authentication settings with auth-service-specific fields.
 
     Environment variables use the NHX_AUTH_ prefix.
     """
@@ -37,15 +36,15 @@ class AuthServiceConfig(SharedAuthConfig):
         description="Port to run the service on",
     )
 
-    # Refresh interval for policy data (seconds) - only used when provider=embedded
     policy_data_refresh_interval: float = Field(
         default=30,
         description="Refresh interval for policy data in seconds",
     )
 
-    bundle_cache_seconds: float = Field(
-        default=5,
-        description="Seconds to cache the OPA bundle",
+    policy_data_refresh_on_request: bool = Field(
+        default=False,
+        description="Read and publish authoritative policy data before every authorization request. "
+        "If the read fails, the request fails without using the previous snapshot.",
     )
 
     # With several auth replicas, a binding written on one replica is invisible to the
@@ -81,24 +80,10 @@ class AuthServiceConfig(SharedAuthConfig):
         json_schema_extra={"exclude_from_docs": True},
     )
 
-    # Embedded PDP resource limits
-    embedded_pdp_cpu_limit: int = Field(
-        default=1500,
-        description="CPU budget for embedded PDP policy evaluation, in millions of WASM fuel units. "
-        "Default of 1500 keeps a platform-scoped service-principal check within budget on a "
-        "production-sized route/scope table (full plugin-merged authorization data).",
-    )
-    embedded_pdp_memory_limit_mb: int = Field(
-        default=256,
-        description="Maximum linear memory (MB) the embedded PDP WASM runtime can consume. "
-        "Default of 256 accommodates the allocation the scope-family scan makes over a "
-        "production-sized authorization-data document.",
-    )
-
     # Plugin HTTP authz fail-mode: what to do when a plugin contributes invalid authz
     # (an unruled route, or a rule referencing an undeclared / out-of-namespace permission).
     # The offending routes are always emitted as explicit denies; this controls the blast
-    # radius. hard_fail: refuse to build the OPA bundle (default — fail closed at the platform
+    # radius. hard_fail: refuse to publish the authorization data (default — fail closed at the platform
     # level, matching the 743 spec's "a missing path rule is a validation error"). quarantine:
     # deny the whole offending plugin but keep the platform up. deny_route: deny only the bad
     # routes. A deployment that loads dynamically-discovered or third-party plugins CI never

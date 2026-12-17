@@ -1,15 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the WASM policy engine."""
+"""Tests for the embedded authorization engine."""
 
-import hashlib
 import json
-import os
-import time
 from pathlib import Path
 from queue import Queue
-from threading import Barrier, Thread
+from threading import Thread
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -28,7 +25,7 @@ from nhx.common.auth.workload_proxy import main as workload_proxy
 from nhx.common.config import AuthConfig
 from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.embedded_pdp import (
-    OPAPolicy,
+    CedarPolicy,
     PolicyEngineError,
     evaluate,
     get_policy,
@@ -38,7 +35,6 @@ from nhx.core.auth.app.embedded_pdp import (
     validate_entrypoint,
 )
 from nhx.core.files.api.v2.hf.endpoints import router as hf_router
-from wasmtime import Config, Engine, Module
 
 
 @pytest.fixture
@@ -337,7 +333,7 @@ class TestPolicyLoading:
     def test_policy_loads(self):
         policy = get_policy()
         assert policy is not None
-        assert isinstance(policy, OPAPolicy)
+        assert isinstance(policy, CedarPolicy)
 
     def test_policy_reused_within_thread(self):
         policy1 = get_policy()
@@ -381,35 +377,7 @@ class TestPolicyLoading:
 
         error = errors.get_nowait()
         assert isinstance(error, RuntimeError)
-        assert "OPAPolicy used from a different thread" in str(error)
-
-    def test_policy_load_forwards_auto_build_config(self, monkeypatch: pytest.MonkeyPatch):
-        import nhx.core.auth.app.embedded_pdp.engine as pe
-        from nhx.common.config import Configuration
-        from nhx.core.auth.config import AuthServiceConfig
-
-        calls: list[bool] = []
-
-        class FakePolicy:
-            def __init__(self, *_args, **_kwargs):
-                pass
-
-            def set_data(self, _data):
-                pass
-
-        monkeypatch.setattr(
-            pe,
-            "ensure_embedded_policy_wasm",
-            lambda *, auto_build: calls.append(auto_build) or Path("/tmp/policy.wasm"),
-        )
-        monkeypatch.setattr(pe, "OPAPolicy", FakePolicy)
-        Configuration.set_override(AuthServiceConfig(embedded_pdp_auto_build_wasm=False))
-        try:
-            pe.get_policy()
-        finally:
-            Configuration.clear_override(AuthServiceConfig)
-
-        assert calls == [False]
+        assert "different thread" in str(error)
 
     def test_reload_policy(self):
         policy1 = get_policy()
@@ -591,78 +559,6 @@ class TestInvalidEntrypoint:
         assert "Invalid entrypoint" in str(exc_info.value)
 
 
-class TestResourceLimits:
-    """Tests for fuel and memory limits."""
-
-    def test_fuel_exhaustion_raises_policy_error(self, minimal_authz_data):
-        """Verify that an absurdly low fuel limit triggers PolicyEngineError."""
-        import nhx.core.auth.app.embedded_pdp.engine as pe
-        from nhx.common.config import Configuration
-        from nhx.core.auth.config import AuthServiceConfig
-
-        Configuration.set_override(AuthServiceConfig(embedded_pdp_cpu_limit=0, embedded_pdp_memory_limit_mb=32))
-        try:
-            pe.reload_policy()
-            set_policy_data(minimal_authz_data)
-
-            with pytest.raises(PolicyEngineError, match="exceeded fuel limit"):
-                evaluate(
-                    "allow",
-                    {
-                        "principal_id": "test@example.com",
-                        "path": "/apis/models/v2/workspaces/test-workspace/models",
-                        "method": "GET",
-                    },
-                )
-        finally:
-            Configuration.clear_override(AuthServiceConfig)
-            pe._reset_policy_state_for_testing()
-
-    def test_default_fuel_allows_normal_evaluation(self, minimal_authz_data):
-        """Verify that the default fuel limit is sufficient for normal evaluations."""
-        set_policy_data(minimal_authz_data)
-        result = evaluate(
-            "allow",
-            {
-                "principal_id": "test@example.com",
-                "path": "/apis/models/v2/workspaces/test-workspace/models",
-                "method": "GET",
-            },
-        )
-        assert result["allowed"] is True
-
-    def test_memory_limit_applied(self):
-        """Verify that memory limits are set on the WASM store."""
-        path = Path(__file__).parent.parent / "src/nhx/core/auth/assets/policy.wasm"
-        policy = OPAPolicy(str(path), fuel_limit=100_000_000, memory_limit_mb=16)
-        assert policy.store is not None
-        assert policy.fuel_limit == 100_000_000
-
-    def test_custom_fuel_limit(self, minimal_authz_data):
-        """Verify that a custom fuel limit works when sufficient."""
-        import nhx.core.auth.app.embedded_pdp.engine as pe
-        from nhx.common.config import Configuration
-        from nhx.core.auth.config import AuthServiceConfig
-
-        Configuration.set_override(AuthServiceConfig(embedded_pdp_cpu_limit=50, embedded_pdp_memory_limit_mb=32))
-        try:
-            pe.reload_policy()
-            set_policy_data(minimal_authz_data)
-
-            result = evaluate(
-                "allow",
-                {
-                    "principal_id": "test@example.com",
-                    "path": "/apis/models/v2/workspaces/test-workspace/models",
-                    "method": "GET",
-                },
-            )
-        finally:
-            Configuration.clear_override(AuthServiceConfig)
-            pe._reset_policy_state_for_testing()
-        assert result["allowed"] is True
-
-
 class TestDefaultDenyWithoutData:
     """Tests that the PDP denies all requests when policy data is not loaded."""
 
@@ -673,9 +569,8 @@ class TestDefaultDenyWithoutData:
     }
 
     def test_evaluate_without_set_data_raises(self):
-        """OPAPolicy.evaluate() must raise when set_data() was never called."""
-        path = Path(__file__).parent.parent / "src/nhx/core/auth/assets/policy.wasm"
-        policy = OPAPolicy(str(path))
+        """CedarPolicy.evaluate() must raise when set_data() was never called."""
+        policy = CedarPolicy()
         with pytest.raises(PolicyEngineError, match="Policy data not loaded"):
             policy.evaluate(self.AUTHENTICATED_REQUEST)
 
@@ -1406,27 +1301,8 @@ class TestPerAreaScopes:
         assert not missing, "Workspace audit endpoints missing audit:* scope:\n" + "\n".join(missing)
 
 
-class TestWasmNativeBuiltins:
-    """The embedded engine stubs host-provided builtins (env::opa_builtin*) to return 0.
-
-    Any rego that calls an SDK-dependent builtin (sprintf, glob.match, ...) therefore
-    silently evaluates to undefined in production: allow rules fail closed, but DENY
-    rules fail OPEN — and ``opa test`` cannot catch it because the Go evaluator
-    implements every builtin. These tests pin the policy to wasm-native builtins only.
-    """
-
-    def test_policy_wasm_requires_no_host_builtins(self):
-        """The compiled policy must not depend on any host-provided builtin."""
-        policy = get_policy()
-        required = policy._read_json(policy.exports["builtins"](policy.store))
-        assert required == {}, (
-            f"policy.wasm requires host builtins {list(required)} which the embedded "
-            "engine stubs out — rewrite the policy using wasm-native builtins only "
-            "(a deny rule depending on a stubbed builtin silently never fires)."
-        )
-
-    def test_namespace_fence_denies_subpaths_in_wasm(self, static_authz_data):
-        """Regression: the fence's subpath arm was written with sprintf and never fired in WASM."""
+class TestNamespaceFence:
+    def test_namespace_fence_denies_subpaths(self, static_authz_data):
         static_authz_data["authz"].setdefault("config", {})["denied_plugin_prefixes"] = ["/apis/brokenplugin"]
         set_policy_data(static_authz_data)
         cases = [
@@ -1519,117 +1395,6 @@ async def test_policy_reload_only_publishes_complete_document(static_authz_data,
 
     assert await pdp_data.load_policy_data()
     assert applied == [True]
-
-
-def _with_custom_section(wasm: bytes, payload: bytes) -> bytes:
-    """Append a custom section: it changes the module's bytes but not what the policy does."""
-    name = b"nhx-test"
-    body = bytes([len(name)]) + name + payload
-    assert len(body) < 0x80, "one-byte LEB128 section size"
-    return wasm + b"\x00" + bytes([len(body)]) + body
-
-
-class TestPolicyModuleCache:
-    """The policy module is compiled once per process, not once per OPAPolicy."""
-
-    ALLOWED_REQUEST: ClassVar[dict[str, str]] = {
-        "principal_id": "test@example.com",
-        "path": "/apis/models/v2/workspaces/test-workspace/models",
-        "method": "GET",
-    }
-
-    @pytest.fixture
-    def compiled(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-        """Record the SHA-256 of every module the engine compiles."""
-        import nhx.core.auth.app.embedded_pdp.engine as pe
-
-        compiled: list[str] = []
-
-        class CountingModule(Module):
-            def __init__(self, engine: Engine, wasm: str | bytes) -> None:
-                compiled.append(hashlib.sha256(wasm.encode() if isinstance(wasm, str) else wasm).hexdigest())
-                super().__init__(engine, wasm)
-
-        monkeypatch.setattr(pe, "Module", CountingModule)
-        return compiled
-
-    @pytest.fixture
-    def policy_wasm(self) -> bytes:
-        from nhx.core.auth.app.embedded_pdp import ensure_embedded_policy_wasm
-
-        return ensure_embedded_policy_wasm().read_bytes()
-
-    def test_policies_from_one_file_share_one_compile(
-        self, tmp_path: Path, policy_wasm: bytes, compiled: list[str], minimal_authz_data: dict[str, Any]
-    ) -> None:
-        path = tmp_path / "policy.wasm"
-        path.write_bytes(policy_wasm)
-
-        first = OPAPolicy(str(path))
-        second = OPAPolicy(str(path))
-
-        assert compiled == [hashlib.sha256(policy_wasm).hexdigest()]
-        assert first.store is not second.store
-        for policy in (first, second):
-            policy.set_data(minimal_authz_data)
-            assert policy.evaluate(self.ALLOWED_REQUEST)[0]["result"]["allowed"] is True
-
-    def test_rebuilt_file_is_compiled_again(self, tmp_path: Path, policy_wasm: bytes, compiled: list[str]) -> None:
-        """OPA builds stamp policy.wasm with mtime 0, so a rebuild can keep the file's mtime and size."""
-        path = tmp_path / "policy.wasm"
-        before = _with_custom_section(policy_wasm, b"a")
-        after = _with_custom_section(policy_wasm, b"b")
-
-        path.write_bytes(before)
-        os.utime(path, (0, 0))
-        OPAPolicy(str(path))
-        stat_before = path.stat()
-
-        path.write_bytes(after)
-        os.utime(path, (0, 0))
-        assert (path.stat().st_mtime_ns, path.stat().st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
-        OPAPolicy(str(path))
-        OPAPolicy(str(path))
-
-        assert compiled == [hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()]
-
-    def test_concurrent_first_use_builds_one_engine(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy_wasm: bytes
-    ) -> None:
-        """Threads that build their first policies at once share one Engine, so no module meets a foreign Store."""
-        import nhx.core.auth.app.embedded_pdp.engine as pe
-
-        real_engine = pe.Engine
-        built: list[Engine] = []
-
-        def slow_engine(config: Config) -> Engine:
-            time.sleep(0.05)  # widen the window in which a second thread can also find no Engine
-            engine = real_engine(config)
-            built.append(engine)
-            return engine
-
-        monkeypatch.setattr(pe, "Engine", slow_engine)
-        monkeypatch.setattr(pe, "_engine", None)
-        path = tmp_path / "policy.wasm"
-        path.write_bytes(policy_wasm)
-        barrier = Barrier(2)
-        errors: Queue[BaseException] = Queue()
-
-        def build_policy() -> None:
-            barrier.wait()
-            try:
-                OPAPolicy(str(path))
-            except BaseException as exc:
-                errors.put(exc)
-
-        threads = [Thread(target=build_policy) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-
-        assert errors.empty(), errors.get()
-        assert len(built) == 1
 
 
 @pytest.mark.parametrize(

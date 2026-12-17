@@ -19,7 +19,11 @@ def main() -> None:
     for module in modules:
         assert module.__file__ is not None, module.__name__
         assert Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()), module.__file__
-    print("built-wheel evals service and sandbox imports OK")
+    # The CLI smoke starts with auth disabled; also exercise the native Cedar
+    # dependency, schema and policies from the installed distribution.
+    engine = importlib.import_module("nhx.core.auth.app.embedded_pdp.cedar_engine")
+    engine.load_policies()
+    print("built-wheel evals, sandbox and embedded auth checks OK")
 
 
 if __name__ == "__main__":

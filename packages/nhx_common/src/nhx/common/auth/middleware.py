@@ -97,8 +97,6 @@ def _describe_pdp_failure(exc: BaseException) -> str:
 
 def _embedded_pdp_base_url_hint(config: AuthConfig) -> str:
     """Explain common misconfiguration when embedded PDP cannot be reached."""
-    if config.policy_decision_point_provider != "embedded":
-        return ""
     base = (config.policy_decision_point_base_url or "").strip()
     return (
         " For embedded PDP, auth.policy_decision_point_base_url must be the typed endpoint where "

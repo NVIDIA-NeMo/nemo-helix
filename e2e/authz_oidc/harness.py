@@ -15,7 +15,7 @@ ADMIN_EMAIL = "admin@harness.test"
 WS_A = "authz-e2e-wsa"
 WS_B = "authz-e2e-wsb"
 
-# Direct OIDC access must carry a granted API scope (scopes.rego `require_api_scope`), so tokens minted without
+# Direct OIDC access must carry a granted API scope (`require_api_scope`), so tokens minted without
 # explicit scopes get the scopes a normal user login is granted.
 DEFAULT_API_SCOPES = ["platform:read", "platform:write"]
 

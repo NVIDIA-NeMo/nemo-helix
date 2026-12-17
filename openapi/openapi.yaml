@@ -938,6 +938,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/auth/v2/iam/workspace-grant-boundaries/{name}:
+    get:
+      tags:
+      - IAM
+      summary: Inspect one workspace's direct grant boundary
+      description: Checks static and active dynamic role bindings, including concrete
+        system HelixAdmin bindings. An empty workspace satisfies the boundary; this
+        does not establish that the workspace exists or guarantee that its grants
+        will not change. Requires a direct internal service workload access token
+        and system iam.read.
+      operationId: get_workspace_grant_boundary_apis_auth_v2_iam_workspace_grant_boundaries__name__get
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 63
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceGrantBoundary'
+        '403':
+          description: Direct service workload required
+        '503':
+          description: Grant facts unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/auth/v2/login:
     get:
       tags:
@@ -27850,6 +27887,25 @@ components:
         Returned by the system-scoped deletion-status route. The public workspace
 
         schema stays free of deletion fields.'
+    WorkspaceGrantBoundary:
+      properties:
+        workspace:
+          type: string
+          title: Workspace
+          description: The workspace whose current direct grants were inspected.
+        only_service_or_platform_admin_grantees:
+          type: boolean
+          title: Only Service Or Platform Admin Grantees
+          description: Whether every current direct grantee is a service principal
+            or concrete platform administrator. Wildcard grants are never accepted.
+            This does not assert that the workspace exists.
+      type: object
+      required:
+      - workspace
+      - only_service_or_platform_admin_grantees
+      title: WorkspaceGrantBoundary
+      description: Point-in-time grant classification, not an access grant or lasting
+        privacy guarantee.
     WorkspaceInput:
       properties:
         name:

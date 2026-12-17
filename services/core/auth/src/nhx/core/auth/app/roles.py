@@ -13,7 +13,7 @@ from nhx.core.auth.config import WorkspaceRoleConfig
 logger = logging.getLogger(__name__)
 
 BUNDLED_WORKSPACE_ROLES = frozenset({"Viewer", "Editor", "Admin"})
-# Matches get_all_roles_in_chain in common.rego, counting the role itself.
+# Matches the Cedar snapshot compiler: the bound role plus four include edges.
 MAX_ROLE_CHAIN_LENGTH = 5
 
 

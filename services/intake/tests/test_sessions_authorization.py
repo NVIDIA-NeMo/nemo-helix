@@ -38,7 +38,6 @@ def test_session_delete_authorization_precedes_storage(monkeypatch: pytest.Monke
         IntakeService,
         client_type=TestClient,
         auth_enabled=True,
-        auth_bundle_cache_seconds=60,
         auth_policy_data_refresh_interval=60,
         service_configs={IntakeService: config},
         dependency_overrides={

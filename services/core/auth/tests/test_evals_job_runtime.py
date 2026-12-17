@@ -192,7 +192,6 @@ def platform(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Platform]:
             tmp_dir=tmp,
             workspaces=["default", "other"],
             projects=[],
-            auth_bundle_cache_seconds=3600,
             auth_policy_data_refresh_interval=3600,
         ) as ctx,
     ):

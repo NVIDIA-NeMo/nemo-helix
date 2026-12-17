@@ -31,6 +31,7 @@
 {"name": "bracex", "license": "MIT", "compatible": true}
 {"name": "cachetools", "license": "MIT", "compatible": true}
 {"name": "caio", "license": "APACHE-2.0", "compatible": true}
+{"name": "cedarpy", "license": "APACHE-2.0", "compatible": true}
 {"name": "certifi", "license": "MPL-2.0", "compatible": true}
 {"name": "cffi", "license": "MIT-0", "compatible": true}
 {"name": "chardet", "license": "LGPL-2.1-OR-LATER", "compatible": true}
@@ -453,7 +454,6 @@
 {"name": "uvloop", "license": "MIT", "compatible": true}
 {"name": "validators", "license": "MIT", "compatible": true}
 {"name": "wandb", "license": "MIT", "compatible": true}
-{"name": "wasmtime", "license": "APACHE-2.0 WITH LLVM-EXCEPTION", "compatible": true}
 {"name": "watchfiles", "license": "MIT", "compatible": true}
 {"name": "wcmatch", "license": "MIT", "compatible": true}
 {"name": "wcwidth", "license": "MIT", "compatible": true}

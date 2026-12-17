@@ -17,7 +17,7 @@ def make_mock_auth_config(enabled: bool = False):
     config = AuthConfig()
     # Override the values for testing
     object.__setattr__(config, "enabled", enabled)
-    object.__setattr__(config, "policy_decision_point_base_url", "http://opa:8181")
+    object.__setattr__(config, "policy_decision_point_base_url", "http://auth:8080")
     return config
 
 

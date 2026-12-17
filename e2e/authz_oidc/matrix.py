@@ -245,7 +245,7 @@ MATRIX: list[Case] = [
         {403},
         scopes=["openid", "profile", "email"],
         body=TARGET_BODY,
-        notes="scopes.rego: direct OIDC access needs a granted API scope, so a token without one gets no access",
+        notes="direct OIDC access needs a granted API scope, so a token without one gets no access",
     ),
     Case(
         "D5",

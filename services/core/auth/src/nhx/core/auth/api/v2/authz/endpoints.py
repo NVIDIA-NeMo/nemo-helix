@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authorization API endpoints using embedded WASM policy evaluation."""
+"""Authorization API endpoints using embedded Cedar policy evaluation."""
 
 import logging
 import re
@@ -118,10 +118,9 @@ async def evaluate_policy(
         )
 
     try:
-        # If bundle_cache_seconds is 0, refresh policy data before each evaluation.
-        # This enables instant permission changes in tests without waiting for propagation.
+        # A required refresh must never authorize using the previous snapshot on failure.
         config = get_service_config(AuthServiceConfig)
-        if config.bundle_cache_seconds == 0 and not await load_policy_data():
+        if config.policy_data_refresh_on_request and not await load_policy_data():
             raise HTTPException(status_code=503, detail="Authorization policy data unavailable")
 
         account_context = await resolve_authz_account_context(request.input, config)
@@ -129,7 +128,7 @@ async def evaluate_policy(
 
         evaluated_version = get_published_policy_version()
         result = evaluate(entrypoint, enriched_input)
-        if config.deny_refresh_enabled and config.bundle_cache_seconds != 0:
+        if config.deny_refresh_enabled and not config.policy_data_refresh_on_request:
             workspace = _denied_workspace(entrypoint, request.input, result)
             if workspace is not None:
                 refreshed = await refresh_workspace_role_bindings(

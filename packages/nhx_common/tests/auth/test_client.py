@@ -16,6 +16,7 @@ from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.exceptions import InvalidPermissionFormatError
 from nhx.common.auth.models import Principal
+from nhx.common.auth.testing import pdp_mock
 from nhx.common.auth.token_claims import TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.client_factory import get_nemo_client_on_behalf_of
@@ -85,6 +86,25 @@ def principal_service_delegating():
         on_behalf_of_email="user@example.com",
         on_behalf_of_groups=["workspace-editors"],
     )
+
+
+@pytest.mark.asyncio
+async def test_pdp_mock_handles_default_auth_client_routes(principal):
+    path = "/apis/models/v2/workspaces/team/models"
+    async with httpx.AsyncClient() as http:
+        client = AuthClient(principal=principal, config=AuthConfig(enabled=True), http_client=http)
+        with pdp_mock() as pdp:
+            pdp.mock_allow(method="GET", path=path, principal_id=principal.id, allowed=True)
+            pdp.mock_has_permissions(
+                principal_id=principal.id, workspace="team", permissions=["models.create"], allowed=False
+            )
+            decision = await client.authorize_request("GET", path)
+            assert decision.allowed is True
+            assert await client.has_permissions("team", ["models.create"]) is False
+            assert [call.request.url.path for call in pdp.respx_mock.calls] == [
+                "/apis/auth/v2/authz/allow",
+                "/apis/auth/v2/authz/has_permissions",
+            ]
 
 
 class TestHasPermissionsFormatValidation:
@@ -407,7 +427,7 @@ class TestHasRole:
     @pytest.mark.asyncio
     async def test_has_role_maps_pdp_transport_failure_to_service_unavailable(self, auth_config, principal):
         mock_http_client = httpx.AsyncClient()
-        request = httpx.Request("POST", "http://localhost:8181/v1/data/authz/has_role")
+        request = httpx.Request("POST", "http://localhost:8080/apis/auth/v2/authz/has_role")
 
         with patch.object(
             mock_http_client,

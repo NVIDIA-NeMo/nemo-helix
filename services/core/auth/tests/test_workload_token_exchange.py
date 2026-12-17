@@ -2484,7 +2484,7 @@ def test_kubernetes_discovery_failure_allows_startup_and_external_exchange(
     workload = _workload(exchange_config)
     workload.subject_jwks_uri = "https://external.example/jwks"
     workload.subject_issuers = ["https://external.example"]
-    config = AuthServiceConfig(enabled=True, policy_decision_point_provider="opa", oidc=exchange_config.oidc)
+    config = AuthServiceConfig(enabled=True, oidc=exchange_config.oidc)
     Configuration.set_override(config)
     auth_service = AuthService()
     monkeypatch.setattr(auth_service, "_workload_token_exchange", exchange_service)

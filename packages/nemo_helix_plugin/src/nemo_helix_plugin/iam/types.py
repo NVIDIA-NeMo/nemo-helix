@@ -46,6 +46,17 @@ class RoleBindingDeleteResponse(BaseModel):
     deleted_at: datetime | None = Field(default=None, description="The timestamp when the resource was deleted.")
 
 
+class WorkspaceGrantBoundary(BaseModel):
+    """Point-in-time grant classification, not an access grant or lasting privacy guarantee."""
+
+    workspace: str = Field(description="The workspace whose current direct grants were inspected.")
+    only_service_or_platform_admin_grantees: bool = Field(
+        strict=True,
+        description="Whether every current direct grantee is a service principal or concrete platform administrator. "
+        "Wildcard grants are never accepted. This does not assert that the workspace exists.",
+    )
+
+
 class AuthzRequest(BaseModel):
     """Authorization request input."""
 

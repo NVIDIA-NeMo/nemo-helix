@@ -28,7 +28,7 @@ def _get_nhx_namespace_paths() -> list[str]:
 
 
 # Only monitor networking and sleep - the most important to catch in async code.
-# File I/O is excluded because many third-party libraries (botocore, OPA, etc.)
+# File I/O is excluded because many third-party libraries (botocore, cryptography, etc.)
 # do synchronous file reads internally.
 ENABLED_FUNCTIONS = [
     "socket.socket.accept",

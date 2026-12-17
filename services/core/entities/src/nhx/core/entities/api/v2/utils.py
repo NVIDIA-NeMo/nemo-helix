@@ -148,7 +148,7 @@ async def _fetch_bindings_for_principal(
 
 
 def _applicable_principal_strings(principal: Principal) -> List[str]:
-    """Principal identifiers that may appear on role bindings (aligned with OPA get_applicable_principals).
+    """Principal identifiers that may appear on role bindings (aligned with the policy's identity candidates).
 
     Bindings may be keyed by stable account id, JWT subject/oid, aliases, email, or group id;
     all must be queried.
@@ -192,7 +192,7 @@ async def get_accessible_workspaces(
     This function also checks for wildcard principal "*" bindings which grant
     access to all authenticated users.
 
-    Role bindings may be keyed by subject id, email, or group (same as OPA). We
+    Role bindings may be keyed by subject id, email, or group (same as the policy decision point). We
     query bindings for every applicable identifier and merge the results.
 
     Args:
@@ -222,7 +222,7 @@ async def get_accessible_workspaces(
 
     principal_id = effective_principal.id
 
-    # Fetch role bindings for each identifier (id, email, groups) — same union as PDP/OPA
+    # Fetch role bindings for each identifier (id, email, groups) — same candidate union as the policy decision point
     seen_binding_ids: Set[str] = set()
     principal_bindings_entities: List[Entity] = []
     for ident in _applicable_principal_strings(effective_principal):

@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Explicit service entity grants through the production WASM runtime."""
+"""Explicit service entity grants through the embedded policy runtime."""
 
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from nhx.core.auth.app.embedded_pdp import OPAPolicy
+from nhx.core.auth.app.embedded_pdp import CedarPolicy
 
 ASSETS = Path(__file__).parents[1] / "src/nhx/core/auth/assets"
 ENTITY_PERMISSIONS = ("entities.create", "entities.read", "entities.update", "entities.delete")
@@ -27,12 +27,12 @@ def policy_data() -> dict[str, Any]:
 
 
 @pytest.fixture
-def policy() -> OPAPolicy:
-    return OPAPolicy(str(ASSETS / "policy.wasm"))
+def policy() -> CedarPolicy:
+    return CedarPolicy()
 
 
 def allows(
-    policy: OPAPolicy,
+    policy: CedarPolicy,
     data: dict[str, Any],
     permission: str,
     *,
@@ -67,7 +67,7 @@ def test_static_storage_role_has_only_entity_permissions(policy_data: dict[str, 
 @pytest.mark.parametrize("permission", ENTITY_PERMISSIONS)
 @pytest.mark.parametrize("role,expected", [("ServiceEntityStore", True), ("Viewer", False), ("Admin", False)])
 def test_explicit_entity_permissions(
-    policy: OPAPolicy, policy_data: dict[str, Any], permission: str, role: str, expected: bool
+    policy: CedarPolicy, policy_data: dict[str, Any], permission: str, role: str, expected: bool
 ) -> None:
     policy_data["authz"]["principals"][SERVICE]["workspaces"]["private"] = [role]
     assert allows(policy, policy_data, permission) is expected
@@ -75,14 +75,14 @@ def test_explicit_entity_permissions(
 
 @pytest.mark.parametrize("role,expected", [("Viewer", True), ("ServiceEntityStore", False), ("Admin", True)])
 def test_workspace_read_is_independent(
-    policy: OPAPolicy, policy_data: dict[str, Any], role: str, expected: bool
+    policy: CedarPolicy, policy_data: dict[str, Any], role: str, expected: bool
 ) -> None:
     policy_data["authz"]["principals"][SERVICE]["workspaces"]["private"] = [role]
     assert allows(policy, policy_data, "workspaces.read") is expected
 
 
 @pytest.mark.parametrize("permission", (*ENTITY_PERMISSIONS, "workspaces.read"))
-def test_admin_and_storage_roles_compose(policy: OPAPolicy, policy_data: dict[str, Any], permission: str) -> None:
+def test_admin_and_storage_roles_compose(policy: CedarPolicy, policy_data: dict[str, Any], permission: str) -> None:
     policy_data["authz"]["principals"][SERVICE]["workspaces"]["private"].append("Admin")
     assert allows(policy, policy_data, permission)
 
@@ -90,13 +90,13 @@ def test_admin_and_storage_roles_compose(policy: OPAPolicy, policy_data: dict[st
 @pytest.mark.parametrize("role", ["ServiceEntityStore", "Combined"])
 @pytest.mark.parametrize("permission", ENTITY_PERMISSIONS)
 def test_humans_cannot_inherit_service_storage(
-    policy: OPAPolicy, policy_data: dict[str, Any], role: str, permission: str
+    policy: CedarPolicy, policy_data: dict[str, Any], role: str, permission: str
 ) -> None:
     policy_data["authz"]["principals"]["human"]["workspaces"]["private"] = [role]
     assert not allows(policy, policy_data, permission, principal="human")
 
 
-def test_human_admin_does_not_gain_entity_access(policy: OPAPolicy, policy_data: dict[str, Any]) -> None:
+def test_human_admin_does_not_gain_entity_access(policy: CedarPolicy, policy_data: dict[str, Any]) -> None:
     policy_data["authz"]["principals"]["human"]["workspaces"]["private"].append("Admin")
     assert allows(policy, policy_data, "workspaces.read", principal="human")
     assert not allows(policy, policy_data, "entities.read", principal="human")
@@ -104,7 +104,7 @@ def test_human_admin_does_not_gain_entity_access(policy: OPAPolicy, policy_data:
 
 @pytest.mark.parametrize("binding_principal", ["*", "team"])
 def test_service_role_cannot_be_granted_through_a_group_or_wildcard(
-    policy: OPAPolicy, policy_data: dict[str, Any], binding_principal: str
+    policy: CedarPolicy, policy_data: dict[str, Any], binding_principal: str
 ) -> None:
     policy_data["authz"]["principals"][binding_principal] = {"workspaces": {"private": ["ServiceEntityStore"]}}
     policy_data["authz"]["principals"]["human"] = {"workspaces": {"private": ["Viewer"]}}
@@ -121,12 +121,12 @@ def test_service_role_cannot_be_granted_through_a_group_or_wildcard(
     assert result[0]["result"]["allowed"] is False
 
 
-def test_delegation_does_not_use_the_actors_storage_role(policy: OPAPolicy, policy_data: dict[str, Any]) -> None:
+def test_delegation_does_not_use_the_actors_storage_role(policy: CedarPolicy, policy_data: dict[str, Any]) -> None:
     policy_data["authz"]["principals"]["human"]["workspaces"]["private"] = ["Viewer"]
     assert not allows(policy, policy_data, "entities.read", on_behalf_of="human")
 
 
-def test_roles_in_different_workspaces_do_not_combine(policy: OPAPolicy, policy_data: dict[str, Any]) -> None:
+def test_roles_in_different_workspaces_do_not_combine(policy: CedarPolicy, policy_data: dict[str, Any]) -> None:
     policy_data["authz"]["principals"][SERVICE]["workspaces"] = {
         "private": ["Admin"],
         "projection": ["ServiceEntityStore"],
@@ -138,16 +138,16 @@ def test_roles_in_different_workspaces_do_not_combine(policy: OPAPolicy, policy_
 
 @pytest.mark.parametrize("permission", ["iam.create", "iam.list", "workspaces.delete", "jobs.create", "secrets.read"])
 def test_storage_role_does_not_grant_unrelated_operations(
-    policy: OPAPolicy, policy_data: dict[str, Any], permission: str
+    policy: CedarPolicy, policy_data: dict[str, Any], permission: str
 ) -> None:
     assert not allows(policy, policy_data, permission)
 
 
-def test_unbound_workspace_retains_existing_service_fallback(policy: OPAPolicy, policy_data: dict[str, Any]) -> None:
+def test_unbound_workspace_retains_existing_service_fallback(policy: CedarPolicy, policy_data: dict[str, Any]) -> None:
     assert allows(policy, policy_data, "entities.read", workspace="unbound")
 
 
-def test_explicit_management_grants_remain_usable(policy: OPAPolicy, policy_data: dict[str, Any]) -> None:
+def test_explicit_management_grants_remain_usable(policy: CedarPolicy, policy_data: dict[str, Any]) -> None:
     policy_data["authz"]["principals"][SERVICE]["workspaces"]["private"].append("Admin")
     assert allows(policy, policy_data, "iam.list")
     assert allows(policy, policy_data, "iam.list", workspace="*")

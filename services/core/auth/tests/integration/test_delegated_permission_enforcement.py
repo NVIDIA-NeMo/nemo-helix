@@ -50,7 +50,9 @@ def platform(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[ClientC
     )
     # Every PDP request reloads bindings. Keep background refresh outside this
     # sequential proof so its bootstrap cannot replace an in-flight snapshot.
-    service = AuthServiceConfig(**shared.model_dump(), bundle_cache_seconds=0, policy_data_refresh_interval=3600)
+    service = AuthServiceConfig(
+        **shared.model_dump(), policy_data_refresh_on_request=True, policy_data_refresh_interval=3600
+    )
     with create_test_client(
         EntitiesService,
         client_type=ClientContext,

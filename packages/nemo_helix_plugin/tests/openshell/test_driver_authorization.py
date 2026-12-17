@@ -21,6 +21,7 @@ from nemo_deployments_plugin.backends.openshell.credential_driver import wire
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
 from nemo_helix_plugin.client.auth import StaticToken
+from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nemo_helix_plugin.openshell.registration import BindingScope, RegistrationDenied, RegistrationTickets
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient, SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
@@ -50,7 +51,6 @@ def authorized_platform() -> Iterator[ClientContext]:
         workspaces=["default", "driver-team"],
         service_configs={SecretsService: encryption},
         # Seeded grants stay fixed while this test enables bearer authentication.
-        auth_bundle_cache_seconds=3600,
         auth_policy_data_refresh_interval=3600,
     ) as context:
         yield context
@@ -108,6 +108,20 @@ async def test_service_bearer_requires_signed_creator_permission(
             async with AsyncSecretsClient(
                 base_url=str(context.test_client.base_url), http_client=http, auth=StaticToken(token)
             ) as client:
+                # The signed service credential can inspect one workspace through the
+                # mounted IAM route. No grants on a nonexistent workspace is a valid
+                # classification, not evidence of existence. The seeded team has users.
+                iam = AsyncIAMClient.from_client(client)
+                empty = (await iam.get_workspace_grant_boundary(name="unused-driver-scope")).data()
+                assert empty.model_dump() == {
+                    "workspace": "unused-driver-scope",
+                    "only_service_or_platform_admin_grantees": True,
+                }
+                team = (await iam.get_workspace_grant_boundary(name="driver-team")).data()
+                assert team.model_dump() == {
+                    "workspace": "driver-team",
+                    "only_service_or_platform_admin_grantees": False,
+                }
                 driver = CredentialDriver(registry, client)
 
                 def request(identifier: str) -> dict[str, Any]:

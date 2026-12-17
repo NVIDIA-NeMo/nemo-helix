@@ -3,7 +3,7 @@
 
 # plugin-authz recipes
 
-Copy-paste-correct recipes for every plugin authz surface. **The rule:** every plugin HTTP route MUST carry a `@path_rule` — attached directly on a hand-written handler, or via `authz=` on a route factory. A route with no rule is a validation error; under the default `on_invalid_plugin="hard_fail"` the auth service refuses to build the OPA bundle (the platform 502s) rather than silently fencing the route.
+Copy-paste-correct recipes for every plugin authz surface. **The rule:** every plugin HTTP route MUST carry a `@path_rule` — attached directly on a hand-written handler, or via `authz=` on a route factory. A route with no rule is a validation error; under the default `on_invalid_plugin="hard_fail"` the auth service rejects the new authorization data rather than publishing a partial snapshot.
 
 Two decorators ride on every hand-written handler and they are orthogonal:
 
@@ -277,7 +277,7 @@ class MyService(NemoService):
 
 ## Controller-written status route
 
-A route a controller (not a human) writes to takes `CallerKind.SERVICE_PRINCIPAL` — a caller whose id is prefixed `service:`. Caller-kind is enforced in Rego; back it in the handler with a dependency that rejects non-service callers. The permission it checks is minted under the collection it projects onto via a compound `suffix`.
+A route a controller (not a human) writes to takes `CallerKind.SERVICE_PRINCIPAL` — a caller with a well-formed `service:` principal ID. Declare this caller kind for the Cedar PDP and enforce the service-only requirement in the handler with a dependency that rejects non-service callers. The permission it checks is minted under the collection it projects onto via a compound `suffix`.
 
 ```python
 # _perms.py
@@ -518,9 +518,9 @@ From the repo root, with the workspace installed:
 uv run python services/core/auth/scripts/auth-tools.py sync-plugins --dry-run
 # -> reports 0 degraded plugins when every route is ruled
 
-make build-policy && make test-policy
+make test-policy
 ```
 
-Local dev note: `services/core/auth/.../assets/policy.wasm` is a gitignored build artifact. Run `make build-policy` after pulling authz/Rego changes, otherwise `test_embedded_pdp.py` fails against a stale copy (misleading `sprintf` / fence-fails-open errors).
+Local dev note: the embedded PDP loads Cedar policies directly. `make test-policy` runs the embedded Cedar authorization contract and runtime tests; no policy build is required.
 
-If a route is unruled or references an out-of-namespace permission, the fail-mode is set by the auth service config field `on_invalid_plugin` (env `NHX_AUTH_ON_INVALID_PLUGIN`, default `hard_fail`): `hard_fail` refuses to build the bundle (platform-wide fail-closed); `quarantine` denies the whole offending plugin but keeps the platform up; `deny_route` denies only the bad routes.
+If a route is unruled or references an out-of-namespace permission, the fail-mode is set by the auth service config field `on_invalid_plugin` (env `NHX_AUTH_ON_INVALID_PLUGIN`, default `hard_fail`): `hard_fail` rejects the new authorization data; `quarantine` denies the whole offending plugin but keeps the platform up; `deny_route` denies only the bad routes.

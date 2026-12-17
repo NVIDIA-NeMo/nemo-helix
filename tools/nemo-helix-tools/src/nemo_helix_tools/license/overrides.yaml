@@ -281,7 +281,8 @@ overrides:
   uuid-utils: BSD-3-Clause
 
   # Auth service
-  wasmtime: APACHE-2.0 WITH LLVM-EXCEPTION
+  cedarpy: Apache-2.0 # cedarpy 4.12.2 PyPI sdist LICENSE (k9securityio/cedar-py)
+  wasmtime: APACHE-2.0 WITH LLVM-EXCEPTION # Historical cached OSV inventory; no longer a runtime dependency
 
   # MCP Server
   beartype: MIT

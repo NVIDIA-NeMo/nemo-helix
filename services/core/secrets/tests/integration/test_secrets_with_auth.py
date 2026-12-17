@@ -492,7 +492,7 @@ class TestAdminSecretsAccess:
 class TestHelixAdminSecretsAccess:
     """Test that Platform Admin cannot directly access secret values.
 
-    HelixAdmin is denied direct access to the /access endpoint by OPA policy.
+    HelixAdmin is denied direct access to the /access endpoint by the authorization policy.
     Secret values must be accessed through the service delegation pattern only.
     """
 
@@ -686,7 +686,7 @@ class TestDelegatedSecretAccess:
         """Test service principal accessing secret on behalf of a Viewer who has secrets.read.
 
         Only service principals can call the /access endpoint. HelixAdmin is denied
-        direct access by OPA policy, so delegation must use a service principal as caller.
+        direct access by the authorization policy, so delegation must use a service principal as caller.
         """
         workspace_name = short_unique_name("del-vw")
         secret_name = short_unique_name("secret")
@@ -823,7 +823,7 @@ class TestDelegatedSecretAccess:
     def test_delegated_access_without_on_behalf_of_uses_caller_permissions(self, client: NemoClient):
         """Test that without on-behalf-of header, caller's own permissions are used.
 
-        HelixAdmin cannot directly access secret values (denied by OPA policy).
+        HelixAdmin cannot directly access secret values (denied by the authorization policy).
         Service principals can access directly without delegation.
         """
         workspace_name = short_unique_name("no-del")
@@ -840,7 +840,7 @@ class TestDelegatedSecretAccess:
             workspace=workspace_name,
         ).data()
 
-        # Platform admin cannot access secret directly (denied by OPA deny rule)
+        # Platform admin cannot access secret directly (explicit deny overrides the admin grant)
         with pytest.raises(ClientPermissionDeniedError):
             platform_admin_secrets.access_secret(name=secret_name, workspace=workspace_name)
 

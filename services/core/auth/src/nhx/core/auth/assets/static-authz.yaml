@@ -49,9 +49,6 @@ authz:
         update:
           description: "Update guardrail configurations"
     iam:
-      bundle:
-        read:
-          description: "Download OPA authorization bundle (external OPA / advanced ops)"
       create:
         description: "Create IAM role bindings"
       delete:
@@ -461,7 +458,6 @@ authz:
     HelixAdmin:
       description: "Platform-wide administrative access"
       permissions:
-      - iam.bundle.read
       - secrets.rotate
       - models.trust-remote-code.set
       - models.tool-call-plugin.set
@@ -669,21 +665,16 @@ authz:
         scopes:
         - auth:write
         - platform:write
-    /apis/auth/v2/iam/opa-bundle.tar.gz:
+    /apis/auth/v2/iam/workspace-grant-boundaries/{name}:
       get:
+        callers:
+        - service_principal
         direct:
           actor_perms:
-          - iam.bundle.read
-        delegated:
-          actor_perms: []
-          subject_perms:
-          - iam.bundle.read
+          - iam.read
         scopes:
         - auth:read
         - platform:read
-        # Real endpoint served by services/core/auth/.../api/v2/bundle/endpoints.py;
-        # intentionally excluded from the public OpenAPI spec (internal/ops bundle).
-        x-not-in-openapi: true
     /apis/auth/v2/iam/role-bindings:
       get:
         direct:
