@@ -14,7 +14,10 @@ import {
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import type { StudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import { getModelEntityChatStatus } from '@nemo/common/src/utils/models';
+import {
+  FINE_TUNABLE_MODEL_FILTER,
+  getModelEntityChatStatus,
+} from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Select, Spinner } from '@nvidia/foundations-react-core';
 import { BaseModelCard } from '@studio/components/BaseModelCard';
@@ -26,8 +29,6 @@ import { makeFilterColumns } from '@studio/components/dataViews/ModelCatalogData
 import { VirtualizedCardGrid } from '@studio/components/VirtualizedCardGrid';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { useMemo, useRef, type FC } from 'react';
-
-const FINE_TUNABLE_COUNT_FILTER = { fileset: true };
 
 const SORT_OPTIONS = [
   { value: 'name', children: 'Alphabetical (A-Z)' },
@@ -70,7 +71,7 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
   const allModelsTotal = useBaseModelsCount({ workspace, enabled: CUSTOMIZER_ENABLED });
   const fineTunableTotal = useBaseModelsCount({
     workspace,
-    filter: FINE_TUNABLE_COUNT_FILTER,
+    filter: FINE_TUNABLE_MODEL_FILTER,
     enabled: CUSTOMIZER_ENABLED,
   });
   const tabs = useMemo<StudioDataViewTab[]>(

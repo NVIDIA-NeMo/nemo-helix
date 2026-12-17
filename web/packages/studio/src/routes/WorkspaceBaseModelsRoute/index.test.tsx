@@ -302,7 +302,6 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: getBaseModelsQueryKeyPrefix('ws1'),
     });
-    invalidateQueries.mockRestore();
   });
 
   it('opens model panel with the details tab when the tab segment is details', async () => {

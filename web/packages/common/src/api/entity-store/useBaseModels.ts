@@ -200,6 +200,7 @@ const listAllModelNames = async (workspace: string, filter: ModelEntityFilter) =
   do {
     const result = await modelsListModels(workspace, {
       filter,
+      sort: ModelEntitySortField.name,
       page,
       page_size: MODEL_NAMES_PAGE_SIZE,
     });
