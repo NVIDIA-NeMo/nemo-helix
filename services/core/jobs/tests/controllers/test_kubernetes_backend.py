@@ -2944,7 +2944,7 @@ def test_schedule_with_additional_volumes(kubernetes_job, cpu_execution_provider
 def test_cleanup_steps_by_ttl(kubernetes_job, cleanup_completed_jobs_immediately):
     kubernetes_job._execution_profile_config.cleanup_completed_jobs_immediately = cleanup_completed_jobs_immediately
 
-    # Step cleanup proceeds for terminal steps or when the step entity is gone.
+    # Step cleanup proceeds only for terminal steps.
     kubernetes_job.check_step_is_terminal = MagicMock(return_value=True)
 
     # Mock active job status
@@ -3664,7 +3664,7 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(kubernetes_j
     kubernetes_job._execution_profile_config.storage.volume_permissions_image = "busybox"
 
     # Mock check_step_is_terminal: step1 terminal (True), step2 not terminal (False)
-    def check_step_side_effect(job, step_name, workspace, attempt_id=None):
+    def check_step_side_effect(job, step_name, workspace, attempt_id=None, **_):
         return step_name == "step1"
 
     kubernetes_job.check_step_is_terminal = MagicMock(side_effect=check_step_side_effect)
@@ -3744,7 +3744,7 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(kubernetes_j
         # Verify check_step_is_terminal was called for step 1 (and step 2, but we skip step 2)
         assert kubernetes_job.check_step_is_terminal.call_count >= 1
         kubernetes_job.check_step_is_terminal.assert_any_call(
-            job="multi-step-job", step_name="step1", workspace="default", attempt_id=None
+            job="multi-step-job", step_name="step1", workspace="default", attempt_id=None, step_id=None
         )
 
         # Verify persistent storage cleanup eligibility was checked for step 1
@@ -3786,12 +3786,13 @@ def other_platform(
         return CPUKubernetesJobBackend(mock_nemo_client, kubernetes_execution_profile_config, profile_name="default")
 
 
+@pytest.mark.parametrize(("job_a", "job_b"), [("job-a", "job-b"), ("train", "train")])
 def test_reconcilers_sharing_a_namespace_only_delete_their_own_finished_jobs(
-    kubernetes_job, other_platform, test_step_completed
+    kubernetes_job, other_platform, test_step_completed, job_a, job_b
 ):
     platform_a, platform_b = kubernetes_job, other_platform
-    step_a = test_step_completed.model_copy(update={"id": "step-a", "job": "job-a"})
-    step_b = test_step_completed.model_copy(update={"id": "step-b", "job": "job-b"})
+    step_a = test_step_completed.model_copy(update={"id": "step-a", "job": job_a})
+    step_b = test_step_completed.model_copy(update={"id": "step-b", "job": job_b})
     finished = client.V1JobStatus(succeeded=1, completion_time=datetime.datetime.now(datetime.UTC))
     namespace = {name_for_step(step): _kubernetes_job_for_step(step, status=finished) for step in (step_a, step_b)}
     batch_v1 = MagicMock()
@@ -3811,24 +3812,38 @@ def test_reconcilers_sharing_a_namespace_only_delete_their_own_finished_jobs(
         platform_a.cleanup_steps()
 
     assert namespace == {}
-    assert [call.kwargs["storage_key"] for call in cleanup_storage.call_args_list] == ["job-b", "job-a"]
+    assert [call.kwargs["storage_key"] for call in cleanup_storage.call_args_list] == [job_b, job_a]
 
 
 @pytest.mark.parametrize(
-    ("step_status", "missing_is_terminal", "expected"),
+    ("step_status", "step_id", "missing_is_terminal", "expected"),
     [
-        ("completed", False, True),
-        ("active", False, False),
-        (None, False, False),
-        (None, True, True),
+        ("completed", None, False, True),
+        ("active", None, False, False),
+        ("completed", "step-1", False, True),
+        ("completed", "another-platforms-step", False, False),
+        ("completed", "another-platforms-step", True, True),
+        (None, None, False, False),
+        (None, None, True, True),
     ],
 )
-def test_check_step_is_terminal(kubernetes_job, step_status, missing_is_terminal, expected):
-    kubernetes_job._jobs = _platform_jobs_client({"job-a": SimpleNamespace(status=step_status)} if step_status else {})
+def test_check_step_is_terminal(kubernetes_job, step_status, step_id, missing_is_terminal, expected):
+    known = {"job-a": SimpleNamespace(id="step-1", status=step_status)} if step_status else {}
+    kubernetes_job._jobs = _platform_jobs_client(known)
+
+    terminal = kubernetes_job.check_step_is_terminal(
+        "job-a", "step1", "default", step_id=step_id, missing_is_terminal=missing_is_terminal
+    )
+
+    assert terminal is expected
+
+
+def test_configmap_sweeper_keeps_the_configmap_of_a_step_this_platform_does_not_know(kubernetes_job):
+    kubernetes_job._jobs = _platform_jobs_client({})
 
     assert (
-        kubernetes_job.check_step_is_terminal("job-a", "step1", "default", missing_is_terminal=missing_is_terminal)
-        is expected
+        kubernetes_job._configmap_sweeper._step_is_terminal("job-a", "step1", "default", "attempt", step_id="s")
+        is False
     )
 
 

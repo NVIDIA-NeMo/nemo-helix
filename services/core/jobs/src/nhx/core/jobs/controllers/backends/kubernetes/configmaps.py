@@ -98,7 +98,7 @@ class StepConfigMapSweeper:
         core_v1: client.CoreV1Api,
         batch_v1: client.BatchV1Api,
         namespace: str,
-        step_is_terminal: Callable[[str, str, str, str], bool],
+        step_is_terminal: Callable[..., bool],
     ) -> None:
         self._core_v1 = core_v1
         self._batch_v1 = batch_v1
@@ -209,6 +209,7 @@ class StepConfigMapSweeper:
             labels[JOB_STEP_NAME_LABEL],
             labels[JOB_WORKSPACE_ID_LABEL],
             labels[JOB_ATTEMPT_ID_LABEL],
+            step_id=labels[JOB_STEP_ID_LABEL],
         )
         progress()
         current = self._core_v1.read_namespaced_config_map(

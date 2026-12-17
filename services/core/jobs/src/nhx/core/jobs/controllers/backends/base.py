@@ -528,14 +528,17 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         workspace: str,
         attempt_id: str | None = None,
         *,
+        step_id: str | None = None,
         missing_is_terminal: bool = False,
     ) -> bool:
-        """Return whether the step is terminal. A missing step counts only if ``missing_is_terminal``.
+        """Return whether the step is terminal; a missing step, or one with another ``step_id``, is ``missing_is_terminal``.
 
         Set it only where every workload found is ours: a shared namespace also holds other platforms' workloads.
         """
         try:
             step = self.get_step(job=job, step_name=step_name, workspace=workspace, attempt_id=attempt_id)
+            if step_id is not None and step.id != step_id:
+                return missing_is_terminal
             return step.status in ("cancelled", "error", "completed")
         except ClientNotFoundError:
             return missing_is_terminal

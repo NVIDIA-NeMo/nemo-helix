@@ -22,6 +22,7 @@ from nhx.core.jobs.app.constants import (
     JOB_MANAGED_BY_LABEL,
     JOB_MULTINODE_NETWORKING_ANNOTATION,
     JOB_NUM_NODES_ANNOTATION,
+    JOB_STEP_ID_LABEL,
     JOB_STEP_NAME_LABEL,
     JOB_TYPE_JOB,
     JOB_TYPE_LABEL,
@@ -614,6 +615,7 @@ class VolcanoJobBackend(
                 step_name=step_name,
                 workspace=workspace_id,
                 attempt_id=attempt_id,
+                step_id=job.get("metadata", {}).get("labels", {}).get(JOB_STEP_ID_LABEL),
             ):
                 logger.debug(
                     "Skipping cleanup for job as step is not in terminal state",

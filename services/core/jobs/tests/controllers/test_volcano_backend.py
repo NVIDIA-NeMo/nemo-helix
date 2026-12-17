@@ -1288,7 +1288,7 @@ def test_schedule_with_storage_integration(
 def test_cleanup_steps_by_ttl(volcano_job: VolcanoJobBackend, status):
     """Test job cleanup with one active, one recently completed, one harvestable completed."""
 
-    # Step cleanup proceeds for terminal steps or when the step entity is gone.
+    # Step cleanup proceeds only for terminal steps.
     volcano_job.check_step_is_terminal = MagicMock(return_value=True)  # type: ignore[assignment]
 
     status_key = status.lower()
@@ -1598,7 +1598,7 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(volcano_job:
     volcano_job._execution_profile_config.storage.volume_permissions_image = "busybox"
 
     # Mock check_step_is_terminal: step1 terminal (True), step2 not terminal (False)
-    def check_step_side_effect(job, step_name, workspace, attempt_id=None):
+    def check_step_side_effect(job, step_name, workspace, attempt_id=None, **_):
         return step_name == "step1"
 
     volcano_job.check_step_is_terminal = MagicMock(side_effect=check_step_side_effect)  # type: ignore[assignment]
@@ -1666,10 +1666,10 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(volcano_job:
         # Verify check_step_is_terminal was called for both steps (loop checks all jobs)
         assert volcano_job.check_step_is_terminal.call_count == 2
         volcano_job.check_step_is_terminal.assert_any_call(
-            job="multi-step-job", step_name="step1", workspace="default", attempt_id=None
+            job="multi-step-job", step_name="step1", workspace="default", attempt_id=None, step_id=None
         )
         volcano_job.check_step_is_terminal.assert_any_call(
-            job="multi-step-job", step_name="step2", workspace="default", attempt_id=None
+            job="multi-step-job", step_name="step2", workspace="default", attempt_id=None, step_id=None
         )
 
         # Verify persistent storage cleanup eligibility was checked once for step 1

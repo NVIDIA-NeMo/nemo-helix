@@ -23,6 +23,7 @@ from nhx.core.jobs.app.constants import (
     JOB_MULTINODE_NETWORKING_ANNOTATION,
     JOB_NAME_LABEL,
     JOB_NUM_NODES_ANNOTATION,
+    JOB_STEP_ID_LABEL,
     JOB_STEP_NAME_LABEL,
     JOB_TYPE_JOB,
     JOB_TYPE_LABEL,
@@ -904,7 +905,11 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 # to another platform sharing the namespace; the Job's TTL collects it.
                 try:
                     is_terminal = self.check_step_is_terminal(
-                        job=job_id, step_name=step_name, workspace=workspace_id, attempt_id=attempt_id
+                        job=job_id,
+                        step_name=step_name,
+                        workspace=workspace_id,
+                        attempt_id=attempt_id,
+                        step_id=job.metadata.labels.get(JOB_STEP_ID_LABEL),
                     )
                 except Exception:
                     # One failed lookup must not stop the cleanup of the other jobs. The next pass retries it.

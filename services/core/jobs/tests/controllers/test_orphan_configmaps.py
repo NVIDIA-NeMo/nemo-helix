@@ -68,7 +68,9 @@ def test_old_orphan_is_deleted_with_preconditions(sweeper, apis, cm):
     collector, terminal = sweeper
     core, batch, custom = apis
     collector.sweep()
-    terminal.assert_called_once_with("test-job-id", "test-step", "default", "test-job-attempt-id")
+    terminal.assert_called_once_with(
+        "test-job-id", "test-step", "default", "test-job-attempt-id", step_id="test-step-id"
+    )
     kwargs = core.delete_namespaced_config_map.call_args.kwargs
     assert kwargs["namespace"] == "test-namespace"
     assert kwargs["body"].preconditions.uid == cm.metadata.uid
@@ -208,7 +210,7 @@ def test_lookup_errors_never_establish_absence(sweeper, apis, status, operation)
 
 @pytest.mark.parametrize("volcano", [False, True])
 def test_job_created_during_platform_lookup_is_preserved(sweeper, apis, volcano):
-    def platform_lookup(*args):
+    def platform_lookup(*args, **_):
         if volcano:
             apis[2].get_namespaced_custom_object.side_effect = None
             apis[2].get_namespaced_custom_object.return_value = {"metadata": {"uid": "new-uid"}}
@@ -405,7 +407,7 @@ def test_delayed_requests_keep_progress_within_health_window(sweeper, apis, cm):
 
     batch.read_namespaced_job.side_effect = absent
     custom.get_namespaced_custom_object.side_effect = absent
-    sweeper[1].side_effect = lambda *args: delay(True)
+    sweeper[1].side_effect = lambda *args, **_: delay(True)
     core.delete_namespaced_config_map.side_effect = lambda **kw: delay(None)
     with patch("nhx.core.jobs.controllers.backends.kubernetes.configmaps.monotonic", side_effect=lambda: ticks[0]):
         sweeper[0].sweep(lambda: heartbeats.append(ticks[0]))
