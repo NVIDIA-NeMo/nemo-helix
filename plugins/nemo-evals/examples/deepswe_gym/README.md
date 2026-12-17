@@ -61,3 +61,11 @@ On x86_64 Linux with glibc, run `bash "$GYM/responses_api_agents/codex_agent/ins
 The host verifies the FileSet and extracts the runtime before Gym starts. For live agents, the provider sends Gym’s repacked archive in 8 MiB parts over the existing broker. Each encoded request fits a 16 MiB body limit. The agent uses `cat`, `sha256sum` and `mv` to publish the archive only after verification. Allow room for both the parts and the assembled archive during staging. The broker defaults and golden profile stay unchanged.
 
 Before enabling live submission, check two simultaneous transfers on the target deployment, including proxy limits, memory, staging time and offline startup.
+
+## Check a live run
+
+Use `--live` only with spending approval, a qualified `deepswe-live` profile and provider, and a live package. The driver checks the provider ID and Hub origin against `DEEPSWE_PROVIDER_ID` and `DEEPSWE_HUB_ORIGIN`. Supply a gateway credential to the driver through `DEEPSWE_GATEWAY_TOKEN` and its workspace Secret name through `DEEPSWE_GATEWAY_SECRET`. Keep the Hub key on the provider. The preflight and the host startup check each send one billable Responses request.
+
+- Mount the owner's balance snapshot at `DEEPSWE_BALANCE` and delivery records at `DEEPSWE_DELIVERIES/<run-id>.json`. An exhausted balance stops the run. A missing or stale snapshot leaves the balance unknown. The shared limit can be spent by a single run.
+- Read the filtered JSON and JUnit reports in `DEEPSWE_REPORTS/<run-id>/public`. Keep raw checkpoints and private reports restricted. Missing delivery evidence for a scored task fails reconciliation.
+- After a driver failure, retain the original Job and claim. Use `--report-only --run-id <run-id>` with the same approval and report volume for live recovery. Recovery skips both preflight and submission.

@@ -1,0 +1,239 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+
+"""A persistent provider and one shared read-only budget. Never manage the Hub credential."""
+
+import json
+import math
+import re
+import time
+from datetime import UTC, datetime
+
+from nemo_evals.filesets import FilesetRef
+from nemo_evals.jobs.agent_spec import GymAgentSource, GymRunnerTarget
+from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.models.client import ModelsClient
+from nhx_evals_sdk.values import SecretRef
+from sandboxed_gym.runtime.deepswe_policy import MODEL, ROUTE, probe, require_origin
+
+from .deepswe import DeadlineBudget
+from .submit import WORKSPACE, build_request
+
+
+def validate_provider(provider, hub, provider_id):
+    if (
+        not provider_id
+        or provider.id != provider_id
+        or provider.name != "deepswe-live"
+        or provider.workspace != WORKSPACE
+        or provider.status != "READY"
+        or provider.host_url.rstrip("/") != require_origin(hub)
+        or provider.enabled_models != []
+        or provider.api_key_secret_name != "deepswe-hub-key"
+        or provider.required_extra_body != {"model": MODEL}
+        or provider.default_extra_body
+        or provider.required_extra_headers
+        or provider.default_extra_headers
+    ):
+        raise ValueError("Unapproved DeepSWE provider configuration")
+
+
+def live_request(
+    workspace,
+    profile,
+    run_id,
+    environment,
+    suite,
+    approved,
+    concurrency,
+    budget=DeadlineBudget(),
+    *,
+    endpoint,
+    secret,
+    start_not_after=None,
+    output_location=None,
+):
+    if secret == "deepswe-hub-key" or "/" in secret:
+        raise ValueError("Expected a workspace gateway credential")
+    url = require_origin(endpoint) + ROUTE
+    target = GymRunnerTarget(
+        source=GymAgentSource(component="codex_agent", instance="deepswe_codex_agent"),
+        environment=FilesetRef(root=f"{workspace}/{environment}"),
+        bind_resources_server=False,
+        model_type="openai_model",
+        num_repeats=1,
+        concurrency=concurrency,
+        start_not_after=datetime.fromtimestamp(start_not_after, UTC) if start_not_after is not None else None,
+        startup_timeout_s=budget.host_bootstrap_s,
+        collection_timeout_s=budget.collection_window_s,
+        env_vars={"NHX_GYM_ENVIRONMENT_SHA256": approved, "DEEPSWE_CODEX_RUNTIME": "/job/work/runtime"},
+        env_secrets={"GYM_POLICY_API_KEY": SecretRef(root=f"{workspace}/{secret}")},
+        hydra_params=dict(
+            policy_base_url=url,
+            policy_model_name=MODEL,
+            policy_api_key="${oc.env:GYM_POLICY_API_KEY}",
+            use_absolute_ip=True,
+            absolute_ip_server_types=["responses_api_models"],
+            model_call_payloads="none",
+            policy_model={"responses_api_models": {"openai_model": {"port": 21001}}},
+        ),
+    )
+    return build_request(workspace, profile, run_id, suite, target, output_location)
+
+
+class Exhausted(RuntimeError):
+    """An active owned Job must be cancelled and reconciled."""
+
+
+class Budget:
+    """Observe the owner's read-only snapshot. A balance change never measures run cost."""
+
+    def __init__(self, path, *, clock=time.time):
+        self.path = path
+        self.clock = clock
+        self.latest = {"state": "unknown"}
+
+    def check(self, _timeout):
+        if self.latest["state"] == "exhausted":
+            raise Exhausted
+        self.latest = {"state": "unknown"}
+        try:
+            sample = json.loads(self.path.read_bytes())
+            at, amount, low = (sample[k] for k in ("observed_at", "remaining_usd", "low_usd"))
+            if (
+                all(type(x) in (int, float) and math.isfinite(x) for x in (at, amount, low))
+                and low >= 0
+                and 0 <= self.clock() - at <= 300
+            ):
+                self.latest = dict(
+                    state="exhausted" if amount <= 0 else "low" if amount <= low else "ok", observed_at=at
+                )
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+            pass
+        if self.latest["state"] == "exhausted":
+            raise Exhausted
+        return self.latest
+
+
+def preflight(client, request, env, budget, timeout):
+    models = ModelsClient.from_client(client).with_options(timeout=timeout, retry=RetryPolicy(max_retries=0))
+    provider = models.get_provider(workspace=WORKSPACE, name="deepswe-live").data()
+    validate_provider(provider, env["DEEPSWE_HUB_ORIGIN"], env["DEEPSWE_PROVIDER_ID"])
+    url = request.spec["target"]["hydra_params"]["policy_base_url"]
+    if models.get_provider_route_openai_url(provider) != url:
+        raise ValueError("Provider route differs from submitted route")
+    budget.check(timeout)
+    return probe(url, env["DEEPSWE_GATEWAY_TOKEN"], MODEL, "preflight")
+
+
+def _operations(row):
+    rid = row.get("_ng_rollout_id")
+    capture = (row.get("_nhx_collector_record") or {}).get("ng_model_call_capture", {})
+    calls = row.get("_nhx_model_calls", [])
+    if (
+        not isinstance(rid, str)
+        or not re.fullmatch("[a-f0-9]{32}", rid)
+        or capture.get("rollout_id") != rid
+        or capture.get("gaps")
+        or not calls
+    ):
+        raise ValueError("Incomplete private capture")
+    for index, (entry, raw) in enumerate(zip(capture["calls"], calls, strict=True)):
+        expected = dict(capture_file=rid + ".capture.jsonl", call_index=index, model_call_id=raw["model_call_id"])
+        request = raw.get("request") or {}
+        if (
+            entry.get("payload_ref") != expected
+            or not raw["model_call_id"]
+            or (raw.get("model_ref") or {}).get("name") != "policy_model"
+            or request.get("model") != "gpt-6-luna"
+            or (request.get("reasoning") or {}).get("effort") != "xhigh"
+            or not raw.get("model_operations")
+        ):
+            raise ValueError("Unattributable or downgraded model call")
+        yield from raw["model_operations"]
+
+
+def usage(rows, deliveries, *, required_rollouts=None):
+    """Gym emits <rollout>-<8 hex> in X-Request-Id. Its internal operation UUID stays private."""
+    evidence = {}
+    for item in deliveries:
+        match = re.fullmatch("([a-f0-9]{32})-[a-f0-9]{8}", item["request_id"])
+        if match:
+            evidence.setdefault(match[1], {}).setdefault(item["request_id"], []).append(item)
+    seen = set()
+    attributed = set()
+    confirmed = known = unknown = failures = 0
+    cost = 0.0
+    cost_known = True
+    for row in rows:
+        rid = row["_ng_rollout_id"]
+        calls = evidence.get(rid, {})
+        attempts = []
+        for operation in _operations(row):
+            key = operation["operation_id"]
+            if not key or key in seen:
+                raise ValueError("Duplicate model operation")
+            seen.add(key)
+            failures += operation.get("transport_failures") or 0
+            count = operation.get("http_attempts")
+            if type(count) is not int or count < 1:
+                unknown += 1
+            else:
+                attempts.append(count)
+        # One request ID per HTTP retry loop. An interrupted delivery and a
+        # subsequent Codex retry are separate calls on the same rollout.
+        sizes = [len(group) for group in calls.values()]
+        if len(sizes) > len(attempts) or any(
+            a > b for a, b in zip(sorted(sizes, reverse=True), sorted(attempts, reverse=True), strict=False)
+        ):
+            raise ValueError("Unexpected provider deliveries")
+        unknown += sum(attempts) - sum(sizes)
+        for group in calls.values():
+            for item in group:
+                if (
+                    item.get("provider") != "deepswe-live"
+                    or item.get("model") != MODEL
+                    or item.get("effort") != "xhigh"
+                    or type(item.get("delivered")) is not bool
+                ):
+                    raise ValueError("Unverified effective model or delivery")
+                if not item["delivered"]:
+                    continue
+                attributed.add(rid)
+                confirmed += 1
+                tokens = item.get("tokens")
+                if type(tokens) is int and tokens >= 0:
+                    known += tokens
+                else:
+                    unknown += 1
+                charge = item.get("cost_usd")
+                if type(charge) in (int, float) and math.isfinite(charge) and charge >= 0:
+                    cost += charge
+                else:
+                    cost_known = False
+    if required_rollouts and not required_rollouts <= attributed:
+        raise ValueError("A scored task has no matching delivery")
+    return dict(
+        deliveries=confirmed,
+        known_tokens=known,
+        unresolved=unknown,
+        transport_failures=failures,
+        attributed_rollouts=len(attributed),
+        cost_usd=cost if confirmed and cost_known and not unknown else None,
+    )
+
+
+def audit(rows, records, required_rollouts):
+    if not rows:
+        raise ValueError("No live checkpoints")
+    startup = rows[0]["_nhx_startup_probe"]
+    if (
+        startup.get("stage") != "startup"
+        or type(startup.get("tokens")) is not int
+        or startup["tokens"] <= 0
+        or not startup.get("request_id")
+        or any(r.get("_nhx_startup_probe") != startup for r in rows)
+    ):
+        raise ValueError("Inconsistent host probes")
+    return usage(rows, records, required_rollouts=required_rollouts) | {"startup_tokens": startup["tokens"]}

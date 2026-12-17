@@ -489,6 +489,25 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(_RefuseRedirect)
 def _preflight_policy_credential(global_config: dict[str, Any]) -> None:
     """Reject a bad policy credential before Gym's servers are built."""
     base_url, api_key, model_name = _resolved_policy_route(global_config)
+    if "DEEPSWE_CODEX_RUNTIME" in os.environ:
+        from sandboxed_gym.runtime.deepswe_policy import probe
+
+        work = Path(os.environ.get("NHX_WORK_PATH", "/job/work"))
+        capture = model_call_capture_dir(str(work))
+        if (
+            global_config.get(MODEL_CALL_CAPTURE_DIR_KEY) != capture
+            or global_config.get(OBSERVABILITY_ENABLED_KEY) is not True
+            or global_config.get("model_call_payloads") != "none"
+            or global_config.get("policy_api_key") != "${oc.env:GYM_POLICY_API_KEY}"
+            or not isinstance(global_config.get("policy_base_url"), str)
+            or not isinstance(global_config.get("policy_model_name"), str)
+        ):
+            raise ValueError("Missing DeepSWE capture or routing configuration")
+        with tempfile.TemporaryFile(dir=capture):
+            pass
+        with (work / "startup-probe.json").open("x") as out:
+            json.dump(probe(base_url, api_key, model_name, "startup"), out)
+        return
     if not base_url or not api_key or not model_name:
         return
 
@@ -1463,6 +1482,11 @@ async def _collect_rollout_results(
     # It stamps the task/rollout IDs required by legacy environment adapters.
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
     evidence = RolloutEvidence(examples) if os.environ.get("NHX_GYM_RECORD_ROLLOUTS") == "1" else None
+    startup = None
+    if "DEEPSWE_CODEX_RUNTIME" in os.environ:
+        if not evidence or not examples[0].get("_ng_rollout_id") or not capture_dir:
+            raise ValueError("Missing live rollout identity or capture")
+        startup = json.loads((Path(os.environ.get("NHX_WORK_PATH", "/job/work")) / "startup-probe.json").read_bytes())
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
         # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
@@ -1480,6 +1504,8 @@ async def _collect_rollout_results(
     options: dict[str, Any] = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
     if evidence:
         options.update(evidence.options())
+        if startup is not None:
+            options.update(include_model_call_payloads=True, delete_model_call_capture=False)
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
         if evidence or route_failures_to_sidecar:
@@ -1487,6 +1513,8 @@ async def _collect_rollout_results(
         result = _with_row_identity(nemo_gym_result, row)
         if evidence:
             evidence.attach(row, result)
+        if startup is not None:
+            result["_nhx_startup_probe"] = startup
         if capture_dir is not None:
             calls, spent = _read_capture(capture_dir, result, budget=remaining)
             if calls:

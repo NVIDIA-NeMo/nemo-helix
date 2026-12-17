@@ -6,6 +6,7 @@
 import asyncio
 import io
 import json
+import os
 import tarfile
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -166,7 +167,7 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
             )
             result.persist(directory / "agent-eval-results", write_dashboard=False)
     run.remaining()
-    return summary(
+    result = summary(
         recovered.task_ids,
         recovered.rows,
         scores,
@@ -174,4 +175,22 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
         weekly=weekly,
         failed=failed,
         min_partial_coverage=min_partial_coverage,
-    ), recovered.teardown
+    )
+    if live:
+        from .live import audit
+
+        try:
+            source = Path(os.environ.get("DEEPSWE_DELIVERIES", "/budget/deliveries")) / f"{run.run_id}.json"
+            records = json.loads(source.read_bytes()) if source.is_file() else []
+            required = {
+                recovered.rows[i]["_ng_rollout_id"]
+                for i, item in enumerate(result["tasks"])
+                if item["reward"] is not None
+            }
+            evidence = audit(list(recovered.rows.values()), records, required)
+            result.update(evidence)
+            if evidence["unresolved"]:
+                result.update(verdict="failed", cause="unresolved_usage")
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            result.update(verdict="failed", cause="invalid_model_evidence")
+    return result, recovered.teardown
