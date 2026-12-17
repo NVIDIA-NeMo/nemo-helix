@@ -28,6 +28,7 @@ import {
   memo,
   useCallback,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -118,7 +119,9 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
     }, [filteredRows, sortingState]);
 
     const sortedRowsRef = useRef(sortedRows);
-    sortedRowsRef.current = sortedRows;
+    useLayoutEffect(() => {
+      sortedRowsRef.current = sortedRows;
+    }, [sortedRows]);
     const selectRow = useCallback(
       (row: PreviewRow) => {
         const visibleRows = sortedRowsRef.current;
