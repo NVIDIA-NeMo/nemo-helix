@@ -18,6 +18,18 @@ builder:
 
 networkPolicies:
   enabled: true
+  envoyProxy:
+    extraIngress:
+      - from:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: ingress-nginx
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/component: controller
+        ports:
+          - protocol: TCP
+            port: 8080
   tlsEndpoint:
     ipBlocks:
       - cidr: 10.20.30.40/32

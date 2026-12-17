@@ -1,0 +1,239 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: network-policies-workload-identity-tls
+spec:
+  timeouts:
+    apply: 30s
+    assert: 2m
+    cleanup: 2m
+    delete: 2m
+  steps:
+    - name: assert workload identity network policies rendered
+      try:
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-api-ingress
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-envoy-ingress
+              spec:
+                policyTypes:
+                  - Ingress
+        - assert:
+            resource:
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: nemo-helix-jobs-egress
+              spec:
+                policyTypes:
+                  - Egress
+
+    - name: create tls-terminating proxy target
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: nhx-np-tls-gateway
+              spec:
+                selector:
+                  app: nhx-np-tls-gateway
+                ports:
+                  - name: https
+                    port: 443
+                    targetPort: https
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-tls-gateway
+                labels:
+                  app: nhx-np-tls-gateway
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-cert
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                containers:
+                  - name: tls-proxy
+                    image: docker.io/library/python:3.12-alpine
+                    ports:
+                      - name: https
+                        containerPort: 443
+                    volumeMounts:
+                      - name: tls-cert
+                        mountPath: /etc/tls
+                        readOnly: true
+                    readinessProbe:
+                      tcpSocket:
+                        port: https
+                      initialDelaySeconds: 1
+                      periodSeconds: 2
+                    command:
+                      - python
+                      - -c
+                      - |
+                        import http.server
+                        import ssl
+                        import urllib.error
+                        import urllib.request
+
+                        class ProxyHandler(http.server.BaseHTTPRequestHandler):
+                            def do_GET(self):
+                                url = f"http://nemo-helix-envoy:8080{self.path}"
+                                try:
+                                    with urllib.request.urlopen(url, timeout=5) as resp:
+                                        body = resp.read()
+                                        self.send_response(resp.status)
+                                        self.send_header("Content-Length", str(len(body)))
+                                        self.end_headers()
+                                        self.wfile.write(body)
+                                except urllib.error.HTTPError as err:
+                                    body = err.read()
+                                    self.send_response(err.code)
+                                    self.send_header("Content-Length", str(len(body)))
+                                    self.end_headers()
+                                    self.wfile.write(body)
+
+                        server = http.server.ThreadingHTTPServer(("0.0.0.0", 443), ProxyHandler)
+                        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                        ctx.load_cert_chain("/etc/tls/tls.crt", "/etc/tls/tls.key")
+                        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+                        server.serve_forever()
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-tls-gateway
+            for:
+              condition:
+                name: Ready
+                value: "True"
+            timeout: 2m
+
+    - name: assert job reaches helix over https through envoy
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-managed-job-https-gateway
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+              spec:
+                restartPolicy: Never
+                volumes:
+                  - name: tls-ca
+                    secret:
+                      secretName: nhx-np-tls-gateway-cert
+                      items:
+                        - key: tls.crt
+                          path: tls.crt
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    volumeMounts:
+                      - name: tls-ca
+                        mountPath: /etc/tls
+                        readOnly: true
+                    command:
+                      - curl
+                      - -fsS
+                      - --cacert
+                      - /etc/tls/tls.crt
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - https://nhx-np-tls-gateway:443/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-managed-job-https-gateway
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Succeeded
+            timeout: 2m
+
+    - name: assert direct job to api and unlabelled to envoy are blocked
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-managed-job-direct-api-blocked
+                labels:
+                  app: nemo-job
+                  nhx.nvidia.com/managed_by: jobs-controller
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-api:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-managed-job-direct-api-blocked
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: nhx-np-denied-envoy
+                labels:
+                  app: nhx-network-policy-probe
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: curl
+                    image: curlimages/curl:8.11.1
+                    command:
+                      - curl
+                      - -fsS
+                      - --connect-timeout
+                      - "8"
+                      - --max-time
+                      - "8"
+                      - http://nemo-helix-envoy:8080/health/ready
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: nhx-np-denied-envoy
+            for:
+              jsonPath:
+                path: "{.status.phase}"
+                value: Failed
+            timeout: 2m

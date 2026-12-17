@@ -764,3 +764,29 @@ def test_long_fullname_preserves_distinct_network_policy_suffixes() -> None:
     for suffix in ("-builder-sandbox", "-builder-steps-ingress", "-builder-steps-egress", "-builder-control-egress"):
         matches = [name for name in build_names if name.endswith(suffix)]
         assert len(matches) == 1, f"Expected exactly one build policy ending with {suffix}, got {build_names}"
+
+
+def test_ci_workload_identity_example_wires_ingress_controller_to_envoy_and_tls_endpoint() -> None:
+    policies = network_policies(
+        render(
+            "-f",
+            str(CHART / "ci/39-network-policies-workload-identity-multins.yaml"),
+            namespace="helix",
+        )
+    )
+
+    ingress_controller_peer = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/component": "controller"}},
+    }
+
+    # Workloads can reach the ingress controller on TLS :443.
+    assert ingress_controller_peer in egress_peers(policies[(None, "customer-nemo-helix-jobs-egress")])
+    assert ingress_controller_peer in egress_peers(policies[("helix-jobs", "customer-nemo-helix-jobs-egress")])
+
+    # Envoy accepts forwarded traffic from the same ingress controller on TCP 8080.
+    envoy_policy = policies[(None, "customer-nemo-helix-envoy-ingress")]
+    assert any(
+        ingress_controller_peer in rule.get("from", []) and {"protocol": "TCP", "port": 8080} in rule.get("ports", [])
+        for rule in envoy_policy["spec"].get("ingress", [])
+    )
