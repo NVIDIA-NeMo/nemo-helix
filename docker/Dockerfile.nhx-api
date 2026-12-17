@@ -73,8 +73,11 @@ RUN /app/.venv/bin/python -c 'import switchyard_rust; import nemo_switchyard.mid
 RUN /app/.venv/bin/pip --version && \
     test "$(ls -d /app/.venv/lib/python3.13/site-packages/pip-*.dist-info | wc -l)" -eq 1
 
+RUN --mount=from=regorus-pdp-artifacts,source=/artifacts,target=/wheels,readonly \
+    uv pip install --python /app/.venv/bin/python --no-deps --no-index /wheels/*.whl
 # Fail the image build if the installed auth package cannot see its generated policy.
 RUN /app/.venv/bin/python -c 'from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm; ensure_embedded_policy_wasm(auto_build=False)'
+RUN /app/.venv/bin/python -c 'from nhx.core.auth.app.embedded_pdp.regorus import load_program; load_program()'
 
 # The Models controller uses this image for weight pulls. Check the packaged
 # entry point and its locked Hugging Face dependencies during every image build.

@@ -15,8 +15,11 @@ COPY --from=nhx-workspace . .
 COPY --from=policy-wasm-artifacts /artifacts/policy.wasm /app/services/core/auth/src/nhx/core/auth/assets/policy.wasm
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --only-group core-services --no-editable
+RUN --mount=from=regorus-pdp-artifacts,source=/artifacts,target=/wheels,readonly \
+    uv pip install --python /app/.venv/bin/python --no-deps --no-index /wheels/*.whl
 # Fail the image build if the installed auth package cannot see its generated policy.
 RUN /app/.venv/bin/python -c 'from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm; ensure_embedded_policy_wasm(auto_build=False)'
+RUN /app/.venv/bin/python -c 'from nhx.core.auth.app.embedded_pdp.regorus import load_program; load_program()'
 # Pre-install DuckDB aws + httpfs so OTLP log ingestion works without outbound network.
 # Download the extension artifacts directly over HTTPS and install from local files
 # because DuckDB's default remote INSTALL path can be blocked or flaky in some build environments.

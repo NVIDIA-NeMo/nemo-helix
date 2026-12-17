@@ -638,7 +638,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         default="embedded",
         description=(
             "Policy Decision Point provider: "
-            "'embedded' for auth service's built-in WASM engine, "
+            "'embedded' for the Auth service's built-in evaluator, "
             "'opa' for external OPA sidecar."
         ),
     )
@@ -664,6 +664,14 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         description=(
             "Allow unsigned JWTs (`alg=none`) for local development/testing. "
             "Disabled by default and should not be enabled in production."
+        ),
+    )
+
+    embedded_pdp_backend: Literal["wasmtime", "regorus", "auto"] = Field(
+        default="wasmtime",
+        description=(
+            "Embedded policy evaluator. Auto selects Regorus when its extension is installed "
+            "and falls back to Wasmtime when the extension is absent."
         ),
     )
 

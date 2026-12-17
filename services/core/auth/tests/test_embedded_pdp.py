@@ -6,6 +6,8 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from queue import Queue
@@ -363,10 +365,13 @@ class TestPolicyLoading:
         assert errors.empty(), errors.get()
         worker_policy = policies.get_nowait()
         assert worker_policy is not main_policy
+        assert isinstance(main_policy, OPAPolicy)
+        assert isinstance(worker_policy, OPAPolicy)
         assert worker_policy._owner_thread_id != main_policy._owner_thread_id
 
     def test_policy_runtime_rejects_cross_thread_use(self):
         policy = get_policy()
+        assert isinstance(policy, OPAPolicy)
         errors = Queue()
 
         def evaluate_leaked_policy():
@@ -1418,7 +1423,8 @@ class TestWasmNativeBuiltins:
     def test_policy_wasm_requires_no_host_builtins(self):
         """The compiled policy must not depend on any host-provided builtin."""
         policy = get_policy()
-        required = policy._read_json(policy.exports["builtins"](policy.store))
+        assert isinstance(policy, OPAPolicy)
+        required = policy._read_json(policy._export_func("builtins")(policy.store))
         assert required == {}, (
             f"policy.wasm requires host builtins {list(required)} which the embedded "
             "engine stubs out — rewrite the policy using wasm-native builtins only "
@@ -1517,15 +1523,17 @@ async def test_policy_reload_only_publishes_complete_document(static_authz_data,
 
     applied: list[bool] = []
 
-    def record(data):
+    publish = pdp_data.set_policy_data_if_version
+
+    def record(data, version):
         applied.append(bool(data["authz"].get("principals")))
-        set_policy_data(data)
+        return publish(data, version)
 
     if preloaded:
         set_policy_data(full)
     monkeypatch.setattr(pdp_data, "_read_role_bindings", read)
     monkeypatch.setattr(pdp_data, "build_authorization_data", build)
-    monkeypatch.setattr(pdp_data, "set_policy_data", record)
+    monkeypatch.setattr(pdp_data, "set_policy_data_if_version", record)
 
     assert await pdp_data.load_policy_data()
     assert applied == [True]
@@ -1706,3 +1714,146 @@ def test_group_member_reports_require_service_actor(static_authz_data, delegated
     request["principal_id"] = "human"
     request.pop("on_behalf_of_principal_id", None)
     assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "request_data"),
+    [
+        ("allow", {"method": "GET", "path": "/health/live"}),
+        ("allow", {"method": "GET", "path": "/apis/models/v2/workspaces/test-workspace/models"}),
+        (
+            "allow",
+            {
+                "principal_id": "viewer@example.com",
+                "method": "GET",
+                "path": "/apis/models/v2/workspaces/test-workspace/models",
+            },
+        ),
+        (
+            "allow",
+            {
+                "principal_id": "service:models",
+                "on_behalf_of_principal_id": "viewer@example.com",
+                "method": "POST",
+                "path": "/apis/models/v2/workspaces/test-workspace/models",
+            },
+        ),
+        (
+            "has_permissions",
+            {"principal_id": "viewer@example.com", "workspace": "test-workspace", "permissions": ["models.create"]},
+        ),
+        (
+            "has_permissions",
+            {
+                "principal_id": "viewer@example.com",
+                "workspaces": ["test-workspace", "unknown-workspace"],
+                "permissions": ["models.read"],
+            },
+        ),
+        ("has_role", {"principal_id": "viewer@example.com", "workspace": "test-workspace", "role": "Viewer"}),
+        ("has_role", {"principal_id": "unknown@example.com", "workspace": "test-workspace", "role": "Viewer"}),
+    ],
+)
+def test_regorus_matches_wasmtime(
+    minimal_authz_data: dict[str, Any], entrypoint: str, request_data: dict[str, Any]
+) -> None:
+    pytest.importorskip("helix_regorus_pdp")
+    from nhx.common.config import Configuration
+    from nhx.core.auth.config import AuthServiceConfig
+
+    set_policy_data(minimal_authz_data)
+    expected = evaluate(entrypoint, request_data)
+
+    Configuration.set_override(AuthServiceConfig(embedded_pdp_backend="regorus"))
+    try:
+        reload_policy()
+        set_policy_data(minimal_authz_data)
+        assert evaluate(entrypoint, request_data) == expected
+    finally:
+        Configuration.clear_override(AuthServiceConfig)
+
+
+def test_regorus_auto_falls_back_only_when_extension_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from importlib.machinery import ModuleSpec
+
+    from nhx.core.auth.app.embedded_pdp import engine
+
+    engine.uses_regorus.cache_clear()
+    monkeypatch.setattr(engine, "find_spec", lambda module: None)
+    try:
+        assert not engine.uses_regorus("auto")
+        with pytest.raises(PolicyEngineError, match="Regorus is unavailable"):
+            engine.uses_regorus("regorus")
+
+        engine.uses_regorus.cache_clear()
+        monkeypatch.setattr(engine, "find_spec", lambda module: ModuleSpec(module, None))
+        assert engine.uses_regorus("auto")
+        assert engine.uses_regorus("regorus")
+    finally:
+        engine.uses_regorus.cache_clear()
+
+
+def test_failed_install_keeps_last_usable_policy(
+    minimal_authz_data: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nhx.core.auth.app.embedded_pdp.engine import get_published_policy_version
+
+    set_policy_data(minimal_authz_data)
+    version = get_published_policy_version()
+    request = {"method": "GET", "path": "/health/live"}
+
+    def fail_install(self: OPAPolicy, data: dict[str, Any]) -> None:
+        raise RuntimeError("installation failed")
+
+    monkeypatch.setattr(OPAPolicy, "set_data", fail_install)
+    with pytest.raises(RuntimeError, match="installation failed"):
+        set_policy_data(minimal_authz_data)
+
+    assert get_published_policy_version() == version
+    assert evaluate("allow", request)["allowed"] is True
+
+
+_LIMITS_POLICY = """
+package authz
+import rego.v1
+allow := {"allowed": count([x | some x in numbers.range(0, input.end); x % 2 == 0]) > 0}
+has_permissions := {"allowed": false}
+has_role := {"has_role": false}
+"""
+
+
+def test_regorus_execution_timeout() -> None:
+    binding = pytest.importorskip("helix_regorus_pdp")
+    program = binding.PolicyProgram([("limits.rego", _LIMITS_POLICY)])
+    runtime = program.runtime(2, 256 * 1024 * 1024)
+    runtime.set_data("{}")
+    with pytest.raises(RuntimeError, match="(?i)time"):
+        runtime.allow('{"end":1000000}')
+
+    assert json.loads(runtime.allow('{"end":1}')) == {"allowed": True}
+
+
+def test_regorus_native_memory_budget() -> None:
+    pytest.importorskip("helix_regorus_pdp")
+    # The native budget is process-wide. Exercise a smaller budget in an isolated process.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from helix_regorus_pdp import PolicyProgram
+
+program = PolicyProgram([("limits.rego", sys.argv[1])])
+runtime = program.runtime(5000, 2 * 1024 * 1024)
+runtime.set_data("{}")
+runtime.allow('{"end":1000000}')
+""",
+            _LIMITS_POLICY,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 1
+    assert "memory limit" in result.stderr.lower()

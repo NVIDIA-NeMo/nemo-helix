@@ -468,7 +468,7 @@ def test_embedded_auth_preflight_invokes_policy_wasm_helper(monkeypatch):
 
     monkeypatch.setattr(policy_wasm, "ensure_embedded_policy_wasm", lambda *, auto_build: calls.append(auto_build))
 
-    server.preflight_embedded_auth_policy_wasm(auth_cfg)
+    server.preflight_embedded_auth_policy(auth_cfg)
 
     assert calls == [False]
 
@@ -487,7 +487,7 @@ def test_embedded_auth_preflight_skips_when_not_needed(auth_cfg, monkeypatch):
 
     monkeypatch.setattr(policy_wasm, "ensure_embedded_policy_wasm", lambda *, auto_build: calls.append(auto_build))
 
-    server.preflight_embedded_auth_policy_wasm(auth_cfg)
+    server.preflight_embedded_auth_policy(auth_cfg)
 
     assert calls == []
 
@@ -497,9 +497,7 @@ def test_run_server_runs_embedded_auth_preflight():
     calls: list[AuthConfig] = []
     with (
         patch("nhx.platform_runner.server.get_auth_config", return_value=auth_cfg),
-        patch(
-            "nhx.platform_runner.server.preflight_embedded_auth_policy_wasm", side_effect=lambda cfg: calls.append(cfg)
-        ),
+        patch("nhx.platform_runner.server.preflight_embedded_auth_policy", side_effect=lambda cfg: calls.append(cfg)),
         patch("nhx.platform_runner.server.create_app", return_value=FastAPI()) as create_app,
         patch("nhx.platform_runner.server.setup_fastapi_instrumentations"),
         patch("nhx.platform_runner.server.uvicorn_run") as uvicorn_run,
@@ -516,7 +514,7 @@ def test_run_server_can_bind_tcp_and_unix_domain_socket():
     auth_cfg = _make_auth_config(enabled=True)
     with (
         patch("nhx.platform_runner.server.get_auth_config", return_value=auth_cfg),
-        patch("nhx.platform_runner.server.preflight_embedded_auth_policy_wasm"),
+        patch("nhx.platform_runner.server.preflight_embedded_auth_policy"),
         patch("nhx.platform_runner.server.create_app", return_value=FastAPI()),
         patch("nhx.platform_runner.server.setup_fastapi_instrumentations"),
         patch("nhx.platform_runner.server._run_server_on_bound_sockets") as run_bound_sockets,
@@ -535,7 +533,7 @@ def test_run_server_can_bind_tcp_and_unix_domain_socket():
 
 def test_run_server_ipv6_uses_explicit_sockets():
     with (
-        patch.object(server, "preflight_embedded_auth_policy_wasm"),
+        patch.object(server, "preflight_embedded_auth_policy"),
         patch.object(server, "create_app", return_value=FastAPI()),
         patch.object(server, "setup_fastapi_instrumentations"),
         patch.object(server, "docker_listener_host", return_value=None),
@@ -549,7 +547,7 @@ def test_run_server_ipv6_uses_explicit_sockets():
 
 def test_reload_ipv6_uses_explicit_sockets():
     with (
-        patch.object(server, "preflight_embedded_auth_policy_wasm"),
+        patch.object(server, "preflight_embedded_auth_policy"),
         patch.object(server, "docker_listener_host", return_value=None),
         # Stop at the bind: the behavior under test is selecting explicit IPv6
         # sockets, not starting the file watcher or spawning a child process.
@@ -625,7 +623,7 @@ def test_run_server_with_reload_sets_keep_alive_timeout():
     auth_cfg = _make_auth_config(enabled=True)
     with (
         patch("nhx.platform_runner.server.get_auth_config", return_value=auth_cfg),
-        patch("nhx.platform_runner.server.preflight_embedded_auth_policy_wasm"),
+        patch("nhx.platform_runner.server.preflight_embedded_auth_policy"),
         patch("nhx.platform_runner.server.uvicorn_run") as uvicorn_run,
     ):
         server.run_server_with_reload(
@@ -848,7 +846,7 @@ def test_non_get_root_still_requires_auth():
 def test_run_server_owns_docker_and_loopback_listener_together(monkeypatch):
     monkeypatch.setattr(server, "docker_listener_host", lambda host: "172.17.0.1")
     with (
-        patch.object(server, "preflight_embedded_auth_policy_wasm"),
+        patch.object(server, "preflight_embedded_auth_policy"),
         patch.object(server, "create_app", return_value=FastAPI()),
         patch.object(server, "setup_fastapi_instrumentations"),
         patch.object(server, "_run_server_on_bound_sockets") as serve,

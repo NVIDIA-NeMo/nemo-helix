@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+FROM rust:1.95-bookworm AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /uvx /usr/local/bin/
+ARG TARGETARCH
+WORKDIR /build
+COPY native/regorus-pdp/ ./
+RUN --mount=type=cache,id=helix-regorus-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=helix-regorus-target-${TARGETARCH},target=/build/target,sharing=locked \
+    uvx --python 3.13 maturin==1.16.0 build --release --locked --out /artifacts
+
+FROM scratch AS regorus-pdp-artifacts
+COPY --from=builder /artifacts/ /artifacts/

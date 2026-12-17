@@ -20,7 +20,9 @@ from nhx.core.auth.api.v2.bundle import endpoints as bundle
 from nhx.core.auth.api.v2.discovery import endpoints as discovery
 from nhx.core.auth.api.v2.iam import endpoints as iam
 from nhx.core.auth.app.embedded_pdp.data import apply_embedded_policy_document
+from nhx.core.auth.app.embedded_pdp.engine import uses_regorus
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
+from nhx.core.auth.app.embedded_pdp.regorus import load_program
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker import routes as oidc_broker
 from nhx.core.entities.app.repository import dispose_async_engine
@@ -98,7 +100,12 @@ class AuthService(Service[AuthServiceConfig]):
         except InvalidTokenError as exc:
             logger.warning("Kubernetes workload issuer discovery failed at startup: %s", exc)
         if config.policy_decision_point_provider == "embedded":
-            ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
+            if uses_regorus(config.embedded_pdp_backend):
+                load_program()
+                logger.info("Using Regorus for embedded authorization")
+            else:
+                ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
+                logger.info("Using Wasmtime for embedded authorization")
 
     async def _start_refresh_loop(self) -> asyncio.Task:
         """Start background task to periodically refresh policy data."""

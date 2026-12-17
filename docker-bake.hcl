@@ -782,6 +782,7 @@ target "nhx-api-docker" {
     nhx-studio-ui             = "target:nhx-studio-ui"
     nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
+    regorus-pdp-artifacts     = "target:regorus-pdp-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
   }
@@ -811,6 +812,7 @@ target "nhx-agents-deepagents-e2e-docker" {
     nhx-studio-ui             = "target:nhx-studio-ui"
     nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
+    regorus-pdp-artifacts     = "target:regorus-pdp-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
   }
@@ -838,6 +840,7 @@ target "nhx-core-docker" {
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
+    regorus-pdp-artifacts     = "target:regorus-pdp-artifacts"
     root-busybox              = "target:root-busybox"
   }
   args = {
@@ -1368,6 +1371,13 @@ variable "OPA_DOWNLOAD_MAX_TIME" {
 
 variable "OPA_DOWNLOAD_RETRY_MAX_TIME" {
   default = ""
+}
+
+target "regorus-pdp-artifacts" {
+  target     = "regorus-pdp-artifacts"
+  context    = "."
+  dockerfile = "docker/base/Dockerfile.regorus-pdp"
+  platforms  = get_platforms()
 }
 
 # Auth policy WASM bundle (built from Rego during container build; multi-arch).

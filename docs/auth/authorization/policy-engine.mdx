@@ -23,11 +23,11 @@ For each request, the authorization middleware:
 
 ## Embedded PDP (Default)
 
-The embedded PDP uses a WASM-compiled Rego policy engine built into the auth service. No external OPA sidecar is required.
+The embedded PDP evaluates Rego inside Auth. Wasmtime runs the compiled policy by default. Release Auth containers also include the Regorus evaluator.
 
 ### How It Works
 
-- Rego policy files are compiled into the `policy.wasm` artifact loaded by the auth service
+- Wasmtime loads the compiled `policy.wasm` artifact. Regorus prepares the packaged Rego modules when Auth starts.
 - Policy data (role bindings, workspace visibility, endpoint permissions) is served by the auth service
 - Data is refreshed on a configurable interval (default: 30 seconds)
 - When a workspace-scoped check is denied, the auth service reloads that workspace's role bindings from the database and evaluates once more, so a grant written by another auth replica takes effect before the next refresh. Reloads per workspace are limited by `deny_refresh_min_interval_seconds` (default: 1 second); set `deny_refresh_enabled: false` to turn this off
@@ -39,9 +39,18 @@ auth:
  enabled: true
  policy_decision_point_provider: "embedded"
  policy_decision_point_base_url: "http://auth:8000"
+ embedded_pdp_backend: wasmtime
  embedded_pdp_auto_build_wasm: true
  policy_data_refresh_interval: 30 # seconds
 ```
+
+| `auth.embedded_pdp_backend` | Startup behavior |
+| --- | --- |
+| `wasmtime` | Use the compiled OPA policy in Wasmtime. This is the default. |
+| `regorus` | Use the native Regorus extension. Auth requires the extension and a loadable policy at startup. |
+| `auto` | Use Regorus if the extension is installed. If it is absent, log the reason and start with Wasmtime. |
+
+Restart Auth to switch backend or load updated Rego modules. Role-binding and workspace data refresh during operation. Regorus uses `embedded_pdp_regorus_timeout_ms` for its cooperative evaluation timeout and `embedded_pdp_memory_limit_mb` for its process-wide native allocation budget. Wasmtime uses its fuel and linear memory settings.
 
 ### PDP URL Format
 
