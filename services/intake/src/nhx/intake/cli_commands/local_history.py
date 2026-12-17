@@ -317,6 +317,10 @@ def read_session(path: Path, source: LocalHistorySource, *, project_path: Path |
         raise ValueError(f"{path}:{line_number}: {exc}") from exc
     if source == "codex":
         meta = next((_object(r.get("payload")) for r in records if r.get("type") == "session_meta"), {})
+        # Guardian receives synthetic prompts containing a copy of the parent thread's history.
+        subagent = _object(_object(meta.get("source")).get("subagent"))
+        if meta.get("thread_source") == "guardian_review" or subagent.get("other") == "guardian":
+            return []
         session_id = _string(meta.get("id")) or path.stem
         cwd = _string(meta.get("cwd"))
         if project_path is not None and (cwd is None or not Path(cwd).is_relative_to(project_path)):

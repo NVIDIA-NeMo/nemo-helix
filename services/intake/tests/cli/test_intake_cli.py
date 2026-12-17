@@ -1178,6 +1178,19 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
         records = claude_records
     path.parent.mkdir()
     path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    if source == "codex":
+        for index, metadata in enumerate(
+            [{"thread_source": "guardian_review"}, {"source": {"subagent": {"other": "guardian"}}}]
+        ):
+            review = [
+                codex_record("session_meta", id=f"review-{index}", cwd=str(tmp_path), **metadata),
+                codex_record("event_msg", type="task_started", turn_id="review-turn"),
+                codex_record("event_msg", type="user_message", message="Assess the parent thread's tool call."),
+                codex_record("event_msg", type="task_complete", last_agent_message="Approved"),
+            ]
+            path.with_name(f"rollout-review-{index}.jsonl").write_text(
+                "\n".join(map(json.dumps, review)), encoding="utf-8"
+            )
 
     command = ["ingest", source, "create", "--directory", str(tmp_path), *args]
     for workspace_args in ([], ["--workspace", "default"]):
@@ -1187,6 +1200,7 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
 
     result, recorder = intake_cli.run(command + ["--workspace", "history"], [httpx.Response(201)])
     assert result.exit_code == 0, result.output
+    assert len(recorder.requests) == 1
     assert recorder.last.url.path == "/apis/intake/v2/workspaces/history/ingest/spans"
     body = json.loads(recorder.last.content)
     assert body["source"] == source
