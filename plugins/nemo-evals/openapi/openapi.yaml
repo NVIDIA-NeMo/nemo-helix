@@ -6372,9 +6372,10 @@ components:
           minLength: 1
         model_type:
           type: string
+          pattern: ^\S+$
           title: Model Type
-          description: Model-type config (--model-type). `inference_provider` speaks
-            OpenAI-compatible chat; `openai_model` uses the OpenAI Responses API.
+          description: Use `none` for a model-free agent. `inference_provider` speaks
+            OpenAI-compatible chat. `openai_model` uses the OpenAI Responses API.
           default: inference_provider
         bind_resources_server:
           type: boolean

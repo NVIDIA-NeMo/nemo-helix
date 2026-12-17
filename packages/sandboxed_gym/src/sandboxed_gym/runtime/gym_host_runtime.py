@@ -1165,7 +1165,12 @@ def _compose_gym_config_with_environment_package(
     if not isinstance(selection, dict):
         raise RuntimeError("A mounted environment package requires Gym component selection metadata")
 
-    required_string_fields = ["agent_instance", "model_config"]
+    required_string_fields = ["agent_instance"]
+    if gym_config.get("_nhx_model_free") is True:
+        if "model_config" in selection:
+            raise RuntimeError("A model-free Gym environment cannot select model_config")
+    else:
+        required_string_fields.append("model_config")
     # A self-scoring agent has neither field. If a server is selected, its instance and
     # fallback path must travel together, just as they did before selection became optional.
     if "resources_server_instance" in selection or "resources_server_config" in selection:
@@ -1201,8 +1206,9 @@ def _compose_gym_config_with_environment_package(
             )
         config_paths.append(agent_config)
 
-    # Custom models are not allowed. Always load the image's model YAML.
-    config_paths.append(str(selection["model_config"]))
+    # When selected, the model YAML always comes from the image.
+    if "model_config" in selection:
+        config_paths.append(str(selection["model_config"]))
     resources_server_instance = selection.get("resources_server_instance")
 
     # Resources servers use the same package-first fallback rule as agents.
@@ -1263,7 +1269,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
         os.environ.get("NHX_WORK_PATH", "/job/work"),
     )
 
-    _preflight_policy_credential(global_config)
+    if global_config.pop("_nhx_model_free", False) is not True:
+        _preflight_policy_credential(global_config)
 
     # Import after the package is wired in: Gym reads extra search roots at import time.
     from nemo_gym.cli.env import RunHelper

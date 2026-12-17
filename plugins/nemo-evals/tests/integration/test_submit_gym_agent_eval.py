@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import sys
 import uuid
+from typing import TypedDict
 
 import cloudpickle
 import httpx
@@ -115,7 +116,16 @@ def _stored_taskset(client: Evaluator) -> str:
     return taskset_name
 
 
-def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subprocess_platform: str) -> None:
+class _ModelSelection(TypedDict, total=False):
+    model_type: str
+
+
+@pytest.mark.parametrize(
+    "selection", [{}, {"model_type": "none"}, {"model_type": "inference_provider"}, {"model_type": "openai_model"}]
+)
+def test_a_live_gym_runner_submits_and_round_trips_through_the_service(
+    subprocess_platform: str, selection: _ModelSelection
+) -> None:
     client = _evaluator(subprocess_platform)
     taskset_name = _stored_taskset(client)
 
@@ -133,6 +143,7 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
             hydra_params={"simple_agent": {"responses_api_agents": {"x": 1}}},
             env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"},
             reward_key="score",
+            **selection,
         )
     )
 
@@ -165,6 +176,12 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
     # The target survived as a Gym target carrying the runner's own settings, rather than defaults
     # or a different kind.
     assert target["kind"] == "gym"
+    expected = selection.get("model_type", "inference_provider")
+    assert target["model_type"] == expected
+    listed = httpx.get(f"{subprocess_platform}/apis/evals/v2/workspaces/{WORKSPACE}/agent-evaluate/jobs", timeout=30)
+    listed.raise_for_status()
+    stored = next(item for item in listed.json()["data"] if item["name"] == job.name)
+    assert stored["spec"]["target"]["model_type"] == expected
     assert target["resources_server"] == "mcqa"
     assert target["num_repeats"] == 3
     assert target["concurrency"] == 7

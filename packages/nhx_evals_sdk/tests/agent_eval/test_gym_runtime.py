@@ -2695,3 +2695,24 @@ def test_trace_identity_uses_one_run_id_per_runtime_invocation(
     else:
         assert identities == [{run_id}, {run_id}]
         assert traces[0] == traces[1]
+
+
+def test_model_free_sdk_omits_model_selector(tmp_path):
+    config = _config(model_type="none", bind_resources_server=False)
+    assert "--model-type" not in selection_args(config, tmp_path)
+    assert GymRuntimeConfig.model_validate(config.model_dump(exclude_none=True)).model_type == "none"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"model_type": None},
+        {"model_type": "  "},
+        {"model_type": ""},
+        {"model_type": "none", "hydra_params": {"policy_model_name": "model"}},
+        {"model_type": "none", "hydra_params": {"agent.model_server.name": "policy_model"}},
+    ],
+)
+def test_sdk_rejects_invalid_model_type_or_conflict(fields):
+    with pytest.raises(ValueError):
+        _config(**fields)

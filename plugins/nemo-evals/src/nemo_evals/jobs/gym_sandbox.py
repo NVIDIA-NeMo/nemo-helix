@@ -118,8 +118,10 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     command line accepts. Here the config *is* a dict, so the nested form is passed through as-is --
     fewer conversions, and no quoting grammar to get wrong.
     """
-    model_config = _asset_config_path("responses_api_models", target.model_type)
-    config_paths = [model_config]
+    model_config = (
+        None if target.model_type == "none" else _asset_config_path("responses_api_models", target.model_type)
+    )
+    config_paths = [model_config] if model_config else []
     resource_selection = {}
     if target.resources_server is not None:
         resources_server_config = _asset_config_path("resources_servers", target.resources_server)
@@ -150,6 +152,8 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
 
     # Merged last so an explicit override wins over the derived binding, matching the CLI ordering.
     config = deep_merge(config, target.hydra_params)
+    if model_config is None:
+        config["_nhx_model_free"] = True
 
     if has_staged_environment(target):
         # Gym does not read this key. The host uses it to rebuild config_paths.
@@ -157,7 +161,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
             "agent_instance": target.agent_ref_name or target.agent,
             "agent_config": target.agent_config,
             **resource_selection,
-            "model_config": model_config,
+            **({"model_config": model_config} if model_config is not None else {}),
         }
     return config
 
@@ -191,6 +195,8 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
             "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
         )
+    if target is not None and target.model_type == "none":
+        return
     if _uses_platform_egress(config):
         # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
         # so requiring one would only demand a setting with no effect.
@@ -394,8 +400,8 @@ def resolve_sandbox_plan(
         workspace_sub_path=config.sandbox_workspace_sub_path,
         resources=resources,
         host_provider_options=host_provider_options,
-        egress_allow=egress_allow,
-        policy_base_urls=tuple(config.sandbox_policy_base_urls),
+        egress_allow=() if target.model_type == "none" else egress_allow,
+        policy_base_urls=() if target.model_type == "none" else tuple(config.sandbox_policy_base_urls),
         episode_backend=config.sandbox_episode_backend,
         allow_insecure_memory_backend=config.sandbox_allow_insecure_memory_backend,
         approved_images=tuple(config.sandbox_approved_images),
@@ -704,6 +710,8 @@ def serve_config(
         "episode_broker": {
             "job_id": sandbox_id,
             **broker_limits,
+            # Default resolver access would allow cluster DNS from a golden verifier.
+            **({"resolver_addresses": ()} if target.model_type == "none" else {}),
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,

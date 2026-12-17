@@ -3035,3 +3035,14 @@ def test_health_reports_installed_gym_revision(ready_server, monkeypatch):
     monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", "a" * 40)
     with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as response:
         assert json.load(response)["gym_revision"] == "a" * 40
+
+
+def test_model_free_environment_uses_only_package_servers(tmp_path):
+    package = _load_composition_package(tmp_path, agents=("selected_agent",), resources_servers=("selected_resources",))
+    config = _component_selection(agent_config=None)
+    config["_nhx_model_free"] = True
+    with pytest.raises(RuntimeError, match="model_config"):
+        runtime._compose_gym_config_with_environment_package(config, package)
+    del config[runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]["model_config"]
+    composed = runtime._compose_gym_config_with_environment_package(config, package)
+    assert composed["config_paths"] == [str(path) for path in package.config_paths]

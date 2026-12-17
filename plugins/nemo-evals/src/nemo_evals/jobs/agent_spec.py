@@ -36,7 +36,7 @@ from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSo
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring, validate_gym_model_selection
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -714,7 +714,8 @@ class GymRunnerTarget(_EvalTarget):
     )
     model_type: str = Field(
         default="inference_provider",
-        description="Model-type config (--model-type). `inference_provider` speaks OpenAI-compatible chat; "
+        pattern=r"^\S+$",
+        description="Use `none` for a model-free agent. `inference_provider` speaks OpenAI-compatible chat. "
         "`openai_model` uses the OpenAI Responses API.",
     )
     bind_resources_server: bool = Field(
@@ -809,6 +810,8 @@ class GymRunnerTarget(_EvalTarget):
 
     @model_validator(mode="after")
     def _registered_agent_requires_resources_server(self) -> Self:
+        if self.model_type == "none" and isinstance(self.source, RegisteredAgentSource):
+            raise ValueError("Registered Gym agents require a policy model")
         if isinstance(self.source, RegisteredAgentSource) and self.resources_server is None:
             raise ValueError("`resources_server` is required to verify rollouts from a registered agent")
         return self
@@ -827,6 +830,7 @@ class GymRunnerTarget(_EvalTarget):
 
     @model_validator(mode="after")
     def _no_variable_is_both_plaintext_and_a_secret(self) -> Self:
+        validate_gym_model_selection(self.model_type, self.hydra_params, self.env_vars, self.env_secrets)
         overlap = sorted(set(self.env_vars) & set(self.env_secrets))
         if overlap:
             raise ValueError(f"{overlap} appear in both env_vars and env_secrets; name each variable once")
