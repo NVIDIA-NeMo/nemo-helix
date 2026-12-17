@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
 from nemo_helix_ext.auth.helpers import select_advertised_client
+from nemo_helix_ext.client.tls import HttpxTLSConfig
 
 from tests.auth_idp.common import discover_runtime_nhx_config, require_capability, runtime_tls_config
 from tests.auth_idp.device_flow import url_origin
@@ -84,7 +86,7 @@ def test_provider_device_authorization_endpoint_issues_user_code(auth_idp_case, 
     assert verification_query.get("code", verification_query.get("user_code")) == [body["user_code"]]
 
 
-def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runtime):
+def test_provider_device_flow_authenticates_and_refreshes(auth_idp_case, auth_idp_runtime):
     require_capability(auth_idp_case, "device_flow")
 
     oidc = discover_runtime_nhx_config(auth_idp_runtime)
@@ -92,6 +94,9 @@ def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runt
     assert public_client.token_endpoint
     assert public_client.device_authorization_endpoint
     assert "offline_access" in public_client.default_scopes.split()
+    token_source = public_client.bearer_token_source
+    if os.environ.get("NHX_AUTHENTIK_COMPOSE_ID_TOKEN") == "1":
+        assert token_source == "id_token"
 
     tls_config = runtime_tls_config(auth_idp_runtime)
     token_response = auth_idp_runtime.authenticate_device_flow(
@@ -104,10 +109,17 @@ def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runt
         tls_config=tls_config,
     )
 
+    bearer = token_response[token_source]
+    assert isinstance(bearer, str) and bearer
     refresh_token = token_response.get("refresh_token")
-    assert token_response.get("access_token")
     assert isinstance(refresh_token, str)
     assert refresh_token
+
+    authenticate_url = f"{auth_idp_runtime.gateway_base_url}/apis/auth/authenticate"
+    if token_source == "id_token":
+        _assert_id_token_authenticates(
+            authenticate_url, bearer, auth_idp_case.provider.interactive_user_expected_email, tls_config
+        )
 
     refresh_response = httpx.post(
         public_client.token_endpoint,
@@ -122,4 +134,18 @@ def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runt
     )
     refresh_response.raise_for_status()
     refreshed = refresh_response.json()
-    assert refreshed["access_token"]
+    refreshed_bearer = refreshed[token_source]
+    assert isinstance(refreshed_bearer, str) and refreshed_bearer
+    if token_source == "id_token":
+        assert refreshed_bearer != bearer
+        _assert_id_token_authenticates(
+            authenticate_url, refreshed_bearer, auth_idp_case.provider.interactive_user_expected_email, tls_config
+        )
+
+
+def _assert_id_token_authenticates(url: str, token: str, expected_email: str, tls_config: HttpxTLSConfig) -> None:
+    response = httpx.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=10.0, **tls_config)
+    assert response.status_code == 200, response.text
+    authenticated = response.json()
+    assert authenticated["email"] == expected_email
+    assert authenticated["scopes"] == []

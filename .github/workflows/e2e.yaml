@@ -802,6 +802,11 @@ jobs:
             command: test compose --gateway-port 18080
             namespace: nemo-authentik
           - provider: authentik
+            runtime: authentik-compose-id-token
+            backend: compose
+            command: test compose --gateway-port 18080
+            namespace: nemo-authentik
+          - provider: authentik
             runtime: authentik-kubernetes
             backend: kubernetes
             command: test k8s --runtime kind --gateway-port 18082
@@ -912,6 +917,8 @@ jobs:
           E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
           IMAGE_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
           BAKE_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+          NHX_AUTHENTIK_COMPOSE_ID_TOKEN: ${{ matrix.runtime == 'authentik-compose-id-token' && '1' || '0' }}
+          NHX_AUTHENTIK_COMPOSE_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_JUNIT_XML: report-auth-idp-${{ matrix.runtime }}.xml
           NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET: ${{ env.NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET }}
           NHX_AUTHENTIK_K8S_SKIP_IMAGE_LOAD: ${{ needs.build-api-images.outputs.publish_images == 'true' && '1' || '0' }}

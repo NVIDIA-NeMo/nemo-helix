@@ -74,6 +74,7 @@ def render_authentik_compose_e2e_config(
     workload_network: str,
     gateway_tls_volume: str,
     gateway_port: int,
+    id_token: bool = False,
 ) -> None:
     config = _mapping(_normalize_yaml(yaml.safe_load(source.read_text(encoding="utf-8"))), "platform config")
 
@@ -86,6 +87,8 @@ def render_authentik_compose_e2e_config(
 
     oidc = _mapping_at(config, "auth", "oidc")
     public_client = _mapping_at(oidc, "public_client")
+    if id_token:
+        public_client["bearer_token_source"] = "id_token"
     for field in ("authorization_endpoint", "token_endpoint", "device_authorization_endpoint"):
         public_client[field] = _url_with_port(public_client.get(field), gateway_port)
     confidential_client = _mapping_at(oidc, "confidential_client")
@@ -143,6 +146,7 @@ def main() -> None:
     parser.add_argument("--workload-network", required=True)
     parser.add_argument("--gateway-tls-volume", required=True)
     parser.add_argument("--gateway-port", type=int, required=True)
+    parser.add_argument("--id-token", action="store_true")
     args = parser.parse_args()
     render_authentik_compose_e2e_config(
         args.source,
@@ -150,6 +154,7 @@ def main() -> None:
         workload_network=args.workload_network,
         gateway_tls_volume=args.gateway_tls_volume,
         gateway_port=args.gateway_port,
+        id_token=args.id_token,
     )
 
 

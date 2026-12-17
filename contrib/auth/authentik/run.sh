@@ -1026,7 +1026,11 @@ prepare_local() {
 
 render_compose_e2e_config() {
     local output
+    local -a token_args=()
 
+    if [[ "${NHX_AUTHENTIK_COMPOSE_ID_TOKEN:-0}" == "1" ]]; then
+        token_args+=(--id-token)
+    fi
     output="$(compose_e2e_config_file)"
     if [[ "${DRY_RUN}" != "true" ]]; then
         mkdir -p "$(dirname "${output}")"
@@ -1036,7 +1040,7 @@ render_compose_e2e_config() {
         "${output}" \
         --workload-network "${REUSE_COMPOSE_WORKLOAD_NETWORK_NAME}" \
         --gateway-tls-volume "${REUSE_COMPOSE_GATEWAY_TLS_VOLUME}" \
-        --gateway-port "${REUSE_COMPOSE_GATEWAY_PORT}"
+        --gateway-port "${REUSE_COMPOSE_GATEWAY_PORT}" ${token_args[@]+"${token_args[@]}"}
     if [[ "${DRY_RUN}" != "true" ]]; then
         echo "Rendered Authentik Compose E2E config: ${output}"
     fi
@@ -2078,6 +2082,7 @@ run_host_contracts() {
     local diagnostics="$1"
     local context_file="$2"
     local junit_xml="$3"
+    shift 3
 
     run_in_repo uv run --frozen --group auth-idp-e2e playwright install chromium
     run_pytest_with_diagnostics "${diagnostics}" \
@@ -2089,7 +2094,7 @@ run_host_contracts() {
         -m auth_idp_runtime \
         --run-e2e \
         --auth-idp-context "${context_file}" \
-        --junitxml="${junit_xml}"
+        --junitxml="${junit_xml}" "$@"
 }
 
 run_tests() {
@@ -2097,7 +2102,11 @@ run_tests() {
     local junit_xml
     local requested_lifecycle="${TEST_LIFECYCLE}"
     local status=0
+    local -a contract_args=()
 
+    if [[ "${NHX_AUTHENTIK_COMPOSE_ID_TOKEN:-0}" == "1" ]]; then
+        contract_args+=(-k test_provider_device_flow_authenticates_and_refreshes)
+    fi
     validate_test_lifecycle
     if [[ "${TEST_LIFECYCLE}" == "fresh" ]]; then
         REUSE_COMPOSE_PROJECT_NAME="authentik-e2e-$(date -u +%Y%m%d%H%M%S)-$$"
@@ -2117,7 +2126,8 @@ run_tests() {
     (set -e; compose_up)
     status="$?"
     if [[ "${status}" -eq 0 ]]; then
-        run_host_contracts "${diagnostics}" "$(compose_deployment_context_file)" "${junit_xml}"
+        run_host_contracts "${diagnostics}" "$(compose_deployment_context_file)" "${junit_xml}" \
+            ${contract_args[@]+"${contract_args[@]}"}
         status="$?"
     fi
     if [[ "${DRY_RUN}" == "true" ]]; then

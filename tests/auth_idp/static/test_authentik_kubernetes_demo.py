@@ -1434,8 +1434,14 @@ def test_authentik_compose_up_key_derives_managed_instance_names() -> None:
     assert "run.sh down compose --key dev" in output
 
 
-def test_authentik_compose_test_action_runs_host_contracts() -> None:
-    output = _run_authentik_script("test", "compose", "--dry-run")
+@pytest.mark.parametrize("id_token", [False, True])
+def test_authentik_compose_test_action_runs_host_contracts(id_token: bool) -> None:
+    output = _run_authentik_script(
+        "test", "compose", "--dry-run", env={"NHX_AUTHENTIK_COMPOSE_ID_TOKEN": "1" if id_token else "0"}
+    )
+
+    assert ("--id-token" in output) is id_token
+    assert ("-k test_provider_device_flow_authenticates_and_refreshes" in output) is id_token
 
     assert "playwright install chromium" in output
     assert "NHX_AUTH_IDP_BROWSER_ARTIFACTS_DIR=" in output
@@ -1470,6 +1476,7 @@ def test_authentik_ci_workflow_uses_explicit_test_actions() -> None:
 
     assert commands_by_runtime == {
         "authentik-compose": "test compose --gateway-port 18080",
+        "authentik-compose-id-token": "test compose --gateway-port 18080",
         "authentik-kubernetes": "test k8s --runtime kind --gateway-port 18082",
     }
 
