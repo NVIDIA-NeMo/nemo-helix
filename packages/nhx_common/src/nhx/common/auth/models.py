@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from nemo_helix_plugin.auth import ServiceAttributes
 from pydantic import BaseModel, Field, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from .exceptions import InvalidPrincipalHeader
 from .principal_identifier import (
@@ -508,6 +509,7 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
     )
+    use_submitter_quota: SkipJsonSchema[bool] = Field(default=False, exclude_if=lambda enabled: not enabled)
     service_attributes: ServiceAttributes = Field(
         default_factory=dict,
         description=(

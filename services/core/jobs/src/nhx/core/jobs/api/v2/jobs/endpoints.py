@@ -418,10 +418,10 @@ def creation_auth_context(auth_client: AuthClient, request: CreateHelixJobReques
     return auth_context
 
 
-def _pop_job_attribution(
-    auth_client: AuthClient, request: CreateHelixJobRequest
+def _consume_job_submission_metadata(
+    auth_client: AuthClient, request: CreateHelixJobRequest, auth_context: AuthContext
 ) -> tuple[CreateHelixJobRequest, JobAttribution | None]:
-    """Consume internal submission metadata and derive its owner from the authenticated service."""
+    """Consume scheduling and attribution metadata from a verified delegated service."""
     fields = request.custom_fields
     if fields is None or JOB_SUBMISSION_METADATA_KEY not in fields:
         return request, None
@@ -434,10 +434,12 @@ def _pop_job_attribution(
         return request, None
     try:
         submitted = JobSubmissionMetadata.model_validate(raw)
-        return request, JobAttribution(plugin=service, **submitted.model_dump())
+        attribution = JobAttribution(plugin=service, job_type=submitted.job_type, runner=submitted.runner)
     except ValidationError:
         # Ignore invalid attribution so optional telemetry cannot block a Job create.
         return request, None
+    auth_context.use_submitter_quota = submitted.use_submitter_quota
+    return request, attribution
 
 
 # Execution Profiles Endpoint
@@ -466,7 +468,7 @@ async def create_job(
     """Create a new platform job."""
     auth_context = creation_auth_context(auth_client, request)
     await require_delegated_create_permission(auth_client, workspace)
-    request, submission_attribution = _pop_job_attribution(auth_client, request)
+    request, submission_attribution = _consume_job_submission_metadata(auth_client, request, auth_context)
     platform_spec = translate_cpu_container_steps_to_subprocess(
         request.platform_spec, configured_subprocess_translation_profiles()
     )
