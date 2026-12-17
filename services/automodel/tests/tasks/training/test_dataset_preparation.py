@@ -62,7 +62,8 @@ def test_prepare_dataset_accepts_stage1_artifacts(tmp_path: Path) -> None:
 
 def test_prepare_dataset_reads_json_arrays(tmp_path: Path) -> None:
     rows = _retrieval_rows(4)
-    (tmp_path / "train.json").write_text(json.dumps(rows[:3], indent=2), encoding="utf-8")
+    (tmp_path / "train.json").write_text(json.dumps(rows[:2], indent=2), encoding="utf-8")
+    _write_jsonl(tmp_path / "train_more.jsonl", rows[2:3])
     (tmp_path / "validation.json").write_text(json.dumps(rows[3]) + "\n", encoding="utf-8")  # JSON Lines
 
     prepared = prepare_dataset(tmp_path, output_dir=tmp_path / "merged")
@@ -102,7 +103,7 @@ def test_discover_requires_a_training_file(tmp_path: Path) -> None:
         (["train.jsonl", "validation.jsonl"], (["train.jsonl"], ["validation.jsonl"])),
         (["/training/a.jsonl", "/val/b.jsonl", "README.md"], (["training/a.jsonl"], ["val/b.jsonl"])),
         (["data.jsonl"], (["data.jsonl"], [])),
-        (["train.json", "training.jsonl"], (["training.jsonl"], [])),
+        (["train.json", "training.jsonl"], (["train.json", "training.jsonl"], [])),
         (["nested/deep/train.jsonl", "train.jsonl"], (["train.jsonl"], [])),
         (["train_part-0.jsonl", "dev.jsonl", "eval.jsonl", "test.jsonl"], (["train_part-0.jsonl"], ["dev.jsonl"])),
         (["data.jsonl", "data.json", "nested/rows.jsonl"], (["data.jsonl"], [])),

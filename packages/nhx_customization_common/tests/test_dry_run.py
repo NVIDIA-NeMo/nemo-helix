@@ -156,6 +156,41 @@ async def test_a_json_array_is_checked_a_row_at_a_time(full: bool) -> None:
     assert (check.passed, check.message) == (False, "ws/data#train.json line 3 has no 'text'")
 
 
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"[]", "ws/data#train.json is empty."),
+        (b'[{"text": "ok"}', "ws/data#train.json must be a JSON array of objects"),
+        (b'[{"text": "ok"}] x', "ws/data#train.json must be a JSON array of objects"),
+        (b'[{"text": "ok"}]\xc3', "'utf-8' codec can't decode byte 0xc3"),
+    ],
+)
+async def test_a_malformed_json_array_fails(content: bytes, message: str, full: bool) -> None:
+    check = await _check(_FakeFiles({"train.json": content}), _dataset(), full=full)
+    assert not check.passed
+    assert check.message.startswith(message)
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_wrapped_json_object_beside_the_rows_is_skipped(full: bool, tmp_path: Path) -> None:
+    wrapper = json.dumps({"corpus": {}, "data": [{"text": "x"}]}, indent=2).encode()
+    files = {"train.json": wrapper, "training.jsonl": _rows(3)}
+    check = await _check(_FakeFiles(files), _dataset(), full=full)
+    assert check.passed
+    assert "training.jsonl" in check.message
+    assert "train.json" not in check.message.replace("training.jsonl", "")
+
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    assert check_local_dataset_rows(_dataset(), tmp_path, full=full).passed
+
+
+async def test_only_a_json_file_is_read_as_an_array() -> None:
+    content = json.dumps([{"text": "row"}], indent=2).encode()
+    assert not (await _check(_FakeFiles({"train.jsonl": content}), _dataset())).passed
+
+
 async def test_a_fileset_path_scopes_the_files() -> None:
     files = _FakeFiles({"sft/train.jsonl": _rows(3), "train.jsonl": b"{broken"})
     check = await _check(files, _dataset("ws/data#sft"))

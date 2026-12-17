@@ -13,9 +13,10 @@ Every Customizer backend picks its files by the same rule:
   directory (``val/``, ``validation/``, ``dev/``).
 - When no file matches either way, every top-level ``.jsonl`` file holds training data.
 
-Names match case-sensitively. A ``.json`` file holds a JSON array of rows or JSON Lines (see
-:func:`as_jsonl`) and is left out of a split that has ``.jsonl`` files, so a dataset can
-carry wrapped JSON beside its rows. Paths are relative to the fileset root, as it lists them.
+Names match case-sensitively. A ``.json`` file holds a JSON array of rows or JSON Lines. Readers
+convert arrays with :func:`as_jsonl` and skip other ``.json`` files when a split has more files
+(:func:`skip_non_array_json`), so a dataset can carry wrapped JSON beside its rows. Paths are
+relative to the fileset root, as it lists them.
 """
 
 from __future__ import annotations
@@ -86,14 +87,27 @@ def select_split_files(paths: Iterable[str], suffixes: Sequence[str] = DATA_SUFF
     files = _data_files(paths, suffixes)
     train = [path for path in files if split_of(path) == "train"]
     validation = [path for path in files if split_of(path) == "validation"]
-    if not any(path.endswith(".jsonl") for path in train + validation):
-        fallback = [path for path in files if "/" not in path and path.endswith(".jsonl")]
+    if not any(path.lower().endswith(".jsonl") for path in train + validation):
+        fallback = [path for path in files if "/" not in path and path.lower().endswith(".jsonl")]
         if len(fallback) > 1:
             logger.warning(
                 f"Found {len(fallback)} JSONL files without train/val naming. Treating all as training data: {fallback}"
             )
-        train += fallback
-    return _prefer_jsonl(train), _prefer_jsonl(validation)
+        train = sorted(train + fallback)
+    return train, validation
+
+
+def skip_non_array_json(files: Sequence[Path]) -> list[Path]:
+    """Drop the ``.json`` files that are not arrays, such as a wrapped object beside the rows.
+
+    When every file is one of those, they are JSON Lines named ``.json`` and all stay.
+    """
+    kept = [file for file in files if file.suffix.lower() != ".json" or _is_array(file)]
+    if kept and len(kept) < len(files):
+        logger.info(
+            f"Ignoring non-array .json file(s) found alongside other data: {[f.name for f in files if f not in kept]}"
+        )
+    return kept or list(files)
 
 
 def as_jsonl(files: Iterable[Path], out_dir: Path) -> list[Path]:
@@ -134,6 +148,7 @@ def _is_array(file: Path) -> bool:
         return f.read(4096).lstrip().startswith("[")
 
 
+_MAX_ROW_CHARS = 64 << 20
 # The characters that may follow the last token of a JSON array of objects: "" is the start of the file.
 _MAY_FOLLOW = {"": "[", "[": "{]", ",": "{", "}": ",]"}
 
@@ -154,6 +169,8 @@ def json_array_rows(chunks: Iterable[str], source: object) -> Iterator[dict]:
     for chunk in chunks:
         rows, text, last = parse_array_rows(text + chunk, last, source)
         yield from rows
+        if len(text) > _MAX_ROW_CHARS:  # an unfinished row this long is more likely bad JSON than a row
+            raise ValueError(f"{source} has a row over {_MAX_ROW_CHARS >> 20} MiB or is not valid JSON")
     if last != "]":
         raise ValueError(f"{source} must be a JSON array of objects")
 
@@ -189,17 +206,3 @@ def parse_array_rows(text: str, last: str, source: object) -> tuple[list[dict], 
 
 def _data_files(paths: Iterable[str], suffixes: Sequence[str]) -> list[str]:
     return sorted(path.lstrip("/") for path in paths if PurePosixPath(path).suffix.lower() in suffixes)
-
-
-def _prefer_jsonl(files: list[str]) -> list[str]:
-    """Drop ``.json`` files when ``.jsonl`` files are present.
-
-    Retrieval Stage 1 publishes a wrapped ``train.json`` beside the inline
-    ``training.jsonl``; both are named for training, and merging them would emit
-    invalid JSONL.
-    """
-    jsonl_files = [path for path in files if path.lower().endswith(".jsonl")]
-    if jsonl_files and len(jsonl_files) < len(files):
-        skipped = [path for path in files if not path.lower().endswith(".jsonl")]
-        logger.info(f"Ignoring non-JSONL dataset file(s) found alongside JSONL: {skipped}")
-    return jsonl_files or files

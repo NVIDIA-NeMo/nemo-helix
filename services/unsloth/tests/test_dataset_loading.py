@@ -45,6 +45,12 @@ def test_directory_prefers_jsonl_over_json(tmp_path: Path) -> None:
     assert _resolve_local_data_files(str(tmp_path)) == str(tmp_path / "a.jsonl")
 
 
+def test_directory_skips_a_wrapped_json_object_beside_the_rows(tmp_path: Path) -> None:
+    (tmp_path / "train.json").write_text('{\n  "data": []\n}\n')
+    (tmp_path / "training.jsonl").write_text('{"text": "hi"}\n')
+    assert _resolve_local_data_files(str(tmp_path)) == str(tmp_path / "training.jsonl")
+
+
 def test_directory_reads_a_named_json_file(tmp_path: Path) -> None:
     (tmp_path / "train.json").write_text("{}\n")
     assert _resolve_local_data_files(str(tmp_path)) == str(tmp_path / "train.json")

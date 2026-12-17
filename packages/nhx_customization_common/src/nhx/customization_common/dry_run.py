@@ -22,7 +22,7 @@ from pathlib import Path
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.types import JobDryRunCheck
-from nhx.customization_common.dataset_files import json_array_rows, parse_array_rows
+from nhx.customization_common.dataset_files import json_array_rows, parse_array_rows, skip_non_array_json
 from nhx.customization_common.schemas.file_io import FileSetRef
 
 ROWS_TO_CHECK = 10
@@ -62,6 +62,8 @@ def check_local_dataset_rows(dataset: DatasetRows, path: Path, *, full: bool = F
         else:
             listing = {f.relative_to(path).as_posix(): f for f in path.rglob("*") if f.is_file()}
         selected = {rel: listing[rel] for rel in dataset.select_files(sorted(listing))}
+        kept = skip_non_array_json(list(selected.values()))
+        selected = {rel: file for rel, file in selected.items() if file in kept}
         for file in selected.values():
             with file.open("rb") as handle:
                 if full:
@@ -88,7 +90,9 @@ async def _check_fileset(
             for file in listing
             if file.path.lstrip("/").startswith(prefix)
         }
-        selected = dataset.select_files(sorted(sizes))
+        selected = await _without_non_array_json(
+            files, dataset.select_files(sorted(sizes)), sizes, fileset_workspace, ref.name, prefix
+        )
         for rel in selected:
             path = f"{prefix}{rel}"
             source = f"{fileset_workspace}/{ref.name}#{path}"
@@ -100,6 +104,20 @@ async def _check_fileset(
     except Exception as e:
         return JobDryRunCheck(name=dataset.name, passed=False, message=str(e))
     return _passed(dataset, selected, full=full)
+
+
+async def _without_non_array_json(
+    files: AsyncFilesClient, selected: list[str], sizes: dict[str, int], workspace: str, name: str, prefix: str
+) -> list[str]:
+    """*selected* without the ``.json`` files that are not arrays, as training skips them."""
+    non_arrays = []
+    for rel in selected:
+        if rel.lower().endswith(".json") and sizes[rel]:
+            ranged = files.with_headers({"Range": f"bytes=0-{min(sizes[rel], 4096) - 1}"})
+            response = await ranged.download_file(workspace=workspace, name=name, path=f"{prefix}{rel}")
+            if not _is_array(await response.read(), rel):
+                non_arrays.append(rel)
+    return [rel for rel in selected if rel not in non_arrays] or selected
 
 
 async def _validate_whole_file(
@@ -133,9 +151,8 @@ def _lines(next_chunk: Callable[[], bytes | None], source: str) -> Iterator[str]
     chunks = iter(next_chunk, None)
     first = next(chunks, None)
     chunks = chain([] if first is None else [first], chunks)
-    if first is not None and first.lstrip().startswith(b"["):
-        decoder = codecs.getincrementaldecoder("utf-8")()
-        yield from (json.dumps(row) for row in json_array_rows((decoder.decode(c) for c in chunks), source))
+    if first is not None and _is_array(first, source):
+        yield from _array_lines(chunks, source)
         return
     pending, number, rows = b"", 0, 0
     for chunk in chunks:
@@ -147,6 +164,16 @@ def _lines(next_chunk: Callable[[], bytes | None], source: str) -> Iterator[str]
     if pending:
         rows += bool(pending.strip())
         yield _decode(pending, number + 1, source)
+    if rows == 0:
+        raise ValueError(f"{source} is empty.")
+
+
+def _array_lines(chunks: Iterable[bytes], source: str) -> Iterator[str]:
+    """One line per row of a JSON array streamed in *chunks*."""
+    rows = 0
+    for row in json_array_rows(codecs.iterdecode(chunks, "utf-8"), source):
+        rows += 1
+        yield json.dumps(row)
     if rows == 0:
         raise ValueError(f"{source} is empty.")
 
@@ -178,18 +205,30 @@ def _complete_rows(data: bytes, source: str) -> int:
     return sum(1 for line in data.split(b"\n")[:-1] if line.strip())  # training skips blank lines
 
 
-def _array_rows(data: bytes, source: str) -> list[dict] | None:
-    """The complete rows at the start of *data* if it is a JSON array, else None."""
-    if not data.lstrip().startswith(b"["):
+def _is_array(data: bytes, source: str) -> bool:
+    """Whether *data* starts a JSON array that training reads as one: a ``.json`` file opening with ``[``."""
+    return source.lower().endswith(".json") and data.lstrip().startswith(b"[")
+
+
+def _array_rows(data: bytes, source: str, *, at_end: bool = False) -> list[dict] | None:
+    """The complete rows at the start of *data* if it is a JSON array, else None.
+
+    With *at_end*, *data* is the whole file, so the array must be closed and the text complete.
+    """
+    if not _is_array(data, source):
         return None
-    return parse_array_rows(codecs.getincrementaldecoder("utf-8")().decode(data), "", source)[0]
+    text = codecs.getincrementaldecoder("utf-8")().decode(data, final=at_end)
+    rows, _, last = parse_array_rows(text, "", source)
+    if at_end and last != "]":
+        raise ValueError(f"{source} must be a JSON array of objects")
+    return rows
 
 
 def _validate_head(dataset: DatasetRows, head: bytes, *, at_end: bool, source: str) -> None:
     """Validate the first :data:`ROWS_TO_CHECK` complete rows in *head*."""
     if at_end and not head.strip():
         raise ValueError(f"{source} is empty.")
-    array_rows = _array_rows(head, source)
+    array_rows = _array_rows(head, source, at_end=at_end)
     if array_rows is not None:
         if at_end and not array_rows:
             raise ValueError(f"{source} is empty.")

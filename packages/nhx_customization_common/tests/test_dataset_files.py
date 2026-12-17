@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 
 import pytest
-from nhx.customization_common.dataset_files import _json_array_rows, select_split_files, split_of
+from nhx.customization_common import dataset_files
+from nhx.customization_common.dataset_files import _json_array_rows, select_split_files, skip_non_array_json, split_of
 
 
 @pytest.mark.parametrize(
@@ -65,13 +66,14 @@ def test_only_validation_files_leave_training_empty() -> None:
     assert select_split_files(["validation.jsonl", "rows.jsonl"]) == ([], ["validation.jsonl"])
 
 
-def test_json_is_dropped_beside_jsonl_and_used_alone() -> None:
-    assert select_split_files(["train.json", "training.jsonl"]) == (["training.jsonl"], [])
+def test_json_files_are_selected_by_name_like_jsonl_files() -> None:
+    assert select_split_files(["train.json", "training.jsonl"]) == (["train.json", "training.jsonl"], [])
     assert select_split_files(["train.json"]) == (["train.json"], [])
 
 
 def test_json_never_displaces_the_top_level_jsonl_fallback() -> None:
-    assert select_split_files(["data.jsonl", "train_meta.json"]) == (["data.jsonl"], [])
+    assert select_split_files(["data.jsonl", "train_meta.json"]) == (["data.jsonl", "train_meta.json"], [])
+    assert select_split_files(["train/x.JSONL", "data.jsonl"]) == (["train/x.JSONL"], [])
     assert select_split_files(["data.jsonl", "validation.json"]) == (["data.jsonl"], ["validation.json"])
     assert select_split_files(["train.json", "validation.jsonl"]) == (["train.json"], ["validation.jsonl"])
 
@@ -94,3 +96,22 @@ def test_json_array_rows_stream_across_chunk_boundaries(tmp_path: Path, chunk_si
         path.write_text(bad, encoding="utf-8")
         with pytest.raises(ValueError):
             list(_json_array_rows(path, chunk_size))
+
+
+def test_json_array_rows_bound_an_unfinished_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dataset_files, "_MAX_ROW_CHARS", 16)
+    path = tmp_path / "rows.json"
+    path.write_text('[{"a": "' + "x" * 100, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not valid JSON"):
+        list(_json_array_rows(path, 8))
+
+
+def test_non_array_json_is_skipped_unless_it_is_all_there_is(tmp_path: Path) -> None:
+    array, wrapper, rows = tmp_path / "a.json", tmp_path / "wrapper.json", tmp_path / "rows.jsonl"
+    array.write_text("[]", encoding="utf-8")
+    wrapper.write_text('{"data": []}', encoding="utf-8")
+    rows.write_text("{}\n", encoding="utf-8")
+
+    assert skip_non_array_json([array, wrapper, rows]) == [array, rows]
+    assert skip_non_array_json([wrapper]) == [wrapper]
