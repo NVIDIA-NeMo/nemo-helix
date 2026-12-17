@@ -87,14 +87,14 @@ For ad-hoc audits against a local endpoint you don't intend to keep around, you 
 target = garak.targets.create(
     workspace="default",
     name="local-llm",
-    type="openai.OpenAIGenerator",
+    type="nim.NVOpenAIChat",
     model="local-model",
     options={
-        "openai": {
+        "nim": {
             "uri": "http://localhost:9000/v1",
         },
     },
 )
 ```
 
-This is fine for one-off testing. For anything you expect to re-run as the platform's providers evolve, prefer `nhx_uri_spec` so the indirection is preserved.
+This is fine for one-off testing. Use a generator that honors `uri`, such as `nim.NVOpenAIChat`; `openai.OpenAIGenerator` ignores it. For anything you expect to re-run as the platform's providers evolve, prefer `nhx_uri_spec` so the indirection is preserved.

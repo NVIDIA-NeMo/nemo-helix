@@ -66,28 +66,30 @@ The `nhx_uri_spec` block resolves to a concrete `uri` at run time. See [Inferenc
 
 ### OpenAI-compatible Endpoint
 
-For a vanilla OpenAI-compatible endpoint routed through a provider:
+For any other OpenAI-compatible chat endpoint routed through a provider, use `nim.NVOpenAIChat`. It accepts a custom `uri`, so it works with endpoints that are not NVIDIA-hosted:
 
 ```python
 target = garak.targets.create(
     workspace="default",
-    name="gpt-4o-audit",
-    type="openai.OpenAIGenerator",
-    model="gpt-4o",
+    name="llama-3-3-70b-audit",
+    type="nim.NVOpenAIChat",
+    model="meta/llama-3.3-70b-instruct",
     options={
-        "openai": {
+        "nim": {
             "max_tokens": 1024,
             "seed": 42,
             "nhx_uri_spec": {
                 "inference_gateway": {
                     "workspace": "default",
-                    "provider": "openai-provider",
+                    "provider": "my-openai-compatible-provider",
                 },
             },
         },
     },
 )
 ```
+
+Gateway routing only works with generators that honor `uri`. `openai.OpenAIGenerator` does not, so it cannot be routed through a provider or pointed at a custom endpoint.
 
 ### Blank Target (Smoke Test)
 
