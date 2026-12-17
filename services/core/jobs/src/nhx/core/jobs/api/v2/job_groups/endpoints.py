@@ -191,20 +191,16 @@ async def create_job_group(
             detail="The serialized JobGroup submission must be at most 2 MiB.",
         )
 
-    group = (
-        HelixJobGroup(
-            workspace=workspace,
-            name=request.name or generate_job_name(request.source, get_model_id("jobgroup")[-8:]),
-            project=request.project,
-            description=request.description,
-            custom_fields=request.custom_fields,
-            ownership=request.ownership,
-            submission=submission,
-            controller_state=JobGroupControllerState(),
-        )
-        .with_auth_context(AuthContext.from_principal(auth.principal))
-        .with_recorded_secret_ids()
-    )
+    group = HelixJobGroup(
+        workspace=workspace,
+        name=request.name or generate_job_name(request.source, get_model_id("jobgroup")[-8:]),
+        project=request.project,
+        description=request.description,
+        custom_fields=request.custom_fields,
+        ownership=request.ownership,
+        submission=submission,
+        controller_state=JobGroupControllerState(),
+    ).with_auth_context(AuthContext.from_principal(auth.principal))
     try:
         return JobGroupResponse.from_entity(await store.create(group))
     except EntityConflictError as exc:

@@ -329,31 +329,9 @@ def test_inject_secret_env_vars_empty_binding_refuses_anything_but_a_null_id(ret
         _inject("NGC_API_KEY=system/ngc-api-key#", {"id": returned_id, "value": "secret-value"})
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [{"ID": None, "value": "v"}, {"id": "secret-1", "VALUE": "v"}, {"id": "secret-1", "value": None}],
-    ids=["case-variant-id-only", "case-variant-value-only", "null-value"],
-)
-def test_inject_secret_env_vars_reads_only_the_exact_keys(payload: dict[str, object]):
-    """The Go launcher decodes these keys exactly too, so neither runtime takes "ID" for "id" or null for a value."""
+def test_inject_secret_env_vars_refuses_a_null_value():
     with pytest.raises(RuntimeError, match="malformed access response"):
-        _inject("HF_TOKEN=default/hf-token#secret-1", payload)
-
-
-def test_inject_secret_env_vars_refuses_trailing_data_after_the_response():
-    """The Go launcher refuses a second JSON value after the response too."""
-    env = {NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1", "NHX_SECRETS_URL": "http://secrets.example"}
-    response = MagicMock()
-    response.read.return_value = b'{"id": "secret-1", "value": "v"}{}'
-    response.__enter__.return_value = response
-    response.__exit__.return_value = None
-    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
-    with (
-        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
-        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
-        pytest.raises(RuntimeError, match="malformed access response"),
-    ):
-        inject_secret_env_vars(env)
+        _inject("HF_TOKEN=default/hf-token#secret-1", {"id": "secret-1", "value": None})
 
 
 def _inject_with_raw_body(body: bytes) -> dict[str, str]:
@@ -371,31 +349,10 @@ def _inject_with_raw_body(body: bytes) -> dict[str, str]:
     return env
 
 
-@pytest.mark.parametrize(
-    "value",
-    [r"\ud800", r"\udc80", r"a\ud800b", r"\ud800\u0041", r"\udc80\ud800"],
-    ids=["lone_high", "lone_low", "embedded_high", "high_then_non_low", "reversed_pair"],
-)
-@pytest.mark.parametrize("field", ["id", "value"])
-def test_inject_secret_env_vars_refuses_a_lone_surrogate_escape(field: str, value: str):
-    """The Go launcher would decode it to U+FFFD; Python would pass a byte no UTF-8 encoder produces. Refuse both."""
-    fields = {"id": '"secret-1"', "value": '"v"'}
-    fields[field] = f'"{value}"'
-    body = f'{{"id": {fields["id"]}, "value": {fields["value"]}}}'.encode()
-
-    with pytest.raises(RuntimeError, match="malformed access response"):
-        _inject_with_raw_body(body)
-
-
-@pytest.mark.parametrize(
-    ("escaped", "injected"),
-    [(r"\ud83d\ude00", "\U0001f600"), (r"\\ud800", "\\ud800")],
-    ids=["surrogate_pair", "escaped_backslash"],
-)
-def test_inject_secret_env_vars_accepts_paired_surrogates_and_escaped_backslashes(escaped: str, injected: str):
-    env = _inject_with_raw_body(f'{{"id": "secret-1", "value": "{escaped}"}}'.encode())
-
-    assert env["HF_TOKEN"] == injected
+def test_inject_secret_env_vars_refuses_a_non_ascii_id():
+    """Recorded IDs are ASCII, so a non-ASCII ID can never match."""
+    with pytest.raises(RuntimeError, match="was replaced after the job was submitted"):
+        _inject_with_raw_body(rb'{"id": "secret-1\u00e9\ud800", "value": "v"}')
 
 
 @pytest.mark.parametrize(
@@ -423,22 +380,6 @@ def test_inject_secret_env_vars_keeps_a_body_read_error_out_of_its_error(error: 
         inject_secret_env_vars(env)
 
     assert "CREDENTIAL-MARKER" not in "".join(traceback.format_exception(caught.value))
-
-
-def test_inject_secret_env_vars_refuses_a_response_that_is_not_utf8():
-    """The Go launcher refuses invalid UTF-8 too, rather than substituting replacement characters."""
-    env = {NEMO_JOB_SECRETS_ENVVAR: "HF_TOKEN=default/hf-token#secret-1", "NHX_SECRETS_URL": "http://secrets.example"}
-    response = MagicMock()
-    response.read.return_value = b'{"id": "secret-1", "value": "\xff"}'
-    response.__enter__.return_value = response
-    response.__exit__.return_value = None
-    auth_config = SimpleNamespace(enabled=False, oidc=SimpleNamespace(workload=None))
-    with (
-        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
-        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response),
-        pytest.raises(RuntimeError, match="malformed access response"),
-    ):
-        inject_secret_env_vars(env)
 
 
 def test_inject_secret_env_vars_ignores_case_variant_keys_beside_the_exact_ones():

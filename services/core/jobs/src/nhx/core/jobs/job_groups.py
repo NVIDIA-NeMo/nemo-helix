@@ -452,8 +452,6 @@ class HelixJobGroup(EntityBase):
     custom_fields: dict[str, Any] | None = None
     ownership: dict[str, Any] | None = None
     _auth_context: AuthContext | None = PrivateAttr(default=None)
-    # Unset on groups stored before submission recorded IDs: any IDs they hold came from the caller.
-    _secret_ids_recorded: bool = PrivateAttr(default=False)
 
     def member_job_name(self, index: int) -> str:
         return group_member_job_name(self.id, index)
@@ -467,14 +465,6 @@ class HelixJobGroup(EntityBase):
 
     def with_auth_context(self, auth_context: AuthContext) -> Self:
         self._auth_context = auth_context
-        return self
-
-    @property
-    def secret_ids_recorded(self) -> bool:
-        return self._secret_ids_recorded
-
-    def with_recorded_secret_ids(self) -> Self:
-        self._secret_ids_recorded = True
         return self
 
 

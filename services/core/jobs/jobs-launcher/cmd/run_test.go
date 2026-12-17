@@ -446,6 +446,8 @@ func TestFetchSecrets(t *testing.T) {
 			fmt.Fprintln(w, `{"id":null,"value":"ngc_value"}`)
 		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/empty-id/access" {
 			fmt.Fprintln(w, `{"id":"","value":"empty_id_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/non-ascii-id/access" {
+			fmt.Fprintln(w, `{"id":"secret-1\u00e9\ud800","value":"non_ascii_id_value"}`)
 		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/numeric-id/access" {
 			fmt.Fprintln(w, `{"id":5,"value":"numeric_id_value"}`)
 		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/no-id/access" {
@@ -552,6 +554,15 @@ func TestFetchSecrets(t *testing.T) {
 			},
 			expectError:   true,
 			errorContains: "default/hf-token was replaced after the job was submitted",
+		},
+		{
+			// Recorded IDs are ASCII, so a non-ASCII ID can never match.
+			name: "response_with_non_ascii_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "non-ascii-id", secretID: "secret-1"},
+			},
+			expectError:   true,
+			errorContains: "default/non-ascii-id was replaced after the job was submitted",
 		},
 		{
 			name: "response_with_non_string_id",

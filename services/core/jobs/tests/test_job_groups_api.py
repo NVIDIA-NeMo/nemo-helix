@@ -122,7 +122,6 @@ async def test_submission_records_the_secrets_its_submitter_can_read(
     assert response.status_code == 201, response.text
     group = await mock_store.get_by_id(HelixJobGroup, response.json()["id"])
     assert group.submission.template.steps[0].secret_ids == {"default/credential": "secret-submitted"}
-    assert group.secret_ids_recorded
     assert lookup.await_args.kwargs == {"name": "credential", "workspace": "default"}
 
 

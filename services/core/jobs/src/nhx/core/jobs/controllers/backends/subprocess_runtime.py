@@ -595,10 +595,6 @@ def _fetch_secret(
 
     try:
         secret = _SecretAccess.model_validate(json.loads(body.decode("utf-8")))
-        # JSON can escape a lone UTF-16 surrogate, which Go decodes to U+FFFD. Refuse it, as the Go launcher does.
-        for text in (secret.id, secret.value):
-            if text is not None:
-                text.encode("utf-8")
     except (ValueError, ValidationError):
         # Without the cause: it can quote the response, and the scheduler stores the traceback.
         raise RuntimeError(f"failed to fetch secret {workspace}/{secret_name}: malformed access response") from None

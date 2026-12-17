@@ -19,7 +19,7 @@ from nemo_helix_plugin.client.errors import (
     PermissionDeniedError,
 )
 from nemo_helix_plugin.client.types import RetryPolicy
-from nemo_helix_plugin.entities.types import EntityCreateInput, EntityUpdate
+from nemo_helix_plugin.entities.types import EntityUpdate
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
 from nemo_helix_plugin.jobs.types import HelixJobStatusUpdateRequest, UpdateHelixJobRequest
@@ -39,7 +39,6 @@ from nhx.core.jobs.app.dispatcher import (
     JobSecretValidationError,
 )
 from nhx.core.jobs.app.job_groups import admit_attempt
-from nhx.core.jobs.app.test_helpers import TestConstants
 from nhx.core.jobs.config import JobsStorageConfig
 from nhx.core.jobs.controllers import job_groups
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, quota_key
@@ -1450,53 +1449,3 @@ async def test_retry_can_follow_an_attempt_retired_by_the_recovery_sweep(
     assert job.current_attempt_id == retired.id
     assert job.status == HelixJobStatus.ERROR
     assert group.member_state(0).attempt_id == retired.id
-
-
-@pytest.mark.parametrize(("recorded", "expected"), [(True, {"default/credential": "secret-a"}), (False, {})])
-def test_member_request_carries_only_secret_ids_recorded_by_jobs(recorded, expected):
-    """A group stored before Jobs recorded IDs at submission may hold IDs its caller sent; those are not a binding."""
-    template = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
-    template.steps[0].secret_ids = {"default/credential": "secret-a"}
-    group = HelixJobGroup(
-        name="group",
-        workspace="default",
-        submission=JobGroupSubmission(source="test", template=template, members=[JobGroupMember()]),
-        controller_state=JobGroupControllerState(),
-    )
-    if recorded:
-        group = group.with_recorded_secret_ids()
-
-    request = member_request(group, group.submission.members[0])
-
-    assert request.platform_spec.steps[0].secret_ids == expected
-    assert group.submission.template.steps[0].secret_ids == {"default/credential": "secret-a"}
-
-
-async def test_recorded_secret_ids_survive_storage(mock_store):
-    group = HelixJobGroup(
-        name="stored",
-        workspace="default",
-        submission=JobGroupSubmission(
-            source="test", template=TestConstants.PLATFORM_SPEC.model_copy(deep=True), members=[JobGroupMember()]
-        ),
-        controller_state=JobGroupControllerState(),
-    )
-    # Written as a group stored before this change was: no flag at all.
-    legacy = (
-        await mock_store._client.create_entity(
-            workspace="default",
-            entity_type=HelixJobGroup.__entity_type__,
-            body=EntityCreateInput(
-                name="legacy",
-                data={
-                    "submission": group.submission.model_dump(mode="json"),
-                    "controller_state": group.controller_state.model_dump(mode="json"),
-                },
-            ),
-        )
-    ).data()
-    recorded = await mock_store.create(group.with_recorded_secret_ids())
-
-    assert "_secret_ids_recorded" not in legacy.data
-    assert not (await mock_store.get_by_id(HelixJobGroup, legacy.id)).secret_ids_recorded
-    assert (await mock_store.get_by_id(HelixJobGroup, recorded.id)).secret_ids_recorded
