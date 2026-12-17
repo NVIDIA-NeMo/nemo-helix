@@ -357,6 +357,21 @@ def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_
     assert saved.load_trace()[COL_JUDGE_EVALUATION].tolist() == [{}, None]
 
 
+def test_load_trace_reads_nested_struct_with_all_null_field(tmp_path: Path) -> None:
+    observations = [
+        {"observations": [{"value": "Alice", "native_score": None}, {"value": "EMP-482913", "native_score": None}]},
+        {"observations": [{"value": "Bob", "native_score": None}]},
+    ]
+    trace = pd.DataFrame({"bio": ["Alice EMP-482913", "Bob"], "_augmentation_detection_result": observations})
+    result = AnonymizerResult(dataframe=trace, trace_dataframe=trace, resolved_text_column="bio", failed_records=[])
+
+    write_result_artifacts(result, tmp_path, original_text_column="bio")
+
+    loaded = AnonymizerJobResults(tmp_path).load_trace()
+    assert loaded["_augmentation_detection_result"].tolist() == observations
+    assert loaded["bio"].tolist() == ["Alice EMP-482913", "Bob"]
+
+
 def _saved_run_archive(tmp_path: Path) -> bytes:
     run_dir = tmp_path / "run-job"
     write_result_artifacts(
