@@ -36,7 +36,13 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
         if (next === 'spans') {
           params.set(VIEW_SEARCH_PARAM, 'spans');
         }
-        const shared = decodeColumnFiltersParam(prev.get(FILTERS_SEARCH_PARAM)).filter(
+        const prevFilters = prev.get(FILTERS_SEARCH_PARAM);
+        // An empty param means the user cleared the default window, so keep it cleared.
+        if (prevFilters === '') {
+          params.set(FILTERS_SEARCH_PARAM, '');
+          return params;
+        }
+        const shared = decodeColumnFiltersParam(prevFilters).filter(
           ({ id }) => id === 'started_at' || id === 'status'
         );
         if (shared.length) {

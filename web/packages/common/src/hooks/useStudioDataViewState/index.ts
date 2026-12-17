@@ -41,6 +41,11 @@ export interface UseStudioDataViewStateOptions extends Omit<
    */
   defaultSort?: SortEntry[];
   /**
+   * Column filters applied when the URL has no `filters` param. Kept out of the URL until changed;
+   * clearing every filter writes an empty `filters` param so the defaults stay off.
+   */
+  defaultColumnFilters?: DataView.TanstackTable.ColumnFiltersState;
+  /**
    * Enable multi-column sort. When true, the `sort` URL param and the sorting state round-trip an
    * ordered, comma-separated list of fields (e.g. shift-click a second column header). Defaults to
    * false — single-sort, exactly as before.
@@ -146,6 +151,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     defaultPage = DEFAULT_PAGE,
     defaultPageSize = DEFAULT_PAGE_SIZE,
     defaultSort,
+    defaultColumnFilters,
     multiSort = false,
     filterFieldMap,
     defaultTab,
@@ -160,6 +166,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const [searchParams, setSearchParams] = useSearchParams();
 
   const defaultSortString = encodeSorting(defaultSort ?? EMPTY_SORT, multiSort);
+  const defaultFiltersString = defaultColumnFilters?.length
+    ? encodeColumnFiltersParam(defaultColumnFilters)
+    : null;
 
   const pageIndex = parsePositive(searchParams.get(PARAMS.page), defaultPage) - 1;
   const pageSize = parsePositive(searchParams.get(PARAMS.pageSize), defaultPageSize);
@@ -177,7 +186,10 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     const decoded = decodeSorting(sortParam, multiSort);
     return decoded.length ? decoded : decodeSorting(defaultSortString, multiSort);
   }, [sortParam, defaultSortString, multiSort]);
-  const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
+  const columnFiltersState = useMemo(
+    () => decodeColumnFiltersParam(filtersParam ?? defaultFiltersString),
+    [filtersParam, defaultFiltersString]
+  );
 
   // setSearchParams reads render-time params, so writes in one tick build on this instead. Refs
   // sync after commit so a discarded render cannot leak into them, and latestParams only follows
@@ -269,12 +281,20 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const setColumnFilters = useCallback(
     (next: Updater<DataView.TanstackTable.ColumnFiltersState>) => {
       write((params) => {
-        const value = resolve(next, decodeColumnFiltersParam(params.get(PARAMS.filters)));
-        putParam(params, PARAMS.filters, value.length ? encodeColumnFiltersParam(value) : null);
+        const value = resolve(
+          next,
+          decodeColumnFiltersParam(params.get(PARAMS.filters) ?? defaultFiltersString)
+        );
+        const encoded = value.length ? encodeColumnFiltersParam(value) : null;
+        if (encoded === null && defaultFiltersString !== null) {
+          params.set(PARAMS.filters, '');
+        } else {
+          putParam(params, PARAMS.filters, encoded, defaultFiltersString ?? undefined);
+        }
         setPage(params, 0);
       });
     },
-    [write, setPage]
+    [write, setPage, defaultFiltersString]
   );
 
   const { set: setBaseTab } = base.tab;
@@ -302,11 +322,15 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const resetFilters = useCallback(() => {
     write((params) => {
       params.delete(PARAMS.search);
-      params.delete(PARAMS.filters);
+      if (defaultFiltersString === null) {
+        params.delete(PARAMS.filters);
+      } else {
+        params.set(PARAMS.filters, '');
+      }
       setPage(params, 0);
     });
     clearSelection();
-  }, [write, setPage, clearSelection]);
+  }, [write, setPage, clearSelection, defaultFiltersString]);
 
   const pagination = useMemo(
     () => ({

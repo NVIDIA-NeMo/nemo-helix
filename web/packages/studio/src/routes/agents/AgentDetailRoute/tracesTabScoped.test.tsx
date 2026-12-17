@@ -152,6 +152,29 @@ describe('AgentDetailRoute traces tab scoped to the agent', () => {
     expect(gte.every((v) => v === '2026-01-02T00:00:00.000Z')).toBe(true);
   });
 
+  it('keeps a cleared default window cleared when switching from traces to spans', async () => {
+    const user = userEvent.setup();
+    const gte: Array<string | null> = [];
+    useScopedTraces();
+    server.use(
+      http.get(mockApiUrl(getListSpansQueryKey, ':workspace'), ({ request }) => {
+        gte.push(new URL(request.url).searchParams.get('filter[started_at][$gte]'));
+        return HttpResponse.json(mockSpansPage);
+      })
+    );
+    renderDetail('?tab=traces&filters=');
+    await screen.findByText(
+      'Answer customer policy question',
+      {},
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
+
+    await user.click(screen.getByRole('radio', { name: 'Spans' }));
+
+    await waitFor(() => expect(gte.length).toBeGreaterThan(0), { timeout: LG_SELECTOR_TIMEOUT });
+    expect(gte.every((v) => v === null)).toBe(true);
+  });
+
   it('opens the import modal pinned to the agent', async () => {
     const user = userEvent.setup();
     useScopedTraces();
