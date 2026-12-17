@@ -2071,22 +2071,49 @@ def test_broker_redirects_advertise_302_location_responses(broker_app) -> None:
 
 @pytest.mark.parametrize("credential_type", ["broker_refresh", "web_session"])
 @pytest.mark.parametrize(
-    ("granted_scopes", "expected_scope"),
+    ("scope_prefix", "default_scopes", "granted_scopes", "expected_scope"),
     [
         pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
             ["platform:read", "platform:write"],
             "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
             id="all-granted-prefixed-api-scopes",
         ),
         pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
             ["platform:read"],
             "api://nemo-helix/platform:read openid profile email offline_access",
             id="narrowed-api-scope-subset",
         ),
         pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
             [],
             "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
             id="empty-granted-scopes-falls-back-to-configured",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/.default openid profile email offline_access",
+            ["platform:read"],
+            "api://nemo-helix/.default openid profile email offline_access",
+            id="qualified-default-selector-without-scope-prefix",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            ["api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="qualified-api-scopes-without-scope-prefix-uri-grant",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            ["platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="qualified-api-scopes-without-scope-prefix-short-grant",
         ),
     ],
 )
@@ -2095,14 +2122,16 @@ async def test_provider_refresh_includes_configured_and_granted_scopes(
     broker_app,
     monkeypatch: pytest.MonkeyPatch,
     credential_type: AccountCredentialType,
+    scope_prefix: str | None,
+    default_scopes: str,
     granted_scopes: list[str],
     expected_scope: str,
 ) -> None:
     _client, _transactions, credentials = broker_app
     config = get_auth_config().model_copy(deep=True)
     assert config.oidc.confidential_client is not None
-    config.oidc.confidential_client.scope_prefix = "api://nemo-helix"
-    config.oidc.confidential_client.default_scopes = "platform:read platform:write openid profile email offline_access"
+    config.oidc.confidential_client.scope_prefix = scope_prefix
+    config.oidc.confidential_client.default_scopes = default_scopes
     Configuration.set_override(config)
 
     now = int(time.time())

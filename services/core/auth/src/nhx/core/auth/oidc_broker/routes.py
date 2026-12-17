@@ -999,12 +999,20 @@ async def _dropped_api_scope_restriction(previous_scopes: list[str], renewed_sco
     )
 
 
+def _refresh_scope_name(scope: str, prefix: str | None) -> str:
+    """Return the unqualified scope name used for ``area:action`` matching."""
+    short = strip_scope_prefix(scope, prefix)
+    if "://" in short:
+        return urlparse(short).path.rsplit("/", 1)[-1]
+    return short
+
+
 def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord) -> str:
     """Build the OAuth scope parameter for a provider refresh_token grant.
 
     Multi-resource v2.0 providers such as Microsoft Entra ID require ``scope`` on
     refresh requests to target the configured API audience and rotate refresh
-    tokens (``offline_access``). Keep protocol scopes from
+    tokens (``offline_access``). Keep protocol scopes and resource selectors from
     ``client.authorization_scopes`` while filtering ``area:action`` API scopes to
     those already authorized on the session.
     """
@@ -1017,8 +1025,8 @@ def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord
     prefix = get_auth_config().oidc.effective_scope_prefix
     requested: list[str] = []
     for scope in configured_scopes:
-        short = strip_scope_prefix(scope, prefix)
-        if scope_family(short) is not None and short not in granted_scopes:
+        short = _refresh_scope_name(scope, prefix)
+        if scope_family(short) is not None and scope not in granted_scopes and short not in granted_scopes:
             continue
         requested.append(scope)
     return " ".join(requested)
