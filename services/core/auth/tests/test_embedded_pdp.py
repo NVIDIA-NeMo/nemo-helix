@@ -1696,3 +1696,25 @@ def test_group_member_reports_require_service_actor(static_authz_data, delegated
     request["principal_id"] = "human"
     request.pop("on_behalf_of_principal_id", None)
     assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize("action", ["rerun", "resume"])
+@pytest.mark.parametrize("delegated", [True, False])
+@pytest.mark.parametrize(
+    ("workspace", "role", "allowed"),
+    [("other", "Editor", False), ("deepswe-e2e", "Viewer", False), ("deepswe-e2e", "Editor", True)],
+)
+def test_direct_job_restart_requires_workspace_update_permission(
+    static_authz_data, action, delegated, workspace, role, allowed
+):
+    static_authz_data["authz"]["principals"] = {"caller": {"workspaces": {workspace: [role]}}}
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "caller",
+        "method": "POST",
+        "path": f"/apis/jobs/v2/workspaces/deepswe-e2e/jobs/pilot/{action}",
+        "scopes": ["platform:write"],
+    }
+    if delegated:
+        request.update(principal_id="system:serviceaccount:cluster:default", on_behalf_of_principal_id="caller")
+    assert evaluate("allow", request)["allowed"] is allowed

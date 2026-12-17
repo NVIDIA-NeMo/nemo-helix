@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run with the host's Gym installation against the real broker HTTP application."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from sandboxed_gym.backends.memory import InMemoryEpisodeBackend
+from sandboxed_gym.config import EpisodeBrokerConfig
+from sandboxed_gym.egress import build_egress_policy
+from sandboxed_gym.http_app import build_broker_app
+from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
+
+gym = pytest.importorskip("nemo_gym.sandbox")
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    from sandboxed_gym.runtime import broker_provider
+
+    config = EpisodeBrokerConfig(
+        job_id="pilot",
+        backend="memory",
+        allow_insecure_memory_backend=True,
+        approved_images=("task:1",),
+        max_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        reject_excess_timeouts=True,
+    )
+    backend = InMemoryEpisodeBackend(build_egress_policy(config.egress_allowlist))
+    app = build_broker_app(backend=backend, config=config, token="test-token")
+    monkeypatch.setenv(BROKER_URL_ENV, "http://broker")
+    monkeypatch.setenv(BROKER_TOKEN_ENV, "test-token")
+    monkeypatch.setattr(broker_provider, "_transport", lambda: httpx.ASGITransport(app=app))
+    return broker_provider.HelixBrokerProvider, backend
+
+
+async def test_borrow_exec_transfer_and_close_over_broker(broker, tmp_path, monkeypatch):
+    provider, backend = broker
+    specs, commands = [], []
+    create, execute = backend.create, backend.exec
+
+    async def record_create(spec):
+        specs.append(spec)
+        return await create(spec)
+
+    async def record_exec(backend_id, command, **kwargs):
+        commands.append(kwargs["timeout_s"])
+        return await execute(backend_id, command, **kwargs)
+
+    monkeypatch.setattr(backend, "create", record_create)
+    monkeypatch.setattr(backend, "exec", record_exec)
+    owner = gym.AsyncSandbox(provider())
+    await owner.start(
+        gym.SandboxSpec(
+            image="task:1", ttl_s=9000, ready_timeout_s=210, resources={"cpu": 2, "memory_mib": 8192}, workdir="/repo"
+        )
+    )
+    assert len(specs) == 1 and specs[0].resources.cpu == 2 and specs[0].resources.memory_mib == 8192
+    assert specs[0].ready_timeout_s == 210 and specs[0].ttl_s == 9000
+    descriptor = json.loads(json.dumps(await owner.serialize(scope="operate")))
+    assert "test-token" not in str(descriptor) and "http:" not in str(descriptor)
+    guest = await gym.AsyncSandbox.connect(descriptor, provider=provider())
+    assert await guest.status() == gym.SandboxStatus.RUNNING
+    assert (await guest.exec("true", timeout_s=5490)).return_code == 0
+    assert (await guest.exec("true", timeout_s=1890)).return_code == 0
+    assert commands == [5490, 1890]
+    source = tmp_path / "file"
+    source.write_bytes(b"\x00\xff")
+    await guest.upload(source, "/repo/file")
+    copy = tmp_path / "copy"
+    await guest.download("/repo/file", copy)
+    assert copy.read_bytes() == source.read_bytes()
+    await guest.disconnect()
+    assert await owner.status() == gym.SandboxStatus.RUNNING
+    await owner.stop()
+    assert not await backend.list_backend_ids("pilot")
+
+
+@pytest.mark.parametrize("problem", ["missing", "invalid", "protocol", "options"])
+async def test_broker_validation_precedes_create(broker, monkeypatch, problem):
+    from sandboxed_gym.runtime import broker_provider
+
+    provider, backend = broker
+    if problem == "missing":
+        monkeypatch.delenv(BROKER_URL_ENV)
+        with pytest.raises(RuntimeError):
+            provider()
+        return
+    if problem == "invalid":
+        monkeypatch.setenv(BROKER_TOKEN_ENV, "invalid")
+    if problem == "protocol":
+        monkeypatch.setattr(broker_provider, "BROKER_PROTOCOL_VERSION", "unknown")
+    options = {"network_policy": {"defaultAction": "allow"}} if problem == "options" else {}
+    client = provider()
+    with pytest.raises((ValueError, RuntimeError, httpx.HTTPStatusError)):
+        await client.create(gym.SandboxSpec(image="task:1", provider_options=options))
+    await client.aclose()
+    assert not await backend.list_backend_ids("pilot")
+
+
+async def test_cancelled_exec_is_not_replayed_and_owner_can_close(broker, monkeypatch):
+    provider, backend = broker
+    entered = asyncio.Event()
+    attempts = []
+
+    async def wait_for_cancel(*args, **kwargs):
+        attempts.append(1)
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(backend, "exec", wait_for_cancel)
+    owner = gym.AsyncSandbox(provider())
+    await owner.start(gym.SandboxSpec(image="task:1"))
+    pending = asyncio.create_task(owner.exec("true"))
+    await asyncio.wait_for(entered.wait(), timeout=3)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await owner.stop()
+    assert attempts == [1] and not await backend.list_backend_ids("pilot")

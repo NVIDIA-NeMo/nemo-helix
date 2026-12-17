@@ -646,6 +646,9 @@ InputToOutputTransformerAsync = Callable[
     [JobInputT, str, EntityClient, str | None, AsyncNemoClient], Awaitable[JobOutputT]
 ]
 
+# A plugin may authorize the selected execution profile before resolving the job inputs.
+type ProfileAuthorizer = Callable[[Request, str, str | None], Awaitable[None]]
+
 # A write a transformer defers until the job is about to be created: after compile succeeds, and never
 # on a dry run. Given the canonical spec, it performs the write and returns the spec to store, which the
 # route compiles again.
@@ -1161,6 +1164,7 @@ def job_route_factory(
     excluded_job_discriminator: str | None = None,
     dry_run_checks: DryRunChecks | None = None,
     *,
+    authorize_profile: ProfileAuthorizer | None = None,
     store_spec: SpecStorer | None = None,
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
@@ -1181,6 +1185,7 @@ def job_route_factory(
             Receives transformed_spec (which contains all input fields plus auto-generated fields)
             and the resolved job_name for configuring outputs.
             job_name is None when no name was provided and no generator exists.
+        authorize_profile: Optional access check before resolving inputs for create and dry run.
         route_options: Which routes to enable (defaults to CORE).
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
@@ -1589,6 +1594,7 @@ def job_route_factory(
         async def create_job(
             workspace: str,
             request: TypedJobRequest,
+            http_request: Request,
             response: Response,
             dry_run: _DryRun | None = Depends(dry_run_dependency),
             async_client: AsyncNemoClient = Depends(get_nemo_client),
@@ -1596,6 +1602,9 @@ def job_route_factory(
             authorize: RequestAuthorizer | None = Depends(get_submission_authorizer),
         ) -> TypedJobResponse:
             f"""Create a new job for the {service_name} microservice."""
+
+            if authorize_profile is not None:
+                await authorize_profile(http_request, workspace, request.profile)
 
             # A dry run creates no job, so it generates no id: it takes the requested name, or a placeholder.
             dry_run_name = request.name or _DRY_RUN_JOB_NAME
