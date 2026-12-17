@@ -31,11 +31,6 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
         aliases=("workspace_home", "workspace_index"),
     ),
     "dashboard": StudioLinkDestination("Workspace dashboard", "/workspaces/{workspace}/dashboard"),
-    "assistant": StudioLinkDestination(
-        "NeMo Assistant",
-        "/workspaces/{workspace}/dashboard/assistant",
-        aliases=("claude_code", "claude_code_chat", "assistant_chat"),
-    ),
     "agents": StudioLinkDestination(
         "Agents",
         "/workspaces/{workspace}/agents",
@@ -397,15 +392,14 @@ _STUDIO_LINK_DESTINATION_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
     "intake_span": ("intake_enabled",),
     "members": ("members_enabled",),
     "experiment": ("experiment",),
-    "assistant": ("assistant_studio_enabled",),
     "experiment_group": ("experiment",),
     "experiment_detail": ("experiment",),
 }
 
 # Mirrors Studio's own DASHBOARD_ROUTE_ENABLED in web/packages/studio/src/constants/environment.ts:
-# the /dashboard page exists if either variant behind it is enabled.
+# the /dashboard page exists when the sandbox dashboard is enabled.
 _STUDIO_LINK_DESTINATION_ANY_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
-    "dashboard": ("assistant_studio_enabled", "dashboard_sandbox_enabled"),
+    "dashboard": ("dashboard_sandbox_enabled",),
 }
 
 _STUDIO_FEATURE_FLAG_MAPPINGS = {

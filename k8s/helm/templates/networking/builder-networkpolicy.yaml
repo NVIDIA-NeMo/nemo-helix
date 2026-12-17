@@ -1,0 +1,281 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- $np := .Values.networkPolicies | default dict -}}
+{{- $builder := $np.builder | default dict -}}
+{{- if and .Values.builder.enabled $np.enabled $builder.enabled }}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
+{{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
+{{- $sandbox := $builder.sandbox | default dict -}}
+{{- $sandboxEnabled := ternary $sandbox.enabled true (kindIs "bool" $sandbox.enabled) -}}
+{{- $steps := $builder.steps | default dict -}}
+{{- $stepsEnabled := ternary $steps.enabled true (kindIs "bool" $steps.enabled) -}}
+{{- $control := $builder.controlStep | default dict -}}
+{{- $controlK8sApi := $control.kubernetesApi | default dict -}}
+{{- $controlK8sPeers := $controlK8sApi.peers | default list -}}
+{{- $controlK8sBlocks := $controlK8sApi.ipBlocks | default list -}}
+{{- $controlEnabled := or (and (kindIs "bool" $control.enabled) $control.enabled) (gt (len $controlK8sPeers) 0) (gt (len $controlK8sBlocks) 0) -}}
+{{- $stepsApi := $steps.platformApi | default dict -}}
+{{- $stepsApiAllowed := and .Values.api.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $stepsApi.enabled "workloadAuth" $workloadAuth)) -}}
+{{- $emitted := false -}}
+
+{{- if $sandboxEnabled }}
+{{- $sandboxExternal := ($sandbox.externalEgress | default dict).ipBlocks | default list -}}
+{{- if include "nemo-helix.ipv6Enabled" . -}}
+{{- $sandboxExternal = concat $sandboxExternal (($sandbox.externalEgress | default dict).ipv6IPBlocks | default list) -}}
+{{- end -}}
+{{- $emitted = true }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-sandbox") }}
+  namespace: {{ $buildNamespace | quote }}
+  labels:
+    app.kubernetes.io/component: nhx-builder-sandbox
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $sandbox.podSelector | nindent 4 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- with $sandbox.extraIngress }}
+  ingress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if or ($sandbox.dns | default dict).enabled .Values.builder.devRegistry.enabled (and ($sandbox.externalEgress | default dict).enabled $sandboxExternal) $sandbox.extraEgress }}
+  egress:
+    {{- if ($sandbox.dns | default dict).enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $sandbox.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $sandbox.dns.podSelector | nindent 12 }}
+      ports:
+        {{- toYaml $sandbox.dns.ports | nindent 8 }}
+    {{- end }}
+    {{- if .Values.builder.devRegistry.enabled }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: nhx-builder-registry
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5000
+    {{- end }}
+    {{- if and ($sandbox.externalEgress | default dict).enabled $sandboxExternal }}
+    - to:
+        {{- range $block := $sandboxExternal }}
+        - ipBlock:
+            cidr: {{ $block.cidr | quote }}
+            {{- with $block.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- with $sandbox.externalEgress.ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $sandbox.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- if $stepsEnabled }}
+{{- $stepsExternal := ($steps.externalEgress | default dict).ipBlocks | default list -}}
+{{- if include "nemo-helix.ipv6Enabled" . -}}
+{{- $stepsExternal = concat $stepsExternal (($steps.externalEgress | default dict).ipv6IPBlocks | default list) -}}
+{{- end -}}
+{{- if $emitted }}
+---
+{{- end }}
+{{- $emitted = true }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-steps-ingress") }}
+  namespace: {{ $buildNamespace | quote }}
+  labels:
+    app.kubernetes.io/component: nhx-builder-steps
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $steps.allStepsPodSelector | nindent 4 }}
+  policyTypes:
+    - Ingress
+  {{- with $steps.extraIngress }}
+  ingress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-steps-egress") }}
+  namespace: {{ $buildNamespace | quote }}
+  labels:
+    app.kubernetes.io/component: nhx-builder-steps
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $steps.egressPodSelector | nindent 4 }}
+  policyTypes:
+    - Egress
+  {{- if or ($steps.dns | default dict).enabled $stepsApiAllowed $tlsEndpointRule .Values.builder.devRegistry.enabled (and ($steps.externalEgress | default dict).enabled $stepsExternal) $steps.extraEgress }}
+  egress:
+    {{- if ($steps.dns | default dict).enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $steps.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $steps.dns.podSelector | nindent 12 }}
+      ports:
+        {{- toYaml $steps.dns.ports | nindent 8 }}
+    {{- end }}
+    {{- if $stepsApiAllowed }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ .Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ default .Values.api.service.port $stepsApi.port }}
+    {{- end }}
+    {{- with $tlsEndpointRule }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.builder.devRegistry.enabled }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: nhx-builder-registry
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 5000
+    {{- end }}
+    {{- if and ($steps.externalEgress | default dict).enabled $stepsExternal }}
+    - to:
+        {{- range $block := $stepsExternal }}
+        - ipBlock:
+            cidr: {{ $block.cidr | quote }}
+            {{- with $block.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- with $steps.externalEgress.ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $steps.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- if $controlEnabled }}
+{{- $controlExternal := ($steps.externalEgress | default dict).ipBlocks | default list -}}
+{{- if include "nemo-helix.ipv6Enabled" . -}}
+{{- $controlExternal = concat $controlExternal (($steps.externalEgress | default dict).ipv6IPBlocks | default list) -}}
+{{- end -}}
+{{- if $emitted }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-builder-control-egress") }}
+  namespace: {{ $buildNamespace | quote }}
+  labels:
+    app.kubernetes.io/component: nhx-builder-steps
+    {{- include "nemo-helix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    {{- toYaml $control.podSelector | nindent 4 }}
+  policyTypes:
+    - Egress
+  {{- if or ($steps.dns | default dict).enabled $stepsApiAllowed $tlsEndpointRule $controlK8sPeers $controlK8sBlocks (and ($steps.externalEgress | default dict).enabled $controlExternal) $control.extraEgress }}
+  egress:
+    {{- if ($steps.dns | default dict).enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $steps.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $steps.dns.podSelector | nindent 12 }}
+      ports:
+        {{- toYaml $steps.dns.ports | nindent 8 }}
+    {{- end }}
+    {{- if $stepsApiAllowed }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ .Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ default .Values.api.service.port $stepsApi.port }}
+    {{- end }}
+    {{- with $tlsEndpointRule }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if or $controlK8sPeers $controlK8sBlocks }}
+    - to:
+        {{- with $controlK8sPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- range $block := $controlK8sBlocks }}
+        - ipBlock:
+            cidr: {{ $block.cidr | quote }}
+            {{- with $block.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- with $controlK8sApi.ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- if and ($steps.externalEgress | default dict).enabled $controlExternal }}
+    - to:
+        {{- range $block := $controlExternal }}
+        - ipBlock:
+            cidr: {{ $block.cidr | quote }}
+            {{- with $block.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- with $steps.externalEgress.ports }}
+      ports:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+    {{- with $control.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}

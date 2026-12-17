@@ -31,6 +31,7 @@ export const ROUTE_PARAMS = {
   dataDesignerJobName: 'dataDesignerJobName',
   sessionId: 'sessionId',
   anonymizerJobName: 'anonymizerJobName',
+  anonymizerEvaluateJobName: 'anonymizerEvaluateJobName',
   deploymentConfigName: 'deploymentConfigName',
   deploymentName: 'deploymentName',
   /** Side panel mode under deployments (e.g. `details`). */
@@ -165,6 +166,7 @@ export const ROUTES = {
     anonymizer: `/workspaces/:${P.workspace}/anonymizer`,
     anonymizerNew: `/workspaces/:${P.workspace}/anonymizer/new`,
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,
+    anonymizerEvaluateJob: `/workspaces/:${P.workspace}/anonymizer/evaluations/:${P.anonymizerEvaluateJobName}`,
     secrets: `/workspaces/:${P.workspace}/secrets`,
     guardrails: `/workspaces/:${P.workspace}/guardrails`,
     optimizerInsight: `/workspaces/:${P.workspace}/optimizer/:${P.insightId}`,
@@ -177,7 +179,6 @@ export const ROUTES = {
     /** Workspace members and role-based access (Entities role bindings) */
     members: `/workspaces/:${P.workspace}/members`,
     agentsList: `/workspaces/:${P.workspace}/agents`,
-    assistantChat: `/workspaces/:${P.workspace}/dashboard/assistant`,
     agentDetail: `/workspaces/:${P.workspace}/agents/:${P.agentName}`,
     agentEvaluationNew: `/workspaces/:${P.workspace}/agents/:${P.agentName}/evaluations/new`,
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,

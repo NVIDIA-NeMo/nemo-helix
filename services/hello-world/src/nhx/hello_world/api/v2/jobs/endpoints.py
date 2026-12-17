@@ -46,13 +46,8 @@ def compile_hello_world_job(
                     profile="default",
                     container=ContainerSpec(
                         image=get_qualified_image("nhx-tasks"),
-                        entrypoint=["nemo-helix"],
-                        command=[
-                            "run",
-                            "task",
-                            "--task",
-                            "nhx.hello_world.tasks.hello_world",
-                        ],
+                        entrypoint=["python"],
+                        command=["-m", "nhx.hello_world.tasks.hello_world"],
                     ),
                 ),
                 config=transformed_spec.model_dump(),
