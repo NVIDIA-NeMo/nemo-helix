@@ -571,11 +571,11 @@ class SandboxedGymSession:
                     results = await asyncio.to_thread(self._post_chunk, chunk)
             except RolloutTransportError as exc:
                 if not exc.retryable or attempt == self._max_attempts:
-                    if exc.retryable and self._rollout_protocol == "async":
-                        # Only a submit can end here still retryable, since every error after the host
-                        # accepts a batch is final and has acknowledged it already. A submit whose answers were
-                        # all lost may have started a batch nobody will collect, so release it. An id the host
-                        # never saw is ignored.
+                    if self._rollout_protocol == "async" and (exc.retryable or attempt > 1):
+                        # A submit whose answer was lost may have started a batch nobody will collect, so
+                        # release it: after answers that were all lost, or a lost answer and then a refusal.
+                        # An id the host never saw is ignored, and one already acknowledged is acknowledged
+                        # again harmlessly.
                         await asyncio.to_thread(self._acknowledge_unconfirmed, request_id)
                     raise RolloutTransportError(
                         f"rollout {label} ({len(chunk)} example(s)) failed after {attempt} attempt(s): {exc}",

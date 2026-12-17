@@ -343,6 +343,21 @@ def test_a_chunk_whose_submit_answers_are_all_lost_releases_its_batch(monkeypatc
     assert len(acknowledged) == 1 and len(acknowledged[0]) == 1
 
 
+def test_a_lost_submit_answer_then_a_refusal_releases_its_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first submit may have started the batch even though the retry was refused."""
+    acknowledged: list[list[str]] = []
+
+    def _acknowledge(request: dict[str, Any]) -> bytes:
+        acknowledged.append(request["ack"])
+        return b"{}"
+
+    seen = _answers(monkeypatch, urllib.error.URLError("connection reset"), _status(404, b"not found"), _acknowledge)
+    with pytest.raises(RolloutTransportError):
+        run_coro_sync(_session("http://host/rollouts/run", rollout_max_attempts=3).arun_rollouts([{"id": 1}]))
+    assert [url.rsplit("/", 1)[1] for url in seen] == ["submit", "submit", "results"]
+    assert len(acknowledged) == 1 and len(acknowledged[0]) == 1
+
+
 def test_a_submit_the_host_refused_is_not_acknowledged(monkeypatch: pytest.MonkeyPatch) -> None:
     """A host without the API never accepted the batch, so there is nothing to release."""
     seen = _answers(monkeypatch, _status(404, b"not found"))
