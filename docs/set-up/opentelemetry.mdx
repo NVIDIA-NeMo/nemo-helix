@@ -154,15 +154,13 @@ the tasks can reach.
 
 ### Opt out of direct log export
 
-Set `OTEL_LOGS_EXPORTER=none` in the execution profile's `config.env` or in an
-individual Job step's environment. This turns off both application and launcher
-OTLP log export for those tasks. A Job step's setting takes precedence over the
-execution profile's setting.
+Set `OTEL_LOGS_EXPORTER=none` in the Job step's environment to turn off direct
+OTLP log export from the application and launcher for that step.
 
 ```yaml
-config:
-  env:
-    OTEL_LOGS_EXPORTER: "none"
+environment:
+  - name: OTEL_LOGS_EXPORTER
+    value: "none"
 ```
 
 ### Custom task image logs

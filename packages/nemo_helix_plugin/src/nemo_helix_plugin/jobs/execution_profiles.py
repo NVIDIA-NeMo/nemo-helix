@@ -134,8 +134,15 @@ class JobExecutionProfileConfig(BaseModel):
             raise ValueError(
                 f"Profile environment keys must not conflict with platform-reserved names: {sorted(conflicting)}"
             )
-        if self.env.get(NHX_JOB_LOG_SOURCE_ENVVAR, "application") not in {"application", "console"}:
-            raise ValueError(f"{NHX_JOB_LOG_SOURCE_ENVVAR} must be 'application' or 'console'")
+        return self
+
+    @model_validator(mode="after")
+    def validate_log_source(self) -> JobExecutionProfileConfig:
+        log_source = self.env.get(NHX_JOB_LOG_SOURCE_ENVVAR)
+        if log_source is not None and log_source != "console":
+            raise ValueError(
+                f"{NHX_JOB_LOG_SOURCE_ENVVAR} must be 'console' when set. Omit it to inherit deployment logging."
+            )
         return self
 
 

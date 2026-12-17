@@ -394,11 +394,12 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     created_containers[2].start.assert_called_once()  # job container
 
 
-@pytest.mark.parametrize("log_source", ["application", "console"])
+@pytest.mark.parametrize("console_export", [False, True], ids=["inherit", "console"])
 def test_docker_job_schedule_passes_effective_otlp_log_settings(
-    docker_job, docker_client_mock, test_job_step, monkeypatch, log_source
+    docker_job, docker_client_mock, test_job_step, monkeypatch, console_export: bool
 ):
-    docker_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = log_source
+    if console_export:
+        docker_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = "console"
     monkeypatch.setattr(otel_settings, "otel_logs_exporter", "otlp")
     monkeypatch.setattr(otel_settings, "otel_sdk_disabled", False)
     monkeypatch.setattr(otel_settings, "otel_python_log_auto_instrumentation", True)
@@ -416,7 +417,7 @@ def test_docker_job_schedule_passes_effective_otlp_log_settings(
     assert placement.status == HelixJobStatus.PENDING
     env = docker_client_mock.containers.create.call_args.kwargs["environment"]
     assert env[NHX_JOB_LOG_SOURCE_ENVVAR] == ""
-    if log_source == "console":
+    if console_export:
         assert env["OTEL_LOGS_EXPORTER"] == "none"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR] == "collector.example:4317"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR] == "grpc"

@@ -1487,13 +1487,14 @@ def test_kubernetes_console_log_export_uses_launcher_and_preserves_files(
     )
 
 
-@pytest.mark.parametrize("log_source", ["application", "console"])
+@pytest.mark.parametrize("console_export", [False, True], ids=["inherit", "console"])
 @pytest.mark.parametrize(
     ("source", "name", "value"),
     [
         pytest.param("profile", "OTEL_EXPORTER_OTLP_ENDPOINT", "https://workload.example:4317", id="profile-endpoint"),
         pytest.param("profile", "OTEL_EXPORTER_OTLP_HEADERS", "X-Workload=example", id="profile-headers"),
         pytest.param("step", "OTEL_LOGS_EXPORTER", "otlp", id="step-exporter"),
+        pytest.param("step", "OTEL_LOGS_EXPORTER", "none", id="step-opt-out"),
         pytest.param("step", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc", id="step-protocol"),
         pytest.param("step", "OTEL_EXPORTER_OTLP_INSECURE", "false", id="step-general-transport"),
         pytest.param("secret", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "export-headers", id="step-secret-headers"),
@@ -1504,12 +1505,13 @@ def test_kubernetes_job_keeps_job_owned_log_export(
     cpu_execution_provider,
     test_step_pending,
     deployment_otel_settings,
-    log_source: str,
+    console_export: bool,
     source: str,
     name: str,
     value: str,
 ):
-    kubernetes_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = log_source
+    if console_export:
+        kubernetes_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = "console"
     deployment_otel_settings.otel_logs_exporter = "otlp"
     deployment_otel_settings.otel_exporter_otlp_logs_endpoint = "https://collector.example:4317"
     if source == "profile":
