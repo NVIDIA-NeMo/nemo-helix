@@ -410,6 +410,14 @@ selected_actor_permissions_satisfied(workspace) if {
 	every permission in selected_route_contract.actor_perms {
 		permission in get_role_permissions("DelegatedService")
 	}
+} else if {
+	# A verified Job can satisfy the log-upload permission in its own workspace.
+	object.get(input, "verified_workload_delegation", false) == true
+	workspace != "-"
+	input.workload_job_workspace == workspace
+	is_string(extract_on_behalf_of_principal_id)
+	extract_on_behalf_of_principal_id != ""
+	selected_route_contract.actor_perms == ["jobs.logs.create"]
 }
 
 route_permissions_satisfied(workspace) if {

@@ -25,6 +25,7 @@ func TestSecretClient_GetSecret(t *testing.T) {
 		expectError   bool
 		errorContains string
 		expectedData  string
+		expectedID    string
 	}{
 		{
 			name:         "success",
@@ -32,9 +33,10 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "my-secret",
 			principal:    &Principal{ID: "test-principal"},
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"mock-secret-data"}`,
+			responseBody: `{"id":"secret-abc","value":"mock-secret-data"}`,
 			expectError:  false,
 			expectedData: "mock-secret-data",
+			expectedID:   "secret-abc",
 		},
 		{
 			name:         "different_workspace_and_secret",
@@ -42,7 +44,7 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "api-key",
 			principal:    &Principal{ID: "test-principal"},
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"secret-value"}`,
+			responseBody: `{"id":null,"value":"secret-value"}`,
 			expectError:  false,
 			expectedData: "secret-value",
 		},
@@ -52,9 +54,63 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "database-password",
 			principal:    &Principal{ID: "test-principal"},
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"db-pass-123"}`,
+			responseBody: `{"id":"db-pass-id","value":"db-pass-123"}`,
 			expectError:  false,
 			expectedData: "db-pass-123",
+			expectedID:   "db-pass-id",
+		},
+		{
+			// A missing ID is malformed; only an explicit null is the env-backed default NGC key's.
+			name:          "missing_id",
+			workspace:     "ws",
+			secretName:    "s",
+			principal:     &Principal{ID: "test-principal"},
+			statusCode:    http.StatusOK,
+			responseBody:  `{"value":"v"}`,
+			expectError:   true,
+			errorContains: "secret response has no id",
+		},
+		{
+			name:          "null_value",
+			workspace:     "ws",
+			secretName:    "s",
+			principal:     &Principal{ID: "test-principal"},
+			statusCode:    http.StatusOK,
+			responseBody:  `{"id":"a","value":null}`,
+			expectError:   true,
+			errorContains: "secret response has no string value",
+		},
+		{
+			// The Python runtime's json.loads refuses trailing data, so the launcher must too.
+			name:          "trailing_json_value",
+			workspace:     "ws",
+			secretName:    "s",
+			principal:     &Principal{ID: "test-principal"},
+			statusCode:    http.StatusOK,
+			responseBody:  `{"id":"a","value":"v"}{}`,
+			expectError:   true,
+			errorContains: "failed to decode secret response: malformed JSON",
+		},
+		{
+			// The JSON syntax error would quote a byte of the body, which can be credential material.
+			name:          "syntax_error_quotes_no_body_byte",
+			workspace:     "ws",
+			secretName:    "s",
+			principal:     &Principal{ID: "test-principal"},
+			statusCode:    http.StatusOK,
+			responseBody:  `{"id":"a","value":Z}`,
+			expectError:   true,
+			errorContains: "failed to decode secret response: malformed JSON",
+		},
+		{
+			name:          "non_string_id",
+			workspace:     "ws",
+			secretName:    "s",
+			principal:     &Principal{ID: "test-principal"},
+			statusCode:    http.StatusOK,
+			responseBody:  `{"id":5,"value":"v"}`,
+			expectError:   true,
+			errorContains: "secret response id is not a string or null",
 		},
 		{
 			name:          "not_found",
@@ -92,9 +148,10 @@ func TestSecretClient_GetSecret(t *testing.T) {
 			secretName:   "my-secret",
 			principal:    nil,
 			statusCode:   http.StatusOK,
-			responseBody: `{"value":"no-auth-data"}`,
+			responseBody: `{"id":"no-auth-id","value":"no-auth-data"}`,
 			expectError:  false,
 			expectedData: "no-auth-data",
+			expectedID:   "no-auth-id",
 		},
 	}
 
@@ -153,6 +210,10 @@ func TestSecretClient_GetSecret(t *testing.T) {
 				t.Errorf("Expected secret data '%s', got %s", tc.expectedData, secret.Value)
 			}
 
+			if (secret.ID == nil) != (tc.expectedID == "") || (secret.ID != nil && *secret.ID != tc.expectedID) {
+				t.Errorf("Expected secret ID %q (empty for null), got %v", tc.expectedID, secret.ID)
+			}
+
 			if secret.Name != tc.secretName {
 				t.Errorf("Expected secret name '%s', got %s", tc.secretName, secret.Name)
 			}
@@ -185,7 +246,7 @@ func TestSecretClient_GetSecretOverUDS(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-			fmt.Fprintln(w, `{"value":"secret-over-uds"}`)
+			fmt.Fprintln(w, `{"id":"uds-id","value":"secret-over-uds"}`)
 		}),
 	}
 	defer server.Close()
@@ -272,7 +333,7 @@ func TestSecretClient_AuthHeaders(t *testing.T) {
 				}
 
 				w.WriteHeader(http.StatusOK)
-				fmt.Fprintln(w, `{"value":"test"}`)
+				fmt.Fprintln(w, `{"id":"test-id","value":"test"}`)
 			}))
 			defer mockServer.Close()
 
@@ -379,5 +440,28 @@ func TestPrincipalFromEnv(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type failingBody struct{ err error }
+
+func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
+func (failingBody) Close() error               { return nil }
+
+type failingBodyTransport struct{ err error }
+
+func (t failingBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: failingBody{t.err}, Header: http.Header{}, Request: req}, nil
+}
+
+// A body read error can quote what the server sent, such as a malformed chunked trailer line.
+func TestSecretClient_GetSecretKeepsTheBodyReadErrorOutOfItsError(t *testing.T) {
+	transport := failingBodyTransport{err: fmt.Errorf("malformed trailer line: CREDENTIAL-MARKER")}
+	client := NewSecretClientWithHTTPClient("http://secrets.invalid", &Principal{ID: "p"}, &http.Client{Transport: transport})
+
+	_, err := client.GetSecret(context.Background(), "ws", "s")
+
+	if err == nil || strings.Contains(err.Error(), "CREDENTIAL-MARKER") {
+		t.Fatalf("expected a fixed read error, got %v", err)
 	}
 }

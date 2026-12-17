@@ -7,7 +7,7 @@ import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { ROUTES } from '@studio/constants/routes';
 import { JOB_PROGRESS_JOB_TYPE } from '@studio/routes/agents/AssistantChatRoute/jobProgressConsts';
 import { JobProgressToolCall } from '@studio/routes/agents/AssistantChatRoute/JobProgressToolCall';
-import { getAssistantChatRoute } from '@studio/routes/utils';
+import { getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
 
 vi.mock('@nemo/sdk/generated/platform/jobs', async (importOriginal) => ({
@@ -34,10 +34,10 @@ const createJob = (overrides: Partial<HelixJobResponse> = {}): HelixJobResponse 
 
 const renderToolCall = (args: AssistantToolArgs) =>
   renderRoute(<JobProgressToolCall args={args} />, {
-    history: getAssistantChatRoute(workspace),
+    history: getWorkspaceDashboardRoute(workspace),
     routes: [
       {
-        path: ROUTES.workspace.assistantChat,
+        path: ROUTES.workspace.dashboard,
         element: <JobProgressToolCall args={args} />,
       },
     ],

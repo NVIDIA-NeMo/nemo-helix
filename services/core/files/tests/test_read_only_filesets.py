@@ -40,7 +40,7 @@ def app():
     for dependency in (endpoints.get_entity_client, endpoints.get_nemo_client, endpoints.get_auth_client):
         app.dependency_overrides[dependency] = lambda: MagicMock()
     app.dependency_overrides[endpoints.get_auth_client] = lambda: MagicMock(
-        scoped_workspace_id=MagicMock(return_value=None)
+        scoped_workspace_id=MagicMock(return_value=None), workload_job_log_scope=None
     )
     return app
 

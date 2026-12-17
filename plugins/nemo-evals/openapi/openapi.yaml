@@ -1110,14 +1110,15 @@ paths:
       description: "Read stored run members in numeric task-index order without inspecting\
         \ Jobs.\n\nArgs:\n    workspace: Workspace containing the run and its children.\n\
         \    run_id: Public run name whose persisted entity ID scopes the members.\n\
-        \    phase: Optional stored member phase filter.\n    page: One-based page\
-        \ number, validated by FastAPI.\n    page_size: Maximum page size, from 1\
-        \ to 1000.\n    service: Shared request-scoped run service.\n\nReturns:\n\
-        \    Stored task page and filtered counts; existing runs with no members return\n\
-        \    an empty page. Null Job, Job status and error details are omitted.\n\n\
-        Raises:\n    HTTPException: Permission denied (403), the parent run is absent\
-        \ (404), or an unexpected\n        storage or projection failure occurs (sanitized\
-        \ 500)."
+        \    phase: Optional stored member phase filter.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    page: One-based page number, validated by FastAPI.\n    page_size:\
+        \ Maximum page size, from 1 to 1000.\n    service: Shared request-scoped run\
+        \ service.\n\nReturns:\n    Stored task page and filtered counts; existing\
+        \ runs with no members return\n    an empty page. Null Job, Job status and\
+        \ error details are omitted.\n\nRaises:\n    HTTPException: Permission denied\
+        \ (403), the parent run is absent (404), or an unexpected\n        storage\
+        \ or projection failure occurs (sanitized 500)."
       operationId: list_taskset_run_tasks_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks_get
       parameters:
       - name: workspace
@@ -1141,6 +1142,15 @@ paths:
           description: Include only members in this stored phase.
           title: Phase
         description: Include only members in this stored phase.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       - name: page
         in: query
         required: false
@@ -1187,12 +1197,13 @@ paths:
       description: "Read one task of a run with each of its trials, as its task Job\
         \ reports them while it runs.\n\nArgs:\n    workspace: Workspace containing\
         \ the run and its children.\n    run_id: Public run name.\n    task_index:\
-        \ Zero-based task index, as the run's task list gives it.\n    service: Shared\
-        \ request-scoped run service.\n\nReturns:\n    The stored task with ``trials``\
-        \ read from its task Job now; omitted before the task has a Job,\n    when\
-        \ the Job reported no trials, or when the caller can't read it.\n\nRaises:\n\
-        \    HTTPException: Permission denied (403), the run or task is absent (404),\
-        \ or an unexpected failure (500)."
+        \ Zero-based task index, as the run's task list gives it.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    service: Shared request-scoped run service.\n\nReturns:\n  \
+        \  The stored task with ``trials`` read from its task Job now; omitted before\
+        \ the task has a Job,\n    when the Job reported no trials, or when the caller\
+        \ can't read it.\n\nRaises:\n    HTTPException: Permission denied (403), the\
+        \ run or task is absent (404), or an unexpected failure (500)."
       operationId: get_taskset_run_task_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks__task_index__get
       parameters:
       - name: workspace
@@ -1216,6 +1227,15 @@ paths:
           description: Zero-based index of the task in the run's resolved task list.
           title: Task Index
         description: Zero-based index of the task in the run's resolved task list.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       responses:
         '200':
           description: Successful Response
@@ -7868,6 +7888,24 @@ components:
         replaces FastAPI''s request-validation schema, so the union keeps both shapes.'
     JsonValue:
       title: JsonValue
+    JudgeVerdict:
+      properties:
+        score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Score
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Threshold
+      type: object
+      required:
+      - score
+      - threshold
+      title: JudgeVerdict
+      description: Switchyard's capability classifier evidence, when reported.
     LiveMetricResult:
       properties:
         metric:
@@ -8420,6 +8458,32 @@ components:
 
         The prompt template *is* the request sent to the model, so it lives here with
         the endpoint.'
+    ModelUsage:
+      properties:
+        calls:
+          type: integer
+          title: Calls
+          default: 0
+        uncached_input_tokens:
+          title: Uncached Input Tokens
+          type: integer
+        cached_input_tokens:
+          title: Cached Input Tokens
+          type: integer
+        cache_write_input_tokens:
+          title: Cache Write Input Tokens
+          type: integer
+        output_tokens:
+          title: Output Tokens
+          type: integer
+        calls_missing_usage:
+          type: integer
+          title: Calls Missing Usage
+          default: 0
+      type: object
+      title: ModelUsage
+      description: Subtotals of reported provider counts. An unreported class stays
+        absent, an explicit zero stays zero.
     NatAgentConfig:
       properties:
         endpoint:
@@ -9509,6 +9573,56 @@ components:
       required:
       - data
       title: RevisionsPage
+    RoutingDecision:
+      properties:
+        selected_model:
+          type: string
+          title: Selected Model
+        provider_model:
+          title: Provider Model
+          description: Served model when the decision has exactly one observed provider
+            model.
+          type: string
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+          description: Usage on this native call or linked callback descendants, by
+            served model.
+        judge_verdict:
+          $ref: '#/components/schemas/JudgeVerdict'
+      type: object
+      required:
+      - selected_model
+      title: RoutingDecision
+    RoutingSession:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+        router_session_id:
+          title: Router Session Id
+          type: string
+        virtual_model:
+          title: Virtual Model
+          type: string
+        decisions:
+          items:
+            $ref: '#/components/schemas/RoutingDecision'
+          type: array
+          title: Decisions
+        switches:
+          type: integer
+          title: Switches
+      type: object
+      required:
+      - session_id
+      - decisions
+      - switches
+      title: RoutingSession
+      description: Selections in request order within one trial and optional router
+        affinity session.
     RowIntakePublicationSpec:
       properties:
         evaluation_name:
@@ -10106,6 +10220,63 @@ components:
 
         Additional task- or runtime-specific inputs, such as `gym_row` for Gym tasks,
         are also accepted fields.'
+    TaskModelUsage:
+      properties:
+        status:
+          type: string
+          enum:
+          - observed
+          - partial
+          - unavailable
+          title: Status
+          default: unavailable
+        collection_error:
+          title: Collection Error
+          type: string
+          enum:
+          - timeout
+          - read_failed
+          - missing_attempt
+          - snapshot_unavailable
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+        unattributed:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed
+          description: Gateway calls by exclusion reason.
+        unattributed_routing:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed Routing
+          description: Excluded callback routing decisions by reason; excludes token
+            totals.
+        routing:
+          items:
+            $ref: '#/components/schemas/RoutingSession'
+          type: array
+          title: Routing
+        missing_sessions:
+          items:
+            type: string
+          type: array
+          title: Missing Sessions
+          description: Intake sessions with no readable gateway calls.
+        incomplete_sessions:
+          items:
+            type: string
+          type: array
+          title: Incomplete Sessions
+          description: Intake sessions with incomplete reads.
+      type: object
+      title: TaskModelUsage
+      description: A best-effort snapshot. No readable gateway calls does not imply
+        a free run.
     TaskProvenance:
       properties:
         entity_name:
@@ -11166,6 +11337,11 @@ components:
           description: The task's result bundle, accepted from its Job when the task
             succeeded.
           type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
       additionalProperties: false
       type: object
       required:
@@ -11229,6 +11405,11 @@ components:
           description: The task's result bundle, accepted from its Job when the task
             succeeded.
           type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;

@@ -1,0 +1,13 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "v0.12.1 - 2026-12-17"
+description: ""
+---
+
+## What's fixed
+
+- **OIDC sign-in in Studio and the CLI.** For direct public-client sign-in, you can again set `auth.oidc.public_client.bearer_token_source` to `id_token` to use your identity provider’s ID token for Helix API calls. Access tokens remain the default. See [ID-token mode for direct public sign-in](/documentation/access-control/authentication/oidc-setup#id-token-mode-for-direct-public-sign-in).
+- **Hello World jobs from wheel installations.** When Helix is installed from PyPI, Hello World jobs now run with the subprocess executor without requiring a launcher from the task image.
+- **Job log export from wheel installations.** Helix service installations now require `opentelemetry-sdk<1.46`. This prevents the installer from selecting an SDK that lacks the logging handler Helix needs to export job logs over OTLP.
