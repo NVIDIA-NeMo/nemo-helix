@@ -143,6 +143,45 @@ api:
 After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
 the expected namespace and pod name.
 
+## Custom task image logs
+
+The Jobs launcher can send a task's stdout and stderr to the deployment's
+OpenTelemetry Collector. This includes output from shell commands, `print()`,
+and subprocesses, with no SDK required in the task image.
+
+For a Kubernetes, Volcano, Docker, or OpenShell execution profile that runs
+custom images, set `NHX_JOB_LOG_SOURCE` to `console` in the profile's `config.env`.
+In Helm values, Job profiles are configured under `platformConfig.jobs.executors`.
+Use a launcher build that supports console export. If the profile pins a
+launcher image or an OpenShell task image bundles the launcher, update that image
+before selecting this mode.
+
+```yaml
+config:
+  env:
+    NHX_JOB_LOG_SOURCE: "console"
+```
+
+The launcher uses the deployment's OTLP logs endpoint and protocol when
+`OTEL_LOGS_EXPORTER=otlp` and the SDK is enabled. The tasks must be able to reach
+a receiver that accepts direct launcher connections. For OpenShell, choose an
+execution profile with direct collector access. Task-provided OTLP headers
+apply to the task's own exporter. Workloads with explicit OTLP log
+settings in the profile or Job step keep their own exporter. For other tasks on this
+profile, the launcher sends console output in place of inherited application
+log export. Helix Task logs still use the independent Files destination.
+
+Filter these records by `service.name=nhx-jobs-launcher-console` and use
+`log.iostream` to distinguish stdout from stderr. Records carry the workspace,
+Job, attempt, step, and task identifiers. Kubernetes tasks also carry the Pod
+UID for collector enrichment. [OpenTelemetry log stream attributes](https://opentelemetry.io/docs/specs/semconv/registry/attributes/log/)
+
+Console export sends the text written by the task, so configure the task to
+omit sensitive values from stdout and stderr. If your collector also scrapes
+the same console streams, exclude duplicate records before enabling this mode.
+Use application log export for structured fields and trace correlation, and
+keep a collection path for output from sidecars and init containers.
+
 ## GenAI workload telemetry
 
 To collect spans, metrics, and events for AI operations, instrument your workload

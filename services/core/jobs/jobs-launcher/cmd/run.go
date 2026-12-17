@@ -255,7 +255,7 @@ func workloadEnvFromParent() []string {
 	filtered := make([]string, 0, len(env))
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
-		if strings.HasPrefix(key, "NHX_JOB_LAUNCHER_") {
+		if key == jobLogSourceEnv || strings.HasPrefix(key, "NHX_JOB_LAUNCHER_") {
 			continue
 		}
 		filtered = append(filtered, item)
@@ -383,25 +383,36 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 		stopTaskIO = taskIO.startPolling(cmd.Process.Pid)
 	}
 
+	consoleLogger, closeConsoleLogs := setupConsoleLogs(ctx)
+	defer closeConsoleLogs()
+
 	// WaitGroup to ensure all output is processed before returning
 	var wg sync.WaitGroup
 
 	// Function to tail output
-	tailOutput := func(reader io.Reader, level slog.Level) {
+	tailOutput := func(reader io.Reader, level slog.Level, stream string) {
 		defer wg.Done()
+		var streamLogger *slog.Logger
+		if consoleLogger != nil {
+			streamLogger = consoleLogger.With("log.iostream", stream)
+		}
 		// Keep reading until EOF. A bufio.Scanner stops at its 64KB token limit,
 		// and then the child blocks writing to a pipe nobody drains. Progress bars
 		// redraw with \r and no \n, so they hit that limit.
 		forEachLogLine(reader, func(line string) {
-			fmt.Println(line)                                           // Print to console without any extra formatting, so it can be captured by stdout logging collectors
-			slog.Log(context.Background(), logLevel(line, level), line) // Submit structured log to OTEL pipeline within the platform
+			fmt.Println(line) // Print to console without any extra formatting, so it can be captured by stdout logging collectors
+			lineLevel := logLevel(line, level)
+			slog.Log(context.Background(), lineLevel, line)
+			if streamLogger != nil {
+				streamLogger.Log(context.Background(), lineLevel, line)
+			}
 		})
 	}
 
 	// Stream stdout and stderr concurrently
 	wg.Add(2)
-	go tailOutput(stdout, slog.LevelInfo)
-	go tailOutput(stderr, slog.LevelError)
+	go tailOutput(stdout, slog.LevelInfo, "stdout")
+	go tailOutput(stderr, slog.LevelError, "stderr")
 
 	// Log that we are launching to application
 	logger.Printf("Running main process: %s %v\n", cmdName, cmdArgs)

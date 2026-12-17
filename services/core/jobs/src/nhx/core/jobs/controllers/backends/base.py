@@ -22,7 +22,14 @@ from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+from nemo_helix_plugin.jobs.constants import (
+    JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
+)
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepResponse, HelixJobStepWithContext
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -136,7 +143,7 @@ RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES: frozenset[str
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = (
     RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
     | RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES
-    | {NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR}
+    | {NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, *JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS}
 )
 
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
@@ -208,7 +215,10 @@ def validate_step_environment(environment: Iterable[HelixJobEnvironmentVariable]
     name could shift that boundary and spoof a reserved name such as NHX_PRINCIPAL.
     """
     environment = list(environment)
-    validate_no_reserved_managed_job_environment_variable_names((envvar.name for envvar in environment), source=source)
+    names = {envvar.name for envvar in environment}
+    if NHX_JOB_LOG_SOURCE_ENVVAR in names:
+        raise ValueError(f"{source} must not set {NHX_JOB_LOG_SOURCE_ENVVAR}; set it on the execution profile")
+    validate_no_reserved_managed_job_environment_variable_names(names, source=source)
     malformed = sorted(
         {
             envvar.name
@@ -378,24 +388,35 @@ def _job_runtime_base_url(platform_config: HelixConfig) -> str:
     return platform_config.base_url
 
 
-def get_job_log_export_envvars(
+def _has_workload_log_export_settings(
     environment_names: Iterable[str],
     step_environment: Iterable[HelixJobEnvironmentVariable],
-) -> dict[str, str]:
-    """Inherit the deployment's log export defaults for managed task processes."""
+) -> bool:
     names = set(environment_names)
     names.update(variable.name for variable in step_environment)
     # Keep an explicitly configured workload exporter together, including any
     # headers retrieved by the launcher. Mixing it with the deployment endpoint
     # could send workload credentials to a different destination.
-    if any(
+    return any(
         name == "OTEL_LOGS_EXPORTER"
         or (
             name.startswith("OTEL_EXPORTER_OTLP_")
             and not name.startswith(("OTEL_EXPORTER_OTLP_METRICS_", "OTEL_EXPORTER_OTLP_TRACES_"))
         )
         for name in names
-    ):
+    )
+
+
+def _deployment_logs_insecure() -> str | None:
+    return os.getenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", os.getenv("OTEL_EXPORTER_OTLP_INSECURE"))
+
+
+def get_job_log_export_envvars(
+    environment_names: Iterable[str],
+    step_environment: Iterable[HelixJobEnvironmentVariable],
+) -> dict[str, str]:
+    """Inherit the deployment's log export defaults for managed task processes."""
+    if _has_workload_log_export_settings(environment_names, step_environment):
         return {}
 
     if (
@@ -413,9 +434,44 @@ def get_job_log_export_envvars(
     }
     if endpoint := otel_settings.logs_export_endpoint:
         env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = endpoint
-    insecure = os.getenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", os.getenv("OTEL_EXPORTER_OTLP_INSECURE"))
+    insecure = _deployment_logs_insecure()
     if insecure is not None:
         env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] = insecure
+    return env
+
+
+def get_launcher_job_log_export_envvars(
+    profile_environment: Mapping[str, str],
+    environment_names: Iterable[str],
+    step_environment: Iterable[HelixJobEnvironmentVariable],
+) -> dict[str, str]:
+    """Select the deployment's direct log path for tasks run by jobs-launcher."""
+    # Runtime configuration must also mask settings baked into an arbitrary image.
+    env = dict.fromkeys(sorted(JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS), "")
+    env[NHX_JOB_LOG_SOURCE_ENVVAR] = ""
+    protocol = otel_settings.logs_export_protocol
+    endpoint = (otel_settings.logs_export_endpoint or "").strip()
+    if (
+        profile_environment.get(NHX_JOB_LOG_SOURCE_ENVVAR) != "console"
+        or otel_settings.otel_logs_exporter != "otlp"
+        or otel_settings.otel_sdk_disabled
+        or not endpoint
+        or protocol not in {"grpc", "http/protobuf"}
+    ):
+        env.update(get_job_log_export_envvars(environment_names, step_environment))
+        return env
+    if _has_workload_log_export_settings(environment_names, step_environment):
+        return env
+
+    # One managed collector path per Job: the launcher exports the child streams,
+    # so the child must not also inherit the deployment's application exporter.
+    env["OTEL_LOGS_EXPORTER"] = "none"
+    env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR] = endpoint
+    env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR] = protocol
+    if (insecure := _deployment_logs_insecure()) is not None:
+        env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR] = (
+            "true" if insecure.strip().lower() in {"true", "1"} else "false"
+        )
     return env
 
 

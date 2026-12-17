@@ -16,7 +16,13 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config import ConfigException, load_incluster_config, load_kube_config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
+    PAUSE_EXIT_CODE,
+)
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
 from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
@@ -83,8 +89,8 @@ from nhx.core.jobs.controllers.backends.base import (
     WORKLOAD_IDENTITY_TOKEN_FILE_PATH,
     WORKLOAD_IDENTITY_VOLUME_NAME,
     WORKLOAD_IDENTITY_VOLUME_PATH,
-    get_job_log_export_envvars,
     get_job_runtime_shared_envvars,
+    get_launcher_job_log_export_envvars,
     get_logs_endpoint_from_fileset,
     get_workload_identity_token_audience,
     is_workload_identity_token_exchange_enabled,
@@ -1628,7 +1634,11 @@ def create_pod_template_spec(
     workload_identity_enabled = step.auth_context is not None and is_workload_identity_token_exchange_enabled()
 
     # Profile-level env vars first (e.g. HOME=/tmp); system, step, and shared env override these
-    env = [client.V1EnvVar(name=name, value=value) for name, value in config.env.items()]
+    env = [
+        client.V1EnvVar(name=name, value=value)
+        for name, value in config.env.items()
+        if name != NHX_JOB_LOG_SOURCE_ENVVAR
+    ]
     if not num_gpus and NVIDIA_VISIBLE_DEVICES_ENVVAR not in config.env:
         # NGC-derived images bake in NVIDIA_VISIBLE_DEVICES=all, so on nodes where the
         # nvidia runtime is the default (e.g. `minikube start --gpus all`) every device
@@ -1704,7 +1714,15 @@ def create_pod_template_spec(
             env.append(client.V1EnvVar(name=envvar.name, value=str(envvar.value)))
 
     env_names = {variable.name for variable in env}
-    log_export_env = get_job_log_export_envvars(env_names, step_environment)
+    log_export_env = get_launcher_job_log_export_envvars(config.env, env_names, step_environment)
+    if log_export_env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR]:
+        del log_export_env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR]
+        env.append(
+            client.V1EnvVar(
+                name=NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+                value_from=client.V1EnvVarSource(field_ref=client.V1ObjectFieldSelector(field_path="metadata.uid")),
+            )
+        )
     env.extend(client.V1EnvVar(name=name, value=value) for name, value in log_export_env.items())
     if log_export_env.get("OTEL_LOGS_EXPORTER") == "otlp" and "NHX_K8S_POD_UID" not in env_names:
         env.append(
