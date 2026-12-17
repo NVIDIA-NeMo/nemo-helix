@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
+from nemo_helix_ext.cli.core.context import CLIContext
 from nhx.intake.cli import IntakeCLI
 
 WS = "/apis/intake/v2/workspaces/default"
@@ -1104,8 +1106,14 @@ def test_evaluator_results_get(intake_cli) -> None:
 
 @pytest.mark.parametrize("source", ["codex", "claude"])
 def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
-    timestamp = "2026-12-16T00:00:00Z"
+    now = datetime.now(timezone.utc)
+    timestamp = now.isoformat().replace("+00:00", "Z")
+    old_timestamp = (now - timedelta(days=100)).isoformat()
     project = "-code-example"
+    actual_project = tmp_path / "project"
+    actual_project.mkdir()
+    linked_project = tmp_path / "project-link"
+    linked_project.symlink_to(actual_project, target_is_directory=True)
 
     def codex_record(record_type, **payload):
         return {"type": record_type, "timestamp": timestamp, "payload": payload}
@@ -1120,7 +1128,7 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
         }
 
     codex_records = [
-        codex_record("session_meta", id="session", cwd=str(tmp_path)),
+        codex_record("session_meta", id="session", cwd=str(linked_project)),
         codex_record("event_msg", type="task_started", turn_id="turn-1"),
         codex_record(
             "response_item",
@@ -1133,6 +1141,8 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
             type="item_completed",
             item={"type": "UserMessage", "content": [{"type": "text", "text": "question"}]},
         ),
+        codex_record("event_msg", type="user_message", message="question"),
+        codex_record("event_msg", type="user_message", message="please also add tests"),
         codex_record(
             "event_msg",
             type="item_completed",
@@ -1150,6 +1160,8 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
         codex_record("event_msg", type="task_complete", last_agent_message="second answer"),
     ]
     claude_records = [
+        claude_record("user", "old-turn", "out of retention") | {"timestamp": old_timestamp},
+        claude_record("assistant", "old-reply", "old answer") | {"timestamp": old_timestamp},
         claude_record("user", "turn-1", "question"),
         claude_record(
             "assistant",
@@ -1170,7 +1182,7 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
     ]
     if source == "codex":
         path = tmp_path / "2026" / "rollout-session.jsonl"
-        args = ["--project", str(tmp_path)]
+        args = ["--project", str(actual_project)]
         records = codex_records
     else:
         path = tmp_path / project / "session.jsonl"
@@ -1183,14 +1195,33 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
             [{"thread_source": "guardian_review"}, {"source": {"subagent": {"other": "guardian"}}}]
         ):
             review = [
-                codex_record("session_meta", id=f"review-{index}", cwd=str(tmp_path), **metadata),
+                codex_record("session_meta", id=f"review-{index}", cwd=str(actual_project), **metadata),
                 codex_record("event_msg", type="task_started", turn_id="review-turn"),
                 codex_record("event_msg", type="user_message", message="Assess the parent thread's tool call."),
                 codex_record("event_msg", type="task_complete", last_agent_message="Approved"),
             ]
             path.with_name(f"rollout-review-{index}.jsonl").write_text(
-                "\n".join(map(json.dumps, review)), encoding="utf-8"
+                "\n".join(map(json.dumps, review)) + "\ninvalid excluded JSON", encoding="utf-8"
             )
+    else:
+        outside = tmp_path / "outside.jsonl"
+        outside.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.with_name("linked.jsonl").symlink_to(outside)
+        (tmp_path / "linked-project").symlink_to(path.parent, target_is_directory=True)
+        result, recorder = intake_cli.run(
+            [
+                "ingest",
+                "claude",
+                "create",
+                "--directory",
+                str(tmp_path),
+                "--project=linked-project",
+                "--workspace",
+                "history",
+            ]
+        )
+        assert result.exit_code == 2, result.output
+        assert not recorder.requests
 
     command = ["ingest", source, "create", "--directory", str(tmp_path), *args]
     for workspace_args in ([], ["--workspace", "default"]):
@@ -1206,9 +1237,10 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
     assert body["source"] == source
     spans = body["spans"]
     first, second = [span for span in spans if span["kind"] == "AGENT"]
-    assert first["session_id"] == second["session_id"] == "session"
+    assert first["session_id"] == second["session_id"] == f"local-history:{source}:session"
+    assert first["attributes"]["local_history.session_id"] == "session"
     assert first["trace_id"] != second["trace_id"]
-    assert first["input"] == "question"
+    assert first["input"] == ("question\n\nplease also add tests" if source == "codex" else "question")
     assert first["output"] == "answer"
     assert second["input"] == "follow-up"
     assert second["output"] == "second answer"
@@ -1216,10 +1248,45 @@ def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
     assert tool["parent_span_id"] == first["span_id"]
     assert tool["output"] == "/tmp"
     if source == "claude":
+        assert "Skipped 1 turns" in result.stderr
         replies = [span for span in spans if span["kind"] == "LLM" and span.get("output")]
         assert len(replies) == 2
         assert replies[0]["output"] == [{"role": "assistant", "content": "answer"}]
         assert replies[0]["attributes"]["gen_ai.usage.output_tokens"] == 42
+        assert replies[0]["started_at"] == replies[0]["ended_at"]
+
+
+@pytest.mark.parametrize("source", ["codex", "claude"])
+def test_local_history_code_output_does_not_open_directory(intake_cli, tmp_path, monkeypatch, source: str) -> None:
+    monkeypatch.setattr(CLIContext, "get_output_format", lambda self: "code")
+    project = ["--project=example"] if source == "claude" else []
+    result, recorder = intake_cli.run(
+        ["ingest", source, "create", "--workspace", "history", "--directory", str(tmp_path / "missing"), *project],
+    )
+    assert result.exit_code == 2, result.output
+    assert "do not support" in result.stderr
+    assert not recorder.requests
+
+
+def test_ingest_local_history_reports_sessions_written_before_error(intake_cli, tmp_path) -> None:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    good = tmp_path / "rollout-1.jsonl"
+    metadata = {"type": "session_meta", "payload": {"id": "saved-session"}}
+    prompt = {
+        "type": "response_item",
+        "timestamp": timestamp,
+        "payload": {"type": "message", "role": "user", "content": "hello"},
+    }
+    good.write_text("\n".join(map(json.dumps, [metadata, prompt])), encoding="utf-8")
+    (tmp_path / "rollout-2.jsonl").write_text("invalid JSON", encoding="utf-8")
+    result, recorder = intake_cli.run(
+        ["ingest", "codex", "create", "--workspace", "history", "--directory", str(tmp_path)],
+        [httpx.Response(201)],
+    )
+    assert result.exit_code == 2, result.output
+    assert len(recorder.requests) == 1
+    assert "rollout-2.jsonl" in result.stderr
+    assert "local-history:codex:saved-session" in result.stderr
 
 
 def test_ingest_atif_create_from_flags(intake_cli) -> None:

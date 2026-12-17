@@ -12466,6 +12466,7 @@ nemo intake ingest claude [OPTIONS] COMMAND [ARGS]...
 Import turn traces, model replies, and tools from a Claude Code project.
 
 Use `--project`=NAME when the encoded directory name starts with a hyphen.
+Turns outside Intake's retention window are skipped.
 
 Example: nemo intake ingest claude create `--workspace` my-workspace `--project`=-code-my-project
 
@@ -12507,6 +12508,8 @@ nemo intake ingest codex [OPTIONS] COMMAND [ARGS]...
 
 Import turn traces and recorded tools from Codex sessions.
 
+Turns outside Intake's retention window are skipped. Import only trusted logs.
+
 Example: nemo intake ingest codex create `--workspace` my-workspace `--project` ~/code/my-project
 
 **Usage:**
@@ -12519,7 +12522,7 @@ nemo intake ingest codex create [OPTIONS]
 
 * `--workspace`: Destination workspace. The default workspace is disallowed.
 * `--directory <PATH>`: Directory containing Codex rollout files (searched recursively). [default: ~/.codex/sessions]
-* `--project <PATH>`: Only import sessions whose working directory is under this path.
+* `--project <PATH>`: Filter by the working directory recorded in the transcript.
 
 **Help:**
 

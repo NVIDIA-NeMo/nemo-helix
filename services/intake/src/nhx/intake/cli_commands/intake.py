@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Annotated, Literal, cast
 
@@ -51,6 +53,7 @@ from nemo_helix_plugin.intake.types import (
     AtifCreateRequest,
     ChatCompletionsIngestRequest,
     CompareEvaluationsQueryParams,
+    DirectSpanInput,
     DirectSpansIngestRequest,
     EvaluatorResultCreateRequest,
     ListAnnotationsQueryParams,
@@ -70,6 +73,7 @@ from nhx.intake.cli_commands.transcript import (
     build_transcript,
     render_transcript,
 )
+from nhx.intake.config import DEFAULT_SPAN_RETENTION_DAYS
 
 app = create_typer_app(name="intake", help="Intake operations")
 annotations_app = create_typer_app(name="annotations", help="Manage annotations")
@@ -1537,6 +1541,20 @@ def create_chat_completions(
     _format_entity(state, result, resolved_output_format)
 
 
+def _history_batches(spans: list[DirectSpanInput]) -> list[list[DirectSpanInput]]:
+    """Keep each turn in one request so Intake accepts it as a unit."""
+    batches: list[list[DirectSpanInput]] = []
+    for trace_id, group in groupby(spans, key=lambda span: span.trace_id):
+        turn = list(group)
+        if len(turn) > 1000:
+            raise typer.BadParameter(f"Trace {trace_id!r} exceeds Intake's 1,000-span batch limit.")
+        if not batches or len(batches[-1]) + len(turn) > 1000:
+            batches.append(turn)
+        else:
+            batches[-1].extend(turn)
+    return batches
+
+
 def _import_local_history(
     ctx: typer.Context,
     source: LocalHistorySource,
@@ -1544,32 +1562,56 @@ def _import_local_history(
     directory: Path,
     project_path: Path | None = None,
 ) -> None:
+    state = cli_state(ctx)
+    if state.get_output_format() == "code":
+        raise typer.BadParameter("Local history imports do not support code output.", param_hint="--output-format")
     if not workspace.strip() or workspace.strip().casefold() == "default":
         raise typer.BadParameter("Choose a workspace other than 'default'.", param_hint="--workspace")
-    directory = directory.expanduser()
+    directory = directory.expanduser().resolve()
     if not directory.is_dir():
         raise typer.BadParameter(f"History directory does not exist: {directory}", param_hint="--directory")
     files = directory.rglob("rollout-*.jsonl") if source == "codex" else directory.glob("*.jsonl")
-    state = cli_state(ctx)
-    sessions = span_count = 0
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=DEFAULT_SPAN_RETENTION_DAYS)
+    sessions: list[str] = []
+    span_count = expired_turns = 0
     for path in sorted(files):
-        if not path.is_file():
-            continue
+        sent = 0
         try:
-            spans = read_session(path, source, project_path=project_path)
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc), param_hint="--directory") from exc
-        if not spans:
-            continue
-        client = state.typed_client(IntakeClient)
-        for offset in range(0, len(spans), 1000):
-            client.create_spans(
-                workspace=workspace,
-                body=DirectSpansIngestRequest(source=source, spans=spans[offset : offset + 1000]),
+            resolved_path = path.resolve()
+            if not resolved_path.is_relative_to(directory):
+                typer.echo(f"Skipped transcript outside the selected directory: {path.name}", err=True)
+                continue
+            if not resolved_path.is_file():
+                continue
+            try:
+                spans = read_session(resolved_path, source, project_path=project_path)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc), param_hint="--directory") from exc
+            expired = {span.trace_id for span in spans if span.started_at.astimezone(timezone.utc).date() <= cutoff}
+            expired_turns += len(expired)
+            batches = _history_batches([span for span in spans if span.trace_id not in expired])
+            if not batches:
+                continue
+            client = state.typed_client(IntakeClient)
+            for batch in batches:
+                client.create_spans(workspace=workspace, body=DirectSpansIngestRequest(source=source, spans=batch))
+                sent += len(batch)
+            session_id = batches[0][0].session_id
+            if session_id is not None:
+                sessions.append(session_id)
+            span_count += sent
+        except (Exception, KeyboardInterrupt):
+            typer.echo(
+                f"Import stopped at {path.name}. Intake accepted {span_count} spans for completed sessions "
+                f"({', '.join(sessions) or 'none'}) and {sent} spans from this file before the error.",
+                err=True,
             )
-        sessions += 1
-        span_count += len(spans)
-    typer.echo(f"Imported {sessions} sessions ({span_count} spans).")
+            raise
+    if expired_turns:
+        typer.echo(
+            f"Skipped {expired_turns} turns outside Intake's {DEFAULT_SPAN_RETENTION_DAYS}-day window.", err=True
+        )
+    typer.echo(f"Imported {len(sessions)} sessions ({span_count} spans).")
 
 
 LocalHistoryWorkspace = Annotated[
@@ -1587,10 +1629,12 @@ def create_codex(
         Path, typer.Option("--directory", help="Directory containing Codex rollout files (searched recursively).")
     ] = Path("~/.codex/sessions"),
     project: Annotated[
-        Path | None, typer.Option("--project", help="Only import sessions whose working directory is under this path.")
+        Path | None, typer.Option("--project", help="Filter by the working directory recorded in the transcript.")
     ] = None,
 ) -> None:
     """Import turn traces and recorded tools from Codex sessions.
+
+    Turns outside Intake's retention window are skipped. Import only trusted logs.
 
     Example: nemo intake ingest codex create --workspace my-workspace --project ~/code/my-project
     """
@@ -1612,12 +1656,16 @@ def create_claude(
     """Import turn traces, model replies, and tools from a Claude Code project.
 
     Use --project=NAME when the encoded directory name starts with a hyphen.
+    Turns outside Intake's retention window are skipped.
 
     Example: nemo intake ingest claude create --workspace my-workspace --project=-code-my-project
     """
     if not project.strip() or project in {".", ".."} or Path(project).name != project:
         raise typer.BadParameter("Pass a single encoded project directory name.", param_hint="--project")
-    _import_local_history(ctx, "claude", workspace, directory / project)
+    project_directory = directory.expanduser() / project
+    if project_directory.is_symlink():
+        raise typer.BadParameter("Select a project directory that is not a symbolic link.", param_hint="--project")
+    _import_local_history(ctx, "claude", workspace, project_directory)
 
 
 @ingest_spans_app.command("create")

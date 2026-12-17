@@ -78,17 +78,21 @@ class _Turn:
     children: dict[str, DirectSpanInput] = field(default_factory=dict)
 
     def attributes(self) -> Record:
-        attributes: Record = {"gen_ai.agent.name": self.source}
+        attributes: Record = {"gen_ai.agent.name": self.source, "local_history.session_id": self.session_id}
         if self.cwd:
             attributes["project"] = self.cwd
         return attributes
+
+    @property
+    def intake_session_id(self) -> str:
+        return f"local-history:{self.source}:{self.session_id}"
 
     def child(self, key: str, name: str, kind: str, started_at: datetime) -> DirectSpanInput:
         if key not in self.children:
             self.children[key] = DirectSpanInput(
                 span_id=f"{self.trace_id}:{key}",
                 trace_id=self.trace_id,
-                session_id=self.session_id,
+                session_id=self.intake_session_id,
                 parent_span_id=self.trace_id,
                 name=name,
                 kind=kind,
@@ -106,7 +110,7 @@ class _Turn:
         root = DirectSpanInput(
             span_id=self.trace_id,
             trace_id=self.trace_id,
-            session_id=self.session_id,
+            session_id=self.intake_session_id,
             name="codex-task" if self.source == "codex" else "claude-code-turn",
             kind="AGENT",
             status=self.status,
@@ -151,7 +155,7 @@ def _codex_tool(turn: _Turn, item: Record, event: Record, now: datetime) -> None
 
 def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Iterator[_Turn]:
     turn: _Turn | None = None
-    has_native_prompt = False
+    native_prompts: dict[str, None] = {}
     explicit_turn = False
     for index, record in enumerate(records, 1):
         payload = _object(record.get("payload"))
@@ -164,7 +168,7 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
             turn = _Turn(
                 f"codex:{session_id}:turn:{turn_id}", session_id, "codex", cwd, _timestamp(record.get("timestamp"))
             )
-            has_native_prompt = False
+            native_prompts.clear()
             explicit_turn = True
             continue
         raw_user_message = record_type == "response_item" and kind == "message" and payload.get("role") == "user"
@@ -180,7 +184,8 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
                 f"codex:{session_id}:turn:{turn_id}", session_id, "codex", cwd, _timestamp(record.get("timestamp"))
             )
             turn.prompt = prompt
-            has_native_prompt = explicit_turn = False
+            native_prompts.clear()
+            explicit_turn = False
         if turn is None:
             continue
         if record_type == "turn_context":
@@ -192,21 +197,20 @@ def _codex_turns(records: list[Record], session_id: str, cwd: str | None) -> Ite
                 turn.status = "cancelled" if kind == "turn_aborted" else "success"
                 yield turn
                 turn = None
-            elif kind == "user_message":
-                turn.prompt = _text(payload.get("message"))
-                has_native_prompt = True
+                continue
+            item = _object(payload.get("item"))
+            if kind == "user_message" or (kind == "item_completed" and item.get("type") == "UserMessage"):
+                if prompt := _text(payload.get("message") if kind == "user_message" else item.get("content")):
+                    native_prompts[prompt] = None
+                    turn.prompt = "\n\n".join(native_prompts)
             elif kind == "item_completed":
-                item = _object(payload.get("item"))
-                if item.get("type") == "UserMessage":
-                    turn.prompt = _text(item.get("content"))
-                    has_native_prompt = True
-                elif item.get("type") == "AgentMessage":
+                if item.get("type") == "AgentMessage":
                     if item.get("phase") != "commentary":
                         turn.reply = _text(item.get("content")) or turn.reply
                 elif item.get("type") in ("CommandExecution", "McpToolCall", "FileChange"):
                     _codex_tool(turn, item, payload, _timestamp(record.get("timestamp")))
         elif record_type == "response_item" and kind == "message":
-            if payload.get("role") == "user" and not has_native_prompt and not turn.prompt:
+            if raw_user_message and not native_prompts and not turn.prompt:
                 turn.prompt = _text(payload.get("content"), skip_codex_context=True)
             elif payload.get("role") == "assistant" and payload.get("phase") != "commentary":
                 turn.reply = _text(payload.get("content")) or turn.reply
@@ -267,8 +271,6 @@ def _claude_turns(records: list[Record], session_id: str, cwd: str | None) -> It
         now = _timestamp(record.get("timestamp"))
         model_id = _string(message.get("id")) or message_id
         response = turn.child(f"response:{model_id}", "chat", "LLM", now)
-        if now > response.started_at:
-            response.ended_at = now
         model = _string(message.get("model"))
         if model:
             response.attributes["gen_ai.request.model"] = model
@@ -291,6 +293,7 @@ def _claude_turns(records: list[Record], session_id: str, cwd: str | None) -> It
         stop_reason = message.get("stop_reason")
         if isinstance(stop_reason, str):
             response.status = "success"
+            response.ended_at = max(response.started_at, now)
         if stop_reason in ("end_turn", "stop_sequence") or (
             stop_reason is None and text and not any(b.get("type") == "tool_use" for b in _blocks(content))
         ):
@@ -304,6 +307,7 @@ def _claude_turns(records: list[Record], session_id: str, cwd: str | None) -> It
 def read_session(path: Path, source: LocalHistorySource, *, project_path: Path | None = None) -> list[DirectSpanInput]:
     """Recover prompt/reply turns and observed child operations from one transcript."""
     records: list[Record] = []
+    meta: Record | None = None
     line_number = 0
     try:
         with path.open(encoding="utf-8") as stream:
@@ -312,19 +316,26 @@ def read_session(path: Path, source: LocalHistorySource, *, project_path: Path |
                     record = json.loads(line)
                     if not isinstance(record, dict):
                         raise ValueError("expected a JSON object")
+                    if source == "codex" and meta is None and record.get("type") == "session_meta":
+                        meta = _object(record.get("payload"))
+                        # Guardian prompts contain a copy of the parent thread's history.
+                        subagent = _object(_object(meta.get("source")).get("subagent"))
+                        if meta.get("thread_source") == "guardian_review" or subagent.get("other") == "guardian":
+                            return []
+                        cwd = _string(meta.get("cwd"))
+                        if project_path is not None and (
+                            cwd is None or not Path(cwd).resolve().is_relative_to(project_path)
+                        ):
+                            return []
                     records.append(record)
     except (ValueError, OSError) as exc:
         raise ValueError(f"{path}:{line_number}: {exc}") from exc
     if source == "codex":
-        meta = next((_object(r.get("payload")) for r in records if r.get("type") == "session_meta"), {})
-        # Guardian receives synthetic prompts containing a copy of the parent thread's history.
-        subagent = _object(_object(meta.get("source")).get("subagent"))
-        if meta.get("thread_source") == "guardian_review" or subagent.get("other") == "guardian":
+        if meta is None and project_path is not None:
             return []
+        meta = meta or {}
         session_id = _string(meta.get("id")) or path.stem
         cwd = _string(meta.get("cwd"))
-        if project_path is not None and (cwd is None or not Path(cwd).is_relative_to(project_path)):
-            return []
         turns = _codex_turns(records, session_id, cwd)
     else:
         first = next((r for r in records if r.get("sessionId")), {})
