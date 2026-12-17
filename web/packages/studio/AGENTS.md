@@ -137,7 +137,7 @@ const rowLinks = useRowLinks((row: EvaluateJob) =>
 ```
 
 - When the click does more than open the page, such as priming the detail query (see `VirtualModelsDataView`), keep `onRowClick` and also pass `getRowHref`.
-- When a table hands row clicks to its parent page, give it a matching href prop, such as `getAgentRowHref` on `AgentsTable` or `getModelHref` on `CustomModelsDataView`, and pass it on as `getRowHref`.
+- When the parent page decides where a row goes, take an href prop instead of a click callback and pass it to `useRowLinks` (see `getAgentRowHref` on `AgentsTable`). Take a click callback too only when the parent's click does more than open the page, and pass the href on as `getRowHref` (see `getModelHref` on `CustomModelsDataView`).
 - A row that opens a panel on the current page, such as Deployments, needs neither.
 
 ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on `navigate` or `openRow` inside an `onRowClick` when the element passes no `get…Href` prop.

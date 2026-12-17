@@ -14,6 +14,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { type AgentConfig, getAgentModelNames } from '@nemo/common/src/utils/agents';
@@ -68,8 +69,10 @@ type DeleteState =
   | null;
 
 export interface CombinedAgentsTableProps {
-  onAgentRowClick?: (agent: AgentTableRow, event: React.MouseEvent) => void;
-  /** The page an agent's row opens; hovering or focusing the row starts loading its code. */
+  /**
+   * The page an agent's row opens. Clicking the row opens it (Cmd, Ctrl, or middle click opens a
+   * new tab), and hovering or focusing the row starts loading its code.
+   */
   getAgentRowHref?: (agent: AgentTableRow) => string | undefined;
   onCreateDeployment?: (agentName: string) => void;
   onCloneAgent?: (agent: AgentTableRow) => void;
@@ -78,7 +81,6 @@ export interface CombinedAgentsTableProps {
 }
 
 export const AgentsTable: FC<CombinedAgentsTableProps> = ({
-  onAgentRowClick,
   getAgentRowHref,
   onCreateDeployment,
   onCloneAgent,
@@ -90,6 +92,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
   const queryClient = useQueryClient();
   const toast = useToast();
   const [deleteState, setDeleteState] = useState<DeleteState>(null);
+  const rowLinks = useRowLinks((agent: AgentTableRow) => getAgentRowHref?.(agent));
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
@@ -331,10 +334,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
             <Trash /> Delete
           </Button>
         )}
-        onRowClick={(row: AgentTableRow, _index, event) => {
-          onAgentRowClick?.(row, event);
-        }}
-        getRowHref={getAgentRowHref}
+        {...rowLinks}
         attributes={{
           DataViewRoot: {
             data: tableData,
