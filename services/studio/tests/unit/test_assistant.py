@@ -641,7 +641,7 @@ def test_history_list_excludes_disk_only_sessions_but_direct_get_remains_availab
         "first prompt",
         "default",
         "https://studio.test/studio",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
     )
     history.write_text(
         "\n".join(
@@ -1103,11 +1103,12 @@ def test_mcp_tools_list_includes_feature_flag_enabled_destinations(monkeypatch: 
     assert "chat with or try a model" in studio_link_tool["description"]
 
 
-def test_assistant_studio_flag_enables_assistant_and_dashboard_destinations():
+def test_assistant_studio_flag_does_not_enable_a_dashboard_or_assistant_page_destination():
+    """The assistant is a floating panel, so it has no page of its own to link to."""
     enabled_destinations = studio_links.enabled_destinations({"assistant_studio_enabled": True})
 
-    assert "assistant" in enabled_destinations
-    assert "dashboard" in enabled_destinations
+    assert "assistant" not in enabled_destinations
+    assert "dashboard" not in enabled_destinations
 
 
 def test_evals_feature_flags_gate_assistant_destinations():
@@ -1119,7 +1120,7 @@ def test_evals_feature_flags_gate_assistant_destinations():
 
 
 def test_dashboard_destination_follows_the_sandbox_dashboard_flag():
-    """Studio's DASHBOARD_ROUTE_ENABLED also opens /dashboard for the sandbox variant alone."""
+    """Studio's DASHBOARD_ROUTE_ENABLED is the sandbox dashboard flag."""
     enabled_destinations = studio_links.enabled_destinations({"dashboard_sandbox_enabled": True})
 
     assert "dashboard" in enabled_destinations
@@ -1130,7 +1131,7 @@ def test_build_studio_system_prompt_preserves_empty_enabled_destinations():
     prompt = assistant._build_studio_system_prompt(
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -1144,7 +1145,7 @@ def test_build_studio_system_prompt_includes_message_summary_contract():
     prompt = assistant._build_studio_system_prompt(
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -1179,7 +1180,7 @@ def test_build_assistant_system_prompt_uses_assistant_identity():
         str(uuid.uuid4()),
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -2063,7 +2064,7 @@ def test_platform_route_stream_uses_deployed_assistant(monkeypatch: pytest.Monke
             "message": "hello",
             "workspace": "default",
             "studio_base_url": "https://studio.test/studio",
-            "studio_pathname": "/workspaces/default/dashboard/assistant",
+            "studio_pathname": "/workspaces/default/dashboard",
         },
     )
 
@@ -2079,7 +2080,7 @@ def test_platform_route_stream_uses_deployed_assistant(monkeypatch: pytest.Monke
     assert captured["message"] == "hello"
     assert "Current Studio workspace: default" in captured["studio_system_prompt"]
     assert "Studio UI base URL: https://studio.test/studio" in captured["studio_system_prompt"]
-    assert "Current Studio route path: /workspaces/default/dashboard/assistant" in captured["studio_system_prompt"]
+    assert "Current Studio route path: /workspaces/default/dashboard" in captured["studio_system_prompt"]
     assert "you MUST call select_agent" in captured["studio_system_prompt"]
     assert "you MUST call select_model" in captured["studio_system_prompt"]
     # The options-picker directive is present and rewritten to the deployed agent's tool name.
@@ -2175,7 +2176,7 @@ def test_platform_route_stream_infers_studio_url_from_browser_headers(monkeypatc
         headers={
             "host": "attacker.example",
             "origin": "https://studio.example.com",
-            "referer": "https://studio.example.com/workspaces/default/dashboard/assistant",
+            "referer": "https://studio.example.com/workspaces/default/dashboard",
         },
     )
 
@@ -2185,7 +2186,7 @@ def test_platform_route_stream_infers_studio_url_from_browser_headers(monkeypatc
     )
     assert captured["message"] == "can you give me a link to it?"
     assert "Studio UI base URL: https://studio.example.com" in captured["studio_system_prompt"]
-    assert "Current Studio route path: /workspaces/default/dashboard/assistant" in captured["studio_system_prompt"]
+    assert "Current Studio route path: /workspaces/default/dashboard" in captured["studio_system_prompt"]
 
 
 def test_assistant_url_uses_only_configured_base_url(monkeypatch: pytest.MonkeyPatch):

@@ -44,7 +44,6 @@ const SPEC_HEADINGS = new Set([
 const STUDIO_LINK_PATH_TEMPLATES: Record<string, string> = {
   workspace: '/workspaces/{workspace}',
   dashboard: '/workspaces/{workspace}/dashboard',
-  assistant: '/workspaces/{workspace}/dashboard/assistant',
   agents: '/workspaces/{workspace}/agents',
   agent: '/workspaces/{workspace}/agents/{name}',
   agent_chat: '/workspaces/{workspace}/agents/{name}?tab=chat-playground',
