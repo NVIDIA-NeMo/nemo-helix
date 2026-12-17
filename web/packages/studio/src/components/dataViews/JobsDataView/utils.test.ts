@@ -7,7 +7,7 @@ describe('getJobDetailRoute', () => {
   it('opens Data Designer create jobs on the Data Designer job page', () => {
     expect(
       getJobDetailRoute({ name: 'dd-job-1', source: 'nemo-data-designer-plugin' }, 'default')
-    ).toBe('/workspaces/default/data-designer/dd-job-1');
+    ).toBe('/workspaces/default/data-designer/jobs/dd-job-1');
   });
 
   it.each([

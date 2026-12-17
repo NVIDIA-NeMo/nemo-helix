@@ -21,36 +21,42 @@ import { CreateModelButton } from '@studio/components/CreateModelButton';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import { ModelCatalogDataView } from '@studio/components/dataViews/ModelCatalogDataView';
 import {
+  ALL_MODELS_TAB,
+  FINE_TUNABLE_TAB,
+} from '@studio/components/dataViews/ModelCatalogDataView/catalogTabs';
+import {
   isSupportedFilter,
   toModelEntityFilter,
 } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
+import { ModelPanel } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
 import {
-  ModelPanel,
-  type ModelPanelTab,
-} from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+  isModelPanelTab,
+  MODEL_PANEL_DEFAULT_TAB,
+} from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
-import { useEffect, useMemo, useState, type FC } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
-
-const TAB_SEARCH_PARAM = 'tab';
+import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { useEffect, useMemo, type FC } from 'react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { modelName: modelNameParam } = useParams<{ modelName?: string }>();
-  const tabFromUrl = (searchParams.get(TAB_SEARCH_PARAM) ?? 'model-details') as ModelPanelTab;
+  const [searchParams] = useSearchParams();
+  const { modelName: modelNameParam, modelTab } = useParams<{
+    modelName?: string;
+    modelTab?: string;
+  }>();
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Model Catalog' }],
   });
 
-  // Column filter ids aren't all API fields (e.g. `customizable`, `lora`); toModelEntityFilter maps them.
+  // Column filter ids aren't all API fields (e.g. `lora`, `size`); toModelEntityFilter maps them.
   const dataViewState = useStudioDataViewState<Record<string, unknown>>({
     defaultSort: [{ id: 'name', desc: false }],
+    defaultTab: ALL_MODELS_TAB,
   });
 
   const { set: setColumnFilters, state: columnFilters } = dataViewState.columnFiltering;
@@ -61,16 +67,15 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     setColumnFilters(columnFilters.filter(isSupportedFilter));
   }, [columnFilters, setColumnFilters]);
 
-  const [selectedModel, setSelectedModel] = useState<ModelEntity | null>(null);
-
   // `useParams()` already returns decoded values; route helpers handle encoding.
   const modelNameFromPath = modelNameParam ?? '';
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
+  const isFineTunableTab = CUSTOMIZER_ENABLED && dataViewState.tab.state === FINE_TUNABLE_TAB;
   const filter = useMemo(
-    () => toModelEntityFilter(allColumnFilters, nameSearch),
-    [allColumnFilters, nameSearch]
+    () => toModelEntityFilter(allColumnFilters, nameSearch, isFineTunableTab),
+    [allColumnFilters, nameSearch, isFineTunableTab]
   );
   const hasActiveFilters = !!filter;
 
@@ -98,7 +103,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     }
   );
 
-  const resolvedModelFromPath = useMemo(() => {
+  const selectedModel = useMemo(() => {
     if (!modelNameFromPath) {
       return null;
     }
@@ -112,35 +117,33 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     return null;
   }, [modelNameFromPath, models, modelFromApi]);
 
-  useEffect(() => {
-    if (modelNameFromPath && resolvedModelFromPath) {
-      setSelectedModel(resolvedModelFromPath);
-    }
-  }, [modelNameFromPath, resolvedModelFromPath]);
-
   const handleOpenModel = (model: ModelEntity) => {
     if (MODEL_DETAILS_ENABLED) {
-      navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name }));
+      navigate(getBaseModelDetailRoute(workspace, model.name));
       return;
     }
-    setSelectedModel(model);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }), {
-      replace: true,
-    });
+    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }));
   };
 
   const handleClosePanel = () => {
-    const listSearchParams = new URLSearchParams(searchParams);
-    listSearchParams.delete(TAB_SEARCH_PARAM);
-
-    setSelectedModel(null);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams: listSearchParams }), {
-      replace: true,
-    });
+    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams }));
   };
 
   /** Base models can only be deleted when no `model_providers` entries reference them. */
   const allowModelDelete = !!selectedModel && !(selectedModel.model_providers?.length ?? 0);
+
+  if ((modelNameFromPath || modelTab !== undefined) && !isModelPanelTab(modelTab)) {
+    return (
+      <Navigate
+        replace
+        to={getWorkspaceBaseModelsRoute(workspace, {
+          model: modelNameFromPath,
+          tab: MODEL_PANEL_DEFAULT_TAB,
+          searchParams,
+        })}
+      />
+    );
+  }
 
   return (
     <AccessibleTitle title="Model Catalog">
@@ -149,11 +152,8 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         onModelDeleted={() => {
           void refetch();
         }}
-        open={
-          !!selectedModel ||
-          !!(modelNameFromPath && (!!resolvedModelFromPath || isModelFromApiLoading))
-        }
-        loading={!!modelNameFromPath && !resolvedModelFromPath && isModelFromApiLoading}
+        open={!!modelNameFromPath && (!!selectedModel || isModelFromApiLoading)}
+        loading={!!modelNameFromPath && !selectedModel && isModelFromApiLoading}
         overviewProps={{
           slotActions: (
             <Flex gap="density-md" align="center">
@@ -165,15 +165,14 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         }}
         model={selectedModel ?? undefined}
         showCustomizationDetails={CUSTOMIZER_ENABLED}
-        defaultTab={tabFromUrl}
+        defaultTab={modelTab}
         onTabChange={(tab) =>
-          setSearchParams(
-            (prev) => {
-              const next = new URLSearchParams(prev);
-              next.set(TAB_SEARCH_PARAM, tab);
-              return next;
-            },
-            { replace: true }
+          navigate(
+            getWorkspaceBaseModelsRoute(workspace, {
+              model: modelNameFromPath,
+              tab,
+              searchParams,
+            })
           )
         }
         onOpenChange={(open) => !open && handleClosePanel()}

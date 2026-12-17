@@ -27,12 +27,13 @@ from nemo_builder_plugin.submit import (
     InvalidBuildRequest,
     MissingSecrets,
     SubmitResult,
+    UnreadableFilesets,
     UpstreamUnavailable,
     request_digest,
     submit_build_set,
 )
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
@@ -99,6 +100,10 @@ class FakeJobs:
 
     async def get_job_fields(self, name: str) -> Mapping[str, Any]:
         self.events.append(f"get_job:{name}")
+        if name not in self.jobs:
+            raise NotFoundError(
+                httpx.Response(404, json={"detail": "no job"}, request=httpx.Request("GET", "http://j"))
+            )
         return self.jobs[name].custom_fields or {}
 
 
@@ -184,6 +189,8 @@ async def _submit(
     build_set: BuildSet | None = None,
     config: BuilderConfig | None = None,
     unreadable: frozenset[str] = frozenset(),
+    unreadable_filesets: frozenset[str] = frozenset(),
+    filesets_checked: list[str] | None = None,
     upstream: Mapping[str, str | Exception] | None = None,
     backend: Backend | None = None,
 ) -> SubmitResult:
@@ -194,6 +201,11 @@ async def _submit(
 
     async def secret_readable(workspace: str, name: str) -> bool:
         return f"{workspace}/{name}" not in unreadable
+
+    async def fileset_readable(workspace: str, name: str) -> bool:
+        if filesets_checked is not None:
+            filesets_checked.append(f"{workspace}/{name}")
+        return f"{workspace}/{name}" not in unreadable_filesets
 
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         entity_client.events.append(f"resolve:{reference}:{platform}")
@@ -210,6 +222,7 @@ async def _submit(
         create_job=jobs.create_job,
         get_job_fields=jobs.get_job_fields,
         secret_readable=secret_readable,
+        fileset_readable=fileset_readable,
         resolve_upstream=resolve_upstream,
         default_platform=(config or _config()).default_platform,
     )
@@ -221,6 +234,7 @@ class TestOrdering:
         client = FakeEntityClient()
         await _submit(client, build_set=case.request(), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.img0",
             "create:demo-1.img1",
             "create_job",
@@ -299,14 +313,13 @@ class TestResubmission:
         client.events.clear()
 
         second = await _submit(client, jobs, case.request(), backend=case.backend)
-        # Nothing is created, and nothing written.
+        # Nothing is created, and nothing written: not even an attempt at the job.
         assert client.events == [
+            "get_job:builder-demo-1",
             "conflict:demo-1.img0",
             "get:demo-1.img0",
             "conflict:demo-1.img1",
             "get:demo-1.img1",
-            "job_conflict",
-            "get_job:builder-demo-1",
         ]
         assert [i.name for i in second.images] == [i.name for i in first.images]
         assert len(client.rows) == 2 and len(jobs.jobs) == 1
@@ -320,7 +333,47 @@ class TestResubmission:
 
         with pytest.raises(BuildConflict, match="new revision"):
             await _submit(client, jobs, case.request(fileset="fs-b"), backend=case.backend)
-        assert client.events == ["conflict:demo-1.img0", "get:demo-1.img0"]
+        assert client.events == ["get_job:builder-demo-1", "conflict:demo-1.img0", "get:demo-1.img0"]
+
+    @pytest.mark.asyncio
+    async def test_rows_waiting_at_a_destination_the_builder_no_longer_publishes_to_are_refused(self) -> None:
+        """The push step would refuse them, so submit does, before creating a job, while the caller can choose."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        del jobs.jobs["builder-demo-1"]  # The first job was never created: its rows wait on a retry.
+        client.events.clear()
+
+        with pytest.raises(BuildConflict, match=r"now publishes to new\.example\.com/.*new revision"):
+            await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert "create_job" not in client.events and not jobs.jobs
+        assert all(row.status == "pending" and row.registry == "reg.example.com" for row in client.rows.values())
+
+    @pytest.mark.asyncio
+    async def test_rows_waiting_on_their_own_live_job_rejoin_it_wherever_the_builder_now_publishes(self) -> None:
+        """That job pushes where it was compiled, which is where its rows are: nothing new is started."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs, config=_config())
+        client.events.clear()
+
+        second = await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert second.job == first.job and "create_job" not in client.events
+        assert {row.registry for row in second.images} == {"reg.example.com"}
+        assert len(jobs.jobs) == 1
+
+    @pytest.mark.asyncio
+    async def test_rows_already_settled_are_adopted_wherever_they_are(self) -> None:
+        """The push step skips a row that isn't waiting, so where it was published doesn't matter."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, config=_config())
+        for row in client.rows.values():
+            row.status = "ready"
+        del jobs.jobs["builder-demo-1"]
+
+        result = await _submit(client, jobs, config=_config(registry="new.example.com"))
+        assert {row.registry for row in result.images} == {"reg.example.com"}
 
     @pytest.mark.asyncio
     async def test_rows_written_before_a_collision_are_failed(self, case: Case) -> None:
@@ -332,6 +385,7 @@ class TestResubmission:
         with pytest.raises(BuildConflict, match="new revision"):
             await _submit(client, jobs, case.request(names=["extra", "img0"]), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.extra",
             "conflict:demo-1.img0",
             "get:demo-1.img0",
@@ -350,6 +404,7 @@ class TestResubmission:
         with pytest.raises(BuildConflict, match="not created by this request"):
             await _submit(client, jobs, case.request(), backend=case.backend)
         assert client.events == [
+            "get_job:builder-demo-1",
             "create:demo-1.img0",
             "create:demo-1.img1",
             "job_conflict",
@@ -401,6 +456,118 @@ class TestRefusals:
         with pytest.raises(MissingSecrets, match="default/builder-signing-key$"):
             await _submit(client, unreadable=frozenset({"default/builder-signing-key"}))
         assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_qualified_secret_is_checked_in_its_own_workspace(self) -> None:
+        client = FakeEntityClient()
+        config = _config(signing_key_secret="system/builder-signing-key")
+        with pytest.raises(MissingSecrets, match="system/builder-signing-key$"):
+            await _submit(client, config=config, unreadable=frozenset({"system/builder-signing-key"}))
+        assert client.events == []
+
+    @pytest.mark.asyncio
+    async def test_a_context_fileset_the_caller_cannot_read_writes_nothing(self, case: Case) -> None:
+        client = FakeEntityClient()
+        with pytest.raises(UnreadableFilesets, match="default/fs-a$"):
+            await _submit(
+                client, build_set=case.request(), backend=case.backend, unreadable_filesets=frozenset({"default/fs-a"})
+            )
+        assert client.events == ["get_job:builder-demo-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_mount_fileset_the_caller_cannot_read_writes_nothing(self) -> None:
+        client = FakeEntityClient()
+        build_set = BuildSet(
+            name="demo",
+            revision=1,
+            build_specs=[
+                BuildSpec(
+                    name="img0",
+                    source=FileSetSource(fileset="fs-a"),
+                    output=BuildOutput(repository="team/img0", tag="v1"),
+                    mounts=[BuildMount(source=FileSetSource(fileset="tools/fs-tools"), target="/mnt/tools")],
+                )
+            ],
+        )
+        with pytest.raises(UnreadableFilesets, match="tools/fs-tools$"):
+            await _submit(client, build_set=build_set, unreadable_filesets=frozenset({"tools/fs-tools"}))
+        assert client.events == ["get_job:builder-demo-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_resubmit_whose_job_exists_is_adopted_though_its_fileset_is_gone(self, case: Case) -> None:
+        """The first submit checked the filesets and created the job; a resubmit only returns what it made."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        first = await _submit(client, jobs, case.request(), backend=case.backend)
+        again = await _submit(
+            client, jobs, case.request(), backend=case.backend, unreadable_filesets=frozenset({"default/fs-a"})
+        )
+        assert again.job == first.job
+        assert [image.name for image in again.images] == [image.name for image in first.images]
+        assert list(jobs.jobs) == [first.job]
+
+    @pytest.mark.asyncio
+    async def test_a_resubmit_whose_job_exists_asks_files_nothing_and_creates_no_job(self) -> None:
+        """So Files being down can't fail it, and nothing it does reads a fileset."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        checked: list[str] = []
+        client.events.clear()
+        await _submit(client, jobs, filesets_checked=checked)
+        assert checked == []
+        assert "create_job" not in client.events and "job_conflict" not in client.events
+
+    @pytest.mark.asyncio
+    async def test_a_job_deleted_after_the_lookup_is_not_created_again_unchecked(self) -> None:
+        """The job was there when the fileset check was skipped; if it's gone by now, nothing recreates it."""
+
+        class VanishingJobs(FakeJobs):
+            async def get_job_fields(self, name: str) -> Mapping[str, Any]:
+                fields = await super().get_job_fields(name)
+                del self.jobs[name]
+                return fields
+
+        client = FakeEntityClient()
+        first = FakeJobs(client.events)
+        await _submit(client, first)
+        jobs = VanishingJobs(client.events)
+        jobs.jobs = dict(first.jobs)
+        await _submit(client, jobs, unreadable_filesets=frozenset({"default/fs-a"}))
+        assert jobs.jobs == {}
+
+    @pytest.mark.asyncio
+    async def test_a_caller_who_may_create_jobs_but_not_read_them_can_still_submit(self) -> None:
+        """The lookup for a job to reuse is refused; a refusal means there's none to reuse, so the filesets are
+        checked and the job created, as on any first submit."""
+
+        class CreateOnlyJobs(FakeJobs):
+            async def get_job_fields(self, name: str) -> Mapping[str, Any]:
+                raise PermissionDeniedError(
+                    httpx.Response(403, json={"detail": "jobs.read"}, request=httpx.Request("GET", "http://j"))
+                )
+
+        client = FakeEntityClient()
+        jobs = CreateOnlyJobs(client.events)
+        checked: list[str] = []
+        result = await _submit(client, jobs, filesets_checked=checked)
+        assert checked == ["default/fs-a"]
+        assert list(jobs.jobs) == [result.job]
+
+    @pytest.mark.asyncio
+    async def test_a_job_another_request_holds_does_not_excuse_an_unreadable_fileset(self) -> None:
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs, _set())
+        with pytest.raises(UnreadableFilesets):
+            await _submit(client, jobs, _set(tag="v2"), unreadable_filesets=frozenset({"default/fs-a"}))
+
+    @pytest.mark.asyncio
+    async def test_each_fileset_is_checked_once_in_its_own_workspace(self) -> None:
+        client = FakeEntityClient()
+        checked: list[str] = []
+        await _submit(client, build_set=_set(3, fileset="shared/fs-a"), filesets_checked=checked)
+        assert checked == ["shared/fs-a"]
 
     @pytest.mark.asyncio
     async def test_a_secret_the_deployment_turned_off_is_not_required(self) -> None:

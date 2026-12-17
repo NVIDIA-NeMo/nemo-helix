@@ -4,6 +4,7 @@
  */
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useGuardrailsGetGuardrailConfig } from '@nemo/sdk/generated/platform/guardrails';
 import { Flex, PageHeader, Stack, Tabs, Text } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
@@ -23,7 +24,7 @@ import {
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, matchPath, useLocation, useNavigate } from 'react-router';
+import { matchPath, useLocation, useNavigate } from 'react-router';
 
 export const GuardrailDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();

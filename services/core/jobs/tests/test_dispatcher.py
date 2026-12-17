@@ -15,7 +15,10 @@ from types import SimpleNamespace
 from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermissionDeniedError
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN
 from nemo_helix_plugin.files.types import CreateFilesetRequest
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
@@ -55,14 +58,17 @@ from nhx.core.jobs.app.dispatcher import (
     JobDispatcher,
     JobEnvironmentValidationError,
     JobOperationConflictError,
+    JobSecretValidationError,
     JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     StateTransitionConflictError,
+    create_platform_job_response,
     generate_job_name,
 )
 from nhx.core.jobs.app.schemas import (
     HelixJobEnvironmentVariable,
+    HelixJobSecretEnvironmentVariableRef,
     HelixJobStepSpec,
     StepLifecycle,
 )
@@ -2612,6 +2618,48 @@ async def test_rerun_job_by_id(mock_dispatcher: JobDispatcher, mock_store: Entit
     assert result.id == job_id
 
 
+async def _failed_job_declaring_a_secret(mock_store: EntityClient, name: str) -> tuple[str, str]:
+    """A failed Job whose step declares ``team/shared`` but records no Secret ID, as Jobs saved before binding."""
+    job_id, _, attempt_id, step_id, _, _ = await create_test_job_data(mock_store, name)
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    job.platform_spec.steps[0].secret_refs = ["team/shared"]
+    job.platform_spec.steps[0].secret_ids = {}
+    await mock_store.update(job)
+    for entity_type, entity_id in ((HelixJobAttempt, attempt_id), (HelixJobStep, step_id)):
+        entity = await mock_store.get_by_id(entity_type, entity_id)
+        entity.status = HelixJobStatus.ERROR
+        await mock_store.update(entity)
+    return job_id, attempt_id
+
+
+@pytest.mark.asyncio
+async def test_rerun_binds_the_declared_secrets_again(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
+    """The new Attempt's token can read only Secrets bound to an ID, so a rerun authorizes them like a submission."""
+    job_id, _ = await _failed_job_declaring_a_secret(mock_store, "rerun-binds")
+
+    await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    job = await mock_store.get_by_id(HelixJob, job_id)
+    attempt = await mock_store.get_by_id(HelixJobAttempt, job.current_attempt_id)
+    assert attempt.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+    assert job.platform_spec.steps[0].secret_ids == {"team/shared": "secret-id"}
+
+
+@pytest.mark.asyncio
+async def test_rerun_refuses_a_secret_the_caller_can_no_longer_read(
+    mock_dispatcher: JobDispatcher, mock_store: EntityClient
+):
+    job_id, attempt_id = await _failed_job_declaring_a_secret(mock_store, "rerun-refused")
+    mock_dispatcher.secrets.get_secret.side_effect = ClientNotFoundError(
+        httpx.Response(404, request=httpx.Request("GET", "http://x"))
+    )
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await mock_dispatcher.rerun_job(job_id, DEFAULT_WORKSPACE)
+
+    assert (await mock_store.get_by_id(HelixJob, job_id)).current_attempt_id == attempt_id
+
+
 @pytest.mark.asyncio
 async def test_delete_job_by_id(mock_dispatcher: JobDispatcher, mock_store: EntityClient):
     """delete_job resolves a job by its ID (and locks on the resolved name)."""
@@ -4295,6 +4343,93 @@ async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
 
 
 @pytest.mark.asyncio
+async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["key", "team/shared"]
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert [call.kwargs for call in dispatcher.secrets.get_secret.await_args_list] == [
+        {"name": "key", "workspace": "default"},
+        {"name": "shared", "workspace": "team"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id():
+    """The step's token may later read a Secret only while its name still refers to the Secret authorized here."""
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    ids = {("default", "key"): "secret-key", ("team", "shared"): "secret-shared", ("system", "ngc-api-key"): None}
+    dispatcher.secrets.get_secret.side_effect = lambda *, name, workspace: SimpleNamespace(
+        id=ids[(workspace, name)], name=name, workspace=workspace
+    )
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="key"))
+    ]
+    spec.steps[0].secret_refs = ["team/shared", "system/ngc-api-key"]
+    spec.steps[0].secret_ids = {"team/shared": "forged", "other/forged": "forged"}
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert spec.steps[0].secret_ids == {
+        "default/key": "secret-key",
+        "team/shared": "secret-shared",
+        "system/ngc-api-key": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "status"), [(ClientNotFoundError, 404), (ClientPermissionDeniedError, 403)])
+async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read(error, status):
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.side_effect = error(httpx.Response(status, request=httpx.Request("GET", "http://x")))
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["team/shared"]
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await dispatcher.validate_job_secrets(spec, "default")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_BASE_URL",
+        "NHX_ADVERTISED_BASE_URL",
+        "NHX_AUTH_URL",
+        "NHX_JOBS_URL",
+        "NHX_FILES_URL",
+        "NHX_MODELS_URL",
+        "NHX_SECRETS_URL",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT",
+        "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH",
+    ],
+)
+async def test_create_job_rejects_step_env_overriding_platform_endpoints(
+    mock_dispatcher: JobDispatcher,
+    sample_platform_job_request: CreateHelixJobRequest,
+    name: str,
+):
+    """A step must not point its launcher's platform calls, which carry its token, at a host of its choosing."""
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name=name, value="https://attacker.example")
+    ]
+
+    with pytest.raises(JobEnvironmentValidationError, match=name):
+        await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+
+
+@pytest.mark.asyncio
 async def test_update_job_rejects_reserved_step_env_names(
     mock_dispatcher: JobDispatcher,
     sample_platform_job_request: CreateHelixJobRequest,
@@ -4466,3 +4601,30 @@ async def test_attempt_status_projection_preserves_pending_job(
         HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
     )
     assert steps == []
+
+
+@pytest.mark.parametrize("creator", ["alice@example.com", "service:automation", None])
+def test_job_response_exposes_recorded_creator(creator):
+    job = HelixJob(
+        name="attributed-job",
+        workspace=DEFAULT_WORKSPACE,
+        source=TestConstants.SOURCE,
+        fileset="job-files",
+        platform_spec=TestConstants.PLATFORM_SPEC,
+        ownership={"created_by": "untrusted@example.com"},
+    )
+    job._created_by = creator
+    job._created_at = datetime.now(timezone.utc)
+    job._updated_at = job._created_at
+    attempt = HelixJobAttempt(
+        name="attempt-1",
+        workspace=DEFAULT_WORKSPACE,
+        job="job-id",
+        seq=0,
+        platform_spec=job.platform_spec,
+    )
+
+    response = create_platform_job_response(job, attempt)
+
+    assert response.created_by == creator
+    assert response.model_dump()["created_by"] == creator

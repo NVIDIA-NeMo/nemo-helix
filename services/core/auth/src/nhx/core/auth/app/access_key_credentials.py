@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from nemo_helix_plugin.auth.access_keys.types import AccessKeyEntityType
-from nhx.common.auth.access_keys import SERVICE_ACCOUNT_PRINCIPAL_PREFIX
+from nhx.common.auth.access_keys import SERVICE_ACCOUNT_PRINCIPAL_PREFIX, validate_access_key_resources
 from nhx.core.auth.entities import AccessKeyEntity
 from nhx.core.entities.app.repository import (
     AccountCredentialRecord,
@@ -122,6 +122,7 @@ class AccessKeyCredentialAdapter:
             "audiences": list(record.audiences),
             "scope": list(record.scope),
             "service_attributes": record.service_attributes,
+            **({"resources": record.resources} if record.resources is not None else {}),
             "grace_period_expires_at": AccessKeyCredentialAdapter._serialize_datetime(record.grace_period_expires_at),
             "rotation_successor_jti": record.rotation_successor_jti,
         }
@@ -141,6 +142,7 @@ class AccessKeyCredentialAdapter:
             audiences=AccessKeyCredentialAdapter._string_list(metadata.get("audiences")),
             scope=AccessKeyCredentialAdapter._string_list(metadata.get("scope")),
             service_attributes=AccessKeyCredentialAdapter._service_attributes(metadata.get("service_attributes")),
+            resources=validate_access_key_resources(metadata["resources"]) if "resources" in metadata else None,
             issued_at=record.issued_at,
             expires_at=record.expires_at,
             last_used_at=record.last_used_at,

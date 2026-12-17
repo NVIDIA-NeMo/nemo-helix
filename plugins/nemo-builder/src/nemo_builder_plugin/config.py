@@ -21,6 +21,7 @@ from nemo_builder_plugin.identity import (
     validate_repository,
 )
 from nemo_helix_plugin.config import NemoConfig
+from nemo_helix_plugin.refs import parse_entity_ref
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -41,6 +42,14 @@ def _registry_host(value: str) -> str:
         return validate_registry_host(value)
     except ImageIdentityError as exc:
         raise ValueError(f"registry must be a host, optionally with a port, got {value!r}") from exc
+
+
+def _secret_ref(value: str | None) -> str | None:
+    """Refuse a platform secret name Jobs can't resolve: ``name`` (the submitting workspace's) or ``workspace/name``."""
+    if value is not None:
+        # The placeholder workspace only lets a bare name parse; the submitting workspace is known at submit.
+        parse_entity_ref(value, default_workspace="submitting-workspace")
+    return value
 
 
 class SandboxConfig(BaseModel):
@@ -115,6 +124,7 @@ class RemoteConfig(BaseModel):
     )
 
     _registry = field_validator("registry")(_registry_host)
+    _credential_secret = field_validator("credential_secret")(_secret_ref)
 
     @field_validator("repository")
     @classmethod
@@ -282,6 +292,10 @@ class BuilderConfig(NemoConfig):
                 "instead (the Helm chart's builder.maxConcurrentBuilds does)"
             )
         return self
+
+    _secrets = field_validator("registry_username_secret", "registry_password_secret", "signing_key_secret")(
+        _secret_ref
+    )
 
     @model_validator(mode="after")
     def _credential_is_whole(self) -> Self:

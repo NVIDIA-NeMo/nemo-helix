@@ -118,6 +118,7 @@ async def test_accept_freezes_resolved_harbor_content(
     assert plan.spec.tasks[0].spec.provenance.revision_digest
     assert plan.spec.max_concurrent_tasks == 8 and plan.spec.fail_fast is True
     assert plan.sandbox_policy.profile == "harbor-standard"
+    assert plan.sandbox_policy.connection is not None
     assert plan.sandbox_policy.connection.domain == "opensandbox.opensandbox-system.svc.cluster.local"
     assert plan.dispatcher_profile == "local-k8s" and plan.dispatcher_image.endswith("1" * 64)
     assert result.status.warnings == []
@@ -468,6 +469,7 @@ async def test_get_reads_stored_state_without_plan_or_source_resolution(
         result_state=ResultState.READY,
         cancel_requested_at=NOW,
         error="execution expired",
+        frozen_tasks_digest="d" * 64,
         idempotency_key="original-key",
     )
     find = AsyncMock(wraps=run_store.find)
@@ -479,6 +481,7 @@ async def test_get_reads_stored_state_without_plan_or_source_resolution(
         "run_id": "run-selected",
         "workspace": "default",
         "taskset_ref": "default/suite#" + "a" * 64,
+        "frozen_tasks_digest": "d" * 64,
         "phase": "expired",
         "result_state": "ready",
         "accepted_at": "2026-10-14T12:00:00Z",

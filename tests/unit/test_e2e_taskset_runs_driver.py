@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -612,6 +613,7 @@ def test_cli_json_tags_output_that_is_not_json_with_its_stage(tmp_path: Path) ->
 # never ``model_copy(update=...)``, which skips validation.
 
 TASKS = ("solved", "unsolved")
+FROZEN_TASKS = json.dumps({"tasks": [{"id": name} for name in TASKS], "trials": None}).encode()
 STAMP = "2026-11-09T08:31:56Z"
 
 
@@ -627,6 +629,7 @@ def status_body(
             "run_id": RUN,
             "workspace": "ws",
             "taskset_ref": f"ws/taskset-e2e#{'c' * 64}",
+            "frozen_tasks_digest": sha256(FROZEN_TASKS).hexdigest(),
             "phase": phase,
             "result_state": result_state,
             "accepted_at": STAMP,
@@ -726,6 +729,8 @@ def write_bundle(
     directory.mkdir(parents=True, exist_ok=True)
     for name in BUNDLE_FILES:
         (directory / name).write_text("")
+    (directory / "frozen_tasks.json").write_bytes(FROZEN_TASKS)
+    (directory / "run.json").write_text(json.dumps({"artifacts": {"frozen_tasks": "frozen_tasks.json"}}))
     _write_rows(directory / "trials.jsonl", [AgentEvalTrial.model_validate(row) for row in trials or trial_rows()])
     _write_rows(directory / "scores.jsonl", [AgentEvalTaskScore.model_validate(row) for row in scores or score_rows()])
     return directory
@@ -970,6 +975,17 @@ def test_check_scores_rejects_a_wrong_merged_mean() -> None:
 
 def test_check_bundle_accepts_a_green_bundle(tmp_path: Path) -> None:
     check_bundle(write_bundle(tmp_path), parse_results(results_body()))
+
+
+@pytest.mark.parametrize(
+    "name, contents, error",
+    [("run.json", '{"artifacts": {}}', "wrong frozen tasks entry"), ("frozen_tasks.json", "{}", "digest mismatch")],
+)
+def test_check_bundle_rejects_invalid_snapshot(tmp_path: Path, name: str, contents: str, error: str) -> None:
+    bundle = write_bundle(tmp_path)
+    (bundle / name).write_text(contents)
+    with pytest.raises(AssertionError, match=error):
+        check_bundle(bundle, parse_results(results_body()))
 
 
 def test_check_bundle_rejects_missing_scores_file(tmp_path: Path) -> None:

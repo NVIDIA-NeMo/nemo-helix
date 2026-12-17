@@ -12276,10 +12276,6 @@ interface StudioDataViewState<FilterType = Record<string, unknown>> extends Data
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Equals `searchBar.state`; kept for existing callers. */
-  debouncedSearchBar: string;
-  /** Equals `columnFiltering.state`; kept for existing callers. */
-  debouncedColumnFilters: ColumnFiltersState;
   /**
    * Convention-mapped API filter object built from columnFilters and searchBar.
    * - `columnFilters` entries map to `filter` keys: `{id, value}` → `filter[id] = value`,

@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
-from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, requests_log_var
+from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, TokenBudgetExhaustedError, requests_log_var
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import (
     MetricDiagnostic,
@@ -325,6 +325,11 @@ class DecisionJudgeMetric(JudgeModelMixin, DecisionJudge):
                 fallback_result = await self.fallback.compute_scores(input)
             except ResilienceCancelledError:
                 raise
+            except TokenBudgetExhaustedError as error:
+                if not self.ignore_request_failure:
+                    raise
+                _logger.warning("%s", error)
+                fallback_result = MetricResult(outputs=[], diagnostics=[error.diagnostic()])
             except RuntimeError as error:
                 # The inference layer reports a failed request as a RuntimeError. Anything else is a
                 # fault in the fallback's own config or this row's data (an unrendered prompt, a
