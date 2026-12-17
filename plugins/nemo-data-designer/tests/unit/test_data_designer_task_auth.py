@@ -51,6 +51,6 @@ def test_retrieval_entrypoint_uses_creator_credentials(
 ) -> None:
     with task_environment(monkeypatch, tmp_path, mode) as capture:
         capture.config_path.write_text("{}")
-        with patch.object(retrieval_bridge, "_get_ctx", side_effect=capture.context):
+        with patch.object(retrieval_bridge, "build_ctx_from_env", side_effect=capture.context):
             assert retrieval_bridge.run_job_module(Job, Spec) == 0
         assert_task_identity(capture, mode, "data-designer")
