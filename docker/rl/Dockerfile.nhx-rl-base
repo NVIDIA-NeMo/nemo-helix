@@ -132,7 +132,8 @@ ARG BUILD_GID=2000
 WORKDIR /opt/nemo-rl
 
 # DeepEP JIT-compiles at runtime, so nvcc and these arch flags stay. The prebuilt
-# wheels are 9.0 and 10.0; deep_ep and deep_gemm are not usable on 8.0.
+# deep_ep and deep_gemm wheels are 9.0 and 10.0 and are not usable on 8.0. mamba-ssm
+# and causal-conv1d pass their own arch list, which includes 8.0.
 # TORCH_CUDA_ARCH_LIST here only affects that JIT.
 ARG NVTE_BUILD_MAX_JOBS=8
 ARG NVTE_BUILD_THREADS_PER_JOB=2

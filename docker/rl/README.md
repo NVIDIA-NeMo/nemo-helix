@@ -354,12 +354,14 @@ this image builds for Hopper and Blackwell (`NVTE_CUDA_ARCHS=90;100`). DPO does 
 `deep_ep`; generation is what pulls that in, and DPO has no generation worker. DPO still
 trains on A100; see **Running the image on A100**.
 
-**Mamba / hybrid-SSM models.** `mamba-ssm` and `causal-conv1d` are *source-compiled*
-and therefore built only for the architectures in `TORCH_CUDA_ARCH_LIST`. A dense
-transformer never calls them. A Nemotron-H hybrid still trained on A100 (GRPO LoRA,
-Nemotron 3 Nano 4B): vLLM ran its Mamba layers through Triton kernels, which compile
-for the GPU at run time. If a workload calls the CUDA kernels on A100, add `8.0` to the
-arch list — unlike `deep_ep`, these two do compile for `sm_80`.
+**Mamba / hybrid-SSM models.** `mamba-ssm` and `causal-conv1d` are *source-compiled*,
+but at the pinned `MAMBA_SSM_REV` and `CAUSAL_CONV1D_REV` their `setup.py` passes its own
+`-gencode` list, so PyTorch's extension build ignores `TORCH_CUDA_ARCH_LIST`. With CUDA 12.8
+or newer that list covers `sm_75`, `sm_80`, `sm_87`, `sm_90`, `sm_100` and `sm_120`, plus
+`sm_103`, `sm_110` and `sm_121` on CUDA 13. Their CUDA kernels run on A100, Hopper and
+Blackwell as built. A dense transformer never calls them. A Nemotron-H hybrid trained on
+A100 (GRPO LoRA, Nemotron 3 Nano 4B); vLLM ran its Mamba layers through Triton kernels,
+which compile for the GPU at run time.
 
 **`deep_ep` and `deep_gemm` need Hopper / Blackwell.** GRPO
 generation uses vLLM, whose MoE path can pull in `deep_ep` (and `deep_gemm` for fp8),
@@ -379,9 +381,9 @@ backend, which raises if it is unset; the publish stage inherits `"9.0 10.0"` fr
 builder stage.
 
 **Genuinely Hopper-only pieces:** only `deep_ep` and `deep_gemm` (their source builds
-fail for `8.0`). Everything else — the `torch`/`vllm`/`flash-attn`/`flashinfer`
-wheels, and TE/`mamba-ssm`/`causal-conv1d`, which *can* target `8.0` — lacks `sm_80`
-code only where the current pins leave it out, not by nature.
+fail for `8.0`). `mamba-ssm` and `causal-conv1d` already include `sm_80`. Everything
+else — the `torch`/`vllm`/`flash-attn`/`flashinfer` wheels, and TE, which *can* target
+`8.0` — lacks `sm_80` code only where the current pins leave it out, not by nature.
 
 ### Running the image on A100
 
@@ -421,9 +423,11 @@ Two kinds of packages coexist:
   ship "fat" binaries covering many GPU archs. `nvcc` is never re-run for them, so the
   arch flags **do not** change what GPUs they support.
 - **Source-compiled extensions** — `transformer-engine` (TE), `deep_ep`, `deep_gemm`,
-  `mamba-ssm`, `causal-conv1d`. These compile for exactly the archs in
-  `TORCH_CUDA_ARCH_LIST` / `NVTE_CUDA_ARCHS`, so they are the only packages the arch
-  flags touch — and `deep_ep`/`deep_gemm` are what make GRPO Hopper-only.
+  `mamba-ssm`, `causal-conv1d`. TE compiles for `NVTE_CUDA_ARCHS` and `deep_ep` /
+  `deep_gemm` for `TORCH_CUDA_ARCH_LIST`, so those three are the only packages the arch
+  flags touch. `deep_ep` / `deep_gemm` are what limit the paths that call them to Hopper
+  or newer. `mamba-ssm` and `causal-conv1d` pass their own arch list (`sm_75` through
+  `sm_121` on CUDA 13), so the flags do not change them.
 
 ### Why the CUDA extensions are not extracted into prebuilt wheels
 
@@ -644,7 +648,7 @@ every import.
 | Arg | Default | Purpose |
 |---|---|---|
 | `NEMO_RL_REPO` / `NEMO_RL_REF` | see `docker-bake.hcl` | NeMo-RL source + pinned commit. |
-| `TORCH_CUDA_ARCH_LIST` | `"9.0 10.0"` | Archs for the torch-based source extensions (deep_ep, deep_gemm, mamba, causal-conv1d). |
+| `TORCH_CUDA_ARCH_LIST` | `"9.0 10.0"` | Archs for the torch-based source extensions `deep_ep` and `deep_gemm`. `mamba-ssm` and `causal-conv1d` set their own (A100 through Blackwell) and ignore it. |
 | `NVTE_CUDA_ARCHS` | `90;100` | Archs for Transformer-Engine, which the `automodel` extra compiles from source. Narrow to one arch for a faster dev build. |
 | `UV_SYNC_MODE` | `--frozen` | Reproducible sync. Set to empty to relock if a bumped RL commit's lock has drifted. |
 | `NEMO_GYM_PREFETCH_CONFIGS` | *(empty — prefetch off)* | Space-separated Gym config paths whose environment venvs are baked into `/opt/gym_venvs`. Empty means every environment installs at runtime on first use. Set to `examples/nemo_gym/prefetch_super_all_envs.yaml` to bake NeMo-RL's curated set back in. |
