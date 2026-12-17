@@ -4,8 +4,9 @@
 """SQLAlchemy implementation of Entity repository."""
 
 from asyncio import Lock
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional
 
 from nhx.common.api.filter import FilterOperation
 from nhx.common.entities import ALL_WORKSPACES
@@ -22,7 +23,7 @@ from nhx.core.entities.app.repository.sqlalchemy.or_branches import split_or_bra
 from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.entities import Entity
 from nhx.core.entities.utils.identifiers import generate_entity_id
-from sqlalchemy import cast, func, select
+from sqlalchemy import Select, case, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
@@ -54,6 +55,35 @@ def _validate_json_data(data: Any) -> None:
             pending.extend(value.values())
         elif isinstance(value, (list, tuple)):
             pending.extend(value)
+
+
+def _validate_workspace_scope(
+    workspace: str,
+    workspaces: Sequence[str] | None,
+    unique_by: str | None,
+) -> None:
+    if workspaces is not None and workspace != ALL_WORKSPACES:
+        raise ValueError(f"'workspaces' can only be used with the '{ALL_WORKSPACES}' workspace")
+    if workspaces is not None and not workspaces:
+        raise ValueError("'workspaces' must name at least one workspace")
+    if unique_by is not None and workspaces is None:
+        raise ValueError("'unique_by' requires 'workspaces' to set which workspace wins")
+
+
+def _first_by_workspace_order(matching: Select[tuple[DBEntity]], workspaces: Sequence[str]) -> Select[tuple[str]]:
+    """Ids of the matching entities that win per type and name, earliest listed workspace first."""
+    workspace_rank = case({name: rank for rank, name in enumerate(dict.fromkeys(workspaces))}, value=DBEntity.workspace)
+    ranked = (
+        matching.with_only_columns(
+            DBEntity.id,
+            func.row_number()
+            .over(partition_by=(DBEntity.entity_type, DBEntity.name), order_by=(workspace_rank, DBEntity.id))
+            .label("rank"),
+        )
+        .order_by(None)
+        .subquery()
+    )
+    return select(ranked.c.id).where(ranked.c.rank == 1)
 
 
 class SQLAlchemyEntityRepository(EntityRepositoryInterface):
@@ -233,10 +263,13 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         sort: Optional[str] = None,
         filter_op: Optional[FilterOperation] = None,
         relationship_child_workspaces: Optional[set[str]] = None,
+        workspaces: Sequence[str] | None = None,
+        unique_by: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[List[Entity], int]:
         """List entities with filtering."""
         self.field_policy.validate_query(filter_op, sort)
+        _validate_workspace_scope(workspace, workspaces, unique_by)
         async with self._get_session(session) as sess:
             # Start with base query
             query = select(DBEntity)
@@ -249,6 +282,8 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             if workspace != ALL_WORKSPACES:
                 query = query.where(DBEntity.workspace == workspace)
             # If workspace is ALL_WORKSPACES, query all workspaces (access control via filter)
+            if workspaces is not None:
+                query = query.where(DBEntity.workspace.in_(workspaces))
 
             scoped_query = query
             if filter_op is not None:
@@ -258,6 +293,9 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                     dialect_name=sess.get_bind().dialect.name,
                 )
                 query = query.where(filter_op.apply(filter_repo))
+
+            if unique_by is not None and workspaces is not None:
+                query = select(DBEntity).where(DBEntity.id.in_(_first_by_workspace_order(query, workspaces)))
 
             sort_key = (
                 self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name)
@@ -275,6 +313,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             branches = split_or_branches(filter_op)
             if (
                 branches is not None
+                and unique_by is None
                 and len(branches) <= MAX_OR_SPLIT_BRANCHES
                 and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS
             ):
@@ -301,10 +340,13 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         group_by: str,
         filter_op: FilterOperation | None = None,
         relationship_child_workspaces: set[str] | None = None,
+        workspaces: Sequence[str] | None = None,
+        unique_by: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count filtered entities grouped by a direct string data field."""
         self.field_policy.validate_query(filter_op, group_by=group_by)
+        _validate_workspace_scope(workspace, workspaces, unique_by)
         async with self._get_session(session) as sess:
             parts = group_by.split(".")
             if len(parts) != 2 or parts[0] != "data" or not parts[1].isidentifier():
@@ -325,15 +367,21 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 relationship_child_workspaces=relationship_child_workspaces,
                 dialect_name=sess.get_bind().dialect.name,
             )
-            query = select(group_column, func.count()).select_from(DBEntity).where(DBEntity.entity_type == entity_type)
-
+            matching = select(DBEntity).where(DBEntity.entity_type == entity_type)
             if workspace != ALL_WORKSPACES:
-                query = query.where(DBEntity.workspace == workspace)
-
+                matching = matching.where(DBEntity.workspace == workspace)
+            if workspaces is not None:
+                matching = matching.where(DBEntity.workspace.in_(workspaces))
             if filter_op is not None:
-                query = query.where(filter_op.apply(filter_repo))
+                matching = matching.where(filter_op.apply(filter_repo))
+            if unique_by is not None and workspaces is not None:
+                matching = select(DBEntity).where(DBEntity.id.in_(_first_by_workspace_order(matching, workspaces)))
 
-            query = query.where(json_type == string_type)
+            query = (
+                matching.with_only_columns(group_column, func.count())
+                .select_from(DBEntity)
+                .where(json_type == string_type)
+            )
 
             rows = (await sess.execute(query.group_by(group_column).limit(MAX_GROUP_COUNT_ROWS + 1))).all()
             if len(rows) > MAX_GROUP_COUNT_ROWS:

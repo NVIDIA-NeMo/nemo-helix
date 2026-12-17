@@ -161,6 +161,9 @@ export const WorkspaceBaseModelsRoute: FC = () => {
           void queryClient.invalidateQueries({
             queryKey: getBaseModelsQueryKeyPrefix(selectedModel.workspace),
           });
+          void queryClient.invalidateQueries({
+            queryKey: getBaseModelsQueryKeyPrefix(workspace),
+          });
         }}
         open={!!modelNameFromPath && (!!selectedModel || isModelFromApiLoading)}
         loading={!!modelNameFromPath && !selectedModel && isModelFromApiLoading}

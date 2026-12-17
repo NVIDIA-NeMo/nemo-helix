@@ -40,6 +40,7 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
           queryKey: getModelsListModelsQueryKey(model.workspace, {}),
         }),
         queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(model.workspace) }),
+        queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(workspace) }),
       ]);
       navigate(getWorkspaceBaseModelsRoute(workspace), { replace: true });
       return true;

@@ -161,7 +161,7 @@ describe('Model Catalog Fine-tunable tab', () => {
     expect(screen.getByRole('tab', { name: 'Fine-tunable (1)' })).toBeInTheDocument();
   });
 
-  it('adds the default workspace to the counts of another workspace, counting shared names once', async () => {
+  it('counts another workspace together with default from the API total', async () => {
     const workspaceModel = { ...entityStoreBaseModel1, id: 'model-ws1', name: 'ws1-model' };
     const shadowingModel = {
       ...entityStoreBaseModel1,
@@ -170,8 +170,20 @@ describe('Model Catalog Fine-tunable tab', () => {
     };
     server.use(
       http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/ws1/models`, ({ request }) => {
-        const fineTunableOnly = new URL(request.url).searchParams.get('filter[fileset]') === 'true';
-        const models = fineTunableOnly ? [] : [workspaceModel, shadowingModel];
+        const { searchParams } = new URL(request.url);
+        if (searchParams.get('fallback_workspaces') !== DEFAULT_WORKSPACE) {
+          return HttpResponse.json({ detail: 'expected default fallback' }, { status: 400 });
+        }
+        const fineTunableOnly = searchParams.get('filter[fileset]') === 'true';
+        const workspaceModels = fineTunableOnly ? [] : [workspaceModel, shadowingModel];
+        const defaultModels = fineTunableOnly
+          ? [fineTunableModel]
+          : [entityStoreBaseModel1, fineTunableModel];
+        const workspaceNames = new Set(workspaceModels.map((model) => model.name));
+        const models = [
+          ...workspaceModels,
+          ...defaultModels.filter((model) => !workspaceNames.has(model.name)),
+        ];
         return HttpResponse.json({
           data: models,
           pagination: {

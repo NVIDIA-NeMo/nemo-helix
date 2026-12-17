@@ -32,6 +32,7 @@ from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.client_factory import get_async_nemo_client
+from nhx.common.entities import ALL_WORKSPACES
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.core.models.api.dependencies import (
     get_adapter_entity_service,
@@ -214,6 +215,15 @@ async def list_models(
         default=False,
         description="Whether to include full spec details",
     ),
+    fallback_workspaces: str | None = Query(
+        default=None,
+        description=(
+            "Comma-separated workspaces to also list, after the requested one. A model whose name is already "
+            "listed from an earlier workspace is left out, so counts and pages cover each name once. "
+            "Returns 403 if any of them is not accessible."
+        ),
+        examples=["default"],
+    ),
     service: ModelEntityService = Depends(get_model_entity_service),
     auth_client: AuthClient = Depends(get_auth_client),
 ) -> Page[ModelEntity]:
@@ -234,6 +244,14 @@ async def list_models(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Workspace-restricted keys cannot filter on adapter relationships",
             )
+        fallbacks = fallback_workspaces.split(",") if fallback_workspaces is not None else None
+        if fallbacks is not None and ALL_WORKSPACES in (filter_workspace, *fallbacks):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"fallback_workspaces can't be used with the '{ALL_WORKSPACES}' workspace",
+            )
+        if workspace_only and fallbacks is not None and any(fallback != workspace for fallback in fallbacks):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
@@ -243,6 +261,7 @@ async def list_models(
             sort=sort,
             verbose=verbose,
             workspace_only=workspace_only,
+            fallback_workspaces=fallbacks,
         )
 
         return result
