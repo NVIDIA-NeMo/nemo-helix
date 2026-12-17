@@ -698,6 +698,33 @@ async def test_one_trial_failure_does_not_block_others_and_is_reported() -> None
     message = str(excinfo.value).lower()
     assert "t-2" in message
     assert "re-run" in message or "cached" in message or "publish" in message
+    assert "logs_fileset" not in message
+
+
+@pytest.mark.parametrize("replay_logs", ["archive/logs#run-1", None, "archive/other"])
+async def test_partial_publish_replays_atif_with_the_callers_logs_fileset(replay_logs: str | None) -> None:
+    result = _result([_trial("t-1"), _trial("t-2")], [_score("t-2", "m", [MetricOutput(name="score", value=1.0)])])
+    saved = result.model_dump_json()
+    intake = InMemoryIntakeService()
+    client = intake.client()
+    # Both trajectories land before the second trial's score write fails.
+    intake.failing_evaluator_result_sessions = {"run-1:t-2"}
+    with pytest.raises(PublishError, match="same logs_fileset"):
+        await publish_to_intake(result, client=client, evaluation_name="exp-1", logs_fileset="archive/logs#run-1")
+
+    assert len(intake.atif_requests) == 2
+    assert all(body["extra"]["logs_fileset"] == "archive/logs#run-1" for body in intake.atif_requests)
+    intake.atif_requests.clear()
+    intake.failing_evaluator_result_sessions.clear()
+    report = await publish_to_intake(
+        AgentEvalResult.model_validate_json(saved), client=client, evaluation_name="exp-1", logs_fileset=replay_logs
+    )
+
+    assert report.trial_count == 2
+    assert report.evaluator_result_count == 1
+    assert {body["session_id"] for body in intake.atif_requests} == {"run-1:t-1", "run-1:t-2"}
+    for body in intake.atif_requests:
+        assert body.get("extra") == ({"logs_fileset": replay_logs} if replay_logs else None)
 
 
 def _reject_rich_trajectories(attempts: list[int]) -> Callable[[dict[str, object]], bool]:

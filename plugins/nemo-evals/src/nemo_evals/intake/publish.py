@@ -201,9 +201,11 @@ async def publish_to_intake(
     Publishing is **not atomic** and Intake has no rollback, so a per-trial failure
     must not abort the others: every trial that can land does, and the failures are
     collected and raised together as a :class:`PublishError` (carrying the partial
-    report). The evaluation's local bundle is the system of record and is never
-    touched, so the caller can re-run ``publish_to_intake`` once the issue is fixed
-    to publish the remaining trials.
+    report). Once the issue is fixed, call ``publish_to_intake`` again with the
+    same arguments. This replays every trial, including those that succeeded.
+    Keep ``logs_fileset`` separately because the publisher never writes it to the
+    result bundle. Omitting it on replay removes the link from replaced ATIF
+    spans, and passing a different reference changes the link.
 
     Re-publish is **idempotent**: the session id is derived from the run and trial
     (``mapping.session_id_for``), the step timestamp from the run's ``started_at``,
@@ -433,7 +435,8 @@ async def publish_to_intake(
         skipped=skipped,
     )
     if failures:
-        raise PublishError(_publish_failure_message(result, report, failures), report=report)
+        message = _publish_failure_message(result, report, failures, has_logs_fileset=logs_fileset is not None)
+        raise PublishError(message, report=report)
     return report
 
 
@@ -441,6 +444,8 @@ def _publish_failure_message(
     result: AgentEvalResult,
     report: PublishReport,
     failures: list[tuple[str, BaseException]],
+    *,
+    has_logs_fileset: bool,
 ) -> str:
     """Build an actionable error: what failed, what survives locally, how to recover."""
     # work_dir is where the runtimes wrote trial evidence, NOT a bundle location: a bundle exists only
@@ -448,13 +453,14 @@ def _publish_failure_message(
     location = (
         f"still in memory, and the run's trial evidence is under {result.work_dir}"
         if result.work_dir is not None
-        else "still in memory and have not been written to disk (call result.persist() to keep them)"
+        else "still in memory (pass an output directory to result.persist() to save them)"
     )
+    retry_hint = " Pass the same logs_fileset to preserve any ATIF log links." if has_logs_fileset else ""
     detail = "\n  ".join(f"{trial_id}: {type(error).__name__}: {error}" for trial_id, error in failures)
     return (
         f"publish_to_intake: {len(failures)} of {len(result.trials)} trial(s) failed to publish "
-        f"({report.trial_count} succeeded). The evaluation results are {location}; re-run "
-        f"publish_to_intake(result, ...) once the issue is resolved to publish the rest.\n"
+        f"({report.trial_count} succeeded). The evaluation results are {location}. "
+        f"Once the issue is resolved, re-run publish_to_intake(result, ...) with the same arguments.{retry_hint}\n"
         f"Failed trials:\n  {detail}"
     )
 

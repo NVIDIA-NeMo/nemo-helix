@@ -35,6 +35,11 @@ the reference in each ATIF trajectory's `extra.logs_fileset`. It does not upload
 or check files. The job publisher leaves this option unset because a saved
 result bundle alone does not confirm a log upload.
 
+Keep the reference separately and pass the same `logs_fileset` when retrying a
+partial publish. The saved result does not include this argument. A new call
+replays every trial, so omitting the reference removes the link from previously
+published ATIF spans and changing it replaces the link.
+
 | Input in workspace `demo` | Stored reference |
 | --- | --- |
 | `run-logs` | `demo/run-logs` |
