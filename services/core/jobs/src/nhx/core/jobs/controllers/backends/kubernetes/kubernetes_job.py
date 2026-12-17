@@ -83,7 +83,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     load_kubernetes_config,
     name_for_step,
     reclaim_job_persistent_storage,
-    step_pod_has_started,
+    step_pods_have_started,
     task_never_started,
     update_all_tasks,
     update_tasks_with_pause_outcome,
@@ -658,6 +658,14 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                     "namespace": _job_namespace(k8s_job),
                     "ttl_seconds": ttl_seconds,
                 },
+            )
+            return None
+        if before_active and step_pods_have_started(self._core_v1, self.namespace, step, _job_num_nodes(k8s_job)):
+            # The record can still say PENDING after every pod started because the reconciler lags; the normal
+            # sync records ACTIVE instead.
+            logger.info(
+                "Skipping pre-active TTL timeout for a Kubernetes Job whose pods started",
+                extra={"job_name": _job_name(k8s_job), "namespace": _job_namespace(k8s_job)},
             )
             return None
         self.terminate_job(k8s_job)

@@ -527,11 +527,13 @@ def list_pod_status(core_v1: client.CoreV1Api, namespace: str, labels: dict[str,
     return [map_pod_to_pod_status(pod) for pod in list_pods_by_labels(core_v1, namespace, labels)]
 
 
-def step_pod_has_started(core_v1: client.CoreV1Api, namespace: str, step: HelixJobStepWithContext) -> bool:
-    """Whether every pod of ``step`` is running or succeeded, so the pre-start timeouts no longer apply to it."""
+def step_pods_have_started(
+    core_v1: client.CoreV1Api, namespace: str, step: HelixJobStepWithContext, expected_pods: int
+) -> bool:
+    """Whether ``step`` has at least ``expected_pods`` pods and every one is running or succeeded."""
     pods = list_pods_by_labels(core_v1, namespace, common_labels_for_step(step))
     phases = [pod.status.phase if pod.status is not None else None for pod in pods]
-    return bool(phases) and all(phase in ("Running", "Succeeded") for phase in phases)
+    return len(phases) >= max(1, expected_pods) and all(phase in ("Running", "Succeeded") for phase in phases)
 
 
 def classify_task_containers(pods: list[V1Pod]) -> tuple[bool, int | None]:
