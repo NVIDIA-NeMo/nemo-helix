@@ -375,7 +375,9 @@ public keys and verifies that the pod named in the token still exists with that
 UID and service account. The API discovers the Kubernetes issuer and its
 signing keys automatically. If you configure `subject_issuers` and
 `subject_jwks_uri`, Helix uses those settings for a separate external issuer
-alongside Kubernetes.
+alongside Kubernetes. Helix trusts that issuer to assign workload subjects.
+Configure it only if you control which subjects it can assert, especially
+names beginning with `service:`.
 
 In platform configuration, set
 `jobs.executors[].config.workload_identity.token_expiration_seconds` on the
@@ -392,6 +394,51 @@ jobs:
         workload_identity:
           token_expiration_seconds: 3600
 ```
+
+### Kubernetes service accounts for platform components
+
+Map a Kubernetes service account to a Helix service name when a trusted component
+outside the Helix pods needs to call Helix as an internal service. For example,
+the [OpenShell credential driver](https://github.com/NVIDIA-NeMo/nemo-helix/tree/main/plugins/nemo-deployments/examples/openshell/kubernetes)
+can use the gateway pod's service account instead of a static Helix token.
+
+<Warning>
+Without explicit role bindings, the mapped service gets `ServiceSystem` in every
+workspace. Anyone who can create a pod with this service account can obtain that
+identity. Restrict pod creation to trusted operators and use a dedicated account.
+</Warning>
+
+Add the mapping to your existing workload configuration (`platformConfig.auth`
+in Helm values). This example maps the `openshell` service account in namespace
+`openshell` to `service:openshell-credential-driver`.
+
+```yaml
+auth:
+  oidc:
+    workload:
+      client_id: "nemo-helix-workload"
+      kubernetes_service_accounts:
+        "system:serviceaccount:openshell:openshell": openshell-credential-driver
+```
+
+| Setting | Requirement |
+| --- | --- |
+| Mapping key | Exact `system:serviceaccount:<namespace>:<name>`. Helix rejects the namespace's `default` account. |
+| Mapping value | Unique name without `service:`. Helix reserves built-in service and controller names, plus locally discovered plugin services and inference middleware. No `auth.allowed_service_principals` entry is needed. |
+| Projected token audience | Set it to `auth.oidc.workload.client_id`, not the audience of the token Helix issues. |
+| Helix API ServiceAccount | Grant [`get` on pods](/documentation/access-control/deployment/deployment-secrets#kubernetes-workload-pod-access) in the component's namespace. |
+
+At exchange, Helix verifies the Kubernetes signature and checks the service account
+and UID against the live pod. An exact match yields a direct service token for
+`auth.oidc.workload.token_ttl_seconds` without a workload delegation. Other accounts
+follow the normal exchange rules. Tokens verified through `subject_jwks_uri` never
+use this mapping, even with an identical subject.
+
+To stop issuance, remove the mapping from **all** Helix auth instances. Deleting
+a pod stops exchanges for that pod, not its replacement. Deleting only the
+ServiceAccount can leave a live pod's unexpired projection usable because Helix
+checks the pod, not the ServiceAccount object. Already issued Helix tokens remain
+valid until expiry.
 
 ## Example Configurations
 

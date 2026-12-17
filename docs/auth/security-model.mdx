@@ -135,7 +135,15 @@ and are not Kubernetes service account tokens.
 
 Not all requests originate from human users. Platform services that need cross-workspace access — for example, the jobs controller monitoring jobs across all users, or the evaluator coordinating evaluations — authenticate as **service principals**.
 
-A service principal's ID has the form `service:<name>` (e.g., `service:jobs`, `service:evaluator`). For normal service routes, service-principal requests still go through the PDP. The policy gives `service:*` principals a default `ServiceSystem` role with broad platform permissions unless explicit policy data narrows that access. Service principals are created internally by the platform and are never exposed to external callers.
+A service principal's ID has the form `service:<name>`, such as `service:jobs`.
+On normal service routes, requests still go through the PDP. Unless explicit
+policy narrows access, `service:*` principals get `ServiceSystem` in every workspace.
+
+Helix creates service principals internally. Operators can also
+[map a Kubernetes service account](/documentation/access-control/deployment/configuration#kubernetes-service-accounts-for-platform-components)
+to a service name for a trusted component outside the Helix pods. A pod using that
+account can obtain the service's permissions without a user's delegation. Restrict
+who can launch pods with the account.
 
 PDP endpoints under `/apis/auth/v2/authz/` are the exception: service principals may call them without recursively calling the PDP again.
 

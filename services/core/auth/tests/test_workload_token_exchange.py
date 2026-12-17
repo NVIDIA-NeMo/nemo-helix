@@ -313,18 +313,26 @@ def exchange_config(workload_signing_key: rsa.RSAPrivateKey, tmp_path) -> AuthCo
     )
 
 
+def _exchange_app(
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> FastAPI:
+    Configuration.set_override(exchange_config)
+    app = FastAPI()
+    app.dependency_overrides[exchange.get_workload_token_exchange_service] = lambda: exchange_service
+    app.dependency_overrides[exchange.get_entity_client] = lambda: entity_client
+    app.include_router(exchange.router)
+    return app
+
+
 @pytest.fixture
 def client(
     exchange_config: AuthConfig,
     exchange_service: exchange.WorkloadTokenExchangeService,
     entity_client: _FakeEntityClient,
 ) -> TestClient:
-    Configuration.set_override(exchange_config)
-    app = FastAPI()
-    app.dependency_overrides[exchange.get_workload_token_exchange_service] = lambda: exchange_service
-    app.dependency_overrides[exchange.get_entity_client] = lambda: entity_client
-    app.include_router(exchange.router)
-    return TestClient(app, raise_server_exceptions=False)
+    return TestClient(_exchange_app(exchange_config, exchange_service, entity_client), raise_server_exceptions=False)
 
 
 def _jwks_test_client(config: AuthConfig, exchange_service: exchange.WorkloadTokenExchangeService) -> TestClient:
@@ -1439,6 +1447,164 @@ def test_opaque_docker_proof_token_rejects_ineligible_rows(
     assert response.json()["error"] == "invalid_request"
 
 
+DRIVER_SERVICE_ACCOUNT = "system:serviceaccount:aire-dev:openshell"
+
+
+def _map_driver_service_account(exchange_config: AuthConfig) -> None:
+    _workload(exchange_config).kubernetes_service_accounts = {DRIVER_SERVICE_ACCOUNT: "openshell-credential-driver"}
+
+
+def _kubernetes_subject(
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+    username: str,
+    *,
+    groups: list[str] | None = None,
+) -> None:
+    async def decode_subject_token(
+        config: AuthConfig, subject_token: str, audience: str
+    ) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token(
+            {
+                "sub": username,
+                "groups": ["system:serviceaccounts", "system:serviceaccounts:aire-dev"] if groups is None else groups,
+            },
+            bound_reference=_pod_uid_bound_reference("gateway-pod-uid"),
+        )
+
+    monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
+
+
+def test_mapped_kubernetes_service_account_exchanges_for_its_service_token_without_delegation(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _map_driver_service_account(exchange_config)
+    _kubernetes_subject(exchange_service, monkeypatch, DRIVER_SERVICE_ACCOUNT)
+
+    response = client.post("/token", data=_exchange_form("gateway-service-account-token"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["expires_in"] == _workload(exchange_config).token_ttl_seconds
+    claims = _decode_access_token(body["access_token"], exchange_config, exchange_service)
+    # Only the service itself: no delegation lookup, actor, groups or workload claims.
+    assert entity_client.get_calls == []
+    assert {key: value for key, value in claims.items() if key not in {"iat", "nbf", "exp"}} == {
+        "iss": exchange.workload_token_issuer(exchange_config),
+        "sub": "service:openshell-credential-driver",
+        "aud": "nemo-helix",
+        "scope": "openid email groups",
+    }
+    assert claims["exp"] - claims["iat"] == _workload(exchange_config).token_ttl_seconds
+    resolved = asyncio.run(resolve_workload_access_token(exchange_config, body["access_token"]))
+    assert resolved is not None
+    assert resolved.principal.id == "service:openshell-credential-driver"
+    assert resolved.principal.on_behalf_of is None
+
+
+@pytest.mark.parametrize(
+    "username",
+    [
+        "system:serviceaccount:aire-nightly:openshell",
+        "system:serviceaccount:aire-dev:openshell-sandbox",
+        "system:serviceaccount:aire-dev:opensh",
+    ],
+)
+def test_service_account_differing_in_namespace_or_name_is_not_mapped(
+    exchange_config: AuthConfig,
+    entity_client: _FakeEntityClient,
+    monkeypatch: pytest.MonkeyPatch,
+    username: str,
+) -> None:
+    exchange_service = exchange.WorkloadTokenExchangeService(delegation_lookup_retry_timeout_seconds=0)
+    client = TestClient(_exchange_app(exchange_config, exchange_service, entity_client), raise_server_exceptions=False)
+    _map_driver_service_account(exchange_config)
+    _kubernetes_subject(exchange_service, monkeypatch, username)
+
+    response = client.post("/token", data=_exchange_form("other-service-account-token"))
+
+    # Unmapped, the pod-bound token needs a workload delegation, and there is none.
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+    assert entity_client.get_calls == [
+        reference_delegation_name(
+            workload_audience="nemo-helix",
+            workload_subject=username,
+            bound_reference_name=exchange.KUBERNETES_POD_UID_REFERENCE_NAME,
+            bound_reference_value="gateway-pod-uid",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [[], ["system:serviceaccounts"], ["system:serviceaccounts", "system:serviceaccounts:aire-nightly"]],
+)
+def test_mapped_username_without_its_namespace_service_account_group_is_not_mapped(
+    exchange_config: AuthConfig,
+    entity_client: _FakeEntityClient,
+    monkeypatch: pytest.MonkeyPatch,
+    groups: list[str],
+) -> None:
+    exchange_service = exchange.WorkloadTokenExchangeService(delegation_lookup_retry_timeout_seconds=0)
+    client = TestClient(_exchange_app(exchange_config, exchange_service, entity_client), raise_server_exceptions=False)
+    _map_driver_service_account(exchange_config)
+    _kubernetes_subject(exchange_service, monkeypatch, DRIVER_SERVICE_ACCOUNT, groups=groups)
+
+    response = client.post("/token", data=_exchange_form("non-service-account-token"))
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+@pytest.mark.parametrize("bound_reference", [None, exchange.VerifiedWorkloadReference("other", "gateway-pod-uid")])
+def test_service_account_mapping_requires_a_kubernetes_pod_uid(
+    exchange_config: AuthConfig, bound_reference: exchange.VerifiedWorkloadReference | None
+) -> None:
+    _map_driver_service_account(exchange_config)
+    subject = exchange.VerifiedSubjectToken(
+        subject=DRIVER_SERVICE_ACCOUNT,
+        groups=["system:serviceaccounts", "system:serviceaccounts:aire-dev"],
+        bound_reference=bound_reference,
+    )
+
+    assert exchange._mapped_service_name(exchange_config, subject) is None
+
+
+def test_unmapped_service_accounts_exchange_as_before_when_a_mapping_exists(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _map_driver_service_account(exchange_config)
+    delegation = _reference_delegation_entity()
+    entity_client.entities[delegation.name] = delegation
+
+    async def decode_subject_token(
+        config: AuthConfig, subject_token: str, audience: str
+    ) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token(
+            {"sub": "system:serviceaccount:nemo-runs:job-runner", "groups": ["system:serviceaccounts"]},
+            bound_reference=_pod_uid_bound_reference(),
+        )
+
+    monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
+
+    response = client.post("/token", data=_exchange_form("kubernetes-token"))
+
+    assert response.status_code == 200
+    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert entity_client.get_calls == [delegation.name]
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["act"]["sub"] == "system:serviceaccount:nemo-runs:job-runner"
+
+
 def test_kubernetes_reference_row_mints_delegated_access_token(
     client: TestClient,
     exchange_config: AuthConfig,
@@ -2260,6 +2426,59 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     assert second.status_code == 400
     assert second.json()["error"] == "invalid_request"
     assert entity_client.get_calls == [delegation.name]
+    assert requests == [
+        "https://kubernetes.default.svc/.well-known/openid-configuration",
+        "https://kubernetes.default.svc/openid/v1/jwks",
+        f"https://kubernetes.default.svc{pod_path}",
+        f"https://kubernetes.default.svc{pod_path}",
+    ]
+
+
+def test_mapped_kubernetes_service_account_verifies_jwks_and_live_pod_without_delegation(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+    kubernetes_api: tuple[list[str], KubernetesResponses],
+) -> None:
+    requests, responses = kubernetes_api
+    _map_driver_service_account(exchange_config)
+    pod_path = "/api/v1/namespaces/aire-dev/pods/openshell-0"
+    responses[pod_path] = (
+        200,
+        {
+            "metadata": {"uid": "gateway-pod-uid"},
+            "spec": {"serviceAccountName": "openshell"},
+        },
+    )
+    subject_claims = {
+        "sub": DRIVER_SERVICE_ACCOUNT,
+        "kubernetes.io": {
+            "namespace": "aire-dev",
+            "pod": {"uid": "gateway-pod-uid", "name": "openshell-0"},
+            "serviceaccount": {"name": "openshell"},
+        },
+    }
+    token = _signed_kubernetes_token(exchange_config, exchange_service, subject_claims)
+
+    first = client.post("/token", data=_exchange_form(token))
+    assert first.status_code == 200
+    claims = _decode_access_token(first.json()["access_token"], exchange_config, exchange_service)
+    assert claims["sub"] == "service:openshell-credential-driver"
+    assert "act" not in claims
+    assert entity_client.get_calls == []
+
+    # Deleting the pod or switching its service account stops new service tokens.
+    responses[pod_path] = (
+        200,
+        {
+            "metadata": {"uid": "gateway-pod-uid", "deletionTimestamp": "2026-12-15T00:00:00Z"},
+            "spec": {"serviceAccountName": "openshell"},
+        },
+    )
+    second = client.post("/token", data=_exchange_form(token))
+    assert second.status_code == 400
+    assert second.json()["error"] == "invalid_request"
     assert requests == [
         "https://kubernetes.default.svc/.well-known/openid-configuration",
         "https://kubernetes.default.svc/openid/v1/jwks",

@@ -3,9 +3,10 @@
 
 # Service credentials in OpenShell sandboxes
 
-Helix binds existing Secrets references to operator-approved OpenShell injection profiles. The agent receives a placeholder; the trusted OpenShell gateway resolves the credential through the NeMo credential driver and injects it into matching outbound requests. Jobs and deployments support this feature when their OpenShell backend is configured and enabled by the operator.
+The agent sends a placeholder. The OpenShell gateway replaces it with a Helix secret only on requests that match an approved profile. This works for OpenShell jobs and deployments, not in-memory execution.
 
-In-memory execution rejects provider bindings.
+- **Agent authors:** [Bind a secret](#environment-configuration) to a profile your operator approved.
+- **Operators:** [Configure the driver and profiles](#operator-configuration). If `auth.oidc.workload` is set, also [configure delegated Helix access](#delegated-helix-access), even for workloads without external secrets.
 
 ## Environment configuration
 
@@ -24,11 +25,16 @@ settings:
           API_TOKEN: team/service-token
 ```
 
-`service` names the binding. `service-read` selects an approved injection profile. `API_TOKEN` is the profile's credential slot, and `team/service-token` references a Helix secret directly. A bare name uses the workload's workspace. The agent uses the `API_TOKEN` placeholder supplied by OpenShell; the spec contains no credential values.
+| Example | Meaning |
+| --- | --- |
+| `service` | A name you choose for this binding. `EnvironmentSpec.provider` (singular) selects the Fabric environment instead. |
+| `service-read` | Approved OpenShell profile. It controls where the gateway can inject the token. |
+| `API_TOKEN` | Credential slot declared by the profile. Read the placeholder from this environment variable. Don't also set it in `env`. |
+| `team/service-token` | Helix secret reference, never the value. A bare `service-token` uses the workload's workspace. |
 
-OpenShell requires external injection bindings for all secrets. Put their references directly in provider `credentials`; top-level and MCP `secrets` are process-env injection and reject launch. Non-secret `env` entries pass through normally. Other backends retain their existing env-secret behavior and reject OpenShell provider bindings.
+For OpenShell, put **all** secret references in provider `credentials`. Top-level and MCP `secrets` inject values into the process and prevent launch. Non-secret `env` entries pass through. Other backends accept their usual environment secrets but reject OpenShell bindings.
 
-Compilation rejects malformed references, duplicate slots, plaintext env conflicts, and exposure of a provider-bound secret through top-level or MCP `secrets`, comparing references in the workload's workspace. It strips `settings.openshell` from the agent config and keeps the references separately for provisioning. `EnvironmentSpec.provider` (singular) selects the Fabric environment and is unrelated to credential bindings.
+Compilation rejects malformed references, duplicate slots, conflicting environment variables and references that also expose the same secret through `secrets`. It removes `settings.openshell` from the agent config and keeps references separately for provisioning.
 
 ## Runtime behavior
 
@@ -41,7 +47,10 @@ Provider-bearing sandboxes retain their external-service network rules and use a
 
 ## Operator configuration
 
-Run the Helix credential driver beside a dedicated gateway. Add this block inside the OpenShell executor `config` for deployments or execution profile `config` for jobs:
+1. Upgrade all environment consumers first. Older versions discard `settings.openshell`. Mixed versions are unsupported.
+2. Run the [credential driver](../../nemo-deployments/examples/openshell/credential-driver.md) beside a dedicated gateway. It cannot also serve unrelated raw provider credentials. Keep the signing key and gateway admin credentials outside sandboxes.
+3. Install the [service-read example](../../nemo-deployments/examples/openshell/credential-driver.md#example-inject-a-bearer-token-into-a-get-request) or your own profile. Match the gateway ID and signing key to the driver.
+4. Add this block inside the OpenShell executor `config` for deployments or execution profile `config` for jobs. If `auth.oidc.workload` is set, add `platform_profile` to the same block.
 
 ```yaml
 gateway_credentials:
@@ -57,7 +66,7 @@ gateway_credentials:
       credential_keys: [API_TOKEN]
 ```
 
-The gateway ID and signing key must match the driver. Install profiles through OpenShell; `profile_workspace` must match the gateway workspace or be empty for a global profile. Profiles must target explicit external hosts and declare the approved credential slots. Platform destinations and profiles requiring gateway-minted refresh material are rejected. Signing keys and gateway administrator credentials stay outside sandboxes.
+`profile_workspace` names the **OpenShell** workspace that owns the profile (empty for a global profile). `workspaces` lists the **Helix** workspaces allowed to use it. External profiles must declare the approved slots and explicit external hosts. Helix rejects platform destinations and profiles that require the gateway to mint refresh material.
 
 For Helix renewal, configure profile credentials with `stable_placeholder: true` so a running process keeps using its startup reference as values change. A platform access profile without it is rejected in that mode. OpenShell's profile client checks gateway support before enabling this option; raw API clients must check `LintProviderProfilesResponse.supports_stable_placeholder`. The gateway and supervisor must both support it. Expiry and provider detachment still block credential resolution.
 
@@ -68,9 +77,18 @@ For Helix renewal, configure profile credentials with `stable_placeholder: true`
 | `renewal_mode: gateway` | Default; Helix sends no periodic updates. Requires renewal support in the selected gateway build. |
 | `credential_refresh_verified` | Defaults to false and blocks provider workloads until the operator verifies refresh behavior. It is an attestation, not automatic capability detection. |
 
-Before enabling, verify that requests using the original startup placeholder continue beyond the configured credential lifetime; rotation reaches those requests; permission denial or secret deletion removes the provider; outages do not extend cached credentials; and sandbox requests to disallowed platform endpoints are blocked. Keep the original placeholder throughout validation: a fresh process environment can mask a failure affecting a running agent.
+With auth enabled, Helix checks the creator's permission at provisioning and resolution. With auth disabled, start the driver with `--auth-disabled`. Provisioning checks existence only. Restrict API access to trusted administrators: there is no per-user authorization. Both modes enforce signed scopes, profile approval, workload checks and network restrictions, and reject tickets from the other mode.
 
-With platform auth enabled, the creator's permission is required at both provisioning and credential resolution. With auth disabled, provisioning checks secret existence; start the driver explicitly with `--auth-disabled`. Tickets from the other auth mode are rejected. Signed scopes, profile approval, workload checks and sandbox network restrictions apply in both modes. Auth-disabled installations provide no per-user access control, so reachable platform APIs remain a trusted administrative surface.
+### Verify renewal before production
+
+Set `credential_refresh_verified: true` in an isolated test installation first. Keep the same process and startup placeholder throughout each test. Restarting the agent can hide a broken refresh.
+
+- Make a request after the original credential expires. Rotate the secret and confirm the receiver sees the new value without logging it.
+- Deny access or delete the secret. In Helix renewal mode, confirm the controller removes the provider.
+- Interrupt resolution. Confirm cached credentials stop working by their expiry.
+- Confirm the sandbox cannot reach disallowed platform endpoints.
+
+Only then set the flag in production.
 
 ## Delegated Helix access
 
@@ -83,7 +101,9 @@ When `auth.oidc.workload` is set, Helix refuses identity headers, so a sandbox c
 
 A job step's launcher and task read the placeholder through `NHX_ACCESS_TOKEN_FILE`. A deployed agent keeps calling its loopback proxy, which sends the placeholder as its bearer and no identity headers.
 
-Install one endpointless profile on the gateway. Its only endpoint is the one the sandbox policy binds, so the token can reach nothing but Helix:
+### Install the platform profile
+
+Save this as `helix-platform.yaml`. Leave out `endpoints`: the sandbox policy binds this profile only to Helix.
 
 ```yaml
 id: helix-platform
@@ -100,16 +120,27 @@ credentials:
     header_name: authorization
 ```
 
-Name it in `gateway_credentials`. `profiles` may be empty when no workload binds a secret:
+On the intended gateway, install it globally with the matching OpenShell CLI:
+
+```sh
+openshell profile lint -f helix-platform.yaml
+openshell profile import -f helix-platform.yaml --global
+```
+
+For a workspace profile, omit `--global` and set `platform_profile_workspace` to the current OpenShell workspace. Import creates a new profile, not an update.
+
+Add `platform_profile` to the existing `gateway_credentials` block. If no workload binds an external secret, the whole block can be as small as:
 
 ```yaml
 gateway_credentials:
   gateway_id: production-gateway
   registration_key_file: /run/nemo-driver-credentials/registration.key
   renewal_mode: helix
-  credential_refresh_verified: true
+  credential_refresh_verified: false  # Set true only after verifying renewal.
   platform_profile: helix-platform
 ```
+
+### Check launch requirements
 
 A workload fails before anything is created unless all of these hold:
 
@@ -118,23 +149,33 @@ A workload fails before anything is created unless all of these hold:
 - `credential_refresh_verified` is true. The access token lives for `auth.oidc.workload.token_ttl_seconds` (default 300), so a gateway that does not refresh it cuts the workload off mid-run.
 - For jobs, the platform URL the sandbox uses is HTTPS. The launcher does not send a bearer over plain HTTP.
 
-The driver refuses the registration when Helix does not advertise workload token exchange in `/apis/auth/discovery`, which requires `auth.oidc.enabled` with an issuer. It also needs `--helix-token-file`; an `--auth-disabled` driver refuses proof bindings. The gateway must trust the certificate Helix serves: for a private CA, set `additional_ca_bundle` under `[openshell.supervisor.network]`.
+Check each connection separately:
+
+| Connection | Requirement |
+| --- | --- |
+| Driver to Helix Secrets | Start the server with `--helix-token-file` or [a projected Kubernetes token](../../nemo-deployments/examples/openshell/kubernetes/README.md) via `--service-account-token-file`. Neither token goes to the sandbox. |
+| Driver exchanging a workload proof | `/apis/auth/discovery` must advertise workload exchange. Configure `auth.oidc.enabled`, an issuer and `auth.oidc.workload`. The driver exchanges the proof separately from its own credentials. `--auth-disabled` rejects proof bindings. |
+| Gateway to Helix | Trust the Helix certificate. For a private CA, set `additional_ca_bundle` under `[openshell.supervisor.network]`. |
 
 The launcher uses the exchanged Job token to upload logs in the Job's workspace. This requires no `JobRunner` binding. OpenShell Job steps share the verified `nhx:docker:jobs:<workspace>` actor group with Docker jobs.
 
-On OpenShell 0.1.10 use `renewal_mode: helix`. That gateway does not resolve an expiring driver credential again by itself: with `renewal_mode: gateway`, Helix access ended when the first token expired. In Helix renewal mode the controller updates the provider so the gateway resolves a fresh token.
+### Plan for token renewal
+
+On OpenShell 0.1.10 use `renewal_mode: helix`. That gateway does not refresh an expiring credential on its own. The controller updates the provider so the gateway resolves a fresh token.
 
 The driver serves each token until 30 seconds before it expires, and the controller renews at half that time: every 135 seconds with the default lifetime. `renewal_interval_seconds` and the driver's cache lifetime do not apply to platform access. Two things follow:
 
-- OpenShell closes the sandbox's open connections when it applies a provider update. A request to any endpoint that is in flight at a renewal is cut, so workloads must retry, and a single request cannot outlast the renewal interval. Raise `auth.oidc.workload.token_ttl_seconds` for workloads that hold long requests, up to half the delegation lifetime: a deployment's `workload_identity.token_expiration_seconds`, one hour by default. Helix never issues a token that outlives the delegation, but the controller schedules renewals from the configured lifetime, so a larger value leaves the workload without Helix access between renewals.
-- After a delegation is deleted, the token the gateway already holds stays usable until the next renewal or its expiry, at most the token lifetime.
+- **Retry interrupted requests.** A provider update closes all open sandbox connections, even to unrelated endpoints. A single request cannot outlast the renewal interval.
+- **Allow for revocation delay.** After delegation deletion, the gateway's token remains usable until the next renewal or expiry.
+
+For long requests, raise `auth.oidc.workload.token_ttl_seconds` to at most half the delegation lifetime (for deployments, `workload_identity.token_expiration_seconds`, one hour by default). Helix caps tokens at delegation expiry, but the controller schedules renewal from the configured lifetime. A larger value can leave a gap in access.
 
 ## Rotation, revocation and limits
 
-The driver has no value cache. OpenShell is trusted to hold resolved credentials for the advertised lifetime: 300 seconds by default, configurable from 1–3600 seconds with `--cache-lifetime-seconds`. Controller polling and propagation must fit within that lifetime. Rotation takes effect on a successful resolution and propagation; old values may remain usable during that interval. Retain overlapping source tokens when possible.
+The driver does not cache secret values. OpenShell may hold resolved secrets for 300 seconds by default (`--cache-lifetime-seconds`, 1–3600 seconds). Allow time for controller polling and propagation within that lifetime. Old values may remain usable until the next successful resolution and propagation. Retain overlapping source tokens when possible.
 
 In Helix renewal mode, confirmed permission denial or a missing secret records cleanup intent, then detaches and deletes the affected provider. Cleanup retries after failure or controller restart. Restoring permission does not undo recorded cleanup or recreate a missing provider during renewal; start a new workload to restore access. After successful revocation cleanup, renewal continues for the remaining providers. Other failures end that pass and retry on the next reconciliation without extending existing expiry.
 
 Provider removal does not promise immediate process termination or cancellation of requests already accepted by the external service. Removing a provider leaves the underlying Helix secret intact. Source-service token revocation is separate. The Jobs and Deployments controllers retain responsibility for workload lifecycle.
 
-Upgrade all environment consumers before storing these specs. Older consumers that discard `settings.openshell` cannot provision these credentials; mixed-version consumers are unsupported. Provider credentials must be signed secret references; OpenShell-owned internal keys are stored separately. The gateway cannot also serve unrelated raw provider credentials.
+Provider credentials must be signed secret references. The driver stores OpenShell's internal keys separately.
