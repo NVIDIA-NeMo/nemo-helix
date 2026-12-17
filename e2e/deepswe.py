@@ -193,7 +193,9 @@ def main():
         parser.error("manual and recovery Jobs require a run ID")
     elif not args.report_only and (args.slot_at is None or args.expires_at is None):
         parser.error("manual runs require an approved slot and expiry")
-    return report_action(lambda: run_job(args))
+    # Capture only the driver's event stream before report_action suppresses SDK diagnostics.
+    events = sys.stderr
+    return report_action(lambda: run_job(args, events=events))
 
 
 def failure_code(error):
@@ -265,7 +267,15 @@ def original_identity(report, expected):
     return {k: saved[k] for k in keys}
 
 
-def run_job(args):
+def budget_monitor(path, clock, events, run_id):
+    def emit(state):
+        event = dict(event="deepswe_budget", run_id=run_id, state=state)
+        print(json.dumps(event), file=events, flush=True)
+
+    return policy.Budget(path, clock=clock, on_change=emit)
+
+
+def run_job(args, *, events):
     env = os.environ
     clock = anchored_clock()
     if env["NHX_WORKSPACE"] != WORKSPACE:
@@ -318,7 +328,15 @@ def run_job(args):
             weekly=weekly,
         )
         build = policy.live_request if live else golden_request
-        route = dict(endpoint=env["NHX_BASE_URL"].rstrip("/"), secret=env["DEEPSWE_GATEWAY_SECRET"]) if live else {}
+        route = (
+            dict(
+                endpoint=env["NHX_BASE_URL"].rstrip("/"),
+                secret=env["DEEPSWE_GATEWAY_SECRET"],
+                packaged_gateway_ca=policy.GATEWAY_CA in approval["files"],
+            )
+            if live
+            else {}
+        )
         request = build(
             WORKSPACE,
             env["DEEPSWE_PROFILE"],
@@ -385,7 +403,7 @@ def run_job(args):
             observe_until=timing.report_by if args.report_only else None,
             **(original_identity(report, metadata) if args.report_only else {}),
         )
-        budget = policy.Budget(Path(env.get("DEEPSWE_BALANCE", "/budget/balance.json")), clock=clock)
+        budget = budget_monitor(Path(env.get("DEEPSWE_BALANCE", "/budget/balance.json")), clock, events, args.run_id)
 
         def prepare_live():
             proof = policy.preflight(client, request, env, budget, run.remaining())

@@ -17,7 +17,7 @@ from nemo_helix_plugin.models.client import ModelsClient
 from nhx_evals_sdk.values import SecretRef
 from sandboxed_gym.runtime.deepswe_policy import MODEL, ROUTE, probe, require_origin
 
-from .deepswe import DeadlineBudget
+from .deepswe import GATEWAY_CA, DeadlineBudget
 from .submit import WORKSPACE, build_request
 
 
@@ -51,12 +51,16 @@ def live_request(
     *,
     endpoint,
     secret,
+    packaged_gateway_ca=False,
     start_not_after=None,
     output_location=None,
 ):
     if secret == "deepswe-hub-key" or "/" in secret:
         raise ValueError("Expected a workspace gateway credential")
     url = require_origin(endpoint) + ROUTE
+    host_env = {"NHX_GYM_ENVIRONMENT_SHA256": approved, "DEEPSWE_CODEX_RUNTIME": "/job/work/runtime"}
+    if packaged_gateway_ca:
+        host_env["SSL_CERT_FILE"] = f"/job/environment/{GATEWAY_CA}"
     target = GymRunnerTarget(
         source=GymAgentSource(component="codex_agent", instance="deepswe_codex_agent"),
         environment=FilesetRef(root=f"{workspace}/{environment}"),
@@ -67,7 +71,7 @@ def live_request(
         start_not_after=datetime.fromtimestamp(start_not_after, UTC) if start_not_after is not None else None,
         startup_timeout_s=budget.host_bootstrap_s,
         collection_timeout_s=budget.collection_window_s,
-        env_vars={"NHX_GYM_ENVIRONMENT_SHA256": approved, "DEEPSWE_CODEX_RUNTIME": "/job/work/runtime"},
+        env_vars=host_env,
         env_secrets={"GYM_POLICY_API_KEY": SecretRef(root=f"{workspace}/{secret}")},
         hydra_params=dict(
             policy_base_url=url,
@@ -94,7 +98,9 @@ class Exhausted(RuntimeError):
 class Budget:
     """Observe the owner's read-only snapshot. A balance change never measures run cost."""
 
-    def __init__(self, path, *, clock=time.time):
+    def __init__(self, path, *, clock=time.time, on_change=None):
+        self.on_change = on_change
+        self._last_state = None
         self.path = path
         self.clock = clock
         self.latest = {"state": "unknown"}
@@ -116,7 +122,16 @@ class Budget:
                 )
         except (OSError, KeyError, TypeError, ValueError, OverflowError):
             pass
-        if self.latest["state"] == "exhausted":
+        state = self.latest["state"]
+        if state != self._last_state and self.on_change is not None:
+            try:
+                self.on_change(state)
+            except (OSError, ValueError):
+                # A closed log stream must never prevent cancellation.
+                pass
+            else:
+                self._last_state = state
+        if state == "exhausted":
             raise Exhausted
         return self.latest
 

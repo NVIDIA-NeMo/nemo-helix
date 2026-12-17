@@ -169,11 +169,75 @@ def test_observe_shared_budget_without_spending(tmp_path):
         budget.check(30)
 
 
-def test_live_submission_contains_only_gateway_reference():
+def test_budget_events_survive_log_filter_without_emitting_owner_data(tmp_path, capsys):
+    from e2e import deepswe as wrapper
+
+    path = tmp_path / "balance"
+    events = io.StringIO()
+    monitor = wrapper.budget_monitor(path, lambda: 1000, events, "pilot")
+
+    def run():
+        print("private diagnostics", file=sys.stderr)
+        monitor.check(30)
+        for at, amount in [(995, 5), (996, 2), (997, 1), (600, 0), (998, 0)]:
+            path.write_text(json.dumps(dict(observed_at=at, remaining_usd=amount, low_usd=2, extra="private")))
+            monitor.check(30)
+        pytest.fail("exhaustion must stop the driver")
+
+    assert wrapper.report_action(run) == 1
+    output = capsys.readouterr()
+    assert output.err == "" and json.loads(output.out)["cause"] == "shared_budget_exhausted"
+    assert [json.loads(line) for line in events.getvalue().splitlines()] == [
+        dict(event="deepswe_budget", run_id="pilot", state=state)
+        for state in ("unknown", "ok", "low", "unknown", "exhausted")
+    ]
+
+
+def test_closed_budget_event_stream_cannot_mask_exhaustion(tmp_path):
+    from e2e import deepswe as wrapper
+
+    path = tmp_path / "balance"
+    path.write_text(json.dumps(dict(observed_at=999, remaining_usd=0, low_usd=1)))
+    events = io.StringIO()
+    events.close()
+    with pytest.raises(live.Exhausted):
+        wrapper.budget_monitor(path, lambda: 1000, events, "pilot").check(30)
+
+
+def test_gateway_certificate_is_private_to_the_approved_host(tmp_path):
+    import certifi
+    from deepswe_gym.deepswe import GATEWAY_CA, stage_gateway_ca
+
+    bundle = Path(certifi.where()).read_text()
+    begin = bundle.index("-----BEGIN CERTIFICATE-----")
+    pem = bundle[begin : bundle.index("-----END CERTIFICATE-----", begin)] + "-----END CERTIFICATE-----\n"
+    source = tmp_path / "input.pem"
+    for extra in (pem, "-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----\n"):
+        source.write_text(pem + extra)
+        with pytest.raises(ValueError):
+            stage_gateway_ca(tmp_path, source)
+        assert not (tmp_path / GATEWAY_CA).exists()
+    source.write_text(pem)
+    stage_gateway_ca(tmp_path, source)
+    assert (tmp_path / GATEWAY_CA).read_text() == pem
+
+
+@pytest.mark.parametrize("packaged", [False, True])
+def test_live_submission_contains_only_gateway_reference(packaged):
     request = live.live_request(
-        "deepswe-e2e", "deepswe-live", "pilot", "env", "tasks", "1" * 64, 3, endpoint=GATEWAY, secret="deepswe-gateway"
+        "deepswe-e2e",
+        "deepswe-live",
+        "pilot",
+        "env",
+        "tasks",
+        "1" * 64,
+        3,
+        endpoint=GATEWAY,
+        secret="deepswe-gateway",
+        packaged_gateway_ca=packaged,
     )
     target = request.spec["target"]
+    assert target["env_vars"].get("SSL_CERT_FILE") == ("/job/environment/deepswe-gateway-ca.pem" if packaged else None)
     assert target["source"]["instance"] == "deepswe_codex_agent"
     assert target["hydra_params"]["policy_base_url"] == URL
     model = target["hydra_params"]["policy_model"]["responses_api_models"]["openai_model"]
