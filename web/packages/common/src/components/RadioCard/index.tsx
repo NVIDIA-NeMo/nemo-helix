@@ -22,6 +22,7 @@ import {
 import cn from 'classnames';
 import { type ChangeEvent, type ComponentProps, type FC, type ReactNode, useId } from 'react';
 
+/** @deprecated Use KUI's tile radio group instead; see {@link RadioCard}. */
 export interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupItem>, 'children'> {
   /** The radio value. */
   value: string;
@@ -69,10 +70,22 @@ export interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupIte
  *
  * Do not put interactive elements (links, buttons, inputs) inside the card.
  *
+ * @deprecated Use KUI's tile radio group instead: `RadioGroupRoot kind="tile"` with a
+ * `RadioGroupItem` and `RadioGroupInput` per option. KUI then draws the tile, the radio dot and
+ * every state. Put the dot in the title row so it stays centred on the title. This component
+ * stays exported only so existing plugins keep working, and will be removed in a later release.
+ *
  * @example
- * <RadioGroupRoot name="choice" value={value} onValueChange={setValue}>
- *   <RadioCard value="a" label="Option A" description="First option" icon={<Cube />} />
- *   <RadioCard value="b" label="Option B" description="Second option" />
+ * <RadioGroupRoot kind="tile" name="choice" value={value} onValueChange={setValue}>
+ *   <RadioGroupItem>
+ *     <Stack gap="density-xs" className="flex-1">
+ *       <Flex align="center" justify="between" gap="density-md">
+ *         <Text kind="body/bold/md">Option A</Text>
+ *         <RadioGroupInput value="a" />
+ *       </Flex>
+ *       <Text kind="body/regular/sm" color="secondary">First option</Text>
+ *     </Stack>
+ *   </RadioGroupItem>
  * </RadioGroupRoot>
  */
 export const RadioCard: FC<RadioCardProps> = ({

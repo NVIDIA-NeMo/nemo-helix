@@ -17,7 +17,16 @@ import { useState } from 'react';
 
 const meta: Meta<typeof RadioCard> = {
   component: RadioCard,
-  title: 'Studio Common/RadioCard',
+  title: 'Studio Common/RadioCard (deprecated)',
+  tags: ['deprecated'],
+  parameters: {
+    docs: {
+      description: {
+        component:
+          'Deprecated: use KUI\'s tile radio group (`RadioGroupRoot kind="tile"` with `RadioGroupItem` and `RadioGroupInput`) for new card pickers. RadioCard stays exported only so existing plugins keep working.',
+      },
+    },
+  },
   decorators: [
     (Story) => (
       <div className="p-4 max-w-md">
