@@ -3,9 +3,15 @@
 
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
 import { Cpu } from '@nemo/icons/icons';
-import { RadioGroupRoot, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { CardIconBadge } from '@studio/components/common/SelectableCard';
 import {
   type BuilderModel,
@@ -56,28 +62,28 @@ export const AddModelPalette: FC<AddModelPaletteProps> = ({
         </Text>
       ) : (
         <RadioGroupRoot
+          kind="tile"
           name="data-designer-models"
           aria-label="Models"
           value={selectedId ?? ''}
           onValueChange={onSelectModel}
-          className="w-full gap-1.5"
+          className="nv-density-compact gap-1.5"
         >
           {models.map((model) => (
-            <RadioCard
-              key={model.id}
-              value={model.id}
-              label={model.alias || 'Untitled model'}
-              description={model.model || 'No model set'}
-              showIndicator={false}
-              compact
-              labelKind="body/semibold/sm"
-              descriptionKind="body/regular/xs"
-              icon={
+            <RadioGroupItem key={model.id}>
+              <RadioGroupInput value={model.id} showIndicator={false} />
+              <Flex gap="density-md" align="start" className="min-w-0 flex-1">
                 <CardIconBadge>
                   <Cpu size="15" className="text-accent-teal" aria-hidden />
                 </CardIconBadge>
-              }
-            />
+                <Stack gap="density-xxs" className="min-w-0">
+                  <Text kind="body/semibold/sm">{model.alias || 'Untitled model'}</Text>
+                  <Text kind="body/regular/xs" color="secondary">
+                    {model.model || 'No model set'}
+                  </Text>
+                </Stack>
+              </Flex>
+            </RadioGroupItem>
           ))}
         </RadioGroupRoot>
       )}

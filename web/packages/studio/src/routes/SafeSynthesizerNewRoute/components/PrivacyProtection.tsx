@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { RadioGroupRoot } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { Controller, useFormContext } from 'react-hook-form';
 
 export const PrivacyProtection = () => {
@@ -14,10 +20,10 @@ export const PrivacyProtection = () => {
       control={control}
       render={({ field }) => (
         <RadioGroupRoot
+          kind="tile"
           name="privacy-level"
           value={field.value ? 'highest' : 'standard'}
           onValueChange={(value) => field.onChange(value === 'highest')}
-          className="w-full"
         >
           {[
             {
@@ -33,14 +39,17 @@ export const PrivacyProtection = () => {
                 'Applies Differential Privacy, the gold standard of privacy, during training. This process adds noise to provide mathematical guarantees of privacy, but could result in lower quality results and/or longer training time.',
             },
           ].map((item) => (
-            <RadioCard
-              key={item.value}
-              value={item.value}
-              label={item.label}
-              description={item.description}
-              labelKind="label/regular/md"
-              descriptionKind="body/regular/sm"
-            />
+            <RadioGroupItem key={item.value}>
+              <Stack gap="density-xs">
+                <Flex align="center" gap="2">
+                  <RadioGroupInput value={item.value} />
+                  <Text kind="label/regular/md">{item.label}</Text>
+                </Flex>
+                <Text kind="body/regular/sm" color="secondary" className="pl-6">
+                  {item.description}
+                </Text>
+              </Stack>
+            </RadioGroupItem>
           ))}
         </RadioGroupRoot>
       )}
