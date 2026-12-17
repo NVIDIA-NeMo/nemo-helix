@@ -55,6 +55,8 @@ from sandboxed_gym.serve_config import (
 
 LOGGER = logging.getLogger(__name__)
 
+RolloutCheckpoint = Callable[[list[dict[str, Any]], list[Any]], Awaitable[None]]
+
 #: Signals a container runtime sends before SIGKILL. SIGKILL and node loss cannot be caught and
 #: stay the sandbox ttl_s's problem.
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT)
@@ -422,11 +424,13 @@ class SandboxedGymSession:
         examples: list[dict[str, Any]],
         *,
         on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
+        checkpoint: RolloutCheckpoint | None = None,
     ) -> list[Any]:
         """Run ``examples`` on the host as bounded concurrent chunks.
 
         ``on_results`` receives each chunk's results as the chunk returns, for progress reporting. A callback
-        that raises is logged and never fails the batch.
+        that raises is logged and never fails the batch. A required ``checkpoint`` receives the dispatched
+        rows and their response before progress. Its failure propagates without retrying the POST.
 
         Results are not in input order and never have been -- Gym yields through
         ``as_completed``. Attribution travels on each result as ``_ng_task_index`` /
@@ -437,17 +441,20 @@ class SandboxedGymSession:
         """
         if not examples:
             raise ValueError("rollout batch must not be empty")
-        return await self._post_all_chunks(examples, on_results)
+        return await self._post_all_chunks(examples, on_results, checkpoint)
 
     async def _post_all_chunks(
-        self, examples: list[dict[str, Any]], on_results: Callable[[list[Any]], Awaitable[None]] | None = None
+        self,
+        examples: list[dict[str, Any]],
+        on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
+        checkpoint: RolloutCheckpoint | None = None,
     ) -> list[Any]:
         chunks = [examples[start : start + self._chunk_size] for start in range(0, len(examples), self._chunk_size)]
         semaphore = asyncio.Semaphore(self._max_in_flight)
         # return_exceptions so one chunk failing does not leave the others running detached.
         parts = await asyncio.gather(
             *(
-                self._post_chunk_with_retries(index, chunk, len(chunks), semaphore, on_results)
+                self._post_chunk_with_retries(index, chunk, len(chunks), semaphore, on_results, checkpoint)
                 for index, chunk in enumerate(chunks)
             ),
             return_exceptions=True,
@@ -480,6 +487,7 @@ class SandboxedGymSession:
         total: int,
         semaphore: asyncio.Semaphore,
         on_results: Callable[[list[Any]], Awaitable[None]] | None = None,
+        checkpoint: RolloutCheckpoint | None = None,
     ) -> list[Any]:
         label = f"chunk {index + 1}/{total}"
         for attempt in range(1, self._max_attempts + 1):
@@ -518,6 +526,8 @@ class SandboxedGymSession:
                 await asyncio.sleep(backoff)
                 continue
             LOGGER.info("rollout %s: %d result(s) in %.1fs", label, len(results), time.monotonic() - started)
+            if checkpoint is not None:
+                await checkpoint(chunk, results)
             if on_results is not None:
                 try:
                     await on_results(results)
