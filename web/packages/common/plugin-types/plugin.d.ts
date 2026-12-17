@@ -12240,10 +12240,7 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
    * Example: [{ id: 'created_at', desc: true }] for descending by created_at.
    */
   defaultSort?: SortEntry[];
-  /**
-   * Column filters applied when the URL has no `filters` param. Kept out of the URL until changed;
-   * clearing every filter writes an empty `filters` param so the defaults stay off.
-   */
+  /** Column filters used when the URL has no `filters` param; an empty param keeps them off. */
   defaultColumnFilters?: ColumnFiltersState;
   /**
    * Enable multi-column sort. When true, the `sort` URL param and the sorting state round-trip an

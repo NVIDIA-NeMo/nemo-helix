@@ -37,8 +37,8 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
           params.set(VIEW_SEARCH_PARAM, 'spans');
         }
         const prevFilters = prev.get(FILTERS_SEARCH_PARAM);
-        // An empty param means the user cleared the default window, so keep it cleared.
-        if (prevFilters === '') {
+        const clearedDefaultFilters = prevFilters === '';
+        if (clearedDefaultFilters) {
           params.set(FILTERS_SEARCH_PARAM, '');
           return params;
         }
