@@ -174,9 +174,9 @@ class InMemoryIntakeService:
             if self.evaluation_failure is not None:
                 return _fail(self.evaluation_failure, "evaluation lookup failed")
         elif request.method == "PATCH":
+            self.evaluation_patches.append({"name": name, **json.loads(request.content)})
             if self.patch_failure is not None:
                 return _fail(self.patch_failure, "evaluation patch failed")
-            self.evaluation_patches.append({"name": name, **json.loads(request.content)})
         else:
             return httpx.Response(405, json={"detail": f"{request.method} is not supported here"})
         if not self.evaluation_exists:

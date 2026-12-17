@@ -395,6 +395,22 @@ def test_a_failed_metadata_patch_does_not_fail_the_publish(intake: InMemoryIntak
     assert outcome.error is None
 
 
+def test_rejected_metadata_patch_warns_without_an_unguarded_retry(
+    intake: InMemoryIntakeService, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Intake versions predating expected_id and metadata_updates reject unknown PATCH fields.
+    intake.patch_failure = 422
+    outcome = _publish(intake.client(), job_uid="job-a")
+
+    assert outcome.status == HelixJobStatus.COMPLETED
+    assert outcome.trial_count == 1
+    (patch,) = intake.evaluation_patches
+    assert patch["expected_id"] == "evaluation-eval-1"
+    assert patch["metadata_updates"]["job_id"] == "job-a"
+    assert intake.evaluation_metadata == {"eval_config_fileset": "fs-1"}
+    assert any("expected_id" in message and "metadata_updates" in message for message in caplog.messages)
+
+
 def test_outcome_does_not_leak_experiment_id(intake: InMemoryIntakeService) -> None:
     outcome = _publish(intake.client())
     assert "experiment_id" not in outcome.model_dump()
@@ -605,7 +621,10 @@ def test_agent_evaluation_links_to_the_same_job_across_attempts(
         metadata = intake.evaluation_metadata
         assert intake.evaluation_patches[-1]["expected_id"] == "evaluation-eval-1"
         assert metadata["job_id"] == job_uid
-        assert metadata["agent_eval_run_id"] == "run-1"
+        bundle = ctx.storage.persistent / "results" / "agent-eval-results"
+        assert metadata["agent_eval_run_id"] == json.loads((bundle / "run.json").read_text())["run_id"]
+        trial_id = json.loads((bundle / "trials.jsonl").read_text())["id"]
+        assert intake.atif_requests[-1]["session_id"] == f"{metadata['agent_eval_run_id']}:{trial_id}"
         assert metadata["eval_config_fileset"] == "fs-1"
         assert EVAL_DURATION_KEY in metadata and PUBLISH_DURATION_KEY in metadata
     assert len(intake.evaluation_patches) == 2

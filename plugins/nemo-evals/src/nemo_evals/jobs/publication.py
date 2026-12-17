@@ -27,7 +27,7 @@ from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_
 from nemo_evals.jobs.agent_spec import Target, target_agent_identity
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, RowIntakePublicationSpec
 from nemo_evals.jobs.utils import run_with_isolated_async_client
-from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.client.errors import NemoClientError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import EvaluationPatchRequest
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -186,6 +186,15 @@ async def _publish(
             job_uid=job_uid,
             eval_duration_sec=eval_duration_sec,
             publish_duration_sec=publish_duration_sec,
+        )
+    except UnprocessableEntityError:
+        # An older Intake rejects the new fields. A replacement PATCH could overwrite another Evaluation.
+        logger.warning(
+            "Published run %r but Intake rejected the metadata update for evaluation %r (HTTP 422). "
+            "Check that Intake supports expected_id and metadata_updates before publishing again.",
+            report.run_id,
+            report.evaluation_name,
+            exc_info=True,
         )
     except Exception:
         # The metadata is informational, and the publish already succeeded. Every caller-side
