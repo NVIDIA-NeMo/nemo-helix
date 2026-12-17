@@ -265,17 +265,15 @@ each trial as it finishes; other targets are scored after their trials, in `eval
 Wait for the platform job to reach a terminal state before reading either result:
 
 ```python
-from pathlib import Path
-
+from nemo_evals.sdk import Evaluator
 from nemo_helix_plugin.client.client import NemoClient
 
-client = NemoClient.from_config()
-for _event in client.jobs.watch_job("<job-name>"):
-    pass  # yields status and log events until the job reaches a terminal state
-
-stored = client.evals.get_agent_eval_result(name="<result-name>").data()
-bundle = client.evals.download_agent_eval_job_result(job="<job-name>", name="agent-eval-results").read()
-Path("agent-eval-results.tar.gz").write_bytes(bundle)
+with NemoClient.from_config() as client:
+    evaluator = Evaluator.from_client(client)
+    job = evaluator.get_agent_eval_job_resource("<job-name>")
+    job.wait_until_done()
+    print(job.get_result().scores)
+    bundle = job.download_artifacts("results") / "agent-eval-results"
 ```
 
 You can also download the bundle through the Jobs CLI:

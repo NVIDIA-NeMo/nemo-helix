@@ -1,21 +1,139 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reconnect to an agent evaluation through the public sync and async SDKs."""
+"""Submit and reconnect to agent evaluations through the public sync and async SDKs."""
 
 from __future__ import annotations
 
+import json
+import tarfile
+from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from nemo_evals.sdk.job_resources import AgentEvaluatorJobResource, AsyncAgentEvaluatorJobResource
-from nemo_evals.sdk.resources import AsyncEvaluator, Evaluator
+from nemo_evals.api.schemas import TaskInputs
+from nemo_evals.sdk import (
+    AgentEvalInputSpec,
+    AgentEvalTaskInput,
+    AgentEvaluatorJobResource,
+    AsyncAgentEvaluatorJobResource,
+    AsyncEvaluator,
+    Evaluator,
+)
+from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError
 from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
 
 _AGENT_JOBS = "/apis/evals/v2/workspaces/team/agent-evaluate/jobs"
+
+
+@pytest.fixture(
+    params=[
+        {"target": {"kind": "model", "model": {"name": "base", "url": "https://model.test/v1"}}},
+        {
+            "target": {
+                "kind": "agent",
+                "agent": {
+                    "format": "generic",
+                    "name": "assistant",
+                    "url": "https://agent.test",
+                    "body": {"message": "{{item.instruction}}"},
+                    "response_path": "$.answer",
+                },
+            }
+        },
+        {"target": {"kind": "fabric", "source": {"config": {"harness": {"adapter_id": "nvidia.fabric.codex"}}}}},
+        {"target": {"kind": "fabric", "source": {"agent": "registered"}}},
+        {"tasks": "suite", "target": {"kind": "harbor", "source": {"name": "oracle"}}},
+        {"trials": [{"id": "t1", "task_id": "hello", "status": "completed", "output": {"output_text": "hi"}}]},
+    ],
+    ids=["model", "generic-agent", "codex", "registered-fabric", "harbor-taskset", "precomputed"],
+)
+def agent_spec(request: pytest.FixtureRequest) -> AgentEvalInputSpec:
+    task = AgentEvalTaskInput(id="hello", intent="Greet the user", inputs=TaskInputs(instruction="Say hi"))
+    return AgentEvalInputSpec.model_validate(
+        {
+            "tasks": [task],
+            "labels": {"suite": "smoke"},
+            "fail_fast": True,
+            "max_concurrent_tasks": 2,
+            "result_ignore_patterns": ["debug/"],
+            **request.param,
+        }
+    )
+
+
+def _status_response(poll: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "job-id",
+            "name": "job-123",
+            "status": poll,
+            "steps": [],
+            "status_details": {"trial_counts": {"completed": 2, "total": 3}} if poll == "active" else {},
+            "error_details": {"message": "trial failed"} if poll == "error" else None,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:01Z",
+        },
+    )
+
+
+def _submission_transport(spec: AgentEvalInputSpec) -> httpx.MockTransport:
+    """Exercise the configured client through submission, a status read and result retrieval."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "nhx.test"
+        assert request.headers["authorization"] == "Bearer test-token"
+        if request.method == "POST":
+            assert request.url.path == _AGENT_JOBS
+            assert AgentEvalInputSpec.model_validate(json.loads(request.content)["spec"]) == spec
+            return httpx.Response(201, json={"id": "job-id", "name": "job-123", "spec": {"task_count": 1}})
+        assert request.method == "GET"
+        if request.url.path == f"{_AGENT_JOBS}/job-id/status":
+            return _status_response("completed")
+        if request.url.path == f"{_AGENT_JOBS}/job-id/results/summary/download":
+            return httpx.Response(200, json={"task_count": 1, "trial_count": 2})
+        assert request.url.path == f"{_AGENT_JOBS}/job-id/results/agent-eval-results/download"
+        bundle = BytesIO()
+        with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
+            archive.addfile(tarfile.TarInfo("agent-eval-results/trials.jsonl"))
+        return httpx.Response(200, content=bundle.getvalue())
+
+    return httpx.MockTransport(handle)
+
+
+def test_submit_agent_spec(agent_spec: AgentEvalInputSpec, tmp_path: Path) -> None:
+    with httpx.Client(transport=_submission_transport(agent_spec)) as http_client:
+        client = NemoClient(
+            base_url="https://nhx.test", workspace="team", auth=StaticToken("test-token"), http_client=http_client
+        )
+        job = Evaluator.from_client(client).submit(spec=agent_spec)
+        assert isinstance(job, AgentEvaluatorJobResource)
+        assert job.name == "job-123"
+        job.wait_until_done()
+        assert job.get_result().trial_count == 2
+        directory = job.download_artifacts(tmp_path)
+        assert directory == tmp_path / job.name
+        assert (directory / "agent-eval-results/trials.jsonl").is_file()
+
+
+async def test_async_submit_agent_spec(agent_spec: AgentEvalInputSpec, tmp_path: Path) -> None:
+    async with httpx.AsyncClient(transport=_submission_transport(agent_spec)) as http_client:
+        async_client = AsyncNemoClient(
+            base_url="https://nhx.test", workspace="team", auth=StaticToken("test-token"), http_client=http_client
+        )
+        job = await AsyncEvaluator.from_client(async_client).submit(spec=agent_spec)
+        assert isinstance(job, AsyncAgentEvaluatorJobResource)
+        assert job.name == "job-123"
+        await job.wait_until_done()
+        assert (await job.get_result()).trial_count == 2
+        directory = await job.download_artifacts(tmp_path)
+        assert directory == tmp_path / job.name
+        assert (directory / "agent-eval-results/trials.jsonl").is_file()
 
 
 def _agent_transport(*polls: str | httpx.Response) -> httpx.MockTransport:
@@ -30,19 +148,7 @@ def _agent_transport(*polls: str | httpx.Response) -> httpx.MockTransport:
         poll = next(responses)
         if isinstance(poll, httpx.Response):
             return poll
-        return httpx.Response(
-            200,
-            json={
-                "id": "job-id",
-                "name": "job-123",
-                "status": poll,
-                "steps": [],
-                "status_details": {"trial_counts": {"completed": 2, "total": 3}} if poll == "active" else {},
-                "error_details": {"message": "trial failed"} if poll == "error" else None,
-                "created_at": "2026-01-01T00:00:00Z",
-                "updated_at": "2026-01-01T00:00:01Z",
-            },
-        )
+        return _status_response(poll)
 
     return httpx.MockTransport(handle)
 

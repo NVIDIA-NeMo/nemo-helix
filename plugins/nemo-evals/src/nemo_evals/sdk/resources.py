@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, overload
 
 from nemo_evals.api.schemas import TasksetRef
-from nemo_evals.jobs.agent_spec import FilesetTaskSource, GymPlacement
+from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, FilesetTaskSource, GymPlacement
 from nemo_evals.sdk._executor import (
     SubmitTargetSpec,
     _AsyncEvaluatorPluginExecutor,
@@ -64,6 +64,15 @@ from nhx_evals_sdk.values import (
     Model,
     ModelRef,
 )
+
+
+def _check_agent_spec_arguments(spec: AgentEvalInputSpec, **options: object) -> None:
+    """A complete agent spec owns every submission option."""
+    if not isinstance(spec, AgentEvalInputSpec):
+        raise TypeError("submit(spec=...) requires an AgentEvalInputSpec.")
+    supplied = [name for name, value in options.items() if value is not None]
+    if supplied:
+        raise TypeError(f"submit(spec=...) cannot be combined with {', '.join(supplied)}.")
 
 
 class Evaluator:
@@ -150,6 +159,9 @@ class Evaluator:
     ) -> EvaluatorJobResource: ...
 
     @overload
+    def submit(self, *, spec: AgentEvalInputSpec) -> AgentEvaluatorJobResource: ...
+
+    @overload
     def submit(
         self,
         *,
@@ -177,6 +189,7 @@ class Evaluator:
     def submit(
         self,
         *,
+        spec: AgentEvalInputSpec | None = None,
         metric: Metric | None = None,
         dataset: PluginDatasetInput | None = None,
         tasks: TasksetRef | FilesetTaskSource | None = None,
@@ -190,19 +203,33 @@ class Evaluator:
     ) -> EvaluatorJobResource | AgentEvaluatorJobResource:
         """Submit an evaluation job through the evals plugin executor.
 
-        Two shapes, discriminated by what you supply: ``metric`` + ``dataset`` evaluates rows, and
-        ``tasks`` with either ``target`` or ``trials`` evaluates tasks. ``tasks`` is a stored
-        taskset, or a :class:`FilesetTaskSource` that converts a Gym dataset file at submission and
-        needs a ``GymAgentTaskRunner`` target. Supply a live runner as ``target``, or saved trials
-        for offline rescoring of a stored taskset. They are one
-        method because they are one concept — the split is a property of how the work is described
-        today, not of what the caller is asking for.
+        Pass a complete ``AgentEvalInputSpec`` as ``spec`` alone to submit the same input as
+        ``nemo evals agent-evaluate``, including inline tasks and all platform targets.
+        For a stored taskset, the ``tasks`` shortcut accepts a live runner as ``target`` or
+        saved ``trials``. A :class:`FilesetTaskSource` requires a ``GymAgentTaskRunner``.
+        Use ``metric`` and ``dataset`` for row evaluations. Call ``wait_until_done()`` on the
+        returned handle before reading results or downloading artifacts.
 
         ``placement`` says where the platform runs the runner — a staged environment FileSet, the
         agent instance a sandboxed host routes to — as opposed to what the evaluation is, which is
         the runner's own config. It is typed per runner kind, so the overloads admit a
         ``GymPlacement`` only alongside a ``GymAgentTaskRunner``.
         """
+        if spec is not None:
+            _check_agent_spec_arguments(
+                spec,
+                metric=metric,
+                dataset=dataset,
+                tasks=tasks,
+                trials=trials,
+                config=config,
+                target=target,
+                placement=placement,
+                field_mapping=field_mapping,
+                prompt_template=prompt_template,
+                metric_bundle_packager=metric_bundle_packager,
+            )
+            return self._executor.create_agent_eval(spec=spec, workspace=self._client.require_workspace())
         if tasks is not None:
             if metric is not None or dataset is not None:
                 raise TypeError(
@@ -248,8 +275,7 @@ class Evaluator:
             )
         if metric is None or dataset is None:
             raise TypeError(
-                "submit() needs either `tasks` + `target` for a taskset evaluation, or `metric` + "
-                "`dataset` for a row evaluation; neither was supplied."
+                "submit() requires an agent `spec`, `tasks` with `target` or `trials`, or a `metric` with a `dataset`."
             )
         if isinstance(target, AgentTaskRunner):
             # The mirror of the check above: a runner is only meaningful for a taskset evaluation,
@@ -360,6 +386,9 @@ class AsyncEvaluator:
     ) -> AsyncEvaluatorJobResource: ...
 
     @overload
+    async def submit(self, *, spec: AgentEvalInputSpec) -> AsyncAgentEvaluatorJobResource: ...
+
+    @overload
     async def submit(
         self,
         *,
@@ -387,6 +416,7 @@ class AsyncEvaluator:
     async def submit(
         self,
         *,
+        spec: AgentEvalInputSpec | None = None,
         metric: Metric | None = None,
         dataset: PluginDatasetInput | None = None,
         tasks: TasksetRef | FilesetTaskSource | None = None,
@@ -400,12 +430,25 @@ class AsyncEvaluator:
     ) -> AsyncEvaluatorJobResource | AsyncAgentEvaluatorJobResource:
         """Submit an evaluation job through the evals plugin executor.
 
-        The async counterpart of :meth:`Evaluator.submit`, with the same two shapes and the same
-        argument rules: ``metric`` + ``dataset`` evaluates rows, and ``tasks`` with either
-        ``target`` (a live agent runner) or ``trials`` (saved trials, rescored offline) evaluates
-        tasks. ``tasks`` is a stored taskset, or a :class:`FilesetTaskSource`, which needs a
-        ``GymAgentTaskRunner`` target. ``placement`` says where the platform runs that runner.
+        Accepts the same arguments as :meth:`Evaluator.submit`, including a complete
+        ``AgentEvalInputSpec`` as ``spec``. Await the returned handle's ``wait_until_done()``
+        before reading results or downloading artifacts.
         """
+        if spec is not None:
+            _check_agent_spec_arguments(
+                spec,
+                metric=metric,
+                dataset=dataset,
+                tasks=tasks,
+                trials=trials,
+                config=config,
+                target=target,
+                placement=placement,
+                field_mapping=field_mapping,
+                prompt_template=prompt_template,
+                metric_bundle_packager=metric_bundle_packager,
+            )
+            return await self._executor.create_agent_eval(spec=spec, workspace=self._client.require_workspace())
         if tasks is not None:
             if metric is not None or dataset is not None:
                 raise TypeError(
@@ -453,8 +496,7 @@ class AsyncEvaluator:
             )
         if metric is None or dataset is None:
             raise TypeError(
-                "submit() needs either `tasks` + `target` for a taskset evaluation, or `metric` + "
-                "`dataset` for a row evaluation; neither was supplied."
+                "submit() requires an agent `spec`, `tasks` with `target` or `trials`, or a `metric` with a `dataset`."
             )
         if isinstance(target, AgentTaskRunner):
             # The mirror of the check above: a runner is only meaningful for a taskset evaluation,

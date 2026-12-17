@@ -56,7 +56,7 @@ metric for a rubric, RAG workflow, or tool-calling evaluation.
 | Fast metric iteration without NeMo Helix | `nhx_evals_sdk.Evaluator` |
 | Dataset-driven platform job | `evaluator.submit(...)` or `nemo evals evaluate` |
 | Multiple inline/stored metric refs in one job | `nemo evals evaluate` with an `EvaluateInputSpec` |
-| Task-driven platform job | `evaluator.submit(tasks=..., target=<runner>)` or `nemo evals agent-evaluate` |
+| Task-driven platform job | `evaluator.submit(spec=spec)`, `evaluator.submit(tasks=..., target=<runner>)` or `nemo evals agent-evaluate` |
 | Retrieval-driven platform job | `nemo evals retrieve-eval` |
 | Harbor task suite on a Kubernetes deployment: one Job and OpenSandbox sandbox per task | `nemo evals runs submit`; read [Harbor on Kubernetes](references/harbor-kubernetes.md) |
 | Reusable platform definitions and result indexes | `evaluator.metrics`, `.tasks`, `.tasksets`, `.eval_results`, `.agent_eval_results` |
@@ -187,8 +187,34 @@ to mocks, adds process env, and binds secrets by reference. Only
 `nemo-agents-spec-v1` agents resolve; a different model is a different agent,
 so there is no model override.
 
-Submission accepts inline tasks or a stored `TasksetRef`. Stored tasksets are
-resolved in the target workspace.
+Use the same `AgentEvalInputSpec` for the CLI and Python. Copy
+`assets/specs/fabric_agent_eval.json` to `fabric_agent_eval.local.json` and set
+`target.source.model` to a provider/model available to the Fabric Codex adapter.
+Choose one submission method per job.
+
+```bash
+uv run nemo evals agent-evaluate --spec-file fabric_agent_eval.local.json
+```
+
+```python
+from pathlib import Path
+
+from nemo_evals.sdk import AgentEvalInputSpec, Evaluator
+from nemo_helix_plugin.client.client import NemoClient
+
+spec = AgentEvalInputSpec.model_validate_json(Path("fabric_agent_eval.local.json").read_bytes())
+with NemoClient.from_config() as client:
+    evaluator = Evaluator.from_client(client)
+    job = evaluator.submit(spec=spec)
+    print(job.name)
+    job.wait_until_done()
+    print(job.get_result().scores)
+    bundle = job.download_artifacts("evaluation-artifacts") / "agent-eval-results"
+```
+
+To reconnect, use `evaluator.get_agent_eval_job_resource(job_name)` in the same
+workspace. For offline rescoring, pass `trials` with matching task IDs and omit
+`target`. See [Agent Evaluation](references/agent-evaluation.md) for examples.
 
 **Kubernetes taskset run**
 

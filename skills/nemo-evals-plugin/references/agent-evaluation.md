@@ -35,22 +35,26 @@ runner = CallableAgentTaskRunner(answer)
 result = await AgentEvaluator().run(tasks=tasks, target=runner)
 ```
 
-Submit the plugin job when platform execution is required:
+For a durable job, copy the bundled Fabric example and set `target.source.model`
+in the copy to an available provider/model. Submit it once using the CLI or Python.
 
 ```bash
 nemo evals agent-evaluate explain
-nemo evals agent-evaluate \
-  --spec-file skills/nemo-evals-plugin/assets/specs/fabric_agent_eval.json
+nemo evals agent-evaluate --spec-file fabric_agent_eval.local.json
 ```
 
-A `GymAgentTaskRunner` already working under `AgentEvaluator()` can be submitted directly, without
-describing its configuration a second time as a spec. Pass the live runner as `target` and a stored taskset as
-`tasks`:
+The Python SDK uses the workspace, base URL and credentials from the active CLI context.
+Pass `spec` on its own. For a stored taskset, you can also submit a live Gym or
+Harbor runner directly.
 
 ```python
 from nemo_evals.api.schemas import TasksetRef
+from nemo_evals.sdk import Evaluator
+from nemo_helix_plugin.client.client import NemoClient
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig
 
+client = NemoClient.from_config()
+evaluator = Evaluator.from_client(client)
 runner = GymAgentTaskRunner(
     config=GymRuntimeConfig(
         agent="simple_agent",
@@ -62,16 +66,10 @@ job = evaluator.submit(tasks=TasksetRef("my-suite"), target=runner)
 job.wait_until_done()
 ```
 
-`submit` has two shapes discriminated by what is supplied: `tasks` + `target` evaluates a stored
-taskset, and `metric` + `dataset` evaluates rows. Supplying both, or passing a runner to the row
-path, raises `TypeError` rather than running the wrong job. The row-only options — `config`,
-`field_mapping`, `prompt_template`, `metric_bundle_packager` — are refused on the taskset path,
-because a taskset run is configured by its runner instead.
-
-Only a Gym runner can be converted into a target spec today. `submit` does that conversion with
-`runner_to_target` (`nemo_evals.jobs.runner_targets`), which raises `UnsubmittableRunnerError`
-for any other runner — for those, write the job input by hand with the matching runner target and
-submit it, through the SDK or the CLI.
+Use `submit(metric=..., dataset=...)` for rows. The SDK rejects mixed calls
+and row-only options such as `field_mapping` on a task evaluation. Passing an
+unsupported live runner raises `UnsubmittableRunnerError`.
+Use a supported target in an `AgentEvalInputSpec` or run that runner locally.
 
 A Gym runner carrying state with no JSON form is refused for a different reason, and has a different
 remedy. `hydra_params` is `dict[str, Any]`, so a callable or live object survives construction and
@@ -80,12 +78,12 @@ fails the same `model_dump(mode="json")`, and a CLI `--spec` payload cannot enco
 Replace it with something JSON-representable, or keep the run in-process with
 `AgentEvaluator().run(...)`.
 
-`submit` returns an `AgentEvaluatorJobResource`, which is read differently from the dataset-driven
-job handle — see [Read results](#read-results).
+Both agent submission forms return an `AgentEvaluatorJobResource`. See [Read results](#read-results).
 
 ## Build the job input
 
-`AgentEvalInputSpec.tasks` accepts an inline task list or a stored `TasksetRef`.
+`AgentEvalInputSpec.tasks` accepts a list of inline tasks, a list of `TaskRef`
+values, a stored `TasksetRef`, or a Gym `FilesetTaskSource`.
 Provide exactly one trial source:
 
 - `target` to generate trials.
@@ -96,13 +94,9 @@ Provide exactly one trial source:
 spec for `submit`.
 
 ```python
-from nemo_evals.api.schemas import TaskInputs
-from nemo_evals.jobs.agent_spec import (
-    AgentEvalInputSpec,
-    AgentEvalTaskInput,
-    FabricConfigSource,
-    FabricRunnerTarget,
-)
+from nemo_evals.api.schemas import MetricRef, TaskInputs
+from nemo_evals.jobs.agent_spec import FabricConfigSource, FabricRunnerTarget
+from nemo_evals.sdk import AgentEvalInputSpec, AgentEvalTaskInput
 
 spec = AgentEvalInputSpec(
     tasks=[
@@ -110,7 +104,7 @@ spec = AgentEvalInputSpec(
             id="capital-france",
             intent="Name the capital of France.",
             inputs=TaskInputs(instruction="What is the capital of France?"),
-            metrics=[metric_bundle],
+            metrics=[MetricRef("answer-exact")],  # Stored in this workspace
         )
     ],
     target=FabricRunnerTarget(
@@ -125,6 +119,10 @@ spec = AgentEvalInputSpec(
     fail_fast=False,
     labels={"benchmark": "geography-smoke"},
 )
+job = evaluator.submit(spec=spec)
+print(job.name)
+job.wait_until_done()
+print(job.get_result().scores)
 ```
 
 `intent` is grader metadata and is never shown to the agent; only `inputs`
@@ -314,7 +312,16 @@ tar -xzf agent-eval-results.tar.gz -C previous-run --strip-components=1
 trials = read_trials("previous-run")
 ```
 
-Pass the hydrated `trials` with the same task definitions and omit `target`.
+For a job submitted over a stored taskset, rescore against the same task revisions.
+Replace `my-suite#v1` with the taskset name and revision from the original job.
+
+```python
+from nemo_evals.api.schemas import TasksetRef
+
+rescore = evaluator.submit(tasks=TasksetRef("my-suite#v1"), trials=trials)
+rescore.wait_until_done()
+print(rescore.get_result().scores)
+```
 
 ## Read results
 
@@ -353,11 +360,13 @@ each folder name a glob such as `sub*`. Local saves and hosted uploads use the
 same matching rules. Filename patterns do not remove directories; directory
 patterns do not remove regular files. Omit the setting to keep every file.
 
-A platform job hands back an `AgentEvaluatorJobResource`, which is not the
-dataset-driven job handle: it offers `name`, `job`, `get_job_status()`,
-`check_if_complete()`, and `wait_until_done()`, but no `get_result()` or
-`download_artifacts()`. Read the scores through
-`evaluator.agent_eval_results`.
+A submitted or reconnected `AgentEvaluatorJobResource` supports `get_job_status()`
+and `wait_until_done()`. Once the wait succeeds, `job.get_result()` returns an
+`AgentEvalSummary` with scores, counts and coverage. To inspect individual trials,
+use `bundle = job.download_artifacts("results") / "agent-eval-results"` and
+`read_trials(bundle)`. With `AsyncEvaluator.from_client(async_client)`, await
+submission, status, waiting and both reads. Save `job.name` to reconnect later
+with `evaluator.get_agent_eval_job_resource(job_name)`.
 
 Inspect failed and partial trials and score diagnostics before interpreting
 aggregate values; a high mean with low coverage can hide missing or failed
