@@ -49,7 +49,8 @@ dependencies = [
     "opentelemetry-instrumentation-httpx>=0.64b0",
     "opentelemetry-exporter-otlp-proto-http>=1.38.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.38.0",
-    "opentelemetry-sdk>=1.38.0",
+    # SDK 1.46 removed the LoggingHandler used by structured_logging.
+    "opentelemetry-sdk>=1.38.0,<1.46",
     "prometheus-client>=0.23.0",
     "structlog>=24.1.0",
     "nvidia-ml-py>=13.0.0",
