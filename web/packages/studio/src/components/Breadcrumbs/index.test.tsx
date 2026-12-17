@@ -49,4 +49,14 @@ describe('Breadcrumbs', () => {
       '/workspaces/default/agents/email-analyzer?tab=optimizations'
     );
   });
+
+  it('renders an item without an href as plain text, not a link', () => {
+    renderCrumbs([
+      { slotLabel: 'Agents', href: '/workspaces/default/agents' },
+      { slotLabel: 'Trace abc' },
+    ]);
+
+    expect(screen.getByText('Trace abc')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Trace abc' })).not.toBeInTheDocument();
+  });
 });
