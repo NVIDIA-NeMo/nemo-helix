@@ -867,6 +867,7 @@ class TasksetRunService:
                 entity_client=self._entities,
                 async_sdk=self._async_client,
                 is_local=False,
+                for_taskset_run=True,
                 # The resolver reads with service credentials; check each nested source as the caller first.
                 authorize=remember_allowed(self._authorizer),
                 defer=_never_run if dry_run else None,

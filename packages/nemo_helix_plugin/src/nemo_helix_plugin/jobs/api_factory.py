@@ -1633,6 +1633,13 @@ def job_route_factory(
                 )
 
             platform_spec = await compile_job(job_spec)
+            # The plugin's service creates jobs with service_attributes on the caller's behalf. Check the
+            # caller's token before returning a dry run or running any deferred writes.
+            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
+            allowed: set[tuple[str, str]] = set()
+            if caller is not None:
+                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
+
             if dry_run is not None:
                 checks = await _dry_run_checks(
                     platform_spec, job_spec, workspace, async_client, dry_run_checks, full=dry_run.full
@@ -1658,13 +1665,6 @@ def job_route_factory(
                     custom_fields=request.custom_fields,
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
-
-            # A job type that sets ``service_attributes`` has its job created by the plugin's service, so what the
-            # caller's token may do is checked here: before the deferred writes, which a later refusal can't undo.
-            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
-            allowed: set[tuple[str, str]] = set()
-            if caller is not None:
-                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
 
             # Writes the transformer deferred run only now: after every check and compile have passed.
             if deferred:
