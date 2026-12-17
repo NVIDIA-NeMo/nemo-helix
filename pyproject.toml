@@ -825,3 +825,10 @@ allowed-unresolved-imports = [
   "nemo_gym.server_runtime",
   "nemo_gym.utils",
 ]
+
+# Typed rollout outcomes are available in the sandbox host environment.
+[[tool.ty.overrides]]
+include = ["packages/sandboxed_gym/src/sandboxed_gym/runtime/rollout_evidence.py"]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = ["nemo_gym.rollouts.rollout_outcomes"]

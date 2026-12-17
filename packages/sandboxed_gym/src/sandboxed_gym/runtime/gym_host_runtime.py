@@ -70,6 +70,7 @@ from sandboxed_gym.runtime.agent_bundle import (
     activate_agent_executable,
 )
 from sandboxed_gym.runtime.container_engine import prepare_container_engine
+from sandboxed_gym.runtime.rollout_evidence import InvalidRolloutEvidence, RolloutEvidence, normalize
 
 GYM_GLOBAL_CONFIG_ENV_KEY = "NHX_GYM_GLOBAL_CONFIG"
 #: The job's own variables (``env_vars`` and resolved ``env_secrets``) as one JSON object. They travel
@@ -1426,6 +1427,7 @@ async def _collect_rollout_results(
     # Newer Gym exposes preprocessing separately from its low-level dispatcher.
     # It stamps the task/rollout IDs required by legacy environment adapters.
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
+    evidence = RolloutEvidence(examples) if os.environ.get("NHX_GYM_RECORD_ROLLOUTS") == "1" else None
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
         # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
@@ -1440,10 +1442,16 @@ async def _collect_rollout_results(
     # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which
     # would end every rollout still in flight and lose the batch. Passed only when on, so the call is
     # unchanged for a host that leaves it off.
-    options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
+    options: dict[str, Any] = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
+    if evidence:
+        options.update(evidence.options())
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
+        if evidence or route_failures_to_sidecar:
+            nemo_gym_result = normalize(row, nemo_gym_result)
         result = _with_row_identity(nemo_gym_result, row)
+        if evidence:
+            evidence.attach(row, result)
         if capture_dir is not None:
             calls, spent = _read_capture(capture_dir, result, budget=remaining)
             if calls:
@@ -1673,6 +1681,8 @@ class Handler(BaseHTTPRequestHandler):
 
             try:
                 results = future.result()
+            except InvalidRolloutEvidence:
+                return self._error_body("invalid_rollout_evidence", "Collector rejected the rollout identity")
             except Exception as exc:
                 # Returned to the caller: this process's stdout never reaches the job.
                 detail = traceback.format_exc(limit=_TRACEBACK_FRAMES)

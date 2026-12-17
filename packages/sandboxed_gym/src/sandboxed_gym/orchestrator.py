@@ -48,6 +48,7 @@ from sandboxed_gym.runtime.gym_host_runtime import (
     UV_OFFLINE_ENV_KEY,
     encode_job_env,
 )
+from sandboxed_gym.runtime.rollout_evidence import InvalidRolloutEvidence
 from sandboxed_gym.serve_config import (
     SandboxedGymServeConfig,
     SandboxedGymSessionDescriptor,
@@ -589,6 +590,11 @@ class SandboxedGymSession:
                     )
                     started = time.monotonic()
                     results = await asyncio.to_thread(self._post_chunk, chunk)
+            except InvalidRolloutEvidence:
+                if checkpoint is not None:
+                    # An empty result for a dispatched row is a durable validation failure.
+                    await checkpoint(chunk, [])
+                raise
             except RolloutTransportError as exc:
                 if not exc.retryable or attempt == self._max_attempts:
                     raise RolloutTransportError(
@@ -765,6 +771,8 @@ class SandboxedGymSession:
                 origin="sandbox",
             ) from exc
         if isinstance(decoded, dict) and "error" in decoded:
+            if isinstance(decoded["error"], dict) and decoded["error"].get("code") == "invalid_rollout_evidence":
+                raise InvalidRolloutEvidence("Host rejected rollout identity")
             # A 200 carrying an error: the host had already committed its status line when it
             # failed, so this is the only channel it had left.
             raise RolloutTransportError(
