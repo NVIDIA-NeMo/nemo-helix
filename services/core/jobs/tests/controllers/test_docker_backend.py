@@ -15,7 +15,15 @@ import pytest
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+from nemo_helix_plugin.jobs.constants import (
+    JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
+)
 from nemo_helix_plugin.jobs.types import AuthContext as JobStepAuthContext
 from nhx.common.auth import (
     NHX_PRINCIPAL_ENVVAR,
@@ -386,9 +394,11 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     created_containers[2].start.assert_called_once()  # job container
 
 
+@pytest.mark.parametrize("log_source", ["application", "console"])
 def test_docker_job_schedule_passes_effective_otlp_log_settings(
-    docker_job, docker_client_mock, test_job_step, monkeypatch
+    docker_job, docker_client_mock, test_job_step, monkeypatch, log_source
 ):
+    docker_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = log_source
     monkeypatch.setattr(otel_settings, "otel_logs_exporter", "otlp")
     monkeypatch.setattr(otel_settings, "otel_sdk_disabled", False)
     monkeypatch.setattr(otel_settings, "otel_python_log_auto_instrumentation", True)
@@ -405,10 +415,20 @@ def test_docker_job_schedule_passes_effective_otlp_log_settings(
 
     assert placement.status == HelixJobStatus.PENDING
     env = docker_client_mock.containers.create.call_args.kwargs["environment"]
-    assert env["OTEL_LOGS_EXPORTER"] == "otlp"
-    assert env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] == "collector.example:4317"
-    assert env["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"] == "grpc"
-    assert env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] == "true"
+    assert env[NHX_JOB_LOG_SOURCE_ENVVAR] == ""
+    if log_source == "console":
+        assert env["OTEL_LOGS_EXPORTER"] == "none"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR] == "collector.example:4317"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR] == "grpc"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR] == "true"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR] == ""
+        assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env
+    else:
+        assert all(env[name] == "" for name in JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS)
+        assert env["OTEL_LOGS_EXPORTER"] == "otlp"
+        assert env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] == "collector.example:4317"
+        assert env["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"] == "grpc"
+        assert env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] == "true"
     assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env
     assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env
     assert env[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].endswith(
