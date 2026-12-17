@@ -113,5 +113,7 @@ def test_mixed_workspace_write_only_access(auth_subprocess_platform: str) -> Non
             for other in records.keys() - {kind}:
                 for key in (job.name, job.id):
                     assert http.delete(f"{base}/{other}/jobs/{key}", headers=write).status_code == 404
+            # Jobs accepts repeated deletes while deletion is pending, so a later 204 alone proves too little.
+            assert jobs_client.get_job(workspace=workspace, name=job.id).data().status == "cancelled"
             deleted = http.delete(f"{base}/{kind}/jobs/{job.id}", headers=write)
             assert deleted.status_code == 204, deleted.text
