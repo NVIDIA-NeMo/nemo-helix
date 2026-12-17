@@ -3027,3 +3027,11 @@ def test_the_rollout_endpoint_routes_failures_only_on_a_host_started_with_it(
     assert helper.options == expected
     # The row reaches the job as the host got it; whether Gym raises instead is the option's business.
     assert len(body["results"]) == 2
+
+
+def test_health_reports_installed_gym_revision(ready_server, monkeypatch):
+    import urllib.request
+
+    monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", "a" * 40)
+    with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as response:
+        assert json.load(response)["gym_revision"] == "a" * 40

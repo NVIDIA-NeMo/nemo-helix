@@ -176,8 +176,10 @@ def test_gym_locks_resolve_fixed_virtualenv(project: str) -> None:
     from packaging.version import Version
 
     lock = _load_pyproject(ROOT / "docker/locks" / project / "uv.lock")
-    virtualenv = next(package for package in lock["package"] if package["name"] == "virtualenv")
-    assert Version(virtualenv["version"]) >= Version("21.14.13")
+    versions = [Version(package["version"]) for package in lock["package"] if package["name"] == "virtualenv"]
+    if project == "nhx-gym-tasks":
+        assert versions
+    assert all(version >= Version("21.14.13") for version in versions)
 
 
 def test_ngc_notebook_is_replaced_before_system_copy_cleanup() -> None:
@@ -314,6 +316,26 @@ def test_gym_host_lock_has_local_source_for_first_party_build_tools() -> None:
     assert "COPY packages/nhx_build_tools /app/packages/nhx_build_tools" in dockerfile_text
 
 
+def test_gym_host_build_requires_offline_servers_before_publishing() -> None:
+    """Published targets must fail closed, even when the optional smoke stage is skipped."""
+    dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text(encoding="utf-8")
+    published = dockerfile.split("FROM runtime-base AS runtime")[0]
+    assert "prefetch failed; venvs will be built at run time" not in published
+    for component in (
+        "responses_api_agents/simple_agent",
+        "responses_api_models/inference_provider",
+        "resources_servers/mcqa",
+        "environment_servers/legacy_agent",
+        "responses_api_agents/codex_agent",
+        "responses_api_models/openai_model",
+        "environment_servers/single_agent_turn_legacy",
+    ):
+        assert component in published
+    assert "import_module" in published
+    assert "from nemo_gym.cli.env import RunHelper" in published
+    assert "from nemo_gym.rollout_collection import RolloutCollectionHelper" in published
+
+
 def test_deployments_plugin_is_optional_for_models_service():
     """The lazily loaded deployments backend must remain an optional package."""
     models = _load_pyproject(ROOT / "services/core/models/pyproject.toml")
@@ -326,3 +348,20 @@ def test_deployments_plugin_is_optional_for_models_service():
     assert "nemo-deployments-plugin" not in _workspace_sources(models), (
         "an optional package must not be declared as a required workspace source"
     )
+
+
+def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:
+    project = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/pyproject.toml")
+    source = project["tool"]["uv"]["sources"]["nemo-gym"]
+    assert source["git"] == "https://github.com/NVIDIA-NeMo/Gym.git"
+    assert re.fullmatch("[a-f0-9]{40}", source["rev"])
+    lock = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/uv.lock")
+    gym = next(package for package in lock["package"] if package["name"] == "nemo-gym")
+    assert gym["source"]["git"].endswith("#" + source["rev"])
+    dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text()
+    assert "setup_command.py" not in dockerfile
+    assert 'Version(version("cryptography")) < Version("50.0.0")' in dockerfile
+    assert "*/mlflow-*.dist-info/METADATA" in dockerfile
+    assert "*/ray/jars/*" in dockerfile
+    assert "*/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-*.dist-info" in dockerfile
+    assert not {package["name"] for package in lock["package"]} & {"mlflow", "ray"}

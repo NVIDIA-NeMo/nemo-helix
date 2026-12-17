@@ -155,6 +155,7 @@ DEFAULT_GYM_PORT_RANGE_LOW = 5000
 DEFAULT_GYM_PORT_RANGE_HIGH = 5999
 
 _DEFAULT_HTTP_PORT = 8080
+_IMAGE_GYM_REVISION: str | None = None
 _READY: bool = False
 _BOOTSTRAP_ERROR: dict[str, Any] | None = None
 _RUN_HELPER: Any = None
@@ -1501,7 +1502,10 @@ class Handler(BaseHTTPRequestHandler):
         elif not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
             self._send_json(503, {"status": "starting"})
         else:
-            self._send_json(200, {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]})
+            health: dict[str, Any] = {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+            if _IMAGE_GYM_REVISION:
+                health["gym_revision"] = _IMAGE_GYM_REVISION
+            self._send_json(200, health)
 
     def do_POST(self) -> None:
         if not self.path.startswith("/rollouts/run"):
@@ -1749,8 +1753,22 @@ def _apply_job_env(
         import_path[0:0] = [entry for entry in job_env["PYTHONPATH"].split(os.pathsep) if entry]
 
 
+def image_gym_revision() -> str | None:
+    """Read PEP 610 provenance before applying the job environment or staging custom wheels."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        provenance = distribution("nemo-gym").read_text("direct_url.json")
+    except PackageNotFoundError:
+        return None
+    vcs = json.loads(provenance or "{}").get("vcs_info", {})
+    return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
+
+
 def main() -> None:
-    global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER
+    global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER, _IMAGE_GYM_REVISION
+
+    _IMAGE_GYM_REVISION = image_gym_revision()
 
     # execd's token reaches this process as the sandbox's own environment. Drop it before starting anything,
     # so neither the container engine nor a Gym server inherits it: environment code that held it could run
