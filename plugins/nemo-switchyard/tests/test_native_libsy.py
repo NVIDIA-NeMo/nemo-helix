@@ -19,7 +19,7 @@ if os.environ.get("CI") and sys.platform.startswith("linux"):
 else:
     libsy = pytest.importorskip("switchyard_rust.libsy")
 
-from nemo_helix_plugin.inference_middleware import InferenceRequest  # noqa: E402
+from nemo_helix_plugin.inference_middleware import InferenceRequest, PluginStateNamespace  # noqa: E402
 from nemo_switchyard._native_config import build_native_algorithm, map_random_routing_config  # noqa: E402
 from nemo_switchyard._native_host import native_request_dict, run_native_stream  # noqa: E402
 
@@ -140,6 +140,7 @@ async def test_native_llm_classifier_judge_uses_openai_wire() -> None:
         },
     )
     transport = _CapabilityJudge()
+    state = PluginStateNamespace(plugin_name="nemo-switchyard", _store={})
     request = _openai_request(
         {
             "model": "workspace/router",
@@ -171,7 +172,11 @@ async def test_native_llm_classifier_judge_uses_openai_wire() -> None:
         },
         headers={},
         transport=transport,
+        state=state,
     )
+    assert state.get("selected_model") == request.body["model"]
+    assert state.get("judge_score") == 0.9
+    assert state.get("judge_threshold") == 0.5
     assert out is request
     assert transport.bodies
     assert request.body["model"] in {"workspace/strong", "workspace/weak"}

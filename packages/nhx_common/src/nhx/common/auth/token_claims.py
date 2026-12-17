@@ -19,15 +19,15 @@ SUBJECT_ALIASES_CLAIM = "nhx_subject_aliases"
 RESERVED_SERVICE_ATTRIBUTE_NAMESPACES = frozenset({"auth", "jobs"})
 
 
-def service_attributes_claim(grant: ServiceAttributes, *, delegation_id: str | None = None) -> ServiceAttributes | None:
-    """The ``nhx_service_attributes`` claim a workload access token carries for a Job's stored grant.
-
-    Drops reserved namespaces from the stored grant, then adds Auth's own ``auth.delegation_id`` when the
-    token comes from the exchange. ``None`` when nothing is left, so the token carries no claim.
-    """
+def service_attributes_claim(
+    grant: ServiceAttributes, *, delegation_id: str | None = None, verified_job_workspace: str | None = None
+) -> ServiceAttributes | None:
+    """Combine a stored grant with issuer-owned attributes for a workload token."""
     claim = {name: value for name, value in grant.items() if name not in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES}
     if delegation_id is not None:
         claim["auth"] = {"delegation_id": delegation_id}
+    if verified_job_workspace is not None:
+        claim["jobs"] = {"workspace": verified_job_workspace}
     return claim or None
 
 

@@ -452,6 +452,36 @@ def test_the_route_checks_every_snapshot_read_and_write_before_any_write(ctx: Cl
     assert _jobs(ctx) == 0
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
+@pytest.mark.parametrize("denied", ["POST", "PUT"], ids=["create fileset", "upload tasks"])
+def test_a_named_output_still_requires_permission_to_freeze_tasks(
+    ctx: ClientContext, dry_run: bool, denied: str
+) -> None:
+    _upload(ctx, _row("q"))
+    filesets = "/apis/files/v2/workspaces/default/filesets"
+
+    async def authorize(method: str, path: str) -> None:
+        if method == denied and path.startswith(filesets):
+            if method == "POST":
+                assert path == filesets
+            else:
+                assert path.startswith(f"{filesets}/job-tasks-") and path.endswith("/-/tasks.json")
+            raise HTTPException(status_code=403, detail="token lacks files:write")
+
+    _authorize_as(ctx, authorize)
+    response = ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        params={"dry_run": "true"} if dry_run else None,
+        json={"spec": _spec(_tasks()), "profile": "default", "output_location": "golden"},
+    )
+
+    assert response.status_code == 403, response.text
+    assert "files:write" in response.text
+    assert _writes(ctx, "tasks") == _writes(ctx, "tasksets") == 0
+    assert _tasks_filesets(ctx) == set()
+    assert _jobs(ctx) == 0
+
+
 def test_a_compile_refusal_leaves_the_snapshot_unchanged(ctx: ClientContext, monkeypatch: pytest.MonkeyPatch) -> None:
     _upload(ctx, _row("q1"), _row("q2"))
     _submit(ctx, _tasks())

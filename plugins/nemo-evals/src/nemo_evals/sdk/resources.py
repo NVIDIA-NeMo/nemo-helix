@@ -15,6 +15,7 @@ from nemo_evals.sdk._executor import (
     _SyncEvaluatorPluginExecutor,
 )
 from nemo_evals.sdk.job_resources import (
+    AgentEvaluatorJob,
     AgentEvaluatorJobResource,
     AsyncAgentEvaluatorJobResource,
     AsyncEvaluatorJobResource,
@@ -92,10 +93,19 @@ class Evaluator:
         return {str(key): value for key, value in payload.items()}
 
     def get_job_resource(self, job_name: str, workspace: str | None = None) -> EvaluatorJobResource:
-        """Get a high-level resource for an existing evals plugin job."""
+        """Reconnect to a dataset evaluation. For tasksets use ``get_agent_eval_job_resource``."""
         response = self._client.get_evaluate_job(name=job_name, workspace=workspace)
         return EvaluatorJobResource(
             job=EvaluatorJob.model_validate(response.data().model_dump(mode="json")),
+            client=self._client,
+            workspace=self._client.resolve_workspace(workspace),
+        )
+
+    def get_agent_eval_job_resource(self, job_name: str, workspace: str | None = None) -> AgentEvaluatorJobResource:
+        """Reconnect to an agent evaluation by name or ID without submitting another job."""
+        response = self._client.get_agent_eval_job(name=job_name, workspace=workspace)
+        return AgentEvaluatorJobResource(
+            job=AgentEvaluatorJob.model_validate(response.data().model_dump(mode="json")),
             client=self._client,
             workspace=self._client.resolve_workspace(workspace),
         )
@@ -291,10 +301,21 @@ class AsyncEvaluator:
         return {str(key): value for key, value in payload.items()}
 
     async def get_job_resource(self, job_name: str, workspace: str | None = None) -> AsyncEvaluatorJobResource:
-        """Get a high-level async resource for an existing evals plugin job."""
+        """Reconnect to a dataset evaluation. For tasksets use ``get_agent_eval_job_resource``."""
         response = await self._client.get_evaluate_job(name=job_name, workspace=workspace)
         return AsyncEvaluatorJobResource(
             job=EvaluatorJob.model_validate(response.data().model_dump(mode="json")),
+            client=self._client,
+            workspace=self._client.resolve_workspace(workspace),
+        )
+
+    async def get_agent_eval_job_resource(
+        self, job_name: str, workspace: str | None = None
+    ) -> AsyncAgentEvaluatorJobResource:
+        """Reconnect to an agent evaluation by name or ID without submitting another job."""
+        response = await self._client.get_agent_eval_job(name=job_name, workspace=workspace)
+        return AsyncAgentEvaluatorJobResource(
+            job=AgentEvaluatorJob.model_validate(response.data().model_dump(mode="json")),
             client=self._client,
             workspace=self._client.resolve_workspace(workspace),
         )

@@ -35,6 +35,59 @@ def _metric_create_request() -> CreateMetricRequest:
     )
 
 
+async def test_agent_results_and_logs_iterate_records_across_pages() -> None:
+    """Results use numbered pages and logs use cursors. Both yield typed records."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/agent-eval-results"):
+            page = int(request.url.params.get("page", "1"))
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"name": f"result-{page}"}],
+                    "pagination": {
+                        "page": page,
+                        "page_size": 1,
+                        "current_page_size": 1,
+                        "total_pages": 2,
+                        "total_results": 2,
+                    },
+                },
+            )
+        assert request.url.path.endswith("/agent-evaluate/jobs/job-1/logs")
+        cursor = request.url.params.get("page_cursor")
+        assert cursor in (None, "next")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "job": "job-1",
+                        "job_step": "s",
+                        "job_task": "t",
+                        "message": "finished" if cursor else "started",
+                    }
+                ],
+                "total": 2,
+                "prev_page": None,
+                "next_page": None if cursor else "next",
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = EvaluatorClient(base_url=BASE, workspace="default", http_client=http_client)
+        assert [r.name for r in client.list_agent_eval_results()] == ["result-1", "result-2"]
+        assert [log.message for log in client.list_agent_eval_job_logs(name="job-1")] == ["started", "finished"]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as async_http_client:
+        async_client = AsyncEvaluatorClient(base_url=BASE, workspace="default", http_client=async_http_client)
+        results = await async_client.list_agent_eval_results()
+        logs = await async_client.list_agent_eval_job_logs(name="job-1")
+        assert [r.name async for r in results] == ["result-1", "result-2"]
+        assert [log.message async for log in logs] == ["started", "finished"]
+
+
 def test_sync_submit_evaluate_job_uses_typed_transport() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"

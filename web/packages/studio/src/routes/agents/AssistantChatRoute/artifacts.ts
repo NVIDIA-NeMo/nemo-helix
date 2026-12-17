@@ -44,7 +44,6 @@ const SPEC_HEADINGS = new Set([
 const STUDIO_LINK_PATH_TEMPLATES: Record<string, string> = {
   workspace: '/workspaces/{workspace}',
   dashboard: '/workspaces/{workspace}/dashboard',
-  assistant: '/workspaces/{workspace}/dashboard/assistant',
   agents: '/workspaces/{workspace}/agents',
   agent: '/workspaces/{workspace}/agents/{name}',
   agent_chat: '/workspaces/{workspace}/agents/{name}?tab=chat-playground',
@@ -89,9 +88,9 @@ const STUDIO_LINK_PATH_TEMPLATES: Record<string, string> = {
   intake_trace: '/workspaces/{workspace}/intake/sessions/{session_id}?traceId={trace_id}',
   intake_span:
     '/workspaces/{workspace}/intake/sessions/{session_id}?traceId={trace_id}&spanId={span_id}',
-  data_designer: '/workspaces/{workspace}/data-designer',
+  data_designer: '/workspaces/{workspace}/data-designer/jobs',
   data_designer_new: '/workspaces/{workspace}/data-designer/new',
-  data_designer_job: '/workspaces/{workspace}/data-designer/{name}',
+  data_designer_job: '/workspaces/{workspace}/data-designer/jobs/{name}',
   safe_synthesizer: '/workspaces/{workspace}/safe-synthesizer',
   safe_synthesizer_new: '/workspaces/{workspace}/safe-synthesizer/new',
   safe_synthesizer_job: '/workspaces/{workspace}/safe-synthesizer/job/{name}',
