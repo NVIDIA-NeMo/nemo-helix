@@ -18,8 +18,9 @@ import nemo_anonymizer_plugin.tasks.anonymizer.evaluate as evaluate_task_module
 import pandas as pd
 import pytest
 import yaml
-from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig, Rewrite
+from anonymizer.config.anonymizer_config import AnonymizerConfig, Detect, EvaluateConfig, Rewrite
 from anonymizer.config.models import EvaluateModelSelection, RewriteModelSelection
+from anonymizer.config.regex import RegexRule
 from anonymizer.config.replace_strategies import Redact, Substitute
 from anonymizer.engine.constants import (
     COL_DETECTION_VALID,
@@ -484,6 +485,27 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
         {"record_id": "1", "step": "entity_coverage_judge", "reason": "timeout"},
     ]
     assert saved.load_trace().attrs["original_text_column"] == "bio"
+
+
+def test_evaluate_step_config_passes_custom_regex_and_excluded_labels_to_judge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = AnonymizerConfig(
+        replace=Redact(),
+        detect=Detect(
+            regex_rules=[RegexRule(label="employee_id", pattern=r"EMP-\d{6}")],
+            excluded_entity_labels=["first_name"],
+        ),
+    )
+
+    captured = _evaluate_saved_run(tmp_path, monkeypatch, _run_request(config))
+
+    source = cast(AnonymizerResult, captured["output"])
+    assert source.entity_labels is None
+    assert source.effective_entity_labels is not None
+    assert "employee_id" in source.effective_entity_labels
+    assert "first_name" not in source.effective_entity_labels
 
 
 def test_evaluate_step_config_refuses_run_job_replaced_after_submit(
