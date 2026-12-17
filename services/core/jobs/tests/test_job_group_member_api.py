@@ -4,6 +4,7 @@
 """Member Job creation uses the controller's supplied template without reading the group."""
 
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,6 +16,7 @@ from nhx.common.entities import EntityConflictError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.dependencies import dep_dispatcher
 from nhx.core.jobs.api.v2.job_groups import endpoints
+from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
 from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobStep
 from nhx.core.jobs.job_groups import (
     HelixJobGroup,
@@ -274,3 +276,48 @@ async def test_member_create_refuses_wrong_owner_on_reuse(
         mismatched.with_group_parent(mismatch["parent"])
     monkeypatch.setattr(mock_store, "get", AsyncMock(return_value=mismatched))
     assert (await client.put(path, json=body)).status_code == 409
+
+
+def _reading_a_secret(request, recorded: dict[str, str | None]):
+    request = request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name="TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="credential"))
+    ]
+    request.platform_spec.steps[0].secret_ids = recorded
+    return request
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current", "status_code", "bound"),
+    [
+        ({"default/credential": "secret-original"}, "secret-original", 200, "secret-original"),
+        ({"default/credential": "secret-original"}, "secret-replacement", 422, None),
+        ({}, "secret-current", 200, "secret-current"),
+    ],
+    ids=["unchanged", "replaced", "submitted_before_ids_were_recorded"],
+)
+async def test_member_creation_keeps_the_secrets_recorded_at_group_submission(
+    member_client,
+    member_group,
+    sample_platform_job_request,
+    mock_secrets_client,
+    mock_store,
+    recorded,
+    current,
+    status_code,
+    bound,
+):
+    """The controller creates members, and re-creates one after setup cleanup, without the user acting."""
+    client, _, _ = member_client
+    mock_secrets_client.get_secret.return_value = SimpleNamespace(id=current)
+    body = member_body(_reading_a_secret(sample_platform_job_request, recorded))
+
+    response = await client.put(f"{BASE}/{member_group.id}/members/0/job", json=body)
+
+    assert response.status_code == status_code, response.text
+    jobs = (await mock_store.list(HelixJob)).data
+    if bound is None:
+        assert "replaced" in response.json()["detail"]
+        assert jobs == []
+    else:
+        assert jobs[0].platform_spec.steps[0].secret_ids == {"default/credential": bound}

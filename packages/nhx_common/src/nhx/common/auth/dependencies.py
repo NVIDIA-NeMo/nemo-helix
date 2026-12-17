@@ -219,6 +219,6 @@ def get_request_authorizer(request: Request):
     async def authorize(method: str, path: str) -> None:
         result = await client.authorize_request(method, path, scopes=scopes)
         if not result.allowed:
-            raise HTTPException(status_code=403, detail="Access to taskset member denied")
+            raise HTTPException(status_code=403, detail=f"Access denied for {method} {path}")
 
     return authorize

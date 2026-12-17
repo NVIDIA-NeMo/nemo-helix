@@ -82,8 +82,8 @@ class TestCompileHelloWorldJob:
         assert step_dict["name"] == "hello-world"
         assert step_dict["executor"]["provider"] == "cpu"
         assert step_dict["executor"]["profile"] == "default"
-        assert "nemo-helix" in step_dict["executor"]["container"]["entrypoint"]
-        assert "nhx.hello_world.tasks.hello_world" in step_dict["executor"]["container"]["command"]
+        assert step_dict["executor"]["container"]["entrypoint"] == ["python"]
+        assert step_dict["executor"]["container"]["command"] == ["-m", "nhx.hello_world.tasks.hello_world"]
 
     def test_compile_hello_world_job_with_none_job_name(self):
         """Test that compile_hello_world_job works with None job_name."""

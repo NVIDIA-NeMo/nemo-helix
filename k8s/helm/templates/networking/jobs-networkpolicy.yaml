@@ -5,23 +5,35 @@ SPDX-License-Identifier: Apache-2.0
 
 {{- if and .Values.networkPolicies.enabled .Values.networkPolicies.jobs.enabled }}
 {{- $jobs := .Values.networkPolicies.jobs -}}
+{{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
+{{- $platformApi := $jobs.platformApi | default dict -}}
+{{- $platformApiAllowed := and .Values.api.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $platformApi.enabled "workloadAuth" $workloadAuth)) -}}
+{{- $tlsEndpointRule := include "nemo-helix.networkPolicies.tlsEndpointEgressRule" . -}}
 {{- $externalBlocks := $jobs.externalEgress.ipBlocks | default list -}}
 {{- if include "nemo-helix.ipv6Enabled" . -}}
 {{- $externalBlocks = concat $externalBlocks ($jobs.externalEgress.ipv6IPBlocks | default list) -}}
 {{- end -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.jobsNamespaces" . | fromYamlArray -}}
+{{- range $idx, $ns := $namespaces }}
+{{- if gt $idx 0 }}
+---
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ printf "%s-jobs-egress" (include "nemo-helix.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-jobs-egress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  {{- if ne $ns $.Release.Namespace }}
+  namespace: {{ $ns | quote }}
+  {{- end }}
   labels:
     app.kubernetes.io/component: nhx-core-jobs
-    {{- include "nemo-helix.labels" . | nindent 4 }}
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
 spec:
   podSelector:
     {{- toYaml $jobs.podSelector | nindent 4 }}
   policyTypes:
     - Egress
-  {{- if or $jobs.dns.enabled $jobs.platformApi.enabled (and $jobs.externalEgress.enabled $externalBlocks) $jobs.extraEgress }}
+  {{- if or $jobs.dns.enabled $platformApiAllowed $tlsEndpointRule (and $jobs.externalEgress.enabled $externalBlocks) $jobs.extraEgress }}
   egress:
     {{- if $jobs.dns.enabled }}
     - to:
@@ -32,15 +44,28 @@ spec:
       ports:
         {{- toYaml $jobs.dns.ports | nindent 8 }}
     {{- end }}
-    {{- if $jobs.platformApi.enabled }}
+    {{- if $platformApiAllowed }}
     - to:
+        {{- if eq $ns $.Release.Namespace }}
         - podSelector:
             matchLabels:
-              app.kubernetes.io/component: {{ .Values.api.componentLabel | quote }}
-              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+        {{- end }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $jobs.platformApi.port }}
+          port: {{ default $.Values.api.service.port $platformApi.port }}
+    {{- end }}
+    {{- with $tlsEndpointRule }}
+    {{- . | nindent 4 }}
     {{- end }}
     {{- if and $jobs.externalEgress.enabled $externalBlocks }}
     - to:
@@ -61,4 +86,5 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- end }}
+{{- end }}
 {{- end }}
