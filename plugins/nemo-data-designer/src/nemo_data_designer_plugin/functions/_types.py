@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, TypeAlias
 import data_designer.config as dd
 from data_designer.config.analysis.dataset_profiler import DatasetProfilerResults
 from data_designer.config.dataset_metadata import DatasetMetadata
-from data_designer_nemo.columns import validate_no_custom_columns
+from data_designer_nemo.columns import AuthoringConfig, validate_no_custom_columns
 from data_designer_nemo.seed import validate_seed_source_for_execution_context
 from nemo_helix_plugin.functions.frames import Done, Error, Heartbeat
 from pydantic import BaseModel, Field, model_validator
@@ -17,8 +17,11 @@ LogLevel = Literal["debug", "info", "warn", "warning", "error"]
 
 
 class PreviewSpec(BaseModel):
-    config: dd.DataDesignerConfig
+    config: AuthoringConfig
     num_records: int | None = None
+
+    def __init__(self, *, config: dd.DataDesignerConfig | dict[str, Any], num_records: int | None = None) -> None:
+        super().__init__(config=config, num_records=num_records)
 
     @model_validator(mode="before")
     @classmethod

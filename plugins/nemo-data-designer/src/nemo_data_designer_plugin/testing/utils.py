@@ -21,6 +21,7 @@ import duckdb
 import pandas as pd
 import typer
 import typer.testing
+from data_designer.config.utils.storage_schema import JsonStoragePlan
 from data_designer.engine.resources.seed_reader import SeedReader
 from data_designer_nemo.nemotron_personas import get_file_path_for_locale, get_resource_name_for_locale
 from nemo_data_designer_plugin.cli.main import DataDesignerCLI
@@ -98,6 +99,9 @@ def make_model_config(
 
 class MockHuggingFaceSeedReader(SeedReader[dd.HuggingFaceSeedSource]):
     _table_name = "df"
+
+    def get_storage_plan(self) -> JsonStoragePlan:
+        return JsonStoragePlan()
 
     def create_duckdb_connection(self) -> duckdb.DuckDBPyConnection:
         # The real dd.HuggingFaceSeedReader resolves the provided token here

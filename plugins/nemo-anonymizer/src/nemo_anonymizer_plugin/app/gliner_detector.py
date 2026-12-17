@@ -63,14 +63,14 @@ _prewarm_lock = threading.Lock()
 def gliner_model_id() -> str:
     """Upstream-pinned GLiNER2 repo id, read from the library so a bump moves the Fileset pin too."""
     # Imported on use: anonymizer.notebooks loads its whole runtime (data_designer, nltk) on import.
-    from anonymizer.notebooks.local_inference.gliner2 import MODEL_ID
+    from anonymizer.engine.local_inference.gliner2 import MODEL_ID
 
     return MODEL_ID
 
 
 def gliner_model_revision() -> str:
     """Upstream-pinned GLiNER2 revision; see :func:`gliner_model_id`."""
-    from anonymizer.notebooks.local_inference.gliner2 import MODEL_REVISION
+    from anonymizer.engine.local_inference.gliner2 import MODEL_REVISION
 
     return MODEL_REVISION
 
@@ -431,18 +431,20 @@ def with_unserved_gliner_detector(
     # evaluate() never calls the detector.
     if caller_supplied_entity_detector(selected_models):
         return model_configs_yaml, dd_providers
-    from anonymizer.notebooks._model_config import build_notebook_model_configuration
+    from anonymizer.engine.ndd.model_loader import parse_model_configs, parse_model_providers
+    from anonymizer.interface.factory import GlinerEndpoint, _build_gliner_model_configuration
 
-    configuration = build_notebook_model_configuration(
-        model_configs=model_configs_yaml,
-        model_providers=dd_providers,
-        endpoint=_UNSERVED_DETECTOR_ENDPOINT,
+    configuration = _build_gliner_model_configuration(
+        parsed=parse_model_configs(model_configs_yaml),
+        providers=list(parse_model_providers(dd_providers)),
+        endpoint=GlinerEndpoint(url=_UNSERVED_DETECTOR_ENDPOINT, model=gliner_model_id(), api_key_env=None),
+        extra_body=None,
     )
     return configuration.model_configs, configuration.model_providers
 
 
 def stop_gliner_runtime() -> None:
     """Stop the owned GLiNER2 runtime child process (safe to call repeatedly)."""
-    from anonymizer.notebooks._runtime import stop_local_runtime
+    from anonymizer.engine.local_inference.runtime import stop_local_runtime
 
     stop_local_runtime()

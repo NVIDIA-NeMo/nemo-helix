@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any
+from functools import reduce
+from operator import or_
+from typing import Annotated, Any, get_args
 
 import data_designer.config as dd
+from data_designer.config.column_types import ColumnConfigT
 from data_designer_nemo.errors import NDDInvalidConfigError
+from pydantic import Field, model_validator
 
 _CUSTOM_COLUMN_TYPE = "custom"
 CUSTOM_COLUMNS_UNSUPPORTED_MESSAGE = (
@@ -43,3 +47,18 @@ def _has_custom_column(data: Any) -> bool:
         return False
 
     return any(isinstance(column, dict) and column.get("column_type") == _CUSTOM_COLUMN_TYPE for column in columns)
+
+
+# Engine-only Anonymizer columns contain callbacks and cannot be authored over HTTP.
+_AuthoringColumn = reduce(
+    or_, (column for column in get_args(ColumnConfigT) if not column.__module__.startswith("anonymizer."))
+)
+
+
+class AuthoringConfig(dd.DataDesignerConfig):
+    columns: list[Annotated[_AuthoringColumn, Field(discriminator="column_type")]]
+
+    @model_validator(mode="before")
+    @classmethod
+    def from_library_config(cls, value: Any) -> Any:
+        return dict(value) if isinstance(value, dd.DataDesignerConfig) else value

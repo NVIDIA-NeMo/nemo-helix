@@ -4,7 +4,7 @@
 from typing import Any
 
 import data_designer.config as dd
-from data_designer_nemo.columns import validate_no_custom_columns
+from data_designer_nemo.columns import AuthoringConfig, validate_no_custom_columns
 from data_designer_nemo.seed import validate_seed_source_for_execution_context
 from pydantic import BaseModel, model_validator
 
@@ -16,7 +16,10 @@ class DataDesignerJobConfig(BaseModel):
     model_config = {"json_schema_mode_override": "validation"}
 
     num_records: int
-    config: dd.DataDesignerConfig
+    config: AuthoringConfig
+
+    def __init__(self, *, num_records: int, config: dd.DataDesignerConfig | dict[str, Any]) -> None:
+        super().__init__(num_records=num_records, config=config)
 
     @model_validator(mode="before")
     @classmethod
