@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -73,6 +74,27 @@ async def test_unknown_agent_fails_at_submission_with_its_name():
     with pytest.raises(AgentResolutionError, match="Agent 'bank-support' wasn't found"):
         await SimulateJob.to_spec(
             request, workspace="default", entity_client=NoAgents(), async_sdk=None, is_local=False
+        )
+
+
+async def test_an_agent_on_another_harness_fails_at_submission():
+    config = {
+        "config_format": "nemo-agents-spec-v1",
+        "name": "bank-support",
+        "default_harness": "claude",
+        "harnesses": {"claude": {"kind": "claude", "settings": {"claude": {}}}},
+        "models": {"default": {"provider": "nvidia", "model": "m", "api_key_env": "NVIDIA_API_KEY"}},
+    }
+
+    class ClaudeAgent:
+        async def get(self, entity_type, *, name, workspace):
+            return SimpleNamespace(config_format="nemo-agents-spec-v1", config=config)
+
+    request = SimulateRequest(target={"kind": "agent", "agent": "bank-support"})
+
+    with pytest.raises(AgentResolutionError, match="runs on 'nvidia.fabric.claude'.*Deep Agents harness only"):
+        await SimulateJob.to_spec(
+            request, workspace="default", entity_client=ClaudeAgent(), async_sdk=None, is_local=False
         )
 
 

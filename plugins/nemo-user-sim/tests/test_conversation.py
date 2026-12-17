@@ -9,6 +9,7 @@ import pytest
 from nemo_agents_plugin.agent_config import AgentConfig
 from nemo_agents_plugin.fabric.translator import translate_agent_config
 from nemo_fabric import McpConfig, McpServerConfig, ToolsConfig
+from nemo_fabric.models import ToolDefinitionConfig
 from nemo_user_sim_plugin.engine.assistants import (
     DEEPAGENTS_BUILTINS,
     AgentTurnError,
@@ -141,13 +142,13 @@ async def test_a_failed_agent_turn_raises_instead_of_reading_as_an_empty_reply()
     assert failure.value.retryable  # a rate limit is worth another try whatever the harness says
 
 
-def _agent(servers: dict[str, str] | None = None, **extra):
+def _agent(servers: dict[str, str] | None = None, *, harness: str = "deepagents", **extra):
     """A translated agent config with ``servers`` as its own MCP servers."""
     agent = {
         "config_format": "nemo-agents-spec-v1",
         "name": "tax",
-        "default_harness": "deepagents",
-        "harnesses": {"deepagents": {"kind": "deepagents", "settings": {"deepagents": {}}}},
+        "default_harness": harness,
+        "harnesses": {harness: {"kind": harness, "settings": {harness: {}}}},
         "models": {"default": {"provider": "nvidia", "model": "m", "api_key_env": "NVIDIA_API_KEY"}},
         **extra,
     }
@@ -204,8 +205,8 @@ async def test_a_model_that_never_stops_calling_tools_is_an_agent_error():
         await assistant.invoke("Where is my refund?")
 
 
-async def _started(monkeypatch, config, **kwargs):
-    """The config FabricAssistant hands Fabric when a conversation starts."""
+async def _started(monkeypatch, config, tools=(), **kwargs):
+    """The config FabricAssistant hands Fabric when a conversation starts with UserSim's ``tools``."""
     seen = {}
 
     class FakeFabric:
@@ -215,7 +216,7 @@ async def _started(monkeypatch, config, **kwargs):
 
     monkeypatch.setattr("nemo_user_sim_plugin.engine.assistants.Fabric", FakeFabric)
     assistant = FabricAssistant(config, **kwargs)
-    await assistant.start([], None, "http://usersim.local/mcp")
+    await assistant.start([{"function": {"name": name}} for name in tools], None, "http://usersim.local/mcp")
     assert assistant._root is not None
     assistant._root.cleanup()
     return seen["config"]
@@ -255,6 +256,38 @@ async def test_delete_is_blocked_and_the_agents_own_blocked_tools_stay_blocked(m
     started = await _started(monkeypatch, config, keep_own_tools=True)
 
     assert {"delete", "tavily_extract", "execute", "write_file"} <= set(started.tools.blocked)
+
+
+def test_every_deep_agents_builtin_is_blocked():
+    adapter = pytest.importorskip("nemo_fabric_adapters.deepagents.adapter")
+
+    assert set(DEEPAGENTS_BUILTINS) == adapter.DEEPAGENTS_BUILTIN_TOOL_NAMES
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_agent_on_another_harness_is_refused(harness):
+    # The blocklist holds Deep Agents names, so another harness would keep its shell and file tools.
+    with pytest.raises(ValueError, match="Deep Agents harness only"):
+        FabricAssistant(_agent(harness=harness))
+
+
+@pytest.mark.parametrize(("keep", "kept"), [(True, {"lookup"}), (False, set())])
+async def test_the_agents_tools_policy_is_merged_not_replaced(monkeypatch, keep, kept):
+    own = ToolsConfig(
+        definitions={
+            "lookup": ToolDefinitionConfig(kind="python", ref="tax.tools:lookup"),
+            "file_return": ToolDefinitionConfig(kind="python", ref="tax.tools:file_return"),  # clashes with UserSim's
+        },
+        enabled=["lookup", "tavily_search"],
+        blocked=["tavily_extract"],
+    )
+    config = _agent(TAVILY).model_copy(update={"tools": own})
+
+    started = await _started(monkeypatch, config, tools=["file_return"], keep_own_tools=keep)
+
+    assert set(started.tools.definitions) == kept
+    assert started.tools.enabled == ["lookup", "tavily_search", "file_return"]  # still an allowlist
+    assert started.tools.blocked == [*DEEPAGENTS_BUILTINS, "tavily_extract"]
 
 
 async def test_the_agent_never_sees_the_clients_gateway_token(monkeypatch):

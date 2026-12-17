@@ -10,6 +10,7 @@ from nemo_agents_plugin.entities import Agent
 from nemo_agents_plugin.fabric.translator import translate_agent_config
 from nemo_agents_plugin.utils import inject_fabric_gateway_url
 from nemo_fabric import FabricConfig
+from nemo_user_sim_plugin.engine.assistants import runs_on_deepagents
 
 AGENT_SPEC_FORMAT = "nemo-agents-spec-v1"
 
@@ -31,9 +32,16 @@ async def resolve_agent(entity_client: Any, name: str, workspace: str) -> Fabric
         )
     try:
         config = AgentConfig.model_validate(inject_fabric_gateway_url(agent.config, workspace))
-        return translate_agent_config(config)
+        fabric = translate_agent_config(config)
     except Exception as exc:
         raise AgentResolutionError(f"Agent '{name}' couldn't be prepared for Fabric: {exc}") from exc
+    if not runs_on_deepagents(fabric):
+        harness = fabric.harness.adapter_id if fabric.harness else "no harness"
+        raise AgentResolutionError(
+            f"Agent '{name}' runs on '{harness}'. UserSim runs agents on the Deep Agents harness only for now: "
+            "it blocks an agent's built-in tools by name, and other harnesses name theirs differently."
+        )
+    return fabric
 
 
 def default_model(config: FabricConfig) -> str:
