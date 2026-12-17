@@ -176,6 +176,8 @@ def test_live_submission_contains_only_gateway_reference():
     target = request.spec["target"]
     assert target["source"]["instance"] == "deepswe_codex_agent"
     assert target["hydra_params"]["policy_base_url"] == URL
+    model = target["hydra_params"]["policy_model"]["responses_api_models"]["openai_model"]
+    assert model["request_overrides"] == {"reasoning": {"effort": "xhigh"}}
     assert target["num_repeats"] == 1 and target["bind_resources_server"] is False
     assert target["env_secrets"] == {"GYM_POLICY_API_KEY": "deepswe-e2e/deepswe-gateway"}
     assert "deepswe-hub-key" not in str(request)
@@ -281,6 +283,23 @@ def test_usage_requires_capture_identity_and_counts_deliveries_separately():
         live.usage([row, row], records)
     with pytest.raises(ValueError):
         live.usage([row], [delivery(i, False, None) for i in range(3)], required_rollouts={rid})
+    captured[0]["request"]["reasoning"] = None
+    with pytest.raises(ValueError):
+        live.usage([row], records)
+    captured[0]["response"] = {"model": p.MODEL, "reasoning": {"effort": "xhigh"}}
+    assert live.usage([row], records) == result
+    captured[0]["response"]["model"] = "wrong"
+    with pytest.raises(ValueError):
+        live.usage([row], records)
+    captured[0]["response"]["model"] = p.MODEL
+    captured[0]["request"]["reasoning"] = {"effort": "low"}
+    with pytest.raises(ValueError):
+        live.usage([row], records)
+    captured[0]["request"]["reasoning"] = {"effort": "xhigh"}
+    captured[0]["response"]["reasoning"] = {"effort": "low"}
+    with pytest.raises(ValueError):
+        live.usage([row], records)
+    captured[0] = exchange(0)
     refs[0]["payload_ref"]["capture_file"] = "other.capture.jsonl"
     with pytest.raises(ValueError):
         live.usage([row], records)

@@ -76,7 +76,12 @@ def live_request(
             use_absolute_ip=True,
             absolute_ip_server_types=["responses_api_models"],
             model_call_payloads="none",
-            policy_model={"responses_api_models": {"openai_model": {"port": 21001}}},
+            # Codex can send reasoning=null for model names outside its bundled catalog.
+            policy_model={
+                "responses_api_models": {
+                    "openai_model": {"port": 21001, "request_overrides": {"reasoning": {"effort": "xhigh"}}}
+                }
+            },
         ),
     )
     return build_request(workspace, profile, run_id, suite, target, output_location)
@@ -142,12 +147,19 @@ def _operations(row):
     for index, (entry, raw) in enumerate(zip(capture["calls"], calls, strict=True)):
         expected = dict(capture_file=rid + ".capture.jsonl", call_index=index, model_call_id=raw["model_call_id"])
         request = raw.get("request") or {}
+        # Capture precedes Gym's upstream override. For an omitted effort require
+        # positive evidence from the corresponding Luna response.
+        requested = (request.get("reasoning") or {}).get("effort")
+        response = raw.get("response") or {}
+        effective = (response.get("reasoning") or {}).get("effort")
         if (
             entry.get("payload_ref") != expected
             or not raw["model_call_id"]
             or (raw.get("model_ref") or {}).get("name") != "policy_model"
             or request.get("model") != "gpt-6-luna"
-            or (request.get("reasoning") or {}).get("effort") != "xhigh"
+            or requested not in (None, "xhigh")
+            or effective not in (None, "xhigh")
+            or (requested is None and (response.get("model") != MODEL or effective != "xhigh"))
             or not raw.get("model_operations")
         ):
             raise ValueError("Unattributable or downgraded model call")
