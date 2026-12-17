@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { validateFileFormat } from '@nemo/common/src/utils/fileValidation';
+import { runWithConcurrency } from '@nemo/common/src/utils/runWithConcurrency';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { datasetFileContentQueryOptions } from '@studio/api/datasets/useDatasetFileContent';
 import {
@@ -61,32 +62,6 @@ const MAX_COMPLETENESS_ERRORS_PER_FILE = 10;
  * benefit. 4 leaves headroom for other in-flight queries on the page.
  */
 const PER_FILE_VALIDATION_CONCURRENCY = 4;
-
-/**
- * Run an async worker over an items array with bounded concurrency, preserving
- * input order in the result. Equivalent to Promise.all(items.map(worker)) but
- * with at most `concurrency` workers active at any time.
- */
-const runWithConcurrency = async <T, R>(
-  items: T[],
-  worker: (item: T) => Promise<R>,
-  concurrency: number
-): Promise<R[]> => {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const runOne = async (): Promise<void> => {
-    while (true) {
-      const i = cursor++;
-      if (i >= items.length) {
-        return;
-      }
-      results[i] = await worker(items[i]);
-    }
-  };
-  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, runOne);
-  await Promise.all(lanes);
-  return results;
-};
 
 export interface CustomizationDatasetValidationResult {
   isPending: boolean;

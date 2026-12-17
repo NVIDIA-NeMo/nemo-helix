@@ -316,6 +316,7 @@ _EVALUATOR_PUBLIC_RESOURCE_NAMES = {
     "agent_eval_results",
     "eval_results",
     "from_client",
+    "get_agent_eval_job_resource",
     "get_job_resource",
     "metrics",
     "plugin_status",

@@ -9,7 +9,7 @@ import type {
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { flagDefinitions } from '@studio/constants/featureFlags/featureFlags';
 import { isValidElement } from 'react';
-import { matchRoutes, type RouteObject } from 'react-router';
+import { matchRoutes, Navigate, type RouteObject } from 'react-router';
 import type { Mock } from 'vitest';
 
 // Every lazy page becomes an inert stand-in whose preload is a spy, keyed by the component the
@@ -51,17 +51,28 @@ const loadSideNav = async () => {
   return { routes, rows: linkedRows(getWorkspaceNavSections(WORKSPACE, true)) };
 };
 
-/** The preloads of every lazy page the router renders for `href`, layouts included. */
-const routePagePreloadsAt = (routes: RouteObject[], href: string) =>
-  (matchRoutes(routes, href) ?? []).flatMap(({ route }) => {
-    const preload = isValidElement(route.element) ? preloads.get(route.element.type) : undefined;
-    return preload ? [preload] : [];
-  });
+const pagePreloadOf = (route: RouteObject): Mock[] => {
+  const preload = isValidElement(route.element) ? preloads.get(route.element.type) : undefined;
+  return preload ? [preload] : [];
+};
+
+/** The preloads of every lazy page the router renders for `href`, plus a tabbed section's tabs. */
+const routePagePreloadsAt = (routes: RouteObject[], href: string): Mock[] => {
+  const matches = matchRoutes(routes, href) ?? [];
+  const pagePreloads = matches.flatMap(({ route }) => pagePreloadOf(route));
+  const leaf = matches.at(-1)?.route;
+  if (leaf?.index && isValidElement(leaf.element) && leaf.element.type === Navigate) {
+    const tabs = matches.at(-2)?.route.children ?? [];
+    return [...pagePreloads, ...tabs.flatMap(pagePreloadOf)];
+  }
+  return pagePreloads;
+};
 
 /**
- * Each row's prefetch must load exactly the lazy pages the router renders at its href: the same
- * lazy objects (so the router reuses the import), nothing more (so a row never loads a page its
- * route does not render), and nothing for a route the tree lacks (which would match only `*`).
+ * Each row's prefetch must load exactly the lazy pages the router renders at its href (plus a
+ * tabbed section's other tabs): the same lazy objects (so the router reuses the import), nothing
+ * more (so a row never loads a page outside its section), and nothing for a route the tree lacks
+ * (which would match only `*`).
  */
 const expectEveryRowToPrefetchItsRoutePages = async () => {
   const { routes, rows } = await loadSideNav();

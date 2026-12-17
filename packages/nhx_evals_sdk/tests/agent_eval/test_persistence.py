@@ -379,3 +379,32 @@ def test_trials_jsonl_rejects_invalid_typed_measurements_without_metadata_fallba
 
     with pytest.raises(ValidationError):
         read_trials(tmp_path)
+
+
+def test_persist_registers_additional_json_artifacts(tmp_path: Path) -> None:
+    result = AgentEvalResult(
+        run_id="r",
+        tasks=[],
+        trials=[],
+        scores=[],
+        summary=AgentEvalSummary.from_scores([], tasks=[]),
+    )
+    result.persist(tmp_path, write_dashboard=False, extra_artifacts={"usage": {"0": {"calls": 2}}})
+    assert json.loads((tmp_path / "usage.json").read_text()) == {"0": {"calls": 2}}
+    manifest = json.loads((tmp_path / "run.json").read_text())
+    assert manifest["artifacts"]["usage"] == "usage.json"
+    assert manifest["artifacts"]["summary"] == "summary.json"
+
+
+@pytest.mark.parametrize("name", ["run", "metadata", "trials", "../escape", "a/b", ""])
+def test_extra_artifacts_cannot_replace_bundle_files_or_escape(tmp_path: Path, name: str) -> None:
+    result = AgentEvalResult(
+        run_id="r",
+        tasks=[],
+        trials=[],
+        scores=[],
+        summary=AgentEvalSummary.from_scores([], tasks=[]),
+    )
+    with pytest.raises(ValueError, match="artifact name"):
+        result.persist(tmp_path / "bundle", write_dashboard=False, extra_artifacts={name: {}})
+    assert not (tmp_path / "bundle").exists()

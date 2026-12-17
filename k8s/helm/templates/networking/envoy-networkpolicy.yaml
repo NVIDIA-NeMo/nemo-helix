@@ -1,0 +1,40 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- $np := .Values.networkPolicies | default dict -}}
+{{- $envoy := $np.envoyProxy | default dict -}}
+{{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled $np.enabled $envoy.enabled }}
+{{- $envoyPort := default .Values.envoyProxy.service.port $envoy.port -}}
+{{- $sameReleasePods := $envoy.sameReleasePods | default dict -}}
+{{- $sameReleasePodsAllowed := ternary $sameReleasePods.enabled true (kindIs "bool" $sameReleasePods.enabled) -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nemo-helix.suffixedName" (dict "root" . "suffix" "-envoy-ingress") }}
+  labels:
+    {{- include "nhx-envoy.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: nhx-envoy
+      {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if or $sameReleasePodsAllowed $envoy.extraIngress }}
+  ingress:
+    {{- if $sameReleasePodsAllowed }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $envoyPort }}
+    {{- end }}
+    {{- with $envoy.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

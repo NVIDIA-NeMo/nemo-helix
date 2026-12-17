@@ -8,11 +8,12 @@ from __future__ import annotations
 import pytest
 from data_designer.engine.models.usage_events import TokenUsageEvent, emit_token_usage_event
 from data_designer.engine.observability import RuntimeCorrelation, runtime_correlation_provider
+from data_designer.integrations.opentelemetry import OpenTelemetryRuntime
 from data_designer_nemo.token_usage import capture_data_designer_token_usage
 from nemo_helix_plugin.job_usage import LocalJobUsageReporter
 
 
-def _event(*, input_tokens: int, output_tokens: int, correlation: RuntimeCorrelation | None) -> TokenUsageEvent:
+def _event(*, input_tokens: int, output_tokens: int, correlation: RuntimeCorrelation | None = None) -> TokenUsageEvent:
     return TokenUsageEvent(
         model_alias="model",
         model_name="provider/model",
@@ -26,36 +27,28 @@ def test_capture_data_designer_token_usage_reports_cumulative_totals() -> None:
     reporter = LocalJobUsageReporter()
 
     with capture_data_designer_token_usage(reporter):
-        correlation = runtime_correlation_provider.current()
-        emit_token_usage_event(_event(input_tokens=10, output_tokens=4, correlation=correlation))
-        emit_token_usage_event(_event(input_tokens=7, output_tokens=3, correlation=correlation))
+        emit_token_usage_event(_event(input_tokens=10, output_tokens=4))
+        emit_token_usage_event(_event(input_tokens=7, output_tokens=3))
 
     assert reporter.latest is not None
     assert reporter.latest.input_tokens == 17
     assert reporter.latest.output_tokens == 7
 
 
-def test_capture_data_designer_token_usage_ignores_other_runs() -> None:
+def test_capture_data_designer_token_usage_counts_events_from_data_designer_create_run() -> None:
+    """``DataDesigner.create`` wraps generation in ``observe_create``, which sets its own run id."""
     reporter = LocalJobUsageReporter()
 
     with capture_data_designer_token_usage(reporter):
-        current = runtime_correlation_provider.current()
-        assert current is not None
-        unrelated = RuntimeCorrelation(
-            run_id="another-run",
-            row_group=None,
-            task_column=None,
-            task_type=None,
-            scheduling_group_kind=None,
-            scheduling_group_identity_hash=None,
-            task_execution_id=None,
-        )
-        emit_token_usage_event(_event(input_tokens=100, output_tokens=100, correlation=unrelated))
-        emit_token_usage_event(_event(input_tokens=2, output_tokens=1, correlation=current))
+        with OpenTelemetryRuntime().observe_create(None):
+            correlation = runtime_correlation_provider.current()
+            assert correlation is not None
+            emit_token_usage_event(_event(input_tokens=22, output_tokens=48, correlation=correlation))
+            emit_token_usage_event(_event(input_tokens=23, output_tokens=38, correlation=correlation))
 
     assert reporter.latest is not None
-    assert reporter.latest.input_tokens == 2
-    assert reporter.latest.output_tokens == 1
+    assert reporter.latest.input_tokens == 45
+    assert reporter.latest.output_tokens == 86
 
 
 def test_capture_data_designer_token_usage_leaves_no_report_without_events() -> None:
@@ -67,57 +60,28 @@ def test_capture_data_designer_token_usage_leaves_no_report_without_events() -> 
     assert reporter.latest is None
 
 
+def test_capture_data_designer_token_usage_ignores_events_outside_the_context() -> None:
+    reporter = LocalJobUsageReporter()
+    emit_token_usage_event(_event(input_tokens=100, output_tokens=100))
+
+    with capture_data_designer_token_usage(reporter):
+        emit_token_usage_event(_event(input_tokens=2, output_tokens=1))
+
+    emit_token_usage_event(_event(input_tokens=100, output_tokens=100))
+
+    assert reporter.latest is not None
+    assert reporter.latest.input_tokens == 2
+    assert reporter.latest.output_tokens == 1
+
+
 def test_capture_data_designer_token_usage_reports_before_propagating_failure() -> None:
     reporter = LocalJobUsageReporter()
 
     with pytest.raises(RuntimeError, match="generation failed"):
         with capture_data_designer_token_usage(reporter):
-            correlation = runtime_correlation_provider.current()
-            emit_token_usage_event(_event(input_tokens=5, output_tokens=2, correlation=correlation))
+            emit_token_usage_event(_event(input_tokens=5, output_tokens=2))
             raise RuntimeError("generation failed")
 
     assert reporter.latest is not None
     assert reporter.latest.input_tokens == 5
     assert reporter.latest.output_tokens == 2
-
-
-def test_capture_data_designer_token_usage_restores_outer_correlation() -> None:
-    reporter = LocalJobUsageReporter()
-    outer = RuntimeCorrelation(
-        run_id="outer",
-        row_group=None,
-        task_column=None,
-        task_type=None,
-        scheduling_group_kind=None,
-        scheduling_group_identity_hash=None,
-        task_execution_id=None,
-    )
-    token = runtime_correlation_provider.set(outer)
-    try:
-        with capture_data_designer_token_usage(reporter):
-            assert runtime_correlation_provider.current() != outer
-        assert runtime_correlation_provider.current() == outer
-    finally:
-        runtime_correlation_provider.reset(token)
-
-
-def test_capture_data_designer_token_usage_nested_contexts_are_isolated() -> None:
-    outer_reporter = LocalJobUsageReporter()
-    inner_reporter = LocalJobUsageReporter()
-
-    with capture_data_designer_token_usage(outer_reporter):
-        outer = runtime_correlation_provider.current()
-        emit_token_usage_event(_event(input_tokens=3, output_tokens=1, correlation=outer))
-        with capture_data_designer_token_usage(inner_reporter):
-            inner = runtime_correlation_provider.current()
-            assert inner != outer
-            emit_token_usage_event(_event(input_tokens=11, output_tokens=7, correlation=inner))
-        assert runtime_correlation_provider.current() == outer
-        emit_token_usage_event(_event(input_tokens=5, output_tokens=2, correlation=outer))
-
-    assert inner_reporter.latest is not None
-    assert inner_reporter.latest.input_tokens == 11
-    assert inner_reporter.latest.output_tokens == 7
-    assert outer_reporter.latest is not None
-    assert outer_reporter.latest.input_tokens == 8
-    assert outer_reporter.latest.output_tokens == 3
