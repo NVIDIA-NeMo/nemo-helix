@@ -215,8 +215,6 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
 
   return (
     <StartPage
-      heading="Fine-tune a Model"
-      headingDescription="Train a model on your own data. Describe what you need and let AI draft the settings, pick a ready-made recipe, or set everything up yourself."
       options={START_OPTIONS}
       // Templates are the likeliest way in, so their cards are always the panel here.
       value="template"

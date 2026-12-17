@@ -95,6 +95,13 @@ describe('StartPage', () => {
     expect(screen.getByText('Recipe list')).toBeInTheDocument();
   });
 
+  it('leaves its header out when given no heading, for a page under a header of its own', () => {
+    renderPage({ heading: undefined, headingDescription: undefined });
+
+    expect(screen.queryByText('Page Title')).not.toBeInTheDocument();
+    expect(screen.getByText('Build from scratch')).toBeInTheDocument();
+  });
+
   it('reports a card click to the caller, with no Continue step', async () => {
     const onChange = vi.fn();
     renderPage({ onChange });

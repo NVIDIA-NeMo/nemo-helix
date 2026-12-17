@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -168,10 +170,10 @@ func TestRunExecWithSecrets(t *testing.T) {
 		// Return mock secrets based on the path
 		if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/test-secret/access" {
 			w.WriteHeader(http.StatusOK)
-			fmt.Fprintln(w, `{"value":"secret_value_123"}`)
+			fmt.Fprintln(w, `{"id":"test-secret-id","value":"secret_value_123"}`)
 		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/another-secret/access" {
 			w.WriteHeader(http.StatusOK)
-			fmt.Fprintln(w, `{"value":"another_value_456"}`)
+			fmt.Fprintln(w, `{"id":"another-secret-id","value":"another_value_456"}`)
 		} else {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprintln(w, `{"error":"secret not found"}`)
@@ -190,7 +192,7 @@ func TestRunExecWithSecrets(t *testing.T) {
 	}{
 		{
 			name:             "single_secret_injection",
-			secretsEnv:       "TEST_SECRET=default/test-secret",
+			secretsEnv:       "TEST_SECRET=default/test-secret#test-secret-id",
 			apiURL:           mockServer.URL,
 			principalJSON:    `{"id":"test-principal"}`,
 			expectedExitCode: 0,
@@ -198,7 +200,7 @@ func TestRunExecWithSecrets(t *testing.T) {
 		},
 		{
 			name:             "multiple_secrets_injection",
-			secretsEnv:       "TEST_SECRET=default/test-secret,ANOTHER_SECRET=default/another-secret",
+			secretsEnv:       "TEST_SECRET=default/test-secret#test-secret-id,ANOTHER_SECRET=default/another-secret#another-secret-id",
 			apiURL:           mockServer.URL,
 			principalJSON:    `{"id":"test-principal"}`,
 			expectedExitCode: 0,
@@ -206,7 +208,7 @@ func TestRunExecWithSecrets(t *testing.T) {
 		},
 		{
 			name:             "uses_base_url_fallback",
-			secretsEnv:       "TEST_SECRET=default/test-secret",
+			secretsEnv:       "TEST_SECRET=default/test-secret#test-secret-id",
 			baseURL:          mockServer.URL,
 			principalJSON:    `{"id":"test-principal"}`,
 			expectedExitCode: 0,
@@ -214,7 +216,7 @@ func TestRunExecWithSecrets(t *testing.T) {
 		},
 		{
 			name:             "missing_api_url",
-			secretsEnv:       "TEST_SECRET=default/test-secret",
+			secretsEnv:       "TEST_SECRET=default/test-secret#test-secret-id",
 			apiURL:           "",
 			principalJSON:    `{"id":"test-principal"}`,
 			expectedExitCode: 1,
@@ -309,7 +311,7 @@ func TestRunExecWithSecretsNotFound(t *testing.T) {
 	defer restoreEnvVars(origEnvVars)
 
 	// Set test environment variables
-	os.Setenv("NEMO_JOB_SECRETS", "NONEXISTENT_SECRET=default/nonexistent")
+	os.Setenv("NEMO_JOB_SECRETS", "NONEXISTENT_SECRET=default/nonexistent#nonexistent-id")
 	os.Setenv("NHX_SECRETS_URL", mockServer.URL)
 	os.Unsetenv("NHX_BASE_URL")
 	os.Setenv("NHX_PRINCIPAL", `{"id":"test-principal"}`)
@@ -372,105 +374,56 @@ func TestWorkloadEnvFromParentFiltersLauncherPrivateVars(t *testing.T) {
 	}
 }
 
+// The cases live in testdata so the Python subprocess runtime's parser runs the same ones and the two agree.
 func TestParseSecretReferences(t *testing.T) {
-	testCases := []struct {
-		name        string
-		input       string
-		expected    []secretReference
-		expectError bool
-	}{
-		{
-			name:  "single_secret",
-			input: "HF_TOKEN=default/hf-token",
-			expected: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
-			},
-		},
-		{
-			name:  "multiple_secrets",
-			input: "HF_TOKEN=default/hf-token,WANDB_API_KEY=default/wandb-key",
-			expected: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
-				{envVarName: "WANDB_API_KEY", workspace: "default", secretName: "wandb-key"},
-			},
-		},
-		{
-			name:  "different_workspaces",
-			input: "SECRET_A=workspace-1/secret-a,SECRET_B=workspace-2/secret-b",
-			expected: []secretReference{
-				{envVarName: "SECRET_A", workspace: "workspace-1", secretName: "secret-a"},
-				{envVarName: "SECRET_B", workspace: "workspace-2", secretName: "secret-b"},
-			},
-		},
-		{
-			name:  "with_spaces",
-			input: "HF_TOKEN=default/hf-token , WANDB_API_KEY=default/wandb-key",
-			expected: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
-				{envVarName: "WANDB_API_KEY", workspace: "default", secretName: "wandb-key"},
-			},
-		},
-		{
-			name:     "empty_string",
-			input:    "",
-			expected: nil,
-		},
-		{
-			name:  "trailing_comma",
-			input: "HF_TOKEN=default/hf-token,",
-			expected: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
-			},
-		},
-		{
-			name:        "invalid_format_no_equals",
-			input:       "default/hf-token",
-			expectError: true,
-		},
-		{
-			name:        "invalid_format_no_slash",
-			input:       "HF_TOKEN=default-hf-token",
-			expectError: true,
-		},
-		{
-			name:        "invalid_format_too_many_slashes",
-			input:       "HF_TOKEN=default/workspace/hf-token",
-			expectError: true,
-		},
-		{
-			name:        "empty_env_var_name",
-			input:       "=default/hf-token",
-			expectError: true,
-		},
-		{
-			name:        "empty_workspace",
-			input:       "HF_TOKEN=/hf-token",
-			expectError: true,
-		},
-		{
-			name:        "empty_secret_name",
-			input:       "HF_TOKEN=default/",
-			expectError: true,
-		},
+	raw, err := os.ReadFile(filepath.Join("testdata", "secret_references.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			result, err := parseSecretReferences(tc.input)
-
-			if tc.expectError {
-				if err == nil {
-					t.Fatal("Expected error but got nil")
+	var fixture struct {
+		Cases []struct {
+			Name     string `json:"name"`
+			Input    string `json:"input"`
+			Error    string `json:"error"`
+			Expected []struct {
+				Env       string  `json:"env"`
+				Workspace string  `json:"workspace"`
+				Name      string  `json:"name"`
+				ID        *string `json:"id"`
+			} `json:"expected"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("no parser cases")
+	}
+	for _, tc := range fixture.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			result, err := parseSecretReferences(tc.Input)
+			if tc.Error != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.Error) {
+					t.Fatalf("expected error containing %q, got %v (result %+v)", tc.Error, err, result)
 				}
 				return
 			}
-
 			if err != nil {
-				t.Fatalf("Unexpected error: %v", err)
+				t.Fatalf("unexpected error: %v", err)
 			}
-
-			if !reflect.DeepEqual(result, tc.expected) {
-				t.Errorf("Expected %v, got %v", tc.expected, result)
+			expected := make([]secretReference, 0, len(tc.Expected))
+			for _, e := range tc.Expected {
+				id := ""
+				if e.ID != nil {
+					id = *e.ID
+				}
+				expected = append(expected, secretReference{envVarName: e.Env, workspace: e.Workspace, secretName: e.Name, secretID: id})
+			}
+			if len(result) == 0 && len(expected) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(result, expected) {
+				t.Fatalf("expected %+v, got %+v", expected, result)
 			}
 		})
 	}
@@ -487,34 +440,47 @@ func TestFetchSecrets(t *testing.T) {
 
 		// Simple mock responses based on secret name
 		w.WriteHeader(http.StatusOK)
-		if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/hf-token/access" {
-			fmt.Fprintln(w, `{"value":"hf_token_value_123"}`)
+		if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/rotated/access" {
+			fmt.Fprintln(w, `{"id":"rotated-id","value":"rotated_value_v2"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/system/secrets/ngc-api-key/access" {
+			fmt.Fprintln(w, `{"id":null,"value":"ngc_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/empty-id/access" {
+			fmt.Fprintln(w, `{"id":"","value":"empty_id_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/non-ascii-id/access" {
+			fmt.Fprintln(w, `{"id":"secret-1\u00e9\ud800","value":"non_ascii_id_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/numeric-id/access" {
+			fmt.Fprintln(w, `{"id":5,"value":"numeric_id_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/no-id/access" {
+			fmt.Fprintln(w, `{"value":"no_id_value"}`)
+		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/hf-token/access" {
+			fmt.Fprintln(w, `{"id":"hf-token-id","value":"hf_token_value_123"}`)
 		} else if r.URL.Path == "/apis/secrets/v2/workspaces/default/secrets/wandb-key/access" {
-			fmt.Fprintln(w, `{"value":"wandb_key_xyz"}`)
+			fmt.Fprintln(w, `{"id":"wandb-key-id","value":"wandb_key_xyz"}`)
 		} else {
-			fmt.Fprintln(w, `{"value":"mock_secret_value"}`)
+			fmt.Fprintln(w, `{"id":"mock-id","value":"mock_secret_value"}`)
 		}
 	}))
 	defer mockServer.Close()
 
 	testCases := []struct {
-		name        string
-		secretRefs  []secretReference
-		expected    []string
-		expectError bool
+		name          string
+		secretRefs    []secretReference
+		expected      []string
+		expectError   bool
+		errorContains string
 	}{
 		{
 			name: "single_secret",
 			secretRefs: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
+				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token", secretID: "hf-token-id"},
 			},
 			expected: []string{"HF_TOKEN=hf_token_value_123"},
 		},
 		{
 			name: "multiple_secrets",
 			secretRefs: []secretReference{
-				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token"},
-				{envVarName: "WANDB_API_KEY", workspace: "default", secretName: "wandb-key"},
+				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token", secretID: "hf-token-id"},
+				{envVarName: "WANDB_API_KEY", workspace: "default", secretName: "wandb-key", secretID: "wandb-key-id"},
 			},
 			expected: []string{
 				"HF_TOKEN=hf_token_value_123",
@@ -534,9 +500,86 @@ func TestFetchSecrets(t *testing.T) {
 		{
 			name: "different_env_var_name",
 			secretRefs: []secretReference{
-				{envVarName: "MY_CUSTOM_TOKEN", workspace: "default", secretName: "hf-token"},
+				{envVarName: "MY_CUSTOM_TOKEN", workspace: "default", secretName: "hf-token", secretID: "hf-token-id"},
 			},
 			expected: []string{"MY_CUSTOM_TOKEN=hf_token_value_123"},
+		},
+		{
+			// Rotating a Secret's value keeps its ID, so the job gets the current value.
+			name: "rotated_value_of_the_same_secret",
+			secretRefs: []secretReference{
+				{envVarName: "ROTATED", workspace: "default", secretName: "rotated", secretID: "rotated-id"},
+			},
+			expected: []string{"ROTATED=rotated_value_v2"},
+		},
+		{
+			// The platform's default NGC API key is read from the environment and has no ID.
+			name: "env_backed_default_ngc_key",
+			secretRefs: []secretReference{
+				{envVarName: "NGC_API_KEY", workspace: "system", secretName: "ngc-api-key", secretID: ""},
+			},
+			expected: []string{"NGC_API_KEY=ngc_value"},
+		},
+		{
+			// The Secret was deleted and created again under the same name after the job was submitted.
+			name: "secret_recreated_after_submission",
+			secretRefs: []secretReference{
+				{envVarName: "HF_TOKEN", workspace: "default", secretName: "hf-token", secretID: "hf-token-old-id"},
+			},
+			expectError:   true,
+			errorContains: "default/hf-token was replaced after the job was submitted",
+		},
+		{
+			// Only an explicit null matches the empty binding: a response that omits the ID is malformed.
+			name: "empty_binding_response_without_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "no-id", secretID: ""},
+			},
+			expectError:   true,
+			errorContains: "response has no id",
+		},
+		{
+			// An empty-string ID is not the null the env-backed default NGC key reports.
+			name: "empty_binding_response_with_empty_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "empty-id", secretID: ""},
+			},
+			expectError:   true,
+			errorContains: "default/empty-id was replaced after the job was submitted",
+		},
+		{
+			name: "empty_binding_response_with_stored_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "hf-token", secretID: ""},
+			},
+			expectError:   true,
+			errorContains: "default/hf-token was replaced after the job was submitted",
+		},
+		{
+			// Recorded IDs are ASCII, so a non-ASCII ID can never match.
+			name: "response_with_non_ascii_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "non-ascii-id", secretID: "secret-1"},
+			},
+			expectError:   true,
+			errorContains: "default/non-ascii-id was replaced after the job was submitted",
+		},
+		{
+			name: "response_with_non_string_id",
+			secretRefs: []secretReference{
+				{envVarName: "X", workspace: "default", secretName: "numeric-id", secretID: "5"},
+			},
+			expectError:   true,
+			errorContains: "failed to fetch secret default/numeric-id",
+		},
+		{
+			// A stored Secret must report an ID; a response without one is not the Secret the job was given.
+			name: "stored_secret_response_without_id",
+			secretRefs: []secretReference{
+				{envVarName: "NO_ID", workspace: "default", secretName: "no-id", secretID: "no-id-id"},
+			},
+			expectError:   true,
+			errorContains: "response has no id",
 		},
 	}
 
@@ -548,6 +591,9 @@ func TestFetchSecrets(t *testing.T) {
 			if tc.expectError {
 				if err == nil {
 					t.Fatal("Expected error but got nil")
+				}
+				if !strings.Contains(err.Error(), tc.errorContains) || (strings.Contains(tc.errorContains, "replaced") && !strings.Contains(strings.ToLower(err.Error()), "resubmit")) {
+					t.Fatalf("Expected error containing %q and asking to resubmit, got %v", tc.errorContains, err)
 				}
 				return
 			}
@@ -632,15 +678,15 @@ func (c *recordingSecretClient) GetSecret(ctx context.Context, workspaceID, secr
 		return nil, err
 	}
 	c.contexts = append(c.contexts, ctx)
-	return &nhxclient.HelixSecretAccessResponse{Value: secretName}, nil
+	return &nhxclient.HelixSecretAccessResponse{ID: &secretName, Value: secretName}, nil
 }
 
 // A shared deadline would let several slow Secrets exhaust one budget before the job starts.
 func TestFetchSecretsGivesEachRequestItsOwnDeadline(t *testing.T) {
 	client := &recordingSecretClient{}
 	refs := []secretReference{
-		{envVarName: "A", workspace: "default", secretName: "a"},
-		{envVarName: "B", workspace: "default", secretName: "b"},
+		{envVarName: "A", workspace: "default", secretName: "a", secretID: "a"},
+		{envVarName: "B", workspace: "default", secretName: "b", secretID: "b"},
 	}
 	if _, err := fetchSecretsWithContext(context.Background(), client, refs); err != nil {
 		t.Fatal(err)
@@ -680,7 +726,7 @@ func TestRunExecGivesEachSecretFetchItsOwnDeadline(t *testing.T) {
 		"NEMO_JOB_SECRETS": getEnvState("NEMO_JOB_SECRETS"),
 		"NHX_SECRETS_URL":  getEnvState("NHX_SECRETS_URL"),
 	})
-	os.Setenv("NEMO_JOB_SECRETS", "A=default/a,B=default/b")
+	os.Setenv("NEMO_JOB_SECRETS", "A=default/a#a,B=default/b#b")
 	os.Setenv("NHX_SECRETS_URL", "http://secrets.invalid")
 
 	const delay = 20 * time.Millisecond

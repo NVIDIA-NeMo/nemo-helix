@@ -418,6 +418,7 @@ def test_tasks_sends_phase_only_when_set(make_runs):
     runs = make_runs(handler)
     result = runs.tasks(RUN_ID)
     assert "phase" not in handler.requests[0].url.params
+    assert "include_model_usage" not in handler.requests[0].url.params
     assert result.sort == "task_index" and result.data[0].task == "task-0"
     runs.tasks(RUN_ID, phase="failed")
     assert handler.requests[1].url.params["phase"] == "failed"
@@ -714,3 +715,31 @@ def test_controller_reads_the_run_controllers_status(make_runs):
     assert handler.requests[0].url.path.endswith("/agent-evaluate/run-controller")
     assert current.stale is False and current.stale_after_seconds == 60.0
     assert never_ran.stale is True and never_ran.cycle_finished_at is None
+
+
+def test_tasks_and_results_request_typed_model_usage_on_every_page(make_runs):
+    usage = {
+        "status": "partial",
+        "models": {"served": {"calls": 2, "cached_input_tokens": 0}},
+        "unattributed": {"invalid_timestamp": 1},
+        "routing": [
+            {
+                "session_id": "trial-session",
+                "switches": 0,
+                "decisions": [{"selected_model": "ws/weak", "judge_verdict": {"score": 0.9, "threshold": 0.5}}],
+            }
+        ],
+    }
+    platform = Platform(rows=[completed(0, model_usage=usage), row(1)], page_size=1)
+    handler = Sequence(platform)
+    runs = make_runs(handler)
+    first = runs.tasks(RUN_ID, include_model_usage=True).data[0]
+    results = runs.results(RUN_ID, include_model_usage=True)
+    assert first.model_usage == results.tasks[0].model_usage
+    assert first.model_usage.models["served"].cached_input_tokens == 0
+    assert first.model_usage.models["served"].output_tokens is None
+    assert first.model_usage.routing[0].decisions[0].judge_verdict.score == 0.9
+    assert results.tasks[0].result is None and results.tasks[1].model_usage is None
+    requests = [r for r in handler.requests if r.url.path.endswith("/tasks")]
+    assert [r.url.params["include_model_usage"] for r in requests] == ["true"] * 3
+    assert TasksetRunResults.model_validate_json(results.model_dump_json()) == results

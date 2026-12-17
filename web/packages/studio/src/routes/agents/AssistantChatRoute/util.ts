@@ -17,16 +17,8 @@ import type {
   AssistantResponseHistoryPart,
   AssistantSessionHistory,
 } from '@studio/routes/agents/AssistantChatRoute/types';
-import { getAssistantChatRoute } from '@studio/routes/utils';
 
 export const ASSISTANT_SESSION_SEARCH_PARAM = 'session';
-
-export const getAssistantChatRouteForSession = (workspace: string, sessionId: string): string => {
-  const searchParams = new URLSearchParams({
-    [ASSISTANT_SESSION_SEARCH_PARAM]: sessionId,
-  });
-  return `${getAssistantChatRoute(workspace)}?${searchParams.toString()}`;
-};
 
 export const getSelectedAssistantSessionId = (search: string): string | undefined => {
   const sessionId = new URLSearchParams(search).get(ASSISTANT_SESSION_SEARCH_PARAM)?.trim();

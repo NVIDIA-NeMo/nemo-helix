@@ -4,29 +4,13 @@
 import { CreateCustomizationStart } from '@studio/components/CreateCustomizationStart';
 import type { StartSelection } from '@studio/components/CreateCustomizationStart/types';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import {
-  getNewCustomizationFormRoute,
-  getWorkspaceCustomizationJobListRoute,
-} from '@studio/routes/utils';
+import { getNewCustomizationFormRoute } from '@studio/routes/utils';
 import { useNavigate } from 'react-router';
 
 /** The "how do you want to start?" page. The form it leads to lives at `/new/scratch`. */
 export const NewCustomizationRoute = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
-
-  useBreadcrumbs({
-    items: [
-      {
-        href: getWorkspaceCustomizationJobListRoute(workspace),
-        slotLabel: 'Models',
-      },
-      {
-        slotLabel: 'New Fine-Tuned Model',
-      },
-    ],
-  });
 
   const handleContinue = (selection: StartSelection) => {
     // Template and AI values go as router state rather than in the URL: they are a whole form

@@ -193,7 +193,7 @@ describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
 
   it('returns the fine-tuning list path when no model is provided', () => {
     expect(getWorkspaceCustomizationJobListRoute(workspace)).toBe(
-      '/workspaces/my-workspace/fine-tune'
+      '/workspaces/my-workspace/fine-tune/models'
     );
   });
 
@@ -215,7 +215,7 @@ describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
 
   it('ignores an adapter without a model', () => {
     expect(getWorkspaceCustomizationJobListRoute(workspace, { adapter: 'my-adapter' })).toBe(
-      '/workspaces/my-workspace/fine-tune'
+      '/workspaces/my-workspace/fine-tune/models'
     );
   });
 
@@ -223,7 +223,7 @@ describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
     const searchParams = new URLSearchParams({ s: 'qwen', sort: '-created_at' });
 
     expect(getWorkspaceCustomizationJobListRoute(workspace, { searchParams })).toBe(
-      '/workspaces/my-workspace/fine-tune?s=qwen&sort=-created_at'
+      '/workspaces/my-workspace/fine-tune/models?s=qwen&sort=-created_at'
     );
     expect(
       getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model', searchParams })
