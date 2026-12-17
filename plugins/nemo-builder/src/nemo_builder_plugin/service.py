@@ -34,6 +34,7 @@ from nemo_builder_plugin.submit import (
     BuildConflict,
     InvalidBuildRequest,
     MissingSecrets,
+    UnreadableFilesets,
     UpstreamUnavailable,
     submit_build_set,
 )
@@ -51,6 +52,7 @@ from nemo_helix_plugin.entity_client import (
     NemoEntityNotFoundError,
     get_entity_client,
 )
+from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
@@ -147,6 +149,15 @@ def _build_router() -> APIRouter:
                 return False
             return True
 
+        files_client = AsyncFilesClient.from_client(client)
+
+        async def fileset_readable(fileset_workspace: str, name: str) -> bool:
+            try:
+                (await files_client.get_fileset(workspace=fileset_workspace, name=name)).data()
+            except (NotFoundError, PermissionDeniedError):
+                return False
+            return True
+
         async def resolve_upstream(reference: ImageReference, platform: str) -> str:
             registry = UpstreamRegistry()
             try:
@@ -166,12 +177,13 @@ def _build_router() -> APIRouter:
                 create_job=create_job,
                 get_job_fields=get_job_fields,
                 secret_readable=secret_readable,
+                fileset_readable=fileset_readable,
                 resolve_upstream=resolve_upstream,
                 default_platform=config.default_platform,
             )
         except InvalidBuildRequest as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except (BackendRejectedError, BuildConflict, MissingSecrets) as exc:
+        except (BackendRejectedError, BuildConflict, MissingSecrets, UnreadableFilesets) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except UpstreamUnavailable as exc:
             raise HTTPException(status_code=502, detail=f"Couldn't resolve an image to copy: {exc}") from exc

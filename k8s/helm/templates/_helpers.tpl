@@ -193,6 +193,16 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.workloadIdentityEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
@@ -209,6 +219,12 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/* Truncate fullname before appending suffix so long release names do not collide at 63 chars. */}}
+{{- define "nemo-helix.suffixedName" -}}
+{{- $maxPrefix := sub 63 (len .suffix) | int -}}
+{{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
+{{- end -}}
 
 {{/*
 Create the name of the configmap to use
@@ -876,6 +892,33 @@ true
 {{- end -}}
 
 {{/*
+The scheduler for multi-node jobs: `volcano`, `kai` or `none`, from `scheduling.scheduler`. Every template reads
+it from here. The deprecated `rbac.volcanoEnabled` is mapped here only: false with `volcano` means `none`, and
+true contradicts `kai` and `none`.
+*/}}
+{{- define "nemo-helix.distributedScheduler" -}}
+{{- $scheduler := .Values.scheduling.scheduler -}}
+{{- if not (has $scheduler (list "volcano" "kai" "none")) -}}
+{{- fail (printf "scheduling.scheduler must be 'volcano', 'kai' or 'none', got '%v'" $scheduler) -}}
+{{- end -}}
+{{- $legacy := dig "volcanoEnabled" nil (.Values.rbac | default dict) -}}
+{{- if and (kindIs "bool" $legacy) (ne $scheduler "volcano") $legacy -}}
+{{- fail (printf "rbac.volcanoEnabled is deprecated and true contradicts scheduling.scheduler '%s'. Remove it." $scheduler) -}}
+{{- else if and (kindIs "bool" $legacy) (not $legacy) (eq $scheduler "volcano") -}}
+{{- $scheduler = "none" -}}
+{{- end -}}
+{{- if eq $scheduler "kai" -}}
+{{- if not .Values.scheduling.kai.queue -}}
+{{- fail "scheduling.kai.queue must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.schedulerName -}}
+{{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- end -}}
+{{- $scheduler -}}
+{{- end -}}
+
+{{/*
 Whether the chart's base platform config asks the jobs controller to create per-step ingress
 NetworkPolicies. The resolved flag, after platformConfig overrides, is stepNetworkPoliciesConfigured.
 */}}
@@ -1004,3 +1047,63 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- define "nemo-helix.modelsFilesAuthSecretName" -}}
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
+
+{{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
+{{- if kindIs "bool" .explicit -}}
+{{- if .explicit }}true{{- end -}}
+{{- else if not .workloadAuth -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
+{{- $namespaces := list .releaseNamespace -}}
+{{- range .extraNamespaces | default list -}}
+{{- $ns := toString . | trim -}}
+{{- if and $ns (not (has $ns $namespaces)) -}}
+{{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/* Reject builder.namespace so generic jobs-egress cannot block the build supervision step's Kubernetes API access. */}}
+{{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
+{{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
+{{- if .Values.builder.enabled -}}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- if has $buildNamespace $namespaces -}}
+{{- fail (printf "networkPolicies.jobs.extraNamespaces must not include builder.namespace (%s); builder steps are managed separately via networkPolicies.builder and networkPolicies.api.builderSteps" $buildNamespace) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
+{{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $enabled := true -}}
+{{- if kindIs "bool" $tls.enabled -}}
+{{- $enabled = $tls.enabled -}}
+{{- end -}}
+{{- $peers := $tls.peers | default list -}}
+{{- $blocks := $tls.ipBlocks | default list -}}
+{{- if and $enabled (or $peers $blocks) -}}
+- to:
+    {{- with $peers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $block := $blocks }}
+    - ipBlock:
+        cidr: {{ $block.cidr | quote }}
+        {{- with $block.except }}
+        except:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
+  {{- with $tls.ports }}
+  ports:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+{{- end -}}

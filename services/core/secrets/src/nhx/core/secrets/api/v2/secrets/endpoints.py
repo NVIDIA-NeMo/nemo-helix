@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from fastapi.responses import JSONResponse
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.entities.base import ID_PATTERN
+from nemo_helix_plugin.secrets.grants import SECRETS_SERVICE, ReadableSecretsGrant
 from nhx.common.api.common import ErrorResponse, Page, PaginationData
 from nhx.common.auth import AuthClient, get_auth_client
 from nhx.common.config import HelixConfig
@@ -285,6 +286,15 @@ async def delete_secret(
             ) from exc
 
 
+def _require_granted(grant: ReadableSecretsGrant | None, secret: HelixSecret) -> None:
+    if grant is not None and not grant.allows(secret.workspace, secret.name, secret.id or None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A Job can read only the Secrets its step declares through from_secret or secret_refs, "
+            "and only the Secret each name referred to when the Job was created.",
+        )
+
+
 @router.get(
     "/v2/workspaces/{workspace}/secrets/{name}/access",
     status_code=status.HTTP_200_OK,
@@ -309,14 +319,20 @@ async def access_secret(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden",
             )
+        workload = (
+            auth_client.principal.verified_workload_delegation and auth_client.principal.caller_kind == "principal"
+        )
+        grant = (
+            ReadableSecretsGrant.from_service_attributes(auth_client.workload_service_attributes(SECRETS_SERVICE))
+            if workload
+            else None
+        )
 
         # If the secret is the default NGC API key secret, return its value directly
         if is_default_ngc_api_key(platform_config, workspace, name):
-            return schemas.HelixSecretAccessResponse(
-                name=name,
-                workspace=workspace,
-                value=_require_default_ngc_api_key(platform_config, workspace, name)._data,
-            )
+            default_key = _require_default_ngc_api_key(platform_config, workspace, name)
+            _require_granted(grant, default_key)
+            return schemas.HelixSecretAccessResponse(name=name, workspace=workspace, value=default_key._data)
 
         try:
             secret = await entity_store.get(HelixSecret, workspace=workspace, name=name)
@@ -325,6 +341,7 @@ async def access_secret(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Secret {workspace}/{name} not found",
             )
+        _require_granted(grant, secret)
 
         try:
             encryptor = get_encryptor_by_name(secret._secret_provider)

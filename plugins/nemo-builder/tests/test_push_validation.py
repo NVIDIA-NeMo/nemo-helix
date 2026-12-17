@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 
 import pytest
+from nemo_builder_plugin.registry import DOCKER_MANIFEST, OCI_INDEX, OCI_MANIFEST
 from nemo_builder_plugin.run import push
 from nemo_builder_plugin.run.push import LayoutRejected, validate_layout
 
@@ -23,8 +24,9 @@ def _blob(layout: Path, content: bytes) -> str:
     return digest
 
 
-def _index(layout: Path, manifest_digest: str) -> None:
-    (layout / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [{"digest": manifest_digest}]}))
+def _index(layout: Path, manifest_digest: str, media_type: str | None = OCI_MANIFEST) -> None:
+    entry = {"digest": manifest_digest} | ({"mediaType": media_type} if media_type else {})
+    (layout / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [entry]}))
 
 
 def _good_layout(tmp_path: Path) -> tuple[Path, str, str]:
@@ -147,6 +149,21 @@ class TestTheIndexAndManifest:
         (layout / "index.json").write_text(json.dumps({"manifests": [{"digest": digest}, {"digest": digest}]}))
         with pytest.raises(LayoutRejected, match="exactly one manifest"):
             validate_layout(layout)
+
+    @pytest.mark.parametrize("media_type", [OCI_INDEX, "application/octet-stream", None])
+    def test_an_index_entry_that_is_not_an_image_manifest_is_refused(
+        self, tmp_path: Path, media_type: str | None
+    ) -> None:
+        layout, digest, _ = _good_layout(tmp_path)
+        _index(layout, digest, media_type)
+        with pytest.raises(LayoutRejected, match="not an image manifest"):
+            validate_layout(layout)
+
+    def test_a_docker_v2_manifest_entry_is_accepted(self, tmp_path: Path) -> None:
+        """What `crane pull --format=oci` writes for a copy of a Docker-format image."""
+        layout, digest, _ = _good_layout(tmp_path)
+        _index(layout, digest, DOCKER_MANIFEST)
+        assert validate_layout(layout) == digest
 
     def test_a_manifest_that_is_not_an_images_is_refused(self, tmp_path: Path) -> None:
         layout, _, _ = _good_layout(tmp_path)

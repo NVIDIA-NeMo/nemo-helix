@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.file_manager import TmpDirPath
@@ -2379,6 +2381,34 @@ async def test_job_reads_preserve_attempt_lookup_failures(
 
 
 @pytest.mark.asyncio
+async def test_rerun_refuses_a_secret_the_caller_can_no_longer_read(
+    test_client: AsyncClient,
+    mock_store: EntityClient,
+    mock_dispatcher: JobDispatcher,
+    mock_secrets_client: AsyncMock,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    request = sample_platform_job_request.model_copy(deep=True)
+    request.platform_spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(
+            name="API_TOKEN", from_secret=HelixJobSecretEnvironmentVariableRef(name="api-token")
+        )
+    ]
+    created = await mock_dispatcher.create_job(request, DEFAULT_WORKSPACE)
+    assert created.attempt_id is not None
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    attempt.status = HelixJobStatus.ERROR
+    await mock_store.update(attempt)
+    mock_secrets_client.get_secret.side_effect = ClientNotFoundError(
+        httpx.Response(404, request=httpx.Request("GET", "http://x"))
+    )
+
+    response = await test_client.post(f"/apis/jobs/v2/workspaces/{DEFAULT_WORKSPACE}/jobs/{created.name}/rerun")
+
+    assert response.status_code == 409, response.text
+    assert f"{DEFAULT_WORKSPACE}/api-token" in response.json()["detail"]
+
+
 @pytest.mark.parametrize(
     "query",
     [

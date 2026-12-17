@@ -1,16 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# This assumes that KAI Scheduler is installed in the cluster and that the default queue is named "default".
+# This assumes that KAI Scheduler is installed in the cluster and that the default queue is named "default-queue".
 
-platformConfig:
-  jobs:
-    executor_defaults:
-      kubernetes_job:
-        scheduler_name: kai-scheduler
-        job_metadata:
-          labels:
-            kai.scheduler/queue-name: default
-        pod_metadata:
-          labels:
-            kai.scheduler/queue-name: default
+scheduling:
+  scheduler: kai
+  kai:
+    queue: default-queue
+    schedulerName: kai-scheduler

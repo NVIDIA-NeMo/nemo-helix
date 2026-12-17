@@ -1334,7 +1334,11 @@ def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_fi
         assert (job_id, attempt_id) == (step.job_id, str(step.attempt_id))
         assert token_file.name == token_file_name
         assert token_file.parent.parent.name == task_id
-        assert service_attributes == (step.auth_context.service_attributes if step.auth_context else {})
+        granted = step.auth_context.service_attributes if step.auth_context else {}
+        assert service_attributes == {
+            **granted,
+            "secrets": {"readable": step.step_spec.secret_ids},
+        }
         token_file.write_text("minted-token", encoding="utf-8")
         env["NHX_ACCESS_TOKEN_FILE"] = str(token_file)
         env["NHX_PRINCIPAL"] = '{"id": "creator"}'
@@ -1352,6 +1356,8 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     step.auth_context = AuthContext(
         principal_id="service:evals", principal_on_behalf_of="creator", service_attributes={"evals": {"build": "b-1"}}
     )
+    step.step_spec.secret_refs = ["team/shared"]
+    step.step_spec.secret_ids = {"team/shared": "secret-shared"}
 
     _schedule_with_delegated_token(backend, step)
     # A later change to the step's context must not reach the grant every refresh signs.
@@ -1364,7 +1370,10 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_token_file is not None
     assert metadata.task_auth_token_file.read_text(encoding="utf-8") == "minted-token"
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
-    assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
+    assert metadata.task_auth_service_attributes == {
+        "evals": {"build": "b-1"},
+        "secrets": {"readable": {"team/shared": "secret-shared"}},
+    }
     assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (step.job_id, str(step.attempt_id))
 
 

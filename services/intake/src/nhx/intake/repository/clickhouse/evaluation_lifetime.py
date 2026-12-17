@@ -7,7 +7,8 @@ An Evaluation's name can be reused after the Evaluation is deleted, and telemetr
 name, so every read must ignore rows ingested before the live Evaluation's ``created_at``. The
 fragments assume the ``%(evaluation_name_N)s`` placeholders from ``evaluation_name_parameters``
 and, for the joined bounds, a ``scoped_sessions`` CTE exposing ``evaluation_name`` and
-``session_id``.
+``session_id``. The attributed bound instead checks each joined row against the Evaluation it is
+attributed to, for rows whose session id more than one of the read's Evaluations share.
 """
 
 from __future__ import annotations
@@ -85,3 +86,22 @@ def joined_lifetime_sql(
         names = ", ".join(f"%(evaluation_name_{index})s" for index in unbounded)
         parts.append(f"session_id IN (SELECT session_id FROM scoped_sessions WHERE evaluation_name IN ({names}))")
     return " AND (" + " OR ".join(parts) + ")"
+
+
+def attributed_lifetime_sql(
+    time_expr: str,
+    evaluation_name_expr: str,
+    evaluation_names: list[str],
+    created_after_by_name: dict[str, datetime | None],
+) -> str:
+    """Restrict joined rows to the lifetime of the Evaluation they are attributed to.
+
+    A session id can belong to several of the read's Evaluations, so bounding by the row's own session would admit
+    it under the oldest of their lifetimes. A name without a bound keeps every row.
+    """
+    branches = [
+        f"{evaluation_name_expr} = %(evaluation_name_{index})s, {time_expr.format(index=index)}"
+        for index, name in enumerate(evaluation_names)
+        if created_after_by_name[name] is not None
+    ]
+    return f" AND multiIf({', '.join(branches)}, 1)" if branches else ""

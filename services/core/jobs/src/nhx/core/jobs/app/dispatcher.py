@@ -363,24 +363,20 @@ class JobDispatcher:
                     raise JobSecretValidationError(
                         "A gateway credential or input fileset is not accessible to the caller."
                     ) from exc
-            if not step.environment:
-                continue
-            for env_var in step.environment:
-                if env_var.from_secret:
-                    secret_ref = parse_entity_ref(env_var.from_secret.name, default_workspace=job_workspace)
-                    workspace, secret_name = secret_ref.workspace, secret_ref.name
-                    try:
-                        await self.secrets.get_secret(name=secret_name, workspace=workspace)
-                    except ClientNotFoundError as exc:
-                        raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
-                    except ClientPermissionDeniedError as exc:
-                        raise JobSecretValidationError(
-                            f"User does not have access to secret '{workspace}/{secret_name}'."
-                        ) from exc
-                    except (BadRequestError, UnprocessableEntityError) as exc:
-                        raise JobSecretValidationError(
-                            f"Invalid Secret reference '{workspace}/{secret_name}'."
-                        ) from exc
+            secret_ids: dict[str, str | None] = {}
+            for ref in step.declared_secrets(job_workspace):
+                workspace, secret_name = ref.split("/", 1)
+                try:
+                    secret_ids[ref] = (await self.secrets.get_secret(name=secret_name, workspace=workspace)).id
+                except ClientNotFoundError as exc:
+                    raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
+                except ClientPermissionDeniedError as exc:
+                    raise JobSecretValidationError(
+                        f"User does not have access to secret '{workspace}/{secret_name}'."
+                    ) from exc
+                except (BadRequestError, UnprocessableEntityError) as exc:
+                    raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
+            step.secret_ids = secret_ids
 
     async def create_job(
         self,
@@ -1803,6 +1799,8 @@ class JobDispatcher:
             raise JobOperationConflictError(
                 f"Cannot rerun job '{job_entity.name}': storage has been reclaimed. Create a new job."
             )
+
+        await self.validate_job_secrets(job_entity.platform_spec, job_entity.workspace)
 
         for step in await self._list_all_entities(
             HelixJobStep, filter_obj={"attempt_id": attempt.id}, workspace=workspace

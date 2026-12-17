@@ -106,6 +106,10 @@ const getModelRouteParamsFromEntityRef = (model: NamedEntityRef): ModelRoutePara
   return { modelNamespace: workspace, modelName: name };
 };
 
+export const getCustomizationRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.customization, { workspace });
+};
+
 export const getCustomizationJobListRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.customizationJobList, { workspace });
 };
@@ -691,6 +695,10 @@ export const getGenerateJobReportRoute = (workspace: string, safeSynthesizerJobN
   });
 };
 
+export const getDataDesignerRoute = (workspace: string) => {
+  return generatePath(ROUTES.workspace.dataDesigner, { workspace });
+};
+
 export const getDataDesignerJobListRoute = (workspace: string) => {
   return generatePath(ROUTES.workspace.dataDesignerJobList, { workspace });
 };
@@ -725,6 +733,16 @@ export const getNewAnonymizerRoute = (workspace: string) => {
 
 export const getAnonymizerJobRoute = (workspace: string, anonymizerJobName: string) => {
   return generatePath(ROUTES.workspace.anonymizerJob, { workspace, anonymizerJobName });
+};
+
+export const getAnonymizerEvaluateJobRoute = (
+  workspace: string,
+  anonymizerEvaluateJobName: string
+) => {
+  return generatePath(ROUTES.workspace.anonymizerEvaluateJob, {
+    workspace,
+    anonymizerEvaluateJobName,
+  });
 };
 
 export const getModelChatRoute = (model: NamedEntityRef) => {

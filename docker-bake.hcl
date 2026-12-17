@@ -203,9 +203,9 @@ variable "MAGI_ATTENTION_COMMIT" {
   default = "2ed6ff5e2b0807325eff82e29617d7c57c662353"
 }
 
-# nvidia-nvshmem-cu13 that magi-attention-wheel builds against and nhx-automodel-base ships; the
-# wheel's RPATH points at it, so both targets take this one value. Keep in sync with the NVSHMEM
-# pin in Automodel's docker/Dockerfile.
+# nvidia-nvshmem-cu13 that magi-attention-wheel and nhx-automodel-base's DeepEP build against, and
+# that nhx-automodel-base ships; their RPATHs point at it, so both targets take this one value. Keep
+# in sync with the NVSHMEM pin in Automodel's docker/Dockerfile, which its deepep.patch targets.
 variable "NVSHMEM_VERSION" {
   default = "3.6.5"
 }

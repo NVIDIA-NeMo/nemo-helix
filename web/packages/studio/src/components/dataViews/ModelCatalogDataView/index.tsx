@@ -2,24 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import type { UseBaseModelsResult } from '@nemo/common/src/api/entity-store/useBaseModels';
+import {
+  useBaseModelsCount,
+  type UseBaseModelsResult,
+} from '@nemo/common/src/api/entity-store/useBaseModels';
 import * as DataView from '@nemo/common/src/components/DataView/internal';
-import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import {
+  StudioDataView,
+  type StudioDataViewTab,
+} from '@nemo/common/src/components/DataView/StudioDataView';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import type { StudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import { getModelEntityChatStatus } from '@nemo/common/src/utils/models';
+import { FINE_TUNABLE_MODEL_FILTER, getModelEntityChatStatus } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Checkbox, Flex, Select, Spinner, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { Flex, Select, Spinner } from '@nvidia/foundations-react-core';
 import { BaseModelCard } from '@studio/components/BaseModelCard';
 import {
-  CUSTOMIZABLE_FILTER_ID,
-  FINE_TUNABLE_KEY,
-  makeFilterColumns,
-} from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
+  ALL_MODELS_TAB,
+  FINE_TUNABLE_TAB,
+} from '@studio/components/dataViews/ModelCatalogDataView/catalogTabs';
+import { makeFilterColumns } from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
 import { VirtualizedCardGrid } from '@studio/components/VirtualizedCardGrid';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
-import { tooltipClassName } from '@studio/styles/common';
 import { useMemo, useRef, type FC } from 'react';
 
 const SORT_OPTIONS = [
@@ -60,22 +65,23 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const makeColumns = useMemo(() => makeFilterColumns(workspace), [workspace]);
 
-  const customizableChecked = CUSTOMIZER_ENABLED
-    ? !!(
-        dataViewState.columnFiltering.state.find((f) => f.id === CUSTOMIZABLE_FILTER_ID)?.value as
-          | Partial<Record<typeof FINE_TUNABLE_KEY, true>>
-          | undefined
-      )?.[FINE_TUNABLE_KEY]
-    : false;
+  const allModelsTotal = useBaseModelsCount({ workspace, enabled: CUSTOMIZER_ENABLED });
+  const fineTunableTotal = useBaseModelsCount({
+    workspace,
+    filter: FINE_TUNABLE_MODEL_FILTER,
+    enabled: CUSTOMIZER_ENABLED,
+  });
+  const tabs = useMemo<StudioDataViewTab[]>(
+    () => [
+      { value: ALL_MODELS_TAB, label: 'All', total: allModelsTotal },
+      { value: FINE_TUNABLE_TAB, label: 'Fine-tunable', total: fineTunableTotal },
+    ],
+    [allModelsTotal, fineTunableTotal]
+  );
 
-  const handleCustomizableToggle = (checked: boolean) => {
-    dataViewState.columnFiltering.set((prev) => {
-      const others = prev.filter((f) => f.id !== CUSTOMIZABLE_FILTER_ID);
-      if (!checked) {
-        return others;
-      }
-      return [...others, { id: CUSTOMIZABLE_FILTER_ID, value: { [FINE_TUNABLE_KEY]: true } }];
-    });
+  const clearFilters = () => {
+    dataViewState.resetFilters();
+    dataViewState.tab.set(ALL_MODELS_TAB);
   };
 
   const sortSelectValue = dataViewState.sorting.state[0]
@@ -90,40 +96,9 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
       makeColumns={makeColumns}
       searchField="name"
       scrollContainerRef={scrollContainerRef}
+      tabs={CUSTOMIZER_ENABLED ? tabs : undefined}
       toolbarSlotEnd={
         <Flex gap="density-md" align="center">
-          {CUSTOMIZER_ENABLED && (
-            <Tooltip
-              slotContent={
-                <div className={tooltipClassName}>
-                  <Text>
-                    Show only models that can be fine-tuned. Inference-only models (e.g. from custom
-                    providers) are hidden.
-                  </Text>
-                </div>
-              }
-              side="bottom"
-            >
-              <Flex
-                align="center"
-                className="h-10 shrink-0 px-density-md rounded-md border border-base bg-surface-raised"
-              >
-                <Checkbox
-                  attributes={{
-                    CheckboxInput: { id: 'base-models-filter-customizable' },
-                    Label: {
-                      htmlFor: 'base-models-filter-customizable',
-                      // "Fine-tunable" otherwise wraps at the hyphen when the toolbar is tight.
-                      className: 'whitespace-nowrap',
-                    },
-                  }}
-                  checked={customizableChecked}
-                  slotLabel="Fine-tunable"
-                  onCheckedChange={(checked) => handleCustomizableToggle(!!checked)}
-                />
-              </Flex>
-            </Tooltip>
-          )}
           <Select
             className="w-fit"
             items={SORT_OPTIONS}
@@ -155,7 +130,7 @@ export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
             <EntityEmptyState
               entity="baseModels"
               variant="no-results"
-              onClearFilters={dataViewState.resetFilters}
+              onClearFilters={clearFilters}
             />
           ) : (
             <EntityEmptyState entity="baseModels" variant="first-use" />
