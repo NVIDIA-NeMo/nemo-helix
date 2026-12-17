@@ -82,13 +82,15 @@ To serve the output when the job finishes, add `deployment_config`: `"default/<c
 
 **4. Submit and poll**
 
+Run the poll command from the skill directory (the directory containing `SKILL.md`); the other commands here work from any directory.
+
 ```bash
 nemo customization automodel --job-json /tmp/job.json --workspace default > /tmp/automodel-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/automodel-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
+bash scripts/poll_customization_job.sh "$JOB"   # submit above has no `--wait`, so this is the waiting step
 ```
 
-The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. Exit 1 also means `get-status` itself failed (a network or auth error, for example), and then the job may still be running: run `nemo jobs get-status "$JOB"` before reporting failure or re-submitting. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 Or poll manually: `nemo jobs get-status "$JOB"` every 30–60s.
 
@@ -132,13 +134,15 @@ If the model uses `messages` chat format (preferred when the tokenizer has a cha
 
 **4. Submit and poll**
 
+Run the poll command from the skill directory (the directory containing `SKILL.md`); the other commands here work from any directory.
+
 ```bash
 nemo customization unsloth --job-json /tmp/job.json --workspace default > /tmp/unsloth-submit.json
 JOB=$(python3 -c "import json;print(json.load(open('/tmp/unsloth-submit.json'))['name'])")
-bash scripts/poll_customization_job.sh "$JOB"   # path relative to the skill directory; submit above has no `--wait`, so this is the waiting step
+bash scripts/poll_customization_job.sh "$JOB"   # submit above has no `--wait`, so this is the waiting step
 ```
 
-The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
+The poll script exits 0 on `completed` and 1 on `error` or `cancelled`. Exit 1 also means `get-status` itself failed (a network or auth error, for example), and then the job may still be running: run `nemo jobs get-status "$JOB"` before reporting failure or re-submitting. It exits **3** on an `ALERT:` (a health problem) while the job is **still running**: show the user the alert and ask whether to cancel (`nemo jobs cancel "$JOB"`) or keep going, then re-run it with `"$JOB" 15 --continue-on-alert`. Report every `WARN:` line it prints.
 
 If submit fails on an unknown profile, re-list execution profiles and pass `--profile <name>` on submit (default is `gpu`).
 
