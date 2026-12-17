@@ -419,6 +419,8 @@ jobs:
         token_expiration_seconds: 600
         # Audience for the projected service account token. Defaults to auth.oidc.workload.client_id, then 'nemo-helix'.
         token_audience:
+      # Wait for a Pod to fail before creating a replacement. Unset keeps the cluster default.
+      pod_replacement_policy:
       # Name of the KAI Scheduler queue the job runs in. It is set as the `kai.scheduler/queue` label on the Job and its pods. Unset adds no label. The Helm chart sets it from `scheduling.kai.queue`.
       queue:
       # Seconds a step may stay pending once its pods exist, for example while a node autoscaler adds nodes. Replaces `ttl_seconds_before_active` when longer. Unset keeps `ttl_seconds_before_active`.

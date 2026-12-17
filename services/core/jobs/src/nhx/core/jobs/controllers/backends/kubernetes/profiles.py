@@ -85,6 +85,11 @@ class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileC
 class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     """Configuration for Kubernetes execution environment."""
 
+    pod_replacement_policy: Literal["Failed"] | None = Field(
+        default=None,
+        description="Wait for a Pod to fail before creating a replacement. Unset keeps the cluster default.",
+    )
+
     queue: str | None = Field(
         default=None,
         description="Name of the KAI Scheduler queue the job runs in. It is set as the `kai.scheduler/queue` label on "

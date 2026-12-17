@@ -836,6 +836,8 @@ class _AgentEvalJobBase(NemoJob):
     ) -> dict:
         """Run the agent evaluation with one platform client color chosen by the concrete class."""
         spec = AgentEvalSpec.model_validate(config)
+        if isinstance(spec.target, GymRunnerTarget):
+            spec.target.require_start_window()
         prepare_ctx = PrepareContext(
             storage_root=ctx.storage.persistent,
             client=platform_client if isinstance(platform_client, NemoClient) else None,
@@ -880,6 +882,8 @@ class _AgentEvalJobBase(NemoJob):
                 ),
                 fabric_progress=trial_counter if isinstance(spec.target, FabricRunnerTarget) else None,
             )
+            if isinstance(spec.target, GymRunnerTarget):
+                spec.target.require_start_window()
             bundle_dir = ctx.storage.persistent / AGENT_BUNDLE_DIR
             if bundle_dir.exists():
                 shutil.rmtree(bundle_dir)

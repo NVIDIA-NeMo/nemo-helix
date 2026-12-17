@@ -16,6 +16,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self, TypeAlias
 
 # Imported for their registration side effects: each module registers its bundle
@@ -45,7 +46,17 @@ from nhx_evals_sdk.agent_eval.tasks import SemanticView
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 from nhx_evals_sdk.values import Agent, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel, SecretRef
 from nhx_evals_sdk.values.agents import AgentBase
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    JsonValue,
+    Tag,
+    field_validator,
+    model_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -690,6 +701,16 @@ class GymRunnerTarget(_EvalTarget):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kind: Literal["gym"] = "gym"
+    start_not_after: AwareDatetime | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Latest time a Gym worker may start, including the time zone. Does not stop a running episode.",
+    )
+
+    def require_start_window(self) -> None:
+        if self.start_not_after is not None and datetime.now(UTC) > self.start_not_after:
+            raise TimeoutError("Gym worker arrived after start_not_after")
+
     environment: FilesetRef | None = Field(
         default=None,
         description="Environment FileSet containing a native-v1 or wheels-v1 Gym package. "

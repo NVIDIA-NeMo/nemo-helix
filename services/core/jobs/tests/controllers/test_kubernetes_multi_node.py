@@ -446,3 +446,14 @@ def test_a_step_waiting_for_nodes_gets_the_capacity_ttl(
     else:
         assert update.status == HelixJobStatus.ERROR
         assert expected in update.error_details["message"]
+
+
+@pytest.mark.parametrize("policy", [None, "Failed"])
+def test_opt_in_waits_for_terminated_pod_before_replacement(kai_backend, test_step_pending, policy):
+    kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
+        update={"pod_replacement_policy": policy}
+    )
+    kai_backend.schedule(_provider(num_nodes=1), test_step_pending)
+    spec = _created_job(kai_backend).spec
+    assert spec.backoff_limit == 0
+    assert spec.pod_replacement_policy == policy
