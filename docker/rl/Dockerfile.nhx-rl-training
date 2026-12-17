@@ -51,14 +51,24 @@ RUN UV_CACHE_DIR=/root/.cache/uv \
 # base doesn't have are still installed fresh. `| grep '==' ` drops git/URL installs (TE, flash-attn,
 # mamba) from the overrides — the glue never requests those, so they stay untouched anyway.
 #
-# OpenTelemetry is the exception: its frozen lines are replaced by docker/rl/opentelemetry-overrides.txt,
-# which pins one matched release line (see that file for why).
+# The driver imports Helix auth routing, which needs a newer FastAPI than the RL base.
+# Constrain FastAPI to the Helix lock (rather than overriding package requirements).
+# Ray worker and Gym server environments keep their own pins. OpenTelemetry also
+# needs a matched release line; see docker/rl/opentelemetry-overrides.txt.
 #
 # nemo-sandboxed-gym is not a dependency of nhx-rl. The base skips the published
 # wheel that NeMo-RL's nemo_gym extra pins, so this is the only install. The driver
 # venv gets the in-tree package here. The nemo_gym worker venvs get the same tree
 # in the following step.
-#
+RUN --mount=type=bind,source=uv.lock,target=/tmp/helix-uv.lock,readonly \
+    /opt/nemo_rl_venv/bin/python - > /tmp/driver-constraints.txt <<'PY'
+import tomllib
+
+with open("/tmp/helix-uv.lock", "rb") as lock:
+    (version,) = (p["version"] for p in tomllib.load(lock)["package"] if p["name"] == "fastapi")
+print(f"fastapi=={version}")
+PY
+
 # UV_CACHE_DIR is overridden to the build-only mount here: the base sets it to /opt/uv_cache, which
 # this step must not write into (that cache is shipped read-only, see below).
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -67,11 +77,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_CACHE_DIR=/root/.cache/uv \
     uv-glue pip freeze --python /opt/nemo_rl_venv/bin/python --exclude-editable \
     | grep -E '^[A-Za-z0-9._-]+==' \
-    | grep -Ev '^opentelemetry-' > /tmp/base-overrides.txt && \
+    | grep -Ev '^(opentelemetry-|fastapi==)' > /tmp/base-overrides.txt && \
     grep -Ev '^[[:space:]]*(#|$)' /tmp/opentelemetry-overrides.txt >> /tmp/base-overrides.txt && \
     UV_CACHE_DIR=/root/.cache/uv \
     uv-glue pip install --python /opt/nemo_rl_venv/bin/python --no-cache \
-    --overrides /tmp/base-overrides.txt \
+    --overrides /tmp/base-overrides.txt --constraints /tmp/driver-constraints.txt \
     -e /app/packages/filesets \
     -e /app/packages/nemo_helix_plugin \
     -e /app/packages/nemo_helix_ext \
@@ -134,6 +144,9 @@ ENTRYPOINT ["/opt/venv/bin/python"]
 CMD ["-m", "nhx.rl.tasks.training", "--help"]
 
 USER ${USER_UID}:${USER_GID}
+
+# Catch driver dependency mismatches even on builds that only publish the runtime target.
+RUN --network=none /opt/venv/bin/python -c 'from nhx.rl.tasks.training.runner import TrainingRunner'
 
 # GRPO also uses this image as its offline Gym sandbox. Seed the *runtime*
 # user's cache from each image Gym server's own lock, not the RL driver's lock.
