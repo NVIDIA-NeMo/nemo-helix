@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import os
 import re
 from abc import ABC, abstractmethod
 from bisect import bisect_right
@@ -50,6 +51,7 @@ from nhx.common.jobs.constants import (
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
     TASK_CONFIG_ENVVAR,
 )
+from nhx.common.observability.otel import settings as otel_settings
 from nhx.common.platform_endpoint import parse_platform_endpoint
 from nhx.core.jobs.app.constants import DEFAULT_PROFILE as DEFAULT_PROFILE
 from nhx.core.jobs.app.constants import DEFAULT_PROVIDER as DEFAULT_PROVIDER
@@ -374,6 +376,47 @@ def _job_runtime_base_url(platform_config: HelixConfig) -> str:
         return service_discovery_url
 
     return platform_config.base_url
+
+
+def get_job_log_export_envvars(
+    environment_names: Iterable[str],
+    step_environment: Iterable[HelixJobEnvironmentVariable],
+) -> dict[str, str]:
+    """Inherit the deployment's log export defaults for managed task processes."""
+    names = set(environment_names)
+    names.update(variable.name for variable in step_environment)
+    # Keep an explicitly configured workload exporter together, including any
+    # headers retrieved by the launcher. Mixing it with the deployment endpoint
+    # could send workload credentials to a different destination.
+    if any(
+        name == "OTEL_LOGS_EXPORTER"
+        or (
+            name.startswith("OTEL_EXPORTER_OTLP_")
+            and not name.startswith(("OTEL_EXPORTER_OTLP_METRICS_", "OTEL_EXPORTER_OTLP_TRACES_"))
+        )
+        for name in names
+    ):
+        return {}
+
+    if (
+        otel_settings.otel_logs_exporter != "otlp"
+        or otel_settings.otel_sdk_disabled
+        or not otel_settings.otel_python_log_auto_instrumentation
+    ):
+        # A task image may already set an exporter. Apply the disabled default
+        # explicitly without changing the task's trace and metric settings.
+        return {"OTEL_LOGS_EXPORTER": "none"}
+
+    env = {
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": otel_settings.logs_export_protocol,
+    }
+    if endpoint := otel_settings.logs_export_endpoint:
+        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = endpoint
+    insecure = os.getenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", os.getenv("OTEL_EXPORTER_OTLP_INSECURE"))
+    if insecure is not None:
+        env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] = insecure
+    return env
 
 
 def get_job_runtime_shared_envvars(

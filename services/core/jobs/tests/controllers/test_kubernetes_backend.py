@@ -29,6 +29,8 @@ from nhx.common.jobs.constants import (
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
 )
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.common.observability.otel import OTELSettings
+from nhx.common.observability.otel import settings as otel_settings
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.constants import (
     JOB_EXECUTION_BACKEND_LABEL,
@@ -1299,6 +1301,159 @@ def test_kubernetes_job_profile_environment_applied(
     assert [
         env.value for env in main_container.env if env.name == NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
     ] == [task_io_endpoint or ""]
+
+
+@pytest.fixture
+def deployment_otel_settings(monkeypatch: pytest.MonkeyPatch) -> OTELSettings:
+    defaults = OTELSettings.model_construct()
+    for name in (
+        "otel_logs_exporter",
+        "otel_sdk_disabled",
+        "otel_python_log_auto_instrumentation",
+        "otel_exporter_otlp_endpoint",
+        "otel_exporter_otlp_protocol",
+        "otel_exporter_otlp_insecure",
+        "otel_exporter_otlp_logs_endpoint",
+        "otel_exporter_otlp_logs_protocol",
+    ):
+        monkeypatch.setattr(otel_settings, name, getattr(defaults, name))
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_INSECURE", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", raising=False)
+    return otel_settings
+
+
+@pytest.mark.parametrize(
+    ("settings_overrides", "expected_endpoint", "expected_protocol", "expected_insecure"),
+    [
+        pytest.param(None, None, None, None, id="default"),
+        pytest.param({"otel_logs_exporter": "none"}, None, None, None, id="exporter-none"),
+        pytest.param({"otel_sdk_disabled": True}, None, None, None, id="sdk-disabled"),
+        pytest.param({"otel_python_log_auto_instrumentation": False}, None, None, None, id="python-handler-disabled"),
+        pytest.param({}, "https://collector.example:4318/otlp/v1/logs", "http/protobuf", None, id="http-base"),
+        pytest.param(
+            {
+                "otel_exporter_otlp_protocol": "grpc",
+                "otel_exporter_otlp_logs_protocol": "http/protobuf",
+                "otel_exporter_otlp_logs_endpoint": "https://logs.example:4318/custom/logs",
+            },
+            "https://logs.example:4318/custom/logs",
+            "http/protobuf",
+            None,
+            id="logs-specific-http",
+        ),
+        pytest.param(
+            {
+                "otel_exporter_otlp_logs_protocol": "grpc",
+                "otel_exporter_otlp_logs_endpoint": "collector.example:4317",
+                "otel_exporter_otlp_insecure": True,
+            },
+            "collector.example:4317",
+            "grpc",
+            "true",
+            id="grpc-insecure",
+        ),
+    ],
+)
+def test_kubernetes_job_inherits_deployment_log_export(
+    kubernetes_job,
+    cpu_execution_provider,
+    test_step_pending,
+    deployment_otel_settings,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_overrides: dict[str, str | bool] | None,
+    expected_endpoint: str | None,
+    expected_protocol: str | None,
+    expected_insecure: str | None,
+):
+    if settings_overrides is not None:
+        deployment_otel_settings.otel_logs_exporter = "otlp"
+        deployment_otel_settings.otel_exporter_otlp_protocol = "http/protobuf"
+        deployment_otel_settings.otel_exporter_otlp_endpoint = "https://collector.example:4318/otlp/"
+        for name, value in settings_overrides.items():
+            setattr(deployment_otel_settings, name, value)
+        if deployment_otel_settings.otel_exporter_otlp_insecure:
+            monkeypatch.setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "X-Controller=general")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "X-Controller=logs")
+    traces_endpoint = "https://workload.example:4318/v1/traces"
+    test_step_pending.step_spec.environment.append(
+        HelixJobEnvironmentVariable(name="OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", value=traces_endpoint)
+    )
+
+    kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
+
+    pod = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"].spec.template.spec
+    env = pod.containers[0].env
+    expected = {
+        "OTEL_LOGS_EXPORTER": "otlp" if expected_endpoint else "none",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": expected_endpoint,
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": expected_protocol,
+        "OTEL_EXPORTER_OTLP_LOGS_INSECURE": expected_insecure,
+    }
+    for name, value in expected.items():
+        assert [var.value for var in env if var.name == name] == ([] if value is None else [value])
+
+    uid_sources = [var.value_from.field_ref.field_path for var in env if var.name == "NHX_K8S_POD_UID"]
+    assert uid_sources == (["metadata.uid"] if expected_endpoint else [])
+    env_by_name = {var.name: var.value for var in env}
+    assert env_by_name["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == traces_endpoint
+    assert not set(env_by_name) & {
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_INSECURE",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    }
+    assert env_by_name[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].endswith(
+        "/apis/files/v2/workspaces/default/filesets/test-logs-fileset/otlp/v1/logs"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "value"),
+    [
+        pytest.param("profile", "OTEL_EXPORTER_OTLP_ENDPOINT", "https://workload.example:4317", id="profile-endpoint"),
+        pytest.param("profile", "OTEL_EXPORTER_OTLP_HEADERS", "X-Workload=example", id="profile-headers"),
+        pytest.param("step", "OTEL_LOGS_EXPORTER", "otlp", id="step-exporter"),
+        pytest.param("step", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc", id="step-protocol"),
+        pytest.param("step", "OTEL_EXPORTER_OTLP_INSECURE", "false", id="step-general-transport"),
+        pytest.param("secret", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "export-headers", id="step-secret-headers"),
+    ],
+)
+def test_kubernetes_job_keeps_job_owned_log_export(
+    kubernetes_job,
+    cpu_execution_provider,
+    test_step_pending,
+    deployment_otel_settings,
+    source: str,
+    name: str,
+    value: str,
+):
+    deployment_otel_settings.otel_logs_exporter = "otlp"
+    deployment_otel_settings.otel_exporter_otlp_logs_endpoint = "https://collector.example:4317"
+    if source == "profile":
+        kubernetes_job._execution_profile_config.env[name] = value
+    elif source == "step":
+        test_step_pending.step_spec.environment.append(HelixJobEnvironmentVariable(name=name, value=value))
+    else:
+        test_step_pending.step_spec.environment.append(
+            HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name=value))
+        )
+
+    kubernetes_job.schedule(cpu_execution_provider, test_step_pending)
+
+    pod = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"].spec.template.spec
+    env = pod.containers[0].env
+    assert [var.value for var in env if var.name == name] == ([] if source == "secret" else [value])
+    env_by_name = {var.name: var.value for var in env}
+    assert not set(env_by_name) & ({"OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"} - {name})
+    assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env_by_name
+    assert "NHX_K8S_POD_UID" not in env_by_name
+    if source == "secret":
+        assert env_by_name["NEMO_JOB_SECRETS"] == f"{name}=default/{value}"
+    assert env_by_name[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].endswith(
+        "/apis/files/v2/workspaces/default/filesets/test-logs-fileset/otlp/v1/logs"
+    )
 
 
 def test_kubernetes_job_uses_service_discovery_urls_for_job_runtime(
@@ -3310,7 +3465,7 @@ def test_step_pending_with_auth_context() -> HelixJobStepWithContext:
 
 
 def test_kubernetes_job_schedule_with_auth_context(
-    kubernetes_job, cpu_execution_provider, test_step_pending_with_auth_context
+    kubernetes_job, cpu_execution_provider, test_step_pending_with_auth_context, deployment_otel_settings
 ):
     """Test that scheduling sets NHX_PRINCIPAL and launcher OTLP headers when auth_context is present.
 
@@ -3359,7 +3514,7 @@ def test_kubernetes_job_schedule_with_auth_context(
 
     # Verify no globally scoped OTEL header environment variables are set
     assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env_var_names
-    assert "OTEL_LOGS_EXPORTER" not in env_var_names
+    assert env_vars["OTEL_LOGS_EXPORTER"] == "none"
     assert "OTEL_SERVICE_NAME" not in env_var_names
     assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env_var_names
 

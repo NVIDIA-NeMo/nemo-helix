@@ -355,14 +355,10 @@ def initialize_logging(resource: Resource | None = None):
             # NOTE: deferred imports -- only reached when OTEL log export is enabled
             from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 
-            protocol = settings.otel_exporter_otlp_logs_protocol or settings.otel_exporter_otlp_protocol
-            endpoint = settings.otel_exporter_otlp_logs_endpoint or settings.otel_exporter_otlp_endpoint
+            protocol = settings.logs_export_protocol
+            endpoint = settings.logs_export_endpoint
             if protocol == "http/protobuf":
                 exporter_class = _otlp_log_exporter_class("http")
-
-                # HTTP general endpoints are base URLs; signal-specific endpoints are used as-is.
-                if not settings.otel_exporter_otlp_logs_endpoint and endpoint:
-                    endpoint = endpoint.rstrip("/") + "/v1/logs"
             elif protocol == "grpc":
                 exporter_class = _otlp_log_exporter_class("grpc")
             else:

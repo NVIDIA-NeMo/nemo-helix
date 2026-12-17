@@ -49,6 +49,7 @@ from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobExecutionProfileConfig,
     JobUpdate,
+    get_job_log_export_envvars,
     get_logs_endpoint_config_from_fileset,
     step_ttl_seconds_active,
     validate_step_environment,
@@ -649,6 +650,7 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                     env[envvar.name] = envvar.value
 
         env.update(platform_config.to_shared_envvars(loopback_address="localhost"))
+        env.update(get_job_log_export_envvars(env, (spec.environment or ()) if spec else ()))
 
         if step.auth_context:
             auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))

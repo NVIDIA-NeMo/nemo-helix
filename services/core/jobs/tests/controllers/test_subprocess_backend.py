@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import os
 import sys
 import time
@@ -14,6 +15,7 @@ from nemo_helix_plugin.jobs.spec import HelixJobSecretEnvironmentVariableRef
 from nhx.common.auth import AuthContext
 from nhx.common.config import HelixConfig
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.common.observability.otel import settings as otel_settings
 from nhx.core.jobs.app.providers import SubprocessExecutionProvider
 from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable, StepLifecycle
 from nhx.core.jobs.controllers.backends.base import (
@@ -460,6 +462,80 @@ def test_schedule_passes_the_telemetry_opt_out_through(
     )
     assert metadata is not None
     assert metadata.process.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize(
+    ("exporter", "sdk_disabled", "python_logging_enabled", "expected_exporter"),
+    [
+        pytest.param("otlp", False, True, "otlp", id="enabled"),
+        pytest.param("none", False, True, "none", id="exporter-disabled"),
+        pytest.param("otlp", True, True, "none", id="sdk-disabled"),
+        pytest.param("otlp", False, False, "none", id="python-logging-disabled"),
+    ],
+)
+def test_schedule_passes_effective_otlp_log_settings_to_subprocess(
+    mock_nemo_client,
+    tmp_path,
+    mock_platform_config,
+    test_step_pending,
+    monkeypatch,
+    exporter,
+    sdk_disabled,
+    python_logging_enabled,
+    expected_exporter,
+):
+    monkeypatch.setattr(otel_settings, "otel_logs_exporter", exporter)
+    monkeypatch.setattr(otel_settings, "otel_sdk_disabled", sdk_disabled)
+    monkeypatch.setattr(otel_settings, "otel_python_log_auto_instrumentation", python_logging_enabled)
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_endpoint", "http://general.example:4317")
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_endpoint", "http://logs.example:4318/v1/logs")
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_protocol", "http/protobuf")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://general.example:4317")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "Authorization=controller-only")
+
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    child_env_path = tmp_path / "child-env.json"
+    step = _step_with_command(
+        test_step_pending,
+        [
+            sys.executable,
+            "-c",
+            (
+                "import json, os, sys; from pathlib import Path; "
+                "Path(sys.argv[1]).write_text(json.dumps({key: os.environ[key] "
+                "for key in sys.argv[2:] if key in os.environ}))"
+            ),
+            str(child_env_path),
+            "OTEL_LOGS_EXPORTER",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        ],
+    )
+
+    update = _schedule_without_otel_export(backend, step)
+
+    assert update.status == HelixJobStatus.PENDING
+    metadata = backend._process_registry.get(
+        SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
+    )
+    assert metadata is not None
+    assert metadata.process.wait(timeout=5) == 0
+    child_env = json.loads(child_env_path.read_text(encoding="utf-8"))
+    assert child_env.pop(NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR) == (
+        "http://localhost:8080/apis/files/v2/workspaces/default/filesets/test-logs-fileset/otlp/v1/logs"
+    )
+    assert child_env == (
+        {
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://logs.example:4318/v1/logs",
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf",
+        }
+        if expected_exporter == "otlp"
+        else {"OTEL_LOGS_EXPORTER": "none"}
+    )
 
 
 def test_schedule_preserves_uds_otlp_metadata_in_runtime_env(mock_nemo_client, tmp_path, test_step_pending):

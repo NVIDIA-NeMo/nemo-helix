@@ -36,6 +36,7 @@ from nhx.common.jobs.constants import (
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
 )
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.common.observability.otel import settings as otel_settings
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.constants import (
     JOB_ATTEMPT_ID_LABEL,
@@ -383,6 +384,36 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     created_containers[1].start.assert_not_called()
     created_containers[1].remove.assert_called_once_with(force=True)
     created_containers[2].start.assert_called_once()  # job container
+
+
+def test_docker_job_schedule_passes_effective_otlp_log_settings(
+    docker_job, docker_client_mock, test_job_step, monkeypatch
+):
+    monkeypatch.setattr(otel_settings, "otel_logs_exporter", "otlp")
+    monkeypatch.setattr(otel_settings, "otel_sdk_disabled", False)
+    monkeypatch.setattr(otel_settings, "otel_python_log_auto_instrumentation", True)
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_endpoint", "collector.example:4317")
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_protocol", "grpc")
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_endpoint", None)
+    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_protocol", None)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "collector.example:4317")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "Authorization=controller-only")
+
+    placement = docker_job.schedule(test_job_step.step_spec.executor, test_job_step)
+    docker_job._container_run_threadpool.shutdown(wait=True)
+
+    assert placement.status == HelixJobStatus.PENDING
+    env = docker_client_mock.containers.create.call_args.kwargs["environment"]
+    assert env["OTEL_LOGS_EXPORTER"] == "otlp"
+    assert env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] == "collector.example:4317"
+    assert env["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"] == "grpc"
+    assert env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] == "true"
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env
+    assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env
+    assert env[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].endswith(
+        "/apis/files/v2/workspaces/default/filesets/test-logs-fileset/otlp/v1/logs"
+    )
 
 
 def test_docker_job_with_persistence_schedule(docker_job, docker_client_mock, test_job_step_with_persistence):
@@ -3635,7 +3666,7 @@ def test_docker_job_schedule_with_auth_context(docker_job, docker_client_mock, t
 
     # Verify no globally scoped OTEL header environment variables are set
     assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env
-    assert "OTEL_LOGS_EXPORTER" not in env
+    assert env["OTEL_LOGS_EXPORTER"] == "none"
     assert "OTEL_SERVICE_NAME" not in env
     assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env
 

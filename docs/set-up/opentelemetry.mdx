@@ -75,10 +75,17 @@ export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector.example.com:4318/v
 export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
 ```
 
-Replace the example endpoint with one reachable from the emitting process.
 The collector needs an OTLP receiver for the selected protocol and a logs
-pipeline. For the API and controllers, you can also set these variables under
-`telemetry` in your Helm values. Managed job pods use their own environment.
+pipeline. Set these variables under the shared `telemetry` map in your Helm
+values to configure the API and controllers. New managed tasks, including
+Python plugin tasks, inherit the deployment's log exporter, endpoint, protocol,
+and insecure transport setting. Choose a collector endpoint that the tasks can
+reach.
+
+When deployment log export is disabled, new tasks inherit
+`OTEL_LOGS_EXPORTER=none`. Workloads with explicit OTLP log configuration keep
+their settings and supply their own exporter credentials. Helix Task logs
+continue to use the independent Files destination.
 
 `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION` defaults to `true` when unset. Set it to
 `false` to skip installing the OpenTelemetry logging handler.
