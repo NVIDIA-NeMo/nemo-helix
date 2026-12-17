@@ -76,8 +76,8 @@ def with_attribution(request: CreateHelixJobRequest, job_type: str, runner: str 
     )
 
 
-async def first_step(dispatcher: JobDispatcher, job_id: str) -> HelixJobStep:
-    step = await dispatcher.get_current_job_step_by_name(job_id, "basic", DEFAULT_WORKSPACE)
+async def first_step(dispatcher: JobDispatcher, job_id: str, *, workspace: str = DEFAULT_WORKSPACE) -> HelixJobStep:
+    step = await dispatcher.get_current_job_step_by_name(job_id, "basic", workspace)
     assert step is not None
     return step
 
@@ -107,7 +107,15 @@ async def test_saved_submission_attribution_survives_replays_and_never_exports_c
     if runner is not None:
         attribution["runner"] = runner
     assert lifecycle_records(eval_log_exporter) == [
-        {"event": _EVENT, "job_id": job.id, "attempt_seq": 0, "status": status, **attribution}
+        {
+            "event": _EVENT,
+            "job_id": job.id,
+            "workspace": DEFAULT_WORKSPACE,
+            "attempt_id": step.attempt_id,
+            "attempt_seq": 0,
+            "status": status,
+            **attribution,
+        }
         for status in ("active", "completed")
     ]
 
@@ -172,21 +180,24 @@ async def test_attributed_rerun_keeps_job_identity_and_runner(
 ) -> None:
     job = await submit(mock_dispatcher, with_attribution(sample_platform_job_request, "taskset-task", "harbor"))
     step = await first_step(mock_dispatcher, job.id)
+    first_attempt_id = step.attempt_id
     if first_attempt_started:
         step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
     await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
     await mock_dispatcher.rerun_job(job.id, DEFAULT_WORKSPACE)
 
     step = await first_step(mock_dispatcher, job.id)
+    retry_attempt_id = step.attempt_id
+    assert retry_attempt_id != first_attempt_id
     step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
     await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.COMPLETED)
     events = lifecycle_records(eval_log_exporter)
-    first_attempt = [(0, "active"), (0, "error")] if first_attempt_started else [(0, "error")]
-    assert [(event["attempt_seq"], event["status"]) for event in events] == [
-        *first_attempt,
-        (1, "created"),
-        (1, "active"),
-        (1, "completed"),
+    first_attempt_statuses = ("active", "error") if first_attempt_started else ("error",)
+    assert [(event["attempt_id"], event["attempt_seq"], event["status"]) for event in events] == [
+        *((first_attempt_id, 0, status) for status in first_attempt_statuses),
+        (retry_attempt_id, 1, "created"),
+        (retry_attempt_id, 1, "active"),
+        (retry_attempt_id, 1, "completed"),
     ]
     assert {(event["job_id"], event["runner"], event["job_type"]) for event in events} == {
         (job.id, "harbor", "taskset-task")
@@ -219,10 +230,11 @@ async def test_rerun_reports_the_saved_attempt_when_its_first_step_cannot_be_cre
     assert (attempt.seq, attempt.status) == (1, HelixJobStatus.CREATED)
     assert not await mock_dispatcher.has_first_attempt_step(attempt)
     assert [
-        (event["attempt_seq"], event["status"], event["runner"]) for event in lifecycle_records(eval_log_exporter)
+        (event["attempt_id"], event["attempt_seq"], event["status"], event["runner"])
+        for event in lifecycle_records(eval_log_exporter)
     ] == [
-        (0, "error", "gym"),
-        (1, "created", "gym"),
+        (step.attempt_id, 0, "error", "gym"),
+        (attempt.id, 1, "created", "gym"),
     ]
 
 
@@ -233,8 +245,8 @@ async def test_group_retry_reports_only_the_persisted_publication(
     sample_platform_job_request: CreateHelixJobRequest,
     eval_log_exporter: InMemoryLogRecordExporter,
 ) -> None:
-    request = sample_platform_job_request
-    workspace = DEFAULT_WORKSPACE
+    request = sample_platform_job_request.model_copy(update={"project": None})
+    workspace = "system"
     auth_context = AuthContext(principal_id="alice")
     group = await mock_store.create(
         HelixJobGroup(
@@ -250,7 +262,7 @@ async def test_group_retry_reports_only_the_persisted_publication(
     job = await mock_store.get_by_id(HelixJob, member.id)
     initial = await mock_dispatcher.prepare_group_attempt(job, request, "first")
     await mock_dispatcher.publish_group_attempt(job, initial, auth_context)
-    step = await first_step(mock_dispatcher, job.id)
+    step = await first_step(mock_dispatcher, job.id, workspace=workspace)
     await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
 
     job = await mock_store.get_by_id(HelixJob, job.id)
@@ -276,6 +288,8 @@ async def test_group_retry_reports_only_the_persisted_publication(
         {
             "event": _EVENT,
             "job_id": job.id,
+            "workspace": workspace,
+            "attempt_id": retry.id,
             "attempt_seq": 1,
             "status": "created",
             "plugin": "evals",
