@@ -1863,11 +1863,17 @@ def _enable_fileset_sandbox(mocker: MockerFixture) -> None:
     )
 
 
-@pytest.mark.parametrize("image_ref", [None, "registry.example/eval-tasks:custom"])
+@pytest.mark.parametrize("profile", [None, "deepswe-golden"])
+@pytest.mark.parametrize("stage_with_worker_image", [False, True])
+@pytest.mark.parametrize(
+    "image_ref", [None, "registry.example/eval-tasks:custom", "registry.example/nhx-tasks@sha256:" + "a" * 64]
+)
 async def test_compile_gym_environment_adds_staging_step_before_evaluation(
-    mocker: MockerFixture, image_ref: str | None
+    mocker: MockerFixture, image_ref: str | None, stage_with_worker_image: bool, profile: str | None
 ) -> None:
-    _patch_execution_profiles(mocker, [_kubernetes_profile_with_job_storage()])
+    selected = profile or "default"
+    execution_profile = _kubernetes_profile_with_job_storage().model_copy(update={"profile": selected})
+    _patch_execution_profiles(mocker, [execution_profile])
     mocker.patch("nemo_evals.jobs.agent_compiler.config.container_image_ref", image_ref)
     mocker.patch("nemo_evals.jobs.agent_compiler.config.gym_tasks_image", None)
     mocker.patch(
@@ -1875,10 +1881,15 @@ async def test_compile_gym_environment_adds_staging_step_before_evaluation(
         side_effect=lambda name: f"registry.example/{name}:test",
     )
     _enable_fileset_sandbox(mocker)
+    mocker.patch(
+        "nemo_evals.jobs.agent_compiler.config.sandboxed_gym_stage_with_worker_profiles",
+        (selected,) if stage_with_worker_image else ("other",),
+    )
     spec = AgentEvalSpec(tasks=[_task_spec()], target=_gym_environment_target())
 
     compiled = await AgentEvalJob.compile(
         workspace="dev",
+        profile=profile,
         spec=spec,
         entity_client=object(),
         job_name=None,
@@ -1889,12 +1900,13 @@ async def test_compile_gym_environment_adds_staging_step_before_evaluation(
     assert [step.name for step in job_spec.steps] == ["stage-environment", "agent-evaluate"]
     stage, evaluate = job_spec.steps
     stage_container = cast(Any, stage.executor).container
-    assert stage_container.image == "registry.example/nhx-tasks:test"
+    expected_worker = image_ref or "registry.example/nhx-tasks:test"
+    assert stage_container.image == (expected_worker if stage_with_worker_image else "registry.example/nhx-tasks:test")
     assert stage_container.entrypoint == ["python", "-m"]
     assert stage_container.command == ["nemo_evals.tasks.stage_environment"]
     assert stage.config == {"environment": "dev/custom-gym"}
     evaluate_container = cast(Any, evaluate.executor).container
-    assert evaluate_container.image == (image_ref or "registry.example/nhx-tasks:test")
+    assert evaluate_container.image == expected_worker
     assert evaluate_container.entrypoint == ["python", "-m"]
     assert evaluate_container.command == ["nemo_evals.tasks.agent_evaluate"]
     evaluate_config = cast(dict[str, Any], evaluate.config)
