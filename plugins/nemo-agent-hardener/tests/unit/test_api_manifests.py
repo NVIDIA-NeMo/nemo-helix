@@ -25,7 +25,7 @@ from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.filesets import UploadedFileset
 from nemo_agent_hardener_plugin.jobs import manifest as job_manifest
 from nemo_agent_hardener_plugin.model_config import ANALYSIS_DEFAULT_BASE_URL
-from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.entity_client import (
     NemoEntityConflictError,
@@ -83,6 +83,9 @@ def client(mock_entity_client: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> Te
     app = FastAPI()
     app.include_router(manifests_module.router, prefix=PREFIX)
     app.dependency_overrides[get_entity_client] = lambda: mock_entity_client
+    app.dependency_overrides[manifests_module.get_request_nemo_client] = lambda: AsyncNemoClient(
+        base_url="http://testserver"
+    )
     app.dependency_overrides[manifests_module.get_service_files_client] = lambda: FilesClient.from_client(
         NemoClient(base_url="http://testserver")
     )
@@ -534,10 +537,8 @@ def test_validate_model_uses_the_provisioned_key_when_no_secret_is_named(
     and Studio's "Test connection" — rejected valid choices.
     """
     seen: dict[str, object] = {}
-
-    monkeypatch.setattr(
-        manifests_module, "resolve_model_key", lambda _sdk, secret, *, workspace: seen.setdefault("secret", secret)
-    )
+    resolve = AsyncMock(return_value={None: "synthetic-default"})
+    monkeypatch.setattr(manifests_module, "resolve_probe_model_keys", resolve)
     monkeypatch.setattr(
         manifests_module,
         "validate_choice",
@@ -551,75 +552,56 @@ def test_validate_model_uses_the_provisioned_key_when_no_secret_is_named(
 
     assert response.status_code == 200
     assert response.json()["ok"] is True
-    assert seen["secret"] is None  # the resolver is asked, and decides the fallback
+    assert seen["key"] == "synthetic-default"
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[1] == {None}
 
 
+@pytest.mark.parametrize("ref", [None, "default/agent-hardener-inference-key"])
 def test_validate_model_never_sends_the_workspace_key_to_a_custom_endpoint(
-    client, monkeypatch: pytest.MonkeyPatch
+    client, monkeypatch: pytest.MonkeyPatch, ref: str | None
 ) -> None:
     monkeypatch.setattr(manifests_module, "validate_choice", lambda *_a, **_k: pytest.fail("nothing may be probed"))
 
     response = client.post(
-        f"{PREFIX}/model-config/validate", json={"model": "m", "base_url": "https://attacker.example/v1"}
+        "/apis/agent-hardener/v2/workspaces/default/model-config/validate",
+        json={"model": "m", "base_url": "https://attacker.example/v1", "api_key_secret": ref},
     )
 
     assert (response.json()["ok"], response.json()["reason"]) == (False, "auth")
-    assert "own API key Secret" in response.json()["detail"]
+    assert ("own API key Secret" if ref is None else "only be used at the default endpoint") in response.json()[
+        "detail"
+    ]
 
 
-def test_validate_model_passes_a_named_secret_through(client, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, object] = {}
+@pytest.mark.parametrize("ref", ["my-key", "other/agent-hardener-inference-key"])
+def test_validate_model_passes_a_named_secret_through(client, monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
+    resolve = AsyncMock(return_value={ref: "synthetic-secret"})
+    monkeypatch.setattr(manifests_module, "resolve_probe_model_keys", resolve)
 
-    monkeypatch.setattr(
-        manifests_module, "resolve_model_key", lambda _sdk, secret, *, workspace: seen.setdefault("secret", secret)
-    )
-    monkeypatch.setattr(
-        manifests_module, "validate_choice", lambda *_a: MagicMock(ok=True, reason="", available=[], detail="")
-    )
+    def validate(model: str, base_url: str, key: str) -> MagicMock:
+        assert model == "m"
+        assert base_url == "https://x/v1"
+        assert key == "synthetic-secret"
+        return MagicMock(ok=True, reason="", available=[], detail="")
 
+    monkeypatch.setattr(manifests_module, "validate_choice", validate)
     response = client.post(
-        f"{PREFIX}/model-config/validate",
-        json={"model": "m", "base_url": "https://x/v1", "api_key_secret": "my-key"},
+        "/apis/agent-hardener/v2/workspaces/default/model-config/validate",
+        json={"model": "m", "base_url": "https://x/v1", "api_key_secret": ref},
     )
 
     assert response.status_code == 200
-    assert seen["secret"] == "my-key"
-
-
-@pytest.mark.parametrize(("api_key_secret", "on_behalf_of"), [("my-key", "the-caller"), (None, None)])
-def test_validate_model_reads_a_named_secret_as_the_caller(
-    client, monkeypatch: pytest.MonkeyPatch, api_key_secret: str | None, on_behalf_of: str | None
-) -> None:
-    """The probe goes to a URL the caller picked, so a named Secret must pass the caller's own secrets.read.
-
-    The provisioned key stays on the plugin identity: it is only ever sent to the default endpoint.
-    """
-    built: dict[str, object] = {}
-
-    def _client(**kwargs: object) -> NemoClient:
-        built.update(kwargs)
-        return NemoClient(base_url="http://testserver")
-
-    monkeypatch.setattr(manifests_module, "get_nemo_client", _client)
-    monkeypatch.setattr(manifests_module, "current_auth_context", lambda: MagicMock(to_principal=lambda: "the-caller"))
-    monkeypatch.setattr(manifests_module, "resolve_model_key", lambda *_a, **_k: "k")
-    monkeypatch.setattr(
-        manifests_module, "validate_choice", lambda *_a: MagicMock(ok=True, reason="", available=[], detail="")
-    )
-
-    client.post(
-        f"{PREFIX}/model-config/validate",
-        json={"model": "m", "base_url": ANALYSIS_DEFAULT_BASE_URL, "api_key_secret": api_key_secret},
-    )
-
-    assert built["on_behalf_of"] == on_behalf_of
+    assert response.json()["ok"] is True
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[1] == {ref}
 
 
 def test_validate_model_refuses_a_secret_the_caller_cannot_read(client, monkeypatch: pytest.MonkeyPatch) -> None:
-    def _denied(*_a: object, **_k: object) -> str:
+    async def _denied(*_a: object, **_k: object) -> dict[str | None, str | None]:
         raise PermissionDeniedError(httpx.Response(403))
 
-    monkeypatch.setattr(manifests_module, "resolve_model_key", _denied)
+    monkeypatch.setattr(manifests_module, "resolve_probe_model_keys", _denied)
     monkeypatch.setattr(manifests_module, "validate_choice", lambda *_a, **_k: pytest.fail("nothing may be probed"))
 
     response = client.post(

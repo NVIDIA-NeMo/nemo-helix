@@ -61,7 +61,8 @@ from nemo_agent_hardener_plugin.jobs._common import (
     missing_secret_refs,
     missing_secret_refs_message,
     model_key_refs,
-    resolve_model_key,
+    resolve_probe_model_keys,
+    uses_provisioned_key_at_custom_endpoint,
     victim_image_required,
 )
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
@@ -77,10 +78,11 @@ from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
 from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
-from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.authz import CallerKind, path_rule
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_nemo_client
+from nemo_helix_plugin.dependencies import get_nemo_client as get_request_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
@@ -207,42 +209,39 @@ async def get_execution_settings(workspace: str) -> ExecutionSettings:
 @router.post("/model-config/validate", response_model=ValidateModelResponse, tags=["Agent Hardener Manifests"])
 @scope.read
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerManifestPerms.INSPECT])
-async def validate_model_config(workspace: str, body: ValidateModelRequest) -> ValidateModelResponse:
+async def validate_model_config(
+    workspace: str,
+    body: ValidateModelRequest,
+    client: AsyncNemoClient = Depends(get_request_nemo_client),
+) -> ValidateModelResponse:
     """Probe a model choice's endpoint/key (the "Test connection" affordance) and list reachable models.
 
     Resolves the chosen Secret to its value (if any) and lists ``{base_url}/models``. Never leaks the key —
     only the boolean verdict + the reachable model ids come back, so the UI can offer real options.
     """
-    # A named Secret is read as the caller, so the Secrets service applies their `secrets.read`: the probe
-    # goes to a base_url the caller chose, and must not carry a value the caller could not read themselves.
-    caller = current_auth_context()
-    client = get_nemo_client(
-        as_service="agent-hardener",
-        internal=True,
-        on_behalf_of=caller.to_principal() if body.api_key_secret and caller is not None else None,
-    )
-
-    def _validate() -> ValidateModelResponse:
-        # Falls back to the provisioned agent-hardener key when no Secret is named — the documented meaning of
-        # a null `api_key_secret`. Probing with no key at all reported 401 for every model that a run would
-        # in fact reach, which made this endpoint (and Studio's "Test connection") reject valid choices.
-        if needs_own_key(ModelChoice(base_url=body.base_url, api_key_secret=body.api_key_secret)):
-            # Never send the workspace's inference key to an endpoint the caller chose.
-            return ValidateModelResponse(
-                ok=False, reason="auth", detail="this endpoint needs its own API key Secret; set api_key_secret."
-            )
-        try:
-            api_key = resolve_model_key(client, body.api_key_secret, workspace=workspace)
-        except (PermissionDeniedError, NotFoundError):
-            return ValidateModelResponse(
-                ok=False, reason="auth", detail=f"Secret '{body.api_key_secret}' does not exist or you cannot read it."
-            )
-        verdict = validate_choice(body.model, body.base_url, api_key)
+    choice = ModelChoice(base_url=body.base_url, api_key_secret=body.api_key_secret)
+    if uses_provisioned_key_at_custom_endpoint(choice, workspace=workspace):
         return ValidateModelResponse(
-            ok=verdict.ok, reason=verdict.reason, available=verdict.available, detail=verdict.detail
+            ok=False, reason="auth", detail="The provisioned inference key can only be used at the default endpoint."
         )
-
-    return await run_in_threadpool(_validate)
+    if needs_own_key(choice):
+        return ValidateModelResponse(
+            ok=False, reason="auth", detail="this endpoint needs its own API key Secret; set api_key_secret."
+        )
+    ref = body.api_key_secret or None
+    try:
+        keys = await resolve_probe_model_keys(client, {ref}, workspace=workspace)
+    except PermissionError as exc:
+        return ValidateModelResponse(ok=False, reason="auth", detail=str(exc))
+    except (AuthenticationError, PermissionDeniedError, NotFoundError):
+        name = ref or "the provisioned inference key"
+        return ValidateModelResponse(
+            ok=False, reason="auth", detail=f"Secret '{name}' does not exist or you cannot read it."
+        )
+    verdict = await run_in_threadpool(validate_choice, body.model, body.base_url, keys[ref])
+    return ValidateModelResponse(
+        ok=verdict.ok, reason=verdict.reason, available=verdict.available, detail=verdict.detail
+    )
 
 
 @router.post("/manifests/inspect-agent", response_model=InspectAgentResponse, tags=["Agent Hardener Manifests"])
