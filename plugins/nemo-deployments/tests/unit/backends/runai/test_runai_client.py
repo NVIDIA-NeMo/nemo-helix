@@ -49,3 +49,11 @@ def test_responses_treat_null_as_absent() -> None:
         {"id": "1", "name": "n", "type": "Inference", "projectId": 1, "phase": None, "conditions": None}
     )
     assert (workload.phase, workload.conditions) == ("Unknown", [])
+
+
+@pytest.mark.asyncio
+async def test_token_is_reminted_when_less_than_min_ttl_is_left() -> None:
+    tokens = iter(["a", "b"])
+    body = lambda request: httpx.Response(200, json={"accessToken": next(tokens), "expiresIn": 1800})  # noqa: E731
+    client = RunaiClient("https://x", "i", "s", transport=httpx.MockTransport(body))
+    assert [await client.token(60), await client.token(60), await client.token(3600)] == ["a", "a", "b"]

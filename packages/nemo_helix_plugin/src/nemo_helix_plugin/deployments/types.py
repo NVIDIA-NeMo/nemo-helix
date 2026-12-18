@@ -216,6 +216,8 @@ class Endpoint(BaseModel):
     name: str
     url: str
     protocol: EndpointProtocol = "http"
+    auth_secret: str | None = None
+    """Platform secret, in the deployment's workspace, holding the bearer token callers must send."""
 
 
 class StatusEvent(BaseModel):
