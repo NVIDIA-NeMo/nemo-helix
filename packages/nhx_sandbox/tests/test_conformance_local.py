@@ -17,8 +17,20 @@ from nhx_sandbox.core.backend import SandboxSpec
 from nhx_sandbox.egress import EgressPolicy, EgressRule
 
 # The image's USER decides who the local backend runs as, so there's no backend-wide uid to check, and
-# no egress probe is given because the local backend doesn't enforce egress.
-EXPECTED_SKIPS = {"workload_user", "egress_denied_by_default"}
+# no egress probe is given because the local backend doesn't enforce egress. It runs one container per
+# sandbox, so the cases that run helpers are skipped too.
+EXPECTED_SKIPS = {
+    "workload_user",
+    "egress_denied_by_default",
+    "service_reachable_by_name",
+    "service_run_once_before_main",
+    "service_shared_volume",
+    "service_exec",
+    "service_read_file",
+    "service_read_folder",
+    "service_main_env",
+    "service_read_only_volume",
+}
 
 
 async def test_local_backend_passes_the_conformance_suite(tmp_path: Path) -> None:
