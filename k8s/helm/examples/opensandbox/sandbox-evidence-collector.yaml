@@ -116,5 +116,6 @@ spec:
           hostPath: {path: /var/log/pods, type: Directory}
         - name: tetragon
           hostPath: {path: /var/log/tetragon, type: DirectoryOrCreate}
+        # On the node, so a collector restart or rollout keeps what it holds for pods that are already gone.
         - name: spool
-          emptyDir: {sizeLimit: 2Gi}
+          hostPath: {path: /var/lib/nemo-sandbox-evidence, type: DirectoryOrCreate}

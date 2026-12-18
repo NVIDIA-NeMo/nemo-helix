@@ -9,6 +9,7 @@ Runs as a DaemonSet with ``python3`` on this file mounted from the extension Con
 * copies new lines from each such pod's audit sidecar log under ``/var/log/pods``, which the kubelet deletes with the
   pod,
 * reads new lines from the Tetragon JSON export, following it across rotation, and keeps the events of those pods,
+  each with its process's and parent's ``pod`` cut to the container name (the pod is described once, beside them),
 * samples Tetragon's event-loss counters when a pod is first seen and once it is gone, so a reader can tell whether
   the node lost kernel events while the pod ran.
 
@@ -16,7 +17,7 @@ Runs as a DaemonSet with ``python3`` on this file mounted from the extension Con
 ``since``, as ``{"evidence": {...}, "signature": hex}``: HMAC-SHA256 under ``KEY_FILE`` over the canonical JSON of
 ``evidence`` (sorted keys, no spaces). Anything the collector could not see is listed under ``gaps``.
 
-Spooled data lives in ``SPOOL`` (an ``emptyDir``), so it survives a container restart but not a rescheduled pod.
+Spooled data lives in ``SPOOL``; mount it from the node so it survives the collector pod being replaced.
 """
 
 import calendar
@@ -49,6 +50,8 @@ TOKEN_FILE = ENV.get("TOKEN_FILE", "/var/run/nemo-sandbox-evidence/token")
 PORT = int(ENV.get("PORT", "8090"))
 POLL_S = float(ENV.get("POLL_S", "2"))
 RETAIN_S = float(ENV.get("RETAIN_S", "86400"))
+#: A pod's creationTimestamp has whole seconds, and ``since`` comes from the caller's clock, not the API server's.
+SINCE_SLACK_S = 5.0
 API = ENV.get("KUBERNETES_API", "https://kubernetes.default.svc")
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 #: Tetragon counters that move when the node drops kernel events before they reach the export.
@@ -300,7 +303,13 @@ class Collector:
                     labels = pod.get("pod_labels") or {}
                     if pod.get("namespace") != NAMESPACE or LABEL not in labels or not pod.get("uid"):
                         continue
-                    batches.setdefault(pod["uid"], []).append(line)
+                    uid = pod["uid"]
+                    for process in (body.get("process"), body.get("parent")):
+                        if process and process.get("pod"):
+                            process["pod"] = {
+                                "container": {"name": (process["pod"].get("container") or {}).get("name")}
+                            }
+                    batches.setdefault(uid, []).append(json.dumps(event, separators=(",", ":")).encode() + b"\n")
                     held += 1
                     if held >= 1000:
                         self.append_events(batches)
@@ -327,7 +336,11 @@ class Collector:
         pods = []
         for uid in sorted(os.listdir(f"{SPOOL}/pods")):
             meta = self.meta(uid)
-            if meta is None or meta["pod"]["labels"].get(LABEL) != job or created_epoch(meta["pod"]) < since:
+            if (
+                meta is None
+                or meta["pod"]["labels"].get(LABEL) != job
+                or created_epoch(meta["pod"]) < since - SINCE_SLACK_S
+            ):
                 continue
             directory = self.pod_dir(uid)
             pods.append(

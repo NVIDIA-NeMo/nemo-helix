@@ -84,6 +84,7 @@ def test_collector_keeps_a_gone_pods_audit_and_kernel_events_across_export_rotat
         "/usr/bin/curl",
         "/usr/bin/python3",
     ]
+    assert entry["tetragon_events"][0]["process_exec"]["process"]["pod"] == {"container": {"name": None}}
     assert entry["audit"]["nemo-sandbox-audit"] == [
         '2026-12-18T10:00:01Z stdout F {"seq":0}',
         '2026-12-18T10:00:01Z stdout P {"seq":1}',
@@ -92,6 +93,8 @@ def test_collector_keeps_a_gone_pods_audit_and_kernel_events_across_export_rotat
     assert entry["loss"]["status"] == "possible"
     assert evidence["node_gaps"] == []
     assert c.evidence("job-1", since=4_000_000_000)["pods"] == []
+    # Created in the same second the caller started: creationTimestamp is truncated to the second.
+    assert len(c.evidence("job-1", since=collector.created_epoch(entry["pod"]) + 0.9)["pods"]) == 1
     assert c.evidence("job-2", since=0)["pods"] == []
 
     # The signature is HMAC-SHA256 over the canonical JSON, so a verifier recomputes it from the body alone.
