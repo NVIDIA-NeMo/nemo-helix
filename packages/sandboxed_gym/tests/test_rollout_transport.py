@@ -11,6 +11,7 @@ proxy giving up into "the environment failed", which sends the reader to the wro
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -305,6 +306,34 @@ def test_a_host_error_is_attributed_to_the_sandbox_and_not_retried(
     assert excinfo.value.origin == "sandbox"
     assert "env exploded" in str(excinfo.value)
     assert attempts == 1, "a sandbox-reported error must not be retried"
+
+
+def test_an_error_body_that_cannot_be_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without its body, a failure can't be told from a proxy that gave up on work the host is still doing.
+
+    A rollout has no id to deduplicate a resend against, so resending could run its examples twice. The
+    status stays in the message.
+    """
+
+    class _CutOff(io.BytesIO):
+        def read(self, *args: Any) -> bytes:
+            raise http.client.IncompleteRead(b"")
+
+    attempts = 0
+
+    def _urlopen(request, timeout=None):
+        nonlocal attempts
+        attempts += 1
+        raise urllib.error.HTTPError(ROLLOUT_URL, 502, "bad gateway", Message(), _CutOff())
+
+    _answer_with(monkeypatch, _urlopen)
+
+    with pytest.raises(RolloutTransportError) as excinfo:
+        _session(rollout_max_attempts=3).run_rollouts([{"id": 1}])
+
+    assert attempts == 1
+    assert not excinfo.value.retryable
+    assert "502" in str(excinfo.value)
 
 
 def test_a_transport_failure_reaching_no_host_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
