@@ -284,7 +284,9 @@ class JobScheduler(HeartbeatMixin, Controller):
     ) -> bool:
         """Run the steps on ``pool``, each in a copy of the caller's context; True if any released a slot."""
         futures = [pool.submit(contextvars.copy_context().run, self._run_step, step, d) for step, d in work]
-        return any([future.result() for future in futures])
+        # Drain every future in this wave before re-admitting deferred steps so all slot releases settle.
+        results = [future.result() for future in futures]
+        return any(results)
 
     def _run_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
         """Process one step; a failure in its own error handling must not stop the rest of the pass."""

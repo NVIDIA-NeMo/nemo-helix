@@ -132,7 +132,8 @@ class PodStatus(BaseModel):
     unschedulable_message: str | None = None
 
 
-_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
+# Covers max_concurrent_step_schedules (32) + max_concurrent_step_syncs (16).
+_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 48
 _load_kubernetes_config_once = False
 
 
@@ -231,14 +232,15 @@ def build_tolerations(
     if not tolerations:
         return result
 
+    toleration_dicts = list(tolerations)
     if num_gpus is not None and num_gpus > 0:
-        has_nvidia_toleration = next(filter(lambda x: x["key"] == "nvidia.com/gpu", tolerations), None)
+        has_nvidia_toleration = next(filter(lambda x: x["key"] == "nvidia.com/gpu", toleration_dicts), None)
         if not has_nvidia_toleration:
-            tolerations.append(
+            toleration_dicts.append(
                 {"key": "nvidia.com/gpu", "operator": "Equal", "value": "true", "effect": "NoSchedule"},
             )
 
-    for toleration_dict in tolerations:
+    for toleration_dict in toleration_dicts:
         try:
             toleration: client.V1Toleration = load_from_dict(toleration_dict, klass="V1Toleration")
             if toleration:

@@ -4,7 +4,9 @@
 import contextvars
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
@@ -20,6 +22,7 @@ from nhx.core.jobs.controllers import scheduler as scheduler_module
 from nhx.core.jobs.controllers.admission import AdmissionDecision
 from nhx.core.jobs.controllers.backends import JobUpdate
 from nhx.core.jobs.controllers.backends.exceptions import ResourceAllocationError, SchedulingDeferred
+from nhx.core.jobs.controllers.backends.kubernetes.common import build_tolerations
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.backends.test import MockDockerCPUJobBackend
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission
@@ -1070,3 +1073,102 @@ def test_group_deferral_frees_capacity_for_a_waiting_step_in_the_same_pass(
         "step-1": HelixJobStatus.QUEUED,
         "step-2": HelixJobStatus.PENDING,
     }
+
+
+def test_group_deferral_waits_for_all_workers_in_multi_slot_wave(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    steps = _many_steps(test_step_created, 4)
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        steps if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    workspaces = Mock()
+    workspaces.get_workspace.return_value = data_response(Mock(limits=None))
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={("cpu", "default"): 2},
+        max_active_jobs_per_workspace=100,
+        max_active_jobs_per_user=100,
+    )
+    group_admission = Mock(spec=JobGroupAdmission)
+    barrier = threading.Barrier(2, timeout=10)
+
+    def reserve(step: HelixJobStepWithContext, **kwargs) -> None:
+        if step.name in {"step-0", "step-1"}:
+            barrier.wait()
+            raise JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
+
+    group_admission.reserve.side_effect = reserve
+    scheduler = JobScheduler(
+        backend_registry,
+        mock_nemo_client,
+        admission=admission,
+        group_admission=group_admission,
+        max_concurrent_step_schedules=4,
+    )
+
+    scheduler.step()
+
+    assert _status_by_step(mock_jobs_client) == {
+        "step-0": HelixJobStatus.QUEUED,
+        "step-1": HelixJobStatus.QUEUED,
+        "step-2": HelixJobStatus.PENDING,
+        "step-3": HelixJobStatus.PENDING,
+    }
+
+
+def test_build_tolerations_does_not_mutate_shared_config_list():
+    shared_tolerations = [{"key": "dedicated", "operator": "Equal", "value": "gpu", "effect": "NoSchedule"}]
+
+    result = build_tolerations(shared_tolerations, num_gpus=2)
+
+    assert len(result) == 2
+    assert len(shared_tolerations) == 1
+
+
+def test_job_group_admission_serializes_same_group_and_allows_distinct_groups_in_parallel(
+    test_step_created: HelixJobStepWithContext,
+):
+    store = Mock()
+    jobs = Mock()
+    groups_by_job = {"job-0": "group-a", "job-1": "group-a", "job-2": "group-b", "job-3": "group-c"}
+    store.get_by_id.side_effect = lambda _cls, job_id: SimpleNamespace(parent=groups_by_job[job_id])
+
+    in_flight_a = peak_a = 0
+    guard = threading.Lock()
+    distinct_barrier = threading.Barrier(2, timeout=10)
+
+    def admit(*, group: str, attempt: str, workspace: str) -> None:
+        nonlocal in_flight_a, peak_a
+        if group == "group-a":
+            with guard:
+                in_flight_a += 1
+                peak_a = max(peak_a, in_flight_a)
+            threading.Event().wait(0.02)
+            with guard:
+                in_flight_a -= 1
+        else:
+            distinct_barrier.wait()
+
+    jobs.admit_job_group_attempt.side_effect = admit
+    admission = JobGroupAdmission(store, jobs)
+    steps = [
+        test_step_created.model_copy(
+            update={"id": f"step-{i}", "name": f"step-{i}", "job": f"job-{i}", "attempt_id": f"att-{i}"}
+        )
+        for i in range(4)
+    ]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(admission.reserve, step, job_id=step.job, current_attempt_id=step.attempt_id) for step in steps
+        ]
+        for future in futures:
+            future.result()
+
+    assert peak_a == 1
+    assert jobs.admit_job_group_attempt.call_count == 4
