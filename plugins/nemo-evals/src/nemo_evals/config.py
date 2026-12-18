@@ -8,9 +8,10 @@ from __future__ import annotations
 import posixpath
 from typing import Any, ClassVar, Literal, Self
 
-from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
+from nemo_evals.harbor.remote.profile import OpenSandboxClientSettings
 from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
+from nemo_helix_plugin.jobs.image import PINNED_IMAGE_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.provenance import credential_shaped_settings
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict

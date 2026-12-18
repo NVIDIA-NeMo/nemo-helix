@@ -8,6 +8,7 @@ description = "NeMo-RL DPO customization contributor for NeMo Helix (Ray on Kube
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
+    "nemo-builder-plugin",
     "nemo-helix-plugin",
     "nhx-rl",
     "nhx-customization-common",
@@ -34,6 +35,7 @@ build-backend = "hatchling.build"
 packages = ["src/nemo_rl_plugin"]
 
 [tool.uv.sources]
+nemo-builder-plugin = { workspace = true }
 nemo-helix-plugin = { workspace = true }
 nemo-customizer-plugin = { workspace = true }
 nhx-rl = { workspace = true }

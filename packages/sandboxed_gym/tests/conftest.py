@@ -19,6 +19,7 @@ def isolated_gym_host_process_state(monkeypatch: pytest.MonkeyPatch) -> None:
         runtime.UV_FIND_LINKS_ENV_KEY,
         runtime.UV_OFFLINE_ENV_KEY,
         runtime.UV_DEFAULT_INDEX_ENV_KEY,
+        runtime.UV_NO_VERIFY_HASHES_ENV_KEY,
         "PYTHONPATH",
     ):
         monkeypatch.setenv(key, "")

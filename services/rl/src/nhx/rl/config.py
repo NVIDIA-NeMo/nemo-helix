@@ -8,8 +8,11 @@ Modeled after :mod:`nhx.unsloth.config`. Environment variables use the
 gate for the ``HelixJobSpec`` the plugin's ``RlJob.compile`` builds.
 """
 
+import re
+
+from nemo_helix_plugin.jobs.image import PINNED_IMAGE_REF_PATTERN
 from nhx.common.config import create_service_config_class, get_platform_config, get_service_config
-from pydantic import Field
+from pydantic import Field, field_validator
 
 
 class RlConfig(create_service_config_class("rl")):  # type: ignore[misc]  # ty: ignore[unsupported-base]
@@ -74,9 +77,20 @@ class RlConfig(create_service_config_class("rl")):  # type: ignore[misc]  # ty: 
     gym_runtime_image: str | None = Field(
         default=None,
         description=(
-            "Image the Gym sandbox runs for sandboxed GRPO (registry/name:tag). "
-            "Defaults to the nhx-rl-training image, which already carries NeMo-Gym and the "
-            "per-environment venvs."
+            "Image the Gym sandbox runs for sandboxed GRPO jobs with an environment FileSet "
+            "(registry/name:tag). Defaults to nhx-gym-host-rl, the Gym host built with the "
+            "NeMo-Gym the training image runs. The sandbox starts with that image's launcher, "
+            "/opt/gym-host-venv/bin/sandboxed-gym-host, so build a replacement FROM it."
+        ),
+    )
+
+    gym_environment_images: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Gym environment images GRPO jobs may name in environment_image, each pinned by "
+            "digest (registry/repo@sha256:<64 hex>). A job's image must match an entry exactly. "
+            "Empty, the default, approves none. Images the platform's image builder built, named in "
+            "environment_image.container_image, need no entry. Operator-scoped: jobs cannot set it."
         ),
     )
 
@@ -169,6 +183,14 @@ class RlConfig(create_service_config_class("rl")):  # type: ignore[misc]  # ty: 
             "even when platform.sandbox_cluster_capable is true."
         ),
     )
+
+    @field_validator("gym_environment_images")
+    @classmethod
+    def _pinned_by_digest(cls, images: list[str]) -> list[str]:
+        unpinned = [image for image in images if not re.search(PINNED_IMAGE_REF_PATTERN, image)]
+        if unpinned:
+            raise ValueError(f"gym_environment_images entries must be pinned by digest: {unpinned}")
+        return images
 
 
 config = get_service_config(RlConfig)

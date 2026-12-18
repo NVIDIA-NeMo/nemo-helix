@@ -16,7 +16,7 @@ rediscovered.
 | Dockerfile | Image | Role |
 |---|---|---|
 | `Dockerfile.nhx-rl-base` | `nhx-rl-base` | Heavy base. Clones NeMo-RL (with submodules), warms the uv cache for the extras we need (`vllm`, `automodel`, `mcore`, `modelopt`, `nemo_gym`), then **prefetches the per-worker Ray venvs**. All one-time CUDA compiles (mamba-ssm, causal-conv1d, deep_ep, deep_gemm) happen here. |
-| `Dockerfile.nhx-rl-training` | `nhx-rl-training` | Thin layer on the base. Adds the pure-Python platform glue editably; entrypoint runs `python -m nhx.rl.tasks.training` (Ray bootstrap → DPO). Also the Gym environment runtime. A `smoke-test` stage runs CPU-only import checks during the build. |
+| `Dockerfile.nhx-rl-training` | `nhx-rl-training` | Thin layer on the base. Adds the pure-Python platform glue editably; entrypoint runs `python -m nhx.rl.tasks.training` (Ray bootstrap → DPO). The GRPO Gym sandbox runs `nhx-gym-host-rl` instead, built from `docker/gym-host/Dockerfile` with this image's Gym. A `smoke-test` stage runs CPU-only import checks during the build. |
 
 `docker-bake.hcl` wires them: `nhx-rl-training`'s base context defaults to building
 `nhx-rl-base` as a dependency, unless `USE_PREBUILT_BASES` / `RL_BASE_CONTEXT` point

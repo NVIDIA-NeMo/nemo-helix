@@ -777,6 +777,8 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     # The wheelhouse is the closure. A reachable index would otherwise win with a newer build
     # and the server venvs would download packages this package already vendors.
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
+    # Offline, the pools are trusted over the lock's hashes, which a locally built wheel cannot match.
+    assert runtime.os.environ[runtime.UV_NO_VERIFY_HASHES_ENV_KEY] == "1"
 
 
 @pytest.mark.parametrize(("pool", "index_url"), [(False, None), (True, "https://mirror.example/simple")])
@@ -879,16 +881,22 @@ def test_a_wheels_v1_install_stays_offline_unless_the_payload_already_allowed_th
 
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
     assert "HF_HUB_OFFLINE" not in runtime.os.environ
+    # No server-wheels pool, so Gym syncs from the lock and keeps its hashes.
+    assert runtime.UV_NO_VERIFY_HASHES_ENV_KEY not in runtime.os.environ
 
 
 def test_an_operators_own_uv_offline_setting_is_not_overwritten(tmp_path, monkeypatch, isolated_gym_host_process_state):
     """A payload ``UV_OFFLINE=0`` (``allow_internet``) or an image setting is left in place."""
+    (tmp_path / "server-wheels").mkdir()
+    (tmp_path / "server-wheels" / "a_dep-0.9-py3-none-any.whl").write_bytes(b"")
     package = _stage_wheelhouse(tmp_path, monkeypatch)
     monkeypatch.setenv(runtime.UV_OFFLINE_ENV_KEY, "0")
 
     runtime._install_wheels_v1_dependencies(package, str(tmp_path / "work"))
 
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "0"
+    # Online installs keep the lock's hashes.
+    assert runtime.UV_NO_VERIFY_HASHES_ENV_KEY not in runtime.os.environ
 
 
 _PACKAGED_SERVER_STAGING = Path(__file__).parent / "fixtures" / "packaged_server_staging"

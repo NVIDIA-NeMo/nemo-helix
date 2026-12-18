@@ -7,6 +7,9 @@ from collections.abc import Callable
 
 from nemo_helix_plugin.config import get_platform_config
 
+PINNED_IMAGE_REF_PATTERN = r"@sha256:[0-9a-f]{64}$"
+"""An image reference pinned by digest: ``registry/repo@sha256:<64 lowercase hex>``."""
+
 
 def get_qualified_image(name: str, tag: str | None = None, registry: str | None = None) -> str:
     """Get a fully qualified Docker image name.

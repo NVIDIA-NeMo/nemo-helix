@@ -18,6 +18,7 @@ from nhx.customization_common.schemas.checkpoint import (
     vlm_lora_exclude_modules,
 )
 from nhx.customization_common.service.constants import (
+    DEFAULT_ENVIRONMENT_OUTPUT_DIR_NAME,
     DEFAULT_ENVIRONMENT_PATH,
     SANDBOX_DATASET_PATH,
     SANDBOX_ENVIRONMENT_PATH,
@@ -36,6 +37,7 @@ from nhx.rl.tasks.training.backends.nemo_rl.dpo_config import (
     _megatron_cfg_disabled,
 )
 from nhx.rl.tasks.training.backends.nemo_rl.sandbox_config import (
+    GYM_HOST_LAUNCHER,
     NemoGymSandboxedConfig,
     SandboxConfig,
     SandboxNetworkPolicy,
@@ -377,14 +379,24 @@ def _build_nemo_gym_env_config(
     # config_paths to the bare constant would point them somewhere Gym never looks.
     sandbox_root = gym.sandbox_environment_path or SANDBOX_ENVIRONMENT_PATH
     package_root = sandbox_root if sandboxed else manifest_root
-    config_paths = [
-        path if Path(path).is_absolute() else str(Path(package_root) / path)
-        for path in _read_manifest_config_paths(manifest_root)
-    ]
+    # An environment built into the sandbox image has no package. Its config_paths stay
+    # relative, and Gym resolves them against the image's Gym tree.
+    image_environment = gym.config_paths is not None
+    if image_environment:
+        config_paths = list(gym.config_paths or [])
+    else:
+        config_paths = [
+            path if Path(path).is_absolute() else str(Path(package_root) / path)
+            for path in _read_manifest_config_paths(manifest_root)
+        ]
     if config_paths:
         nemo_gym["config_paths"] = config_paths
 
-    offline_environment = sandboxed and not gym.allow_internet and _environment_supports_offline(manifest_root)
+    # An image environment's servers are installed in the image, so it is offline whenever
+    # the sandbox has no egress.
+    offline_environment = (
+        sandboxed and not gym.allow_internet and (image_environment or _environment_supports_offline(manifest_root))
+    )
     if offline_environment:
         nemo_gym["environment_offline"] = True
 
@@ -396,8 +408,8 @@ def _build_nemo_gym_env_config(
         if not runtime_image:
             raise ValueError(
                 "Sandboxed GRPO requires a Gym runtime image; gym.gym_runtime_image is unset. "
-                "Set platformConfig.rl.gym_runtime_image, or leave it unset to inherit the "
-                "nhx-rl-training image."
+                "Set platformConfig.rl.gym_runtime_image, or leave it unset for the "
+                "nhx-gym-host-rl image."
             )
         pvc_claim = resolve_job_storage_pvc_claim()
         if not pvc_claim:
@@ -414,17 +426,27 @@ def _build_nemo_gym_env_config(
                 "sandboxes; it is unset. Upgrade the jobs controller, which sets it."
             )
         prepare_sandbox_workspace(job_ctx.storage_path)
+        environment_dir = gym.environment_path or DEFAULT_ENVIRONMENT_PATH
+        if image_environment:
+            # Nothing is downloaded for an image environment, but the host still mounts an
+            # environment directory. Create it rather than leave Kubernetes to create the
+            # subPath as root.
+            environment_dir = str(job_ctx.storage_path / DEFAULT_ENVIRONMENT_OUTPUT_DIR_NAME)
+            Path(environment_dir).mkdir(exist_ok=True)
         mounts = build_sandbox_mounts(
             pvc_claim=pvc_claim,
             workspace=job_ctx.workspace,
             job_id=job_ctx.job_id,
             storage_root=job_ctx.storage_path,
-            environment_path=gym.environment_path or DEFAULT_ENVIRONMENT_PATH,
+            environment_path=environment_dir,
             dataset_path=customizer_config.dataset.path,
         )
 
         sandbox = SandboxConfig(
             image=runtime_image,
+            # Named here, not left to the image's CMD, which OpenSandbox does not run. An
+            # environment image is built FROM nhx-gym-host-rl, so it has the launcher too.
+            entrypoint=[GYM_HOST_LAUNCHER],
             env_mount_path=SANDBOX_ENVIRONMENT_PATH,
             dataset_mount_path=SANDBOX_DATASET_PATH,
             # Sandbox mount is /job/work; ephemeral host work prefers /scratch or /tmp.
@@ -462,7 +484,9 @@ def _build_nemo_gym_env_config(
         sandbox_cfg = NemoGymSandboxedConfig(
             sandboxed=True,
             host_provider="opensandbox",
-            environment_path=sandbox_root,
+            # Unset for an image environment: the host then runs the image's own Gym tree
+            # instead of requiring a package at the (empty) environment mount.
+            environment_path=None if image_environment else sandbox_root,
             environment_offline=offline_environment,
             # Not the job name: it is unique only within a workspace. The jobs controller admits the sandboxes
             # to the training pods by this id (nemo-rl-job-id), and the job's sweeps match it.

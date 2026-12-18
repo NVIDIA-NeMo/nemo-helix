@@ -5,9 +5,11 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from sandboxed_gym.host import entrypoint as host_entrypoint
 from sandboxed_gym.host.entrypoint import (
     DEFAULT_GYM_ACTOR_VENV,
     DEFAULT_GYM_WRITABLE_SRC,
@@ -42,6 +44,17 @@ def test_default_gym_host_entrypoint_uses_sandboxed_actor_venv():
     text = script.read_text(encoding="utf-8")
     assert "cp -a" in text
     assert "gym_host_runtime.py" in text
+
+
+def test_the_console_script_starts_gym_host_sh_from_its_own_venv(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(host_entrypoint, "execv", lambda path, argv: calls.append((path, argv)))
+
+    host_entrypoint.main()
+
+    [(path, argv)] = calls
+    assert path == "/bin/sh"
+    assert argv[:3] == ["/bin/sh", str(packaged_gym_host_script()), sys.prefix]
 
 
 def test_apply_uv_dirs_fills_defaults(tmp_path, monkeypatch):

@@ -10801,8 +10801,11 @@ Create a NeMo-RL training job on the platform.
 
 Pass the path to a job JSON file holding one RlJobInput object: the base
 model, the dataset, and how to align it. Set training.type to 'dpo' or 'grpo';
-GRPO also needs an environment fileset. The command fails immediately if the
-platform has no kubernetes_job backend.
+GRPO also needs an environment: an environment fileset in 'environment', or
+'environment_image', a Gym environment built into a container image: one pinned
+by digest that the platform operator has approved, or one the platform's Builder
+built, named in container_image. The command fails immediately if the platform
+has no kubernetes_job backend.
 
 The command validates the file before creating the job, so an invalid field is
 reported immediately. The platform then creates the job and runs it on the
@@ -11277,7 +11280,9 @@ nemo customization rl.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--name`: Override `name` in the spec.
 * `--model`: Model entity reference ('name' or 'workspace/name').
 * `--dataset`: Dataset fileset reference. DPO: preference JSONL; GRPO: Gym JSONL. Holds a training file and, optionally, a validation file, named like train*.jsonl and val*.jsonl or dev*.jsonl (training.jsonl, validation.jsonl), or placed directly in train/ (or training/) and val/ (or validation/, dev/). Without a validation file, 10% of the training rows are held out, except in a sandboxed GRPO run, which skips validation.
-* `--environment`: Environment fileset reference (required when training.type is grpo).
+* `--environment`: Environment fileset reference. A GRPO job sets this or environment_image, not both.
+* `--environment-image.image`: Image pinned by digest (registry/repo@sha256:&lt;64 hex>), built FROM the nhx-gym-host-rl image of this release with the environment's servers under /opt/nemo-rl/3rdparty/Gym-workspace/Gym and their venvs prefetched. The platform operator approves it in platformConfig.rl.gym_environment_images. Set this or container_image; for a container_image, submit sets it to the image the builder recorded.
+* `--environment-image.container-image`: The same image built by the platform's image builder: its ContainerImage name, 'name' or 'workspace/name'. Submit pins image to the digest the builder recorded, and the image needs no operator approval. Set this or image.
 * `--integrations.wandb.project`: W&B project name (groups related runs). Defaults to output.name if not set.
 * `--integrations.wandb.name`: W&B run name. Defaults to job_id if not provided.
 * `--integrations.wandb.entity`: W&B entity (team or username).
@@ -11306,7 +11311,7 @@ nemo customization rl.jobs [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the RlJobInput Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `training`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `environment_image.config_paths`, `training`, `integrations.wandb.tags`, `integrations.mlflow.tags`, `deployment_config (other union forms)`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
