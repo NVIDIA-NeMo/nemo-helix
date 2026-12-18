@@ -92,3 +92,5 @@ export function useModelChatAvailability(
 
   return { modelChatStatus, unavailableReason, isChatAvailable, isLoading, isAdapterUnserved };
 }
+
+export type ModelChatAvailability = ReturnType<typeof useModelChatAvailability>;
