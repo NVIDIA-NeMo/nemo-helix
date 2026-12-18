@@ -4,12 +4,7 @@
 import { parametersToString } from '@nemo/common/src/components/ModelDetailsTooltip/utils';
 import type { StatTileDiagnosticProps } from '@nemo/common/src/components/StatTile';
 import { formatFinetuningType, kebabCaseToTitleCase } from '@nemo/common/src/utils/formatters';
-import type {
-  Adapter,
-  InferenceParams,
-  ModelEntity,
-  ModelSpec,
-} from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelSpec } from '@nemo/sdk/generated/platform/schema';
 
 export type DetailValue = string | number | boolean | null | undefined;
 
@@ -116,12 +111,4 @@ export const getArchitectureFields = (spec: ModelSpec): DetailField[] => [
   { label: 'Experts', value: spec.moe_config?.num_experts },
   { label: 'Experts per Token', value: spec.moe_config?.num_experts_per_tok },
   { label: 'Shared Experts', value: spec.moe_config?.num_shared_experts },
-];
-
-/** The sampling defaults applied when a request doesn't set its own. */
-export const getInferenceDefaultFields = (params: InferenceParams | undefined): DetailField[] => [
-  { label: 'Temperature', value: params?.temperature },
-  { label: 'Top P', value: params?.top_p },
-  { label: 'Max Tokens', value: params?.max_completion_tokens ?? params?.max_tokens },
-  { label: 'Stop Sequences', value: params?.stop?.join(', ') },
 ];

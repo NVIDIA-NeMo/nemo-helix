@@ -4,8 +4,8 @@
 import { isBaseModel } from '@nemo/common/src/utils/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Block, Flex, Stack } from '@nvidia/foundations-react-core';
+import { ModelChatCodePanel } from '@studio/components/ModelChatCodePanel';
 import type { ModelLineage } from '@studio/hooks/useModelLineage';
-import { ChatCodeTabs } from '@studio/routes/ModelDetailRoute/chat/ChatCodeTabs';
 import {
   getArchitectureFields,
   getFinetuningFields,
@@ -56,7 +56,7 @@ export const DetailsTab: FC<DetailsTabProps> = ({ model, adapter, lineage, jobRe
       )}
     </Stack>
     <Block className="h-[100cqh] min-w-0 flex-1 overflow-hidden rounded-xl border border-base bg-surface-raised lg:sticky lg:top-0">
-      <ChatCodeTabs
+      <ModelChatCodePanel
         // The chat starts over on another model or adapter.
         key={`${model.workspace}/${model.name}:${adapter?.name ?? ''}`}
         model={model}
