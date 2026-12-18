@@ -17,14 +17,14 @@ async def _seed(repos, workspaces: dict[str, list[str]]) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 class TestListWorkspacePrecedence:
-    async def test_unique_by_name_returns_one_entity_per_name_with_deduplicated_totals(
+    async def test_distinct_on_name_returns_one_entity_per_name_with_deduplicated_totals(
         self, client: AsyncClient, repos
     ):
         await _seed(repos, {"mine": ["shared", "own"], "default": ["shared", "base"], "other": ["unlisted"]})
 
         response = await client.get(
             LIST_ACROSS,
-            params={"workspaces": "mine,default", "unique_by": "name", "sort": "name", "page_size": 2},
+            params={"workspaces": "mine,default", "distinct_on": "name", "sort": "name", "page_size": 2},
         )
 
         assert response.status_code == 200, response.text
@@ -33,7 +33,7 @@ class TestListWorkspacePrecedence:
         assert body["pagination"]["total_results"] == 3
         assert body["pagination"]["total_pages"] == 2
 
-    async def test_workspaces_without_unique_by_returns_every_listed_entity(self, client: AsyncClient, repos):
+    async def test_workspaces_without_distinct_on_returns_every_listed_entity(self, client: AsyncClient, repos):
         await _seed(repos, {"mine": ["shared"], "default": ["shared"], "other": ["unlisted"]})
 
         response = await client.get(LIST_ACROSS, params={"workspaces": "mine,default"})
@@ -45,7 +45,7 @@ class TestListWorkspacePrecedence:
         ("path", "params"),
         [
             ("/apis/entities/v2/workspaces/mine/entities/model", {"workspaces": "mine"}),
-            (LIST_ACROSS, {"unique_by": "name"}),
+            (LIST_ACROSS, {"distinct_on": "name"}),
             (LIST_ACROSS, {"workspaces": ",".join(f"ws-{i}" for i in range(21))}),
         ],
         ids=["named-path-workspace", "unique-by-without-workspaces", "too-many-workspaces"],
@@ -75,7 +75,7 @@ class TestListWorkspacePrecedence:
         )
 
         response = await client_with_auth.get(
-            LIST_ACROSS, params={"workspaces": "allowed-workspace,denied-workspace", "unique_by": "name"}
+            LIST_ACROSS, params={"workspaces": "allowed-workspace,denied-workspace", "distinct_on": "name"}
         )
 
         assert response.status_code == 200, response.text

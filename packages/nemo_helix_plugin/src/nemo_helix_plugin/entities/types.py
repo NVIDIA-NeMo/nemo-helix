@@ -151,7 +151,7 @@ class ListEntitiesQueryParams(TypedDict, total=False):
     count_by: NotRequired[str]
     # With workspace "-" (all workspaces), list only these comma-separated workspaces, earliest first.
     workspaces: NotRequired[str]
-    unique_by: NotRequired[Literal["name"]]
+    distinct_on: NotRequired[Literal["name"]]
 
 
 class EntityByNameQueryParams(TypedDict, total=False):

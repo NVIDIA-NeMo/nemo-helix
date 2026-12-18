@@ -354,14 +354,14 @@ async def create_entity(
         - filter: Advanced filters (JSON, text, or bracket notation)
         - workspaces: With workspace="-", list only these comma-separated workspaces. Ones the caller
           can't access are left out.
-        - unique_by=name: With workspaces, return one entity per name, taken from the earliest
+        - distinct_on=name: With workspaces, return one entity per name, taken from the earliest
           listed workspace that has a match. Counts and pages cover the deduplicated list.
 
         Examples:
         ```
         GET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at
         GET /apis/entities/v2/workspaces/-/entities/customization_config  # Cross-workspace query
-        GET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&unique_by=name
+        GET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&distinct_on=name
         ```
     """),
 )
@@ -400,7 +400,7 @@ async def list_entities(
             examples=["my-workspace,default"],
         ),
     ] = None,
-    unique_by: Annotated[
+    distinct_on: Annotated[
         Literal["name"] | None,
         Query(
             description=(
@@ -450,7 +450,7 @@ async def list_entities(
             filter_op=effective_filter,
             relationship_child_workspaces=accessible_workspaces,
             workspaces=listed_workspaces,
-            unique_by=unique_by,
+            distinct_on=distinct_on,
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
@@ -464,7 +464,7 @@ async def list_entities(
                 filter_op=effective_filter,
                 relationship_child_workspaces=accessible_workspaces,
                 workspaces=listed_workspaces,
-                unique_by=unique_by,
+                distinct_on=distinct_on,
             )
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e

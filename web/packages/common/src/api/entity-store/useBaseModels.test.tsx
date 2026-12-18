@@ -55,7 +55,7 @@ describe('useBaseModels', () => {
     expect(mockListModels).toHaveBeenCalledTimes(1);
     expect(mockListModels).toHaveBeenCalledWith(
       '-',
-      expect.objectContaining({ workspaces: 'ws1,default', unique_by: 'name' })
+      expect.objectContaining({ workspaces: 'ws1,default', distinct_on: 'name' })
     );
   });
 
@@ -100,7 +100,7 @@ describe('useBaseModelsCount', () => {
     expect(mockListModels).toHaveBeenCalledWith('-', {
       filter: { base_model: false, fileset: true },
       workspaces: 'ws1,default',
-      unique_by: 'name',
+      distinct_on: 'name',
       page_size: 1,
     });
   });

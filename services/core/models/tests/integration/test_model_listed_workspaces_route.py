@@ -67,7 +67,7 @@ def _list(test_clients: ClientContext, params: dict[str, str | int]) -> dict:
 
 @pytest.mark.integration
 class TestListedWorkspaces:
-    def test_unique_by_name_lists_each_name_once_with_matching_totals(self, test_clients: ClientContext):
+    def test_distinct_on_name_lists_each_name_once_with_matching_totals(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         shared = short_unique_name("shared")
         own = short_unique_name("own")
@@ -82,7 +82,7 @@ class TestListedWorkspaces:
             test_clients,
             {
                 "workspaces": f"{mine},{DEFAULT_WORKSPACE}",
-                "unique_by": "name",
+                "distinct_on": "name",
                 "filter[name][$in]": ",".join(names),
                 "page_size": 2,
             },
@@ -94,7 +94,7 @@ class TestListedWorkspaces:
             test_clients,
             {
                 "workspaces": f"{mine},{DEFAULT_WORKSPACE}",
-                "unique_by": "name",
+                "distinct_on": "name",
                 "filter[name][$in]": ",".join(names),
                 "page": 2,
                 "page_size": 2,
@@ -103,7 +103,7 @@ class TestListedWorkspaces:
         listed = {(m["name"], m["workspace"]) for m in body["data"] + rest["data"]}
         assert listed == {(shared, mine), (own, mine), (base, DEFAULT_WORKSPACE)}
 
-    def test_lists_every_workspaces_models_without_unique_by(self, test_clients: ClientContext):
+    def test_lists_every_workspaces_models_without_distinct_on(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         shared = short_unique_name("shared")
         _create_model(test_clients, mine, shared)
@@ -114,8 +114,8 @@ class TestListedWorkspaces:
         assert body["pagination"]["total_results"] == 2
         assert {m["workspace"] for m in body["data"]} == {mine, DEFAULT_WORKSPACE}
 
-    def test_unique_by_requires_workspaces(self, test_clients: ClientContext):
-        response = test_clients.test_client.get(_models_path("-"), params={"unique_by": "name"})
+    def test_distinct_on_requires_workspaces(self, test_clients: ClientContext):
+        response = test_clients.test_client.get(_models_path("-"), params={"distinct_on": "name"})
 
         assert response.status_code == 400, response.text
 

@@ -1577,12 +1577,12 @@ paths:
         \ has\naccess to.\n\nQuery Parameters:\n- sort: Sort field\n- page, page_size:\
         \ Pagination\n- filter: Advanced filters (JSON, text, or bracket notation)\n\
         - workspaces: With workspace=\"-\", list only these comma-separated workspaces.\
-        \ Ones the caller\n  can't access are left out.\n- unique_by=name: With workspaces,\
-        \ return one entity per name, taken from the earliest\n  listed workspace\
-        \ that has a match. Counts and pages cover the deduplicated list.\n\nExamples:\n\
-        ```\nGET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at\n\
+        \ Ones the caller\n  can't access are left out.\n- distinct_on=name: With\
+        \ workspaces, return one entity per name, taken from the earliest\n  listed\
+        \ workspace that has a match. Counts and pages cover the deduplicated list.\n\
+        \nExamples:\n```\nGET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at\n\
         GET /apis/entities/v2/workspaces/-/entities/customization_config  # Cross-workspace\
-        \ query\nGET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&unique_by=name\n\
+        \ query\nGET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&distinct_on=name\n\
         ```"
       operationId: list_entities_apis_entities_v2_workspaces__workspace__entities__entity_type__get
       parameters:
@@ -1652,13 +1652,13 @@ paths:
         description: With workspace '-', list only these comma-separated workspaces,
           in order of precedence (at most 20). Workspaces the caller can't access
           are left out.
-      - name: unique_by
+      - name: distinct_on
         in: query
         required: false
         schema:
           description: Return one entity per name, from the earliest of `workspaces`
             that has a match. Requires `workspaces`. Filters apply before deduplication.
-          title: Unique By
+          title: Distinct On
           const: name
           type: string
         description: Return one entity per name, from the earliest of `workspaces`
@@ -11068,13 +11068,13 @@ paths:
           type: string
         description: With workspace '-', list only these comma-separated workspaces,
           in order of precedence. Workspaces without `models.list` are left out.
-      - name: unique_by
+      - name: distinct_on
         in: query
         required: false
         schema:
           description: Return one model per name, from the earliest of `workspaces`
             that has a match. Requires `workspaces`. Filters apply before deduplication.
-          title: Unique By
+          title: Distinct On
           const: name
           type: string
         description: Return one model per name, from the earliest of `workspaces`

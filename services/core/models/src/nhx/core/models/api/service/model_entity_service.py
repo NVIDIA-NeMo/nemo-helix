@@ -533,7 +533,7 @@ class ModelEntityService:
         *,
         workspace_only: bool = False,
         workspaces: list[str] | None = None,
-        unique_by: Literal["name"] | None = None,
+        distinct_on: Literal["name"] | None = None,
     ) -> Page[ModelEntity]:
         """List model entities with filtering and pagination."""
         logger.debug(f"Listing model entities: page={page}, page_size={page_size}, sort={sort}")
@@ -584,7 +584,7 @@ class ModelEntityService:
                 Model,
                 workspace=ALL_WORKSPACES,
                 workspaces=listed_workspaces,
-                unique_by=unique_by,
+                distinct_on=distinct_on,
                 filter_operation=_expand_bare_names_per_workspace(parsed_filter.operation, listed_workspaces),
                 sort=sort,
                 page=page,

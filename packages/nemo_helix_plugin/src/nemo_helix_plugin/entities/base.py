@@ -668,7 +668,7 @@ class EntityClient:
         page_size: int = 100,
         on_decode_error: Callable[[Entity, ValidationError], None] | None = None,
         workspaces: Sequence[str] | None = None,
-        unique_by: Literal["name"] | None = None,
+        distinct_on: Literal["name"] | None = None,
     ) -> ListResponse[EntityT]:
         """List entities with filtering and pagination.
 
@@ -692,7 +692,7 @@ class EntityClient:
             page_size: Items per page
             on_decode_error: Report and skip a row whose model fails validation
             workspaces: With workspace "-", list only these workspaces, in order of precedence
-            unique_by: Keep one entity per name, from the earliest of ``workspaces`` that has it
+            distinct_on: Keep one entity per name, from the earliest of ``workspaces`` that has it
 
         Returns:
             ListResponse containing data and pagination info
@@ -724,8 +724,8 @@ class EntityClient:
             query_params["sort"] = _convert_sort_to_api_sort(sort)
         if workspaces is not None:
             query_params["workspaces"] = ",".join(workspaces)
-        if unique_by is not None:
-            query_params["unique_by"] = unique_by
+        if distinct_on is not None:
+            query_params["distinct_on"] = distinct_on
 
         response = await self._client.list_entities(
             entity_type=_get_entity_type(entity_type),

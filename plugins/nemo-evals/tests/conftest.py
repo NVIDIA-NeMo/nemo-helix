@@ -233,11 +233,11 @@ class FakeEntityStore(EntityClient):
         page_size: int = 100,
         on_decode_error: Callable[[Entity, ValidationError], None] | None = None,
         workspaces: Sequence[str] | None = None,
-        unique_by: Literal["name"] | None = None,
+        distinct_on: Literal["name"] | None = None,
     ) -> ListResponse:
         if filter_str is not None or filter_obj is not None:
             raise NotImplementedError("the fake entity store filters by filter_operation only")
-        if workspaces is not None or unique_by is not None:
+        if workspaces is not None or distinct_on is not None:
             raise NotImplementedError("the fake entity store lists one workspace or all of them")
         items = [
             entity

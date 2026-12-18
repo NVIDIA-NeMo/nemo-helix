@@ -60,14 +60,14 @@ def _validate_json_data(data: Any) -> None:
 def _validate_workspace_scope(
     workspace: str,
     workspaces: Sequence[str] | None,
-    unique_by: str | None,
+    distinct_on: str | None,
 ) -> None:
     if workspaces is not None and workspace != ALL_WORKSPACES:
         raise ValueError(f"'workspaces' only applies when listing all workspaces ('{ALL_WORKSPACES}')")
     if workspaces is not None and not workspaces:
         raise ValueError("'workspaces' must contain at least one workspace")
-    if unique_by is not None and workspaces is None:
-        raise ValueError("'unique_by' requires 'workspaces' to set which workspace wins")
+    if distinct_on is not None and workspaces is None:
+        raise ValueError("'distinct_on' requires 'workspaces' to set which workspace wins")
 
 
 def _first_by_workspace_order(matching: Select[tuple[DBEntity]], workspaces: Sequence[str]) -> Select[tuple[str]]:
@@ -263,12 +263,12 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         filter_op: Optional[FilterOperation] = None,
         relationship_child_workspaces: Optional[set[str]] = None,
         workspaces: Sequence[str] | None = None,
-        unique_by: Literal["name"] | None = None,
+        distinct_on: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[List[Entity], int]:
         """List entities with filtering."""
         self.field_policy.validate_query(filter_op, sort)
-        _validate_workspace_scope(workspace, workspaces, unique_by)
+        _validate_workspace_scope(workspace, workspaces, distinct_on)
         async with self._get_session(session) as sess:
             # Start with base query
             query = select(DBEntity)
@@ -293,7 +293,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 )
                 query = query.where(filter_op.apply(filter_repo))
 
-            if unique_by is not None and workspaces is not None:
+            if distinct_on is not None and workspaces is not None:
                 query = select(DBEntity).where(DBEntity.id.in_(_first_by_workspace_order(query, workspaces)))
 
             sort_key = (
@@ -312,7 +312,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             branches = split_or_branches(filter_op)
             if (
                 branches is not None
-                and unique_by is None
+                and distinct_on is None
                 and len(branches) <= MAX_OR_SPLIT_BRANCHES
                 and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS
             ):
@@ -340,12 +340,12 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
         filter_op: FilterOperation | None = None,
         relationship_child_workspaces: set[str] | None = None,
         workspaces: Sequence[str] | None = None,
-        unique_by: Literal["name"] | None = None,
+        distinct_on: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count filtered entities grouped by a direct string data field."""
         self.field_policy.validate_query(filter_op, group_by=group_by)
-        _validate_workspace_scope(workspace, workspaces, unique_by)
+        _validate_workspace_scope(workspace, workspaces, distinct_on)
         async with self._get_session(session) as sess:
             parts = group_by.split(".")
             if len(parts) != 2 or parts[0] != "data" or not parts[1].isidentifier():
@@ -373,7 +373,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 matching = matching.where(DBEntity.workspace.in_(workspaces))
             if filter_op is not None:
                 matching = matching.where(filter_op.apply(filter_repo))
-            if unique_by is not None and workspaces is not None:
+            if distinct_on is not None and workspaces is not None:
                 matching = select(DBEntity).where(DBEntity.id.in_(_first_by_workspace_order(matching, workspaces)))
 
             query = (

@@ -231,7 +231,7 @@ async def list_models(
         ),
         examples=["my-workspace,default"],
     ),
-    unique_by: Literal["name"] | None = Query(
+    distinct_on: Literal["name"] | None = Query(
         default=None,
         description=(
             "Return one model per name, from the earliest of `workspaces` that has a match. "
@@ -259,8 +259,8 @@ async def list_models(
                 detail="Workspace-restricted keys cannot filter on adapter relationships",
             )
         listed = workspaces.split(",") if workspaces is not None else None
-        if unique_by is not None and listed is None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="unique_by requires workspaces")
+        if distinct_on is not None and listed is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="distinct_on requires workspaces")
         if listed is not None:
             if workspace != ALL_WORKSPACES or filter_workspace != workspace or ALL_WORKSPACES in listed:
                 raise HTTPException(
@@ -293,7 +293,7 @@ async def list_models(
             verbose=verbose,
             workspace_only=workspace_only,
             workspaces=listed,
-            unique_by=unique_by,
+            distinct_on=distinct_on,
         )
 
         return result

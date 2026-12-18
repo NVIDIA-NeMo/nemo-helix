@@ -32,12 +32,12 @@ class TestWorkspacePrecedence:
         assert total == 5
         assert {e.workspace for e in entities} == {"workspace-1", "workspace-2"}
 
-    async def test_unique_by_name_keeps_the_earliest_listed_workspace(self, entity_repo: SQLAlchemyEntityRepository):
+    async def test_distinct_on_name_keeps_the_earliest_listed_workspace(self, entity_repo: SQLAlchemyEntityRepository):
         entities, total = await entity_repo.list_entities(
             workspace=ALL_WORKSPACES,
             entity_type="model",
             workspaces=["workspace-1", "workspace-2"],
-            unique_by="name",
+            distinct_on="name",
             sort="name",
         )
 
@@ -54,7 +54,7 @@ class TestWorkspacePrecedence:
             workspace=ALL_WORKSPACES,
             entity_type="model",
             workspaces=["workspace-2", "workspace-1"],
-            unique_by="name",
+            distinct_on="name",
             filter_op=ComparisonOperation(operator=FilterOperator.EQ, field="name", value="shared"),
         )
 
@@ -65,7 +65,7 @@ class TestWorkspacePrecedence:
             workspace=ALL_WORKSPACES,
             entity_type="model",
             workspaces=["workspace-1", "workspace-2"],
-            unique_by="name",
+            distinct_on="name",
             filter_op=ComparisonOperation(operator=FilterOperator.EQ, field="data.tunable", value=True),
             sort="name",
         )
@@ -83,7 +83,7 @@ class TestWorkspacePrecedence:
                 workspace=ALL_WORKSPACES,
                 entity_type="model",
                 workspaces=["workspace-1", "workspace-2"],
-                unique_by="name",
+                distinct_on="name",
                 sort="name",
                 page=page,
                 page_size=3,
@@ -100,13 +100,13 @@ class TestWorkspacePrecedence:
             entity_type="model",
             group_by="data.family",
             workspaces=["workspace-1", "workspace-2"],
-            unique_by="name",
+            distinct_on="name",
         )
 
         assert counts == {"llama": 2, "nemotron": 2}
 
     @pytest.mark.parametrize(
-        ("workspace", "workspaces", "unique_by"),
+        ("workspace", "workspaces", "distinct_on"),
         [
             ("workspace-1", ["workspace-1"], None),
             (ALL_WORKSPACES, [], None),
@@ -114,9 +114,9 @@ class TestWorkspacePrecedence:
         ],
     )
     async def test_rejects_an_unusable_workspace_scope(
-        self, entity_repo: SQLAlchemyEntityRepository, workspace, workspaces, unique_by
+        self, entity_repo: SQLAlchemyEntityRepository, workspace, workspaces, distinct_on
     ):
         with pytest.raises(ValueError):
             await entity_repo.list_entities(
-                workspace=workspace, entity_type="model", workspaces=workspaces, unique_by=unique_by
+                workspace=workspace, entity_type="model", workspaces=workspaces, distinct_on=distinct_on
             )

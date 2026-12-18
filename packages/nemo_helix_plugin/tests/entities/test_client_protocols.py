@@ -67,7 +67,7 @@ _INTENTIONAL_OMISSIONS = {
     ("list", "on_decode_error"),
     # Listing several workspaces with name precedence serves platform services, not plugin stores.
     ("list", "workspaces"),
-    ("list", "unique_by"),
+    ("list", "distinct_on"),
 }
 
 

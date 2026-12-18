@@ -77,7 +77,7 @@ const listWithDefaultModels = (workspace: string, params: ModelsListModelsParams
   return modelsListModels('-', {
     ...params,
     workspaces: `${workspace},${DEFAULT_NAMESPACE}`,
-    unique_by: 'name',
+    distinct_on: 'name',
   });
 };
 
