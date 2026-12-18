@@ -19,6 +19,7 @@ from nemo_deployments_plugin.backends.openshell.credential_driver.owned import O
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import (
     OWNED_HANDLE_PREFIX,
     BindingRegistry,
+    OwnedCredentialRecord,
     OwnedState,
     ProviderOwner,
 )
@@ -30,8 +31,13 @@ from nemo_deployments_plugin.backends.openshell.credential_driver.tickets import
 )
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
-from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
+from nemo_helix_plugin.secrets.owned import (
+    OWNED_CREDENTIAL_NOT_FOUND,
+    OwnedCredentialCreate,
+    OwnedCredentialLookup,
+)
 from pydantic import SecretStr
+from sqlalchemy import select
 
 WORKSPACE = "gateway-private"
 VALUE = SecretStr("synthetic-internal-key-not-for-production")
@@ -75,41 +81,62 @@ class Harness:
         path = request.url.path
         self.calls.append((request.method, path))
         match request.method, path.strip("/").split("/"):
-            case "POST", ["apis", "secrets", "v2", "workspaces", workspace, "secrets"]:
+            case "POST", ["apis", "secrets", "v2", "workspaces", workspace, "internal", "openshell", "credentials"]:
                 return await self._create_secret(request, workspace)
-            case "DELETE", ["apis", "secrets", "v2", "workspaces", workspace, "secrets", name]:
-                return self._delete_secret(workspace, name)
-            case "GET", ["apis", "secrets", "v2", "workspaces", workspace, "secrets", name, "access"]:
+            case "POST", [
+                "apis",
+                "secrets",
+                "v2",
+                "workspaces",
+                workspace,
+                "internal",
+                "openshell",
+                "credentials",
+                operation,
+            ]:
+                locator = OwnedCredentialLookup.model_validate_json(request.content)
+                name = locator.storage_name(workspace)
+                if operation == "delete":
+                    return self._delete_secret(workspace, name)
+                assert operation == "access"
                 return await self._access_secret(workspace, name)
+            case "GET", ["apis", "secrets", "v2", "workspaces", workspace, "secrets", name, "access"]:
+                assert (workspace, name) == USER_SECRET
+                return await self._access_user_secret(workspace, name)
             case _:
                 raise RuntimeError(f"Unexpected test request: {request.method} {path}")
 
     async def _create_secret(self, request: httpx.Request, workspace: str) -> httpx.Response:
-        secret = HelixSecretCreateRequest.model_validate_json(request.content)
+        secret = OwnedCredentialCreate.model_validate_json(request.content)
+        name = secret.storage_name(workspace)
         self.create_started.set()
         await self.create_release.wait()
         if self.create_timeout == "before_commit":
             raise httpx.ReadTimeout("synthetic lost response", request=request)
-        if (workspace, secret.name) in self.values:
+        if (workspace, name) in self.values:
             return httpx.Response(409, json={"detail": "Already exists"})
-        self.values[workspace, secret.name] = secret.value.get_secret_value()
+        self.values[workspace, name] = secret.value.get_secret_value()
         if self.create_timeout == "after_commit":
             raise httpx.ReadTimeout("synthetic lost response", request=request)
-        return httpx.Response(201, json={"name": secret.name, "workspace": workspace})
+        return httpx.Response(204)
 
     def _delete_secret(self, workspace: str, name: str) -> httpx.Response:
         if name in self.failed_deletes:
             return httpx.Response(503, json={"detail": "synthetic outage"})
         if self.values.pop((workspace, name), None) is None:
-            return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(404, json={"detail": OWNED_CREDENTIAL_NOT_FOUND})
         return httpx.Response(204)
 
     async def _access_secret(self, workspace: str, name: str) -> httpx.Response:
         value = self.values.get((workspace, name))
         if value is None:
-            return httpx.Response(404, json={"detail": "Not found"})
+            return httpx.Response(404, json={"detail": OWNED_CREDENTIAL_NOT_FOUND})
         self.read_started.set()
         await self.read_release.wait()
+        return httpx.Response(200, json={"value": value})
+
+    async def _access_user_secret(self, workspace: str, name: str) -> httpx.Response:
+        value = self.values.get((workspace, name))
         return httpx.Response(200, json={"name": name, "workspace": workspace, "value": value})
 
 
@@ -127,7 +154,7 @@ async def test_retry_and_restart_reuse_handle_without_persisting_value(harness: 
     restarted = harness.restart()
     assert await restarted.store(harness.owner, VALUE, object_id="operation") == handle
     assert await restarted.resolve(harness.owner, handle) == VALUE.get_secret_value()
-    assert sum(method == "POST" for method, _ in harness.calls) == 1
+    assert sum(path.endswith("/credentials") for _, path in harness.calls) == 1
     assert VALUE.get_secret_value().encode() not in harness.registry.path.read_bytes()
     with pytest.raises(RegistrationDenied):
         await restarted.store(harness.owner, SecretStr("different-value"), object_id="operation")
@@ -231,7 +258,7 @@ async def test_ambiguous_create_recovers_after_restart(harness: Harness, timeout
         harness.owned.validate(harness.owner, pending.handle)
     restarted = harness.restart()
     await restarted.reconcile()
-    assert sum(method == "POST" for method, _ in harness.calls) == 1
+    assert sum(path.endswith("/credentials") for _, path in harness.calls) == 1
     harness.create_timeout = None
     assert await restarted.store(harness.owner, VALUE, object_id="operation") == pending.handle
     assert await restarted.resolve(harness.owner, pending.handle) == VALUE.get_secret_value()
@@ -243,19 +270,24 @@ async def test_conflicting_secret_is_not_adopted_or_overwritten(harness: Harness
     pending = harness.registry.reserve_owned(
         harness.owner, VALUE, workspace=WORKSPACE, object_id="operation", existing_handle=""
     )
-    harness.values[WORKSPACE, pending.name] = "unrelated-existing-value"
+    harness.values[WORKSPACE, harness.registry.owned_locator(pending).storage_name(WORKSPACE)] = (
+        "unrelated-existing-value"
+    )
     with pytest.raises(RegistrationDenied, match="does not match"):
         await harness.owned.store(harness.owner, VALUE, object_id="operation")
     with pytest.raises(RegistrationDenied):
         harness.owned.validate(harness.owner, pending.handle)
-    assert harness.values[WORKSPACE, pending.name] == "unrelated-existing-value"
+    assert (
+        harness.values[WORKSPACE, harness.registry.owned_locator(pending).storage_name(WORKSPACE)]
+        == "unrelated-existing-value"
+    )
 
 
 @pytest.mark.asyncio
 async def test_failed_delete_stays_revoked_and_does_not_starve_other_cleanup(harness: Harness) -> None:
     handles = [await harness.owned.store(harness.owner, VALUE, object_id=str(index)) for index in range(2)]
     first = harness.registry.get_owned(harness.owner, handles[0])
-    harness.failed_deletes.add(first.name)
+    harness.failed_deletes.add(harness.registry.owned_locator(first).storage_name(WORKSPACE))
     with pytest.raises(NemoHTTPError):
         await harness.owned.delete(harness.owner, handles[0])
     harness.registry.revoke_owned(harness.owner, handles[1])
@@ -267,7 +299,7 @@ async def test_failed_delete_stays_revoked_and_does_not_starve_other_cleanup(har
     assert harness.registry.get_owned(harness.owner, handles[1]).state == "deleted"
     harness.failed_deletes.clear()
     # Simulate a prior successful deletion whose response was lost.
-    del harness.values[WORKSPACE, first.name]
+    del harness.values[WORKSPACE, harness.registry.owned_locator(first).storage_name(WORKSPACE)]
     await restarted.reconcile()
     assert not harness.registry.pending_owned()
     assert harness.values == {USER_SECRET: "synthetic-provider-token"}
@@ -281,7 +313,9 @@ async def test_delayed_create_after_delete_404_is_cleaned_by_recovery(harness: H
     pending = harness.registry.pending_owned()[0]
     await harness.owned.delete(harness.owner, pending.handle)
     # The server finishes the timed-out POST after the DELETE saw no secret.
-    harness.values[WORKSPACE, pending.name] = VALUE.get_secret_value()
+    harness.values[WORKSPACE, harness.registry.owned_locator(pending).storage_name(WORKSPACE)] = (
+        VALUE.get_secret_value()
+    )
     await harness.restart().reconcile()
     assert harness.values == {USER_SECRET: "synthetic-provider-token"}
     assert harness.registry.get_owned(harness.owner, pending.handle).state == "deleting"
@@ -298,7 +332,7 @@ async def test_concurrent_store_retries_share_one_remote_create(harness: Harness
     harness.create_release.set()
     left, right = await asyncio.gather(first, second)
     assert left == right
-    assert sum(method == "POST" for method, _ in harness.calls) == 1
+    assert sum(path.endswith("/credentials") for _, path in harness.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -403,3 +437,30 @@ async def test_pending_cleanup_does_not_block_startup_and_is_cancelled_at_shutdo
     async with asyncio.timeout(1), server.owned_credential_recovery(owned):
         await started.wait()
     assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_late_legacy_copy_after_lost_response_is_cleaned_up(harness: Harness) -> None:
+    binding = harness.registry.reserve_owned(
+        harness.owner, VALUE, workspace=WORKSPACE, object_id="legacy", existing_handle=""
+    )
+    with harness.registry._session(write=True) as session:
+        row = session.scalar(select(OwnedCredentialRecord).where(OwnedCredentialRecord.handle == binding.handle))
+        assert row is not None
+        row.name = "credential-" + "a" * 48
+    harness.registry.activate_owned(harness.owner, binding.handle, retain_uncertainty=False)
+    with (
+        patch.object(harness, "_access_secret", side_effect=httpx.ReadTimeout("synthetic lost response")),
+        pytest.raises(NemoTransportError),
+    ):
+        await harness.owned.resolve(harness.owner, binding.handle)
+    active = harness.registry.get_owned(harness.owner, binding.handle, active=True)
+    assert active.create_uncertain
+
+    await harness.owned.delete(harness.owner, binding.handle)
+    storage_name = harness.registry.owned_locator(active).storage_name(WORKSPACE)
+    harness.values[WORKSPACE, storage_name] = VALUE.get_secret_value()
+    await harness.restart().reconcile()
+    assert (WORKSPACE, storage_name) not in harness.values
+    with pytest.raises(RegistrationDenied):
+        await harness.owned.resolve(harness.owner, binding.handle)

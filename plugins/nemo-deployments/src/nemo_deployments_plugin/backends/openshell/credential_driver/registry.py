@@ -12,11 +12,15 @@ import os
 import secrets
 import stat
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
+from nemo_helix_plugin.secrets.owned import (
+    OWNED_HANDLE_PREFIX as OWNED_HANDLE_PREFIX,
+)
+from nemo_helix_plugin.secrets.owned import OwnedCredentialLookup
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sqlalchemy import URL, Boolean, Text, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -24,7 +28,6 @@ from sqlalchemy.pool import NullPool
 
 from .tickets import RegistrationClaims, RegistrationDenied, RegistrationTickets
 
-OWNED_HANDLE_PREFIX = "owned-v1-"
 OwnedState = Literal["pending", "active", "deleting", "deleted"]
 
 
@@ -47,6 +50,7 @@ class Binding(BaseModel):
     handle: str
     owner: ProviderOwner
     claims: RegistrationClaims
+    ticket: SecretStr
 
 
 # Stands in for the proof of a revoked binding, which must still name one credential source.
@@ -189,7 +193,8 @@ class BindingRegistry:
             or session.get(RevokedJob, claims.job_id) is not None
         ):
             raise RegistrationDenied("Credential binding is not active for this provider.")
-        return Binding(handle=row.handle, owner=owner, claims=claims)
+        ticket = self.tickets.restore(claims, row.ticket_digest)
+        return Binding(handle=row.handle, owner=owner, claims=claims, ticket=ticket)
 
     def register(
         self,
@@ -249,6 +254,20 @@ class BindingRegistry:
                 raise RegistrationDenied("Unknown credential binding.")
             return self._binding(session, row, owner)
 
+    def recheck_resolutions(
+        self, bindings: Sequence[Binding], owned_handles: Sequence[tuple[ProviderOwner, str]]
+    ) -> None:
+        """Check the entire response against one registry snapshot after remote calls."""
+        with self._session() as session:
+            for binding in bindings:
+                row = session.scalar(select(BindingRecord).where(BindingRecord.handle == binding.handle))
+                if row is None or self._binding(session, row, binding.owner) != binding:
+                    raise RegistrationDenied("Credential binding changed during resolution.")
+            for owner, handle in owned_handles:
+                row = self._owned_row(session, owner, handle)
+                if row is None or row.state != "active":
+                    raise RegistrationDenied("Owned credential is not active for this owner.")
+
     def delete(self, owner: ProviderOwner, handle: str) -> None:
         """Revoke the handle while retaining its record; leave the Helix secret untouched."""
         with self._session(write=True) as session:
@@ -268,7 +287,7 @@ class BindingRegistry:
             if session.get(RevokedJob, job_id) is None:
                 session.add(RevokedJob(job_id=job_id))
 
-    def owned_digest(self, value: str) -> str:
+    def _owned_digest_key(self) -> bytes:
         if self._owned_key is None:
             # The database lock also serializes first-time key-file creation.
             with self._session(write=True) as session:
@@ -297,7 +316,34 @@ class BindingRegistry:
                 if len(key) != 32:
                     raise ValueError("Invalid owned credential digest key.")
                 self._owned_key = key
-        return hmac.new(self._owned_key, value.encode(), hashlib.sha256).hexdigest()
+        return self._owned_key
+
+    def owned_digest(self, value: str) -> str:
+        return hmac.new(self._owned_digest_key(), value.encode(), hashlib.sha256).hexdigest()
+
+    def owned_locator(self, binding: OwnedCredential) -> OwnedCredentialLookup:
+        key = self._owned_digest_key()
+        scope = json.dumps(
+            [
+                "openshell-owned",
+                self.tickets.gateway_id,
+                binding.workspace,
+                binding.owner.model_dump(),
+                binding.handle,
+            ],
+            sort_keys=True,
+        )
+        capability = hmac.new(key, scope.encode(), hashlib.sha256).hexdigest()
+        return OwnedCredentialLookup(
+            gateway=self.tickets.gateway_id,
+            owner_workspace=binding.owner.workspace,
+            provider=binding.owner.provider,
+            provider_id=binding.owner.provider_id,
+            slot=binding.owner.credential_key,
+            handle=binding.handle,
+            capability=SecretStr(capability),
+            legacy_name=binding.name if binding.name != binding.handle else None,
+        )
 
     @staticmethod
     def _owned(row: OwnedCredentialRecord) -> OwnedCredential:
@@ -368,14 +414,15 @@ class BindingRegistry:
                 previous = self._owned_row(session, owner, existing_handle)
                 if previous is None or previous.state != "active" or previous.workspace != workspace:
                     raise RegistrationDenied("Existing owned credential is not active for this owner.")
+            handle = OWNED_HANDLE_PREFIX + secrets.token_urlsafe(32)
             row = OwnedCredentialRecord(
                 operation_id=operation_id,
-                handle=OWNED_HANDLE_PREFIX + secrets.token_urlsafe(32),
+                handle=handle,
                 owner_json=owner.model_dump_json(),
                 object_id=object_id,
                 existing_handle=existing_handle,
                 workspace=workspace,
-                name="credential-" + secrets.token_hex(24),
+                name=handle,
                 value_digest=digest,
                 state="pending",
                 create_uncertain=False,
@@ -393,7 +440,7 @@ class BindingRegistry:
     def begin_owned_create(self, owner: ProviderOwner, handle: str) -> bool:
         with self._session(write=True) as session:
             row = self._owned_row(session, owner, handle)
-            if row is None or row.state != "pending":
+            if row is None or (row.state != "pending" and (row.state != "active" or row.name == row.handle)):
                 raise RegistrationDenied("Owned credential cannot be created.")
             was_uncertain = row.create_uncertain
             row.create_uncertain = True
@@ -426,6 +473,19 @@ class BindingRegistry:
             # uncertain creations retain cleanup intent for subsequent sweeps.
             if not row.create_uncertain:
                 row.state = "deleted"
+
+    def legacy_owned(self) -> list[OwnedCredential]:
+        """Find existing records whose encrypted values need migration."""
+        with self._session() as session:
+            return [
+                self._owned(row)
+                for row in session.scalars(
+                    select(OwnedCredentialRecord).where(
+                        OwnedCredentialRecord.state != "deleted",
+                        OwnedCredentialRecord.name != OwnedCredentialRecord.handle,
+                    )
+                )
+            ]
 
     def pending_owned(self) -> list[OwnedCredential]:
         with self._session() as session:
