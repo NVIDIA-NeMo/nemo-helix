@@ -304,6 +304,8 @@ def _build_router() -> APIRouter:
                 name=name,
                 digest=body.digest,
                 runtime_config=body.runtime_config,
+                # A remote build service builds a copy as `FROM` the manifest, so it publishes another digest.
+                copies_unchanged=BuilderConfig.get().backend != "remote",
             )
         except NemoEntityNotFoundError as exc:
             raise HTTPException(status_code=404, detail=f"Container image '{name}' not found.") from exc

@@ -40,6 +40,10 @@ def _spec(name: str = "app", **fields: object) -> BuildSpec:
     return BuildSpec.model_validate({"name": name, "source": FileSetSource(fileset="ctx", context_path="app")} | fields)
 
 
+def _copy(name: str = "copy") -> BuildSpec:
+    return BuildSpec(name=name, source=ImageSource(image="docker.io/library/alpine:3"))
+
+
 def _plan(*specs: BuildSpec, backend: RemoteBackend | None = None) -> BuildPlan:
     build_set = BuildSet(name="demo", revision=1, build_specs=list(specs or [_spec()]))
     plan = BuildPlan.resolve(build_set.with_default_platform("linux/amd64"), workspace="default")
@@ -61,10 +65,13 @@ class TestCheck:
         with pytest.raises(BackendRejectedError, match="cpu/elsewhere"):
             RemoteBackend(_config(profile="elsewhere"), PROFILES).check(_plan())
 
+    def test_a_copy_passes(self) -> None:
+        RemoteBackend(_config(), PROFILES).check(_plan(_copy()))
+
     @pytest.mark.parametrize(
         ("spec", "field"),
         [
-            (BuildSpec(name="copy", source=ImageSource(image="docker.io/library/alpine:3")), "source.image"),
+            (BuildSpec(name="copy", source=ImageSource(image="registry.example.org/team/base:1")), "source.image"),
             (_spec(mounts=[BuildMount(source=FileSetSource(fileset="tools"), target="/tools")]), "mounts"),
             (_spec(output=BuildOutput(repository="team/app", tag="v1")), "output"),
             (_spec(platform="linux/arm64"), "platform"),
@@ -98,6 +105,7 @@ class TestCompile:
             "builds/images/default/demo/a",
             compose_system_tag("default", "demo-1.a"),
         )
+        assert image.source is not None
         assert (image.source.fileset, image.source.context_path) == ("default/ctx", "app")
         [variable] = step.environment or []
         assert variable.name == REMOTE_CREDENTIAL_ENV and variable.value is None
@@ -115,6 +123,16 @@ class TestCompile:
         app, db = RemoteBuildStepConfig.model_validate(step.config).images
         assert (app.labels, db.labels) == ({}, {"role": "helper"})
         assert "labels" not in step.config["images"][0]
+
+    def test_a_copy_reaches_the_step_as_the_manifest_submit_pinned(self) -> None:
+        backend = RemoteBackend(_config(), PROFILES)
+        upstream = "sha256:" + "e" * 64
+        plan = _plan(_spec("app"), _copy(), backend=backend).with_upstream({"demo-1.copy": upstream})
+        [step] = backend.compile(plan).steps
+        app, copy = RemoteBuildStepConfig.model_validate(step.config).images
+        assert (app.source is not None, app.base_image) == (True, None)
+        assert (copy.source, copy.base_image) == (None, f"docker.io/library/alpine@{upstream}")
+        assert "base_image" not in step.config["images"][0]
 
     def test_no_credential_reaches_a_step_that_uses_its_own_identity(self) -> None:
         backend = RemoteBackend(_config(credential_secret=None), PROFILES)

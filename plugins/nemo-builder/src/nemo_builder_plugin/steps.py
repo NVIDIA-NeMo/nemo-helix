@@ -198,7 +198,15 @@ REMOTE_CREDENTIAL_ENV = "NHX_BUILD_REMOTE_CREDENTIAL"
 
 class RemoteBuildImage(BaseModel):
     name: str = Field(description="The `ContainerImage` row name.")
-    source: ContextSource
+    source: ContextSource | None = Field(default=None, description="The build context; None for a copy.")
+    base_image: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "For a copy, the image it copies, pinned by digest. The service builds it from a context holding only "
+            "a Dockerfile `FROM` this image, since it builds from contexts only."
+        ),
+    )
     platform: str
     registry: str
     repository: str
@@ -206,6 +214,12 @@ class RemoteBuildImage(BaseModel):
     labels: dict[str, str] = Field(
         default_factory=dict, exclude_if=lambda value: not value, description="The spec's `labels`."
     )
+
+    @model_validator(mode="after")
+    def _a_context_or_a_copy(self) -> RemoteBuildImage:
+        if (self.source is None) == (self.base_image is None):
+            raise ValueError(f"{self.name}: exactly one of source and base_image is set")
+        return self
 
 
 class RemoteBuildStepConfig(BaseModel):

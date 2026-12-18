@@ -325,7 +325,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
-| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
+| `labels` | Optional string map the requester sets. Builder doesn't read it, and passes it as it is to the build service's client with `backend: remote`, which may act on labels it knows; the in-cluster build ignores it. Builder defines one label: `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -368,6 +368,9 @@ for the spec's `platform`, and records the reference and that manifest's digest 
 registry, even if the tag has moved since. The job pulls exactly that manifest and pushes it unchanged, so the published
 digest is the upstream one; the push step and `complete` both refuse any other. The copy is signed
 like a build. Copies skip the build step, so a set of nothing but copies runs no sandbox.
+With the [remote backend](#remote-backend), the build service builds a copy from a context holding
+only a `Dockerfile` that reads `FROM <registry>/<repository>@<manifest digest>`, so its published
+digest is the service's own, not the upstream one.
 
 Only registries in the deployment's `import_registries` can be copied from, and only public images.
 A copy from any other registry is a `409`. A reference that doesn't resolve, or names no image for
@@ -806,8 +809,10 @@ builder:
     settings: {endpoint: https://builds.example.com}   # passed as-is to the client
 ```
 
-Submit returns `409` if `remote` or its profile is missing, or if a request uses a copy, `mounts`,
-an `output`, an unsupported platform, or a Dockerfile other than `Dockerfile` at the context root.
+Submit returns `409` if `remote` or its profile is missing, or if a request uses `mounts`, an
+`output`, an unsupported platform, a Dockerfile other than `Dockerfile` at the context root, or a
+copy from a registry outside `import_registries`. A copy is sent to the service as a context holding
+only `FROM <image>@<manifest digest>` (see [Copying a published image](#copying-a-published-image)).
 With `per_workspace: false`, every workspace's images share `remote.repository`, so anyone who can
 pull from it can pull them all.
 
@@ -824,8 +829,8 @@ def main() -> int:
 `RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
 and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
 files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
-`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
-Ignore labels you don't know.
+`timeout_seconds`. `labels` are the spec's, set by the requester: `role: helper` marks an image
+such as a sidecar, and a client may act on other labels it knows. Ignore labels you don't know.
 
 **The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
 with Google Cloud Build and publishes to Artifact Registry. It uploads each context to
