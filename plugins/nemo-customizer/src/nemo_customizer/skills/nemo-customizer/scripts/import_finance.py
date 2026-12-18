@@ -15,7 +15,7 @@ Prep matches the Nemotron finance cookbook: seed 42, validation ratio 0.1,
 CodeFinQA and CodeTAT-QA.
 
     uv run --no-project --with datasets --with pillow --with pymupdf --with huggingface_hub \
-      plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/import_finance.py \
+      scripts/import_finance.py \
       --output /tmp/finance
 
 Then upload each capability directory's contents (new fileset names, no
