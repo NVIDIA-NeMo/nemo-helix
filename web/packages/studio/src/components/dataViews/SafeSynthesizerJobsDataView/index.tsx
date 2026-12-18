@@ -22,7 +22,7 @@ import { ScoreGauge } from '@nemo/common/src/components/ScoreGauge';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { Trash } from '@nemo/icons/icons';
@@ -58,7 +58,9 @@ type GenerateJobWithId = GenerateJob & { id: string };
 
 export const GenerateJobsDataView: FC = () => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: GenerateJobWithId) =>
+    row.name ? getGenerateJobRoute(workspace, row.name) : undefined
+  );
   const workspace = useWorkspaceFromPath();
   const queryClient = useQueryClient();
 
@@ -333,11 +335,7 @@ export const GenerateJobsDataView: FC = () => {
         dataViewState={dataViewState}
         searchField="name"
         makeColumns={makeColumns}
-        onRowClick={(row: GenerateJobWithId, _index, event) => {
-          if (row.name) {
-            openRow(event, getGenerateJobRoute(workspace, row.name));
-          }
-        }}
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"

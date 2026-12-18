@@ -7,7 +7,11 @@ import { AgentsTable } from '@studio/components/dataViews/AgentsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
-import { getAgentsListRoute, getModelCompareRoute } from '@studio/routes/utils';
+import {
+  getAgentDetailRoute,
+  getAgentsListRoute,
+  getModelCompareRoute,
+} from '@studio/routes/utils';
 import { XL_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { menuFor } from '@studio/tests/util/menuFor';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
@@ -24,21 +28,24 @@ const MOCK_AGENTS = [
   { name: 'react-agent2', description: 'Second react agent' },
 ];
 
-const renderTable = (onAgentRowClick = vi.fn(), history = getAgentsListRoute(WORKSPACE)) =>
-  renderRoute(<AgentsTable onAgentRowClick={onAgentRowClick} />, {
-    history,
-    routes: [
-      {
-        path: ROUTES.workspace.agentsList,
-        element: <AgentsTable onAgentRowClick={onAgentRowClick} />,
-      },
-    ],
-  });
+const agentHref = (agent: { name: string }) => getAgentDetailRoute(WORKSPACE, agent.name);
 
 const LocationProbe = () => {
   const location = useLocation();
   return <div data-testid="model-compare-location">{`${location.pathname}${location.search}`}</div>;
 };
+
+const renderTable = () =>
+  renderRoute(<AgentsTable getAgentRowHref={agentHref} />, {
+    history: getAgentsListRoute(WORKSPACE),
+    routes: [
+      {
+        path: ROUTES.workspace.agentsList,
+        element: <AgentsTable getAgentRowHref={agentHref} />,
+      },
+      { path: ROUTES.workspace.agentDetail, element: <LocationProbe /> },
+    ],
+  });
 
 describe('CombinedAgentsTable', () => {
   describe('columns', () => {
@@ -76,17 +83,15 @@ describe('CombinedAgentsTable', () => {
       expect(await screen.findByText('Second react agent')).toBeInTheDocument();
     });
 
-    it('calls onAgentRowClick when an agent row is clicked', async () => {
+    it("opens the agent's page when its row is clicked", async () => {
       const user = userEvent.setup();
-      const onAgentRowClick = vi.fn();
-      renderTable(onAgentRowClick);
+      renderTable();
 
       const agentCell = await screen.findByText(MOCK_AGENTS[0].name);
       await user.click(agentCell);
 
-      expect(onAgentRowClick).toHaveBeenCalledWith(
-        expect.objectContaining({ name: MOCK_AGENTS[0].name }),
-        expect.anything()
+      expect(await screen.findByTestId('model-compare-location')).toHaveTextContent(
+        agentHref(MOCK_AGENTS[0])
       );
     });
   });

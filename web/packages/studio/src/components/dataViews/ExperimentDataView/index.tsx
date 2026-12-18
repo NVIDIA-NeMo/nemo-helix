@@ -19,7 +19,7 @@ import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
@@ -221,7 +221,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   compareVisible,
 }) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluationRow) =>
+    getEvaluationDetailRoute(workspace, experimentName, row.name)
+  );
   const toast = useToast();
   const experimentName = group.name;
   const experimentId = group.id;
@@ -736,9 +738,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         dataViewState={dataViewState}
         makeColumns={makeColumns}
         searchField="name"
-        onRowClick={(row, _index, event) =>
-          openRow(event, getEvaluationDetailRoute(workspace, experimentName, row.name))
-        }
+        {...rowLinks}
         renderBulkActions={({ selectedRows, table }) => {
           const canCompare =
             selectedRows.length >= MIN_COMPARED_EVALUATIONS &&

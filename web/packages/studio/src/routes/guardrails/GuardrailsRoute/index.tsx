@@ -117,6 +117,9 @@ export const GuardrailsRoute: FC = () => {
             );
             openRow(event, getGuardrailDetailRoute(workspace, config.name));
           }}
+          getRowHref={(config) =>
+            config.name ? getGuardrailDetailRoute(workspace, config.name) : undefined
+          }
           onRequestDuplicate={setConfigToDuplicate}
           onRequestDelete={setConfigToDelete}
           onCreate={() => setIsCreateOpen(true)}
