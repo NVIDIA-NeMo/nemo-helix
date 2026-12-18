@@ -66,8 +66,8 @@ def _list(test_clients: ClientContext, workspace: str, params: dict[str, str | i
 
 
 @pytest.mark.integration
-class TestFallbackWorkspaces:
-    def test_lists_each_name_once_with_matching_totals(self, test_clients: ClientContext):
+class TestIncludeWorkspaces:
+    def test_unique_by_name_lists_each_name_once_with_matching_totals(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         shared = short_unique_name("shared")
         own = short_unique_name("own")
@@ -81,7 +81,12 @@ class TestFallbackWorkspaces:
         body = _list(
             test_clients,
             mine,
-            {"fallback_workspaces": DEFAULT_WORKSPACE, "filter[name][$in]": ",".join(names), "page_size": 2},
+            {
+                "include_workspaces": DEFAULT_WORKSPACE,
+                "unique_by": "name",
+                "filter[name][$in]": ",".join(names),
+                "page_size": 2,
+            },
         )
 
         assert body["pagination"]["total_results"] == 3
@@ -89,10 +94,32 @@ class TestFallbackWorkspaces:
         rest = _list(
             test_clients,
             mine,
-            {"fallback_workspaces": DEFAULT_WORKSPACE, "filter[name][$in]": ",".join(names), "page": 2, "page_size": 2},
+            {
+                "include_workspaces": DEFAULT_WORKSPACE,
+                "unique_by": "name",
+                "filter[name][$in]": ",".join(names),
+                "page": 2,
+                "page_size": 2,
+            },
         )
         listed = {(m["name"], m["workspace"]) for m in body["data"] + rest["data"]}
         assert listed == {(shared, mine), (own, mine), (base, DEFAULT_WORKSPACE)}
+
+    def test_lists_every_workspaces_models_without_unique_by(self, test_clients: ClientContext):
+        mine = _create_workspace(test_clients)
+        shared = short_unique_name("shared")
+        _create_model(test_clients, mine, shared)
+        _create_model(test_clients, DEFAULT_WORKSPACE, shared)
+
+        body = _list(test_clients, mine, {"include_workspaces": DEFAULT_WORKSPACE, "filter[name]": shared})
+
+        assert body["pagination"]["total_results"] == 2
+        assert {m["workspace"] for m in body["data"]} == {mine, DEFAULT_WORKSPACE}
+
+    def test_unique_by_requires_include_workspaces(self, test_clients: ClientContext):
+        response = test_clients.test_client.get(_models_path(DEFAULT_WORKSPACE), params={"unique_by": "name"})
+
+        assert response.status_code == 400, response.text
 
     def test_bare_provider_name_matches_each_workspaces_own_provider(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
@@ -105,13 +132,11 @@ class TestFallbackWorkspaces:
             test_clients, DEFAULT_WORKSPACE, short_unique_name("crossed"), model_providers=[f"{mine}/{provider}"]
         )
 
-        body = _list(
-            test_clients, mine, {"fallback_workspaces": DEFAULT_WORKSPACE, "filter[model_providers]": provider}
-        )
+        body = _list(test_clients, mine, {"include_workspaces": DEFAULT_WORKSPACE, "filter[model_providers]": provider})
 
         assert sorted(m["name"] for m in body["data"]) == sorted([in_mine, in_default])
 
-    def test_lora_filter_covers_fallback_workspaces(self, test_clients: ClientContext):
+    def test_lora_filter_covers_included_workspaces(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         lora = short_unique_name("lora")
         plain = short_unique_name("plain")
@@ -123,7 +148,7 @@ class TestFallbackWorkspaces:
             test_clients,
             mine,
             {
-                "fallback_workspaces": DEFAULT_WORKSPACE,
+                "include_workspaces": DEFAULT_WORKSPACE,
                 "filter[lora_enabled]": "true",
                 "filter[name][$in]": f"{lora},{plain}",
             },
@@ -131,9 +156,9 @@ class TestFallbackWorkspaces:
 
         assert [(m["name"], m["workspace"]) for m in body["data"]] == [(lora, DEFAULT_WORKSPACE)]
 
-    @pytest.mark.parametrize(("workspace", "fallbacks"), [("-", DEFAULT_WORKSPACE), (DEFAULT_WORKSPACE, "-")])
-    def test_rejects_the_all_workspaces_marker(self, test_clients: ClientContext, workspace: str, fallbacks: str):
-        response = test_clients.test_client.get(_models_path(workspace), params={"fallback_workspaces": fallbacks})
+    @pytest.mark.parametrize(("workspace", "included"), [("-", DEFAULT_WORKSPACE), (DEFAULT_WORKSPACE, "-")])
+    def test_rejects_the_all_workspaces_marker(self, test_clients: ClientContext, workspace: str, included: str):
+        response = test_clients.test_client.get(_models_path(workspace), params={"include_workspaces": included})
 
         assert response.status_code == 400, response.text
 
@@ -145,7 +170,7 @@ def auth_clients() -> Generator[ClientContext, None, None]:
 
 
 @pytest.mark.integration
-def test_inaccessible_fallback_workspace_is_forbidden(auth_clients: ClientContext):
+def test_inaccessible_included_workspace_is_forbidden(auth_clients: ClientContext):
     user = unique_email("user")
     own = short_unique_name("wks-own")
     other = short_unique_name("wks-other")
@@ -159,8 +184,8 @@ def test_inaccessible_fallback_workspace_is_forbidden(auth_clients: ClientContex
     grant_workspace_role(admin, workspace=own, principal=user, roles=["Editor"])
     headers = Principal(id=user, email=user, groups=[], authz_aliases=[user]).get_headers()
 
-    allowed = auth_clients.test_client.get(_models_path(own), params={"fallback_workspaces": own}, headers=headers)
-    denied = auth_clients.test_client.get(_models_path(own), params={"fallback_workspaces": other}, headers=headers)
+    allowed = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": own}, headers=headers)
+    denied = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": other}, headers=headers)
 
     assert allowed.status_code == 200, allowed.text
     assert denied.status_code == 403, denied.text

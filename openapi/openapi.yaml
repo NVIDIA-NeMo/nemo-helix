@@ -11055,22 +11055,31 @@ paths:
           default: false
           title: Verbose
         description: Whether to include full spec details
-      - name: fallback_workspaces
+      - name: include_workspaces
         in: query
         required: false
         schema:
-          description: Comma-separated workspaces to also list, after the requested
-            one. A model whose name is already listed from an earlier workspace is
-            left out, so counts and pages cover each name once. Returns 403 if any
-            of them is not accessible.
+          description: Comma-separated workspaces to list together with the requested
+            one, in order of precedence after it. Returns 403 if any of them is not
+            accessible.
           examples:
           - default
-          title: Fallback Workspaces
+          title: Include Workspaces
           type: string
-        description: Comma-separated workspaces to also list, after the requested
-          one. A model whose name is already listed from an earlier workspace is left
-          out, so counts and pages cover each name once. Returns 403 if any of them
-          is not accessible.
+        description: Comma-separated workspaces to list together with the requested
+          one, in order of precedence after it. Returns 403 if any of them is not
+          accessible.
+      - name: unique_by
+        in: query
+        required: false
+        schema:
+          description: Return one model per name, from the earliest workspace that
+            has a match. Requires `include_workspaces`. Filters apply before deduplication.
+          title: Unique By
+          const: name
+          type: string
+        description: Return one model per name, from the earliest workspace that has
+          a match. Requires `include_workspaces`. Filters apply before deduplication.
       - name: page
         in: query
         required: false

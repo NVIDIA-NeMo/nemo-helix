@@ -44,7 +44,7 @@ describe('useBaseModels', () => {
   const renderBaseModels = (workspace: string) =>
     renderHook(() => useBaseModels({ workspace }), createWrapper());
 
-  it('lists the workspace with default as the fallback in one request', async () => {
+  it('lists the workspace together with default in one request', async () => {
     mockListModels.mockResolvedValue(
       makePage([makeModel('own', 'ws1'), makeModel('shared', 'default')], 1, 1, 2)
     );
@@ -55,11 +55,11 @@ describe('useBaseModels', () => {
     expect(mockListModels).toHaveBeenCalledTimes(1);
     expect(mockListModels).toHaveBeenCalledWith(
       'ws1',
-      expect.objectContaining({ fallback_workspaces: 'default' })
+      expect.objectContaining({ include_workspaces: 'default', unique_by: 'name' })
     );
   });
 
-  it('does not list default as its own fallback', async () => {
+  it('does not include default twice when listing default', async () => {
     mockListModels.mockResolvedValue(makePage([makeModel('base', 'default')], 1, 1, 1));
 
     const { result } = renderBaseModels('default');
@@ -67,7 +67,7 @@ describe('useBaseModels', () => {
     await waitFor(() => expect(result.current.models).toHaveLength(1));
     expect(mockListModels).toHaveBeenCalledWith(
       'default',
-      expect.objectContaining({ fallback_workspaces: undefined })
+      expect.not.objectContaining({ include_workspaces: expect.anything() })
     );
   });
 
@@ -87,7 +87,7 @@ describe('useBaseModels', () => {
 });
 
 describe('useBaseModelsCount', () => {
-  it('reads the deduped total from one request with default as the fallback', async () => {
+  it('reads the deduped total from one request that includes default', async () => {
     mockListModels.mockResolvedValue(makePage([makeModel('a', 'ws1')], 1, 3, 3));
 
     const { result } = renderHook(
@@ -99,12 +99,13 @@ describe('useBaseModelsCount', () => {
     expect(mockListModels).toHaveBeenCalledTimes(1);
     expect(mockListModels).toHaveBeenCalledWith('ws1', {
       filter: { base_model: false, fileset: true },
-      fallback_workspaces: 'default',
+      include_workspaces: 'default',
+      unique_by: 'name',
       page_size: 1,
     });
   });
 
-  it('does not list default as its own fallback', async () => {
+  it('does not include default twice when listing default', async () => {
     mockListModels.mockResolvedValue(makePage([makeModel('a', 'default')], 1, 2, 2));
 
     const { result } = renderHook(
@@ -115,7 +116,7 @@ describe('useBaseModelsCount', () => {
     await waitFor(() => expect(result.current).toBe(2));
     expect(mockListModels).toHaveBeenCalledWith(
       'default',
-      expect.objectContaining({ fallback_workspaces: undefined })
+      expect.not.objectContaining({ include_workspaces: expect.anything() })
     );
   });
 

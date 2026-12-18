@@ -69,8 +69,10 @@ const getBaseModelsCountQueryKey = (workspace: string, filter?: ModelEntityFilte
 const getTotalResults = (page: ModelEntitysPage) =>
   page.pagination?.total_results ?? page.data.length;
 
-const getFallbackWorkspaces = (workspace: string) =>
-  workspace === DEFAULT_NAMESPACE ? undefined : DEFAULT_NAMESPACE;
+const getWithDefaultParams = (workspace: string) =>
+  workspace === DEFAULT_NAMESPACE
+    ? {}
+    : { include_workspaces: DEFAULT_NAMESPACE, unique_by: 'name' as const };
 
 const getNextPageParam = (lastPage: ModelEntitysPage) => {
   if (!lastPage.pagination) {
@@ -81,7 +83,7 @@ const getNextPageParam = (lastPage: ModelEntitysPage) => {
 };
 
 /**
- * Fetches base models from the current workspace, falling back to the default
+ * Fetches base models from the current workspace together with the default
  * workspace. The API keeps one model per name, with workspace models taking
  * precedence.
  *
@@ -104,7 +106,7 @@ export function useBaseModels({
       modelsListModels(workspace, {
         // Cast reflects the SDK's scalar-only modeling of filter fields; see ModelEntityFilterInput.
         filter: { base_model: false, ...filter } as ModelEntityFilter,
-        fallback_workspaces: getFallbackWorkspaces(workspace),
+        ...getWithDefaultParams(workspace),
         page_size: DEFAULT_PAGE_SIZE,
         sort,
         page: pageParam,
@@ -158,7 +160,7 @@ export function useBaseModelsCount({
     queryFn: () =>
       modelsListModels(workspace, {
         filter: { base_model: false, ...filter } as ModelEntityFilter,
-        fallback_workspaces: getFallbackWorkspaces(workspace),
+        ...getWithDefaultParams(workspace),
         page_size: 1,
       }),
     select: getTotalResults,

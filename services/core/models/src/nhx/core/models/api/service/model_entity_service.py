@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections import defaultdict
+from typing import Literal
 
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.files.client import AsyncFilesClient
@@ -535,7 +536,8 @@ class ModelEntityService:
         verbose: bool = True,
         *,
         workspace_only: bool = False,
-        fallback_workspaces: list[str] | None = None,
+        include_workspaces: list[str] | None = None,
+        unique_by: Literal["name"] | None = None,
     ) -> Page[ModelEntity]:
         """List model entities with filtering and pagination."""
         logger.debug(f"Listing model entities: page={page}, page_size={page_size}, sort={sort}")
@@ -551,7 +553,7 @@ class ModelEntityService:
                 "remove it from $or, $not, or nested expressions."
             )
 
-        listed_workspaces = list(dict.fromkeys([workspace, *fallback_workspaces])) if fallback_workspaces else None
+        listed_workspaces = list(dict.fromkeys([workspace, *include_workspaces])) if include_workspaces else None
 
         if lora_enabled is not None:
             lora_enabled = str(lora_enabled).lower() in ("true", "1", "yes")
@@ -586,7 +588,7 @@ class ModelEntityService:
                 Model,
                 workspace=ALL_WORKSPACES,
                 workspaces=listed_workspaces,
-                unique_by="name",
+                unique_by=unique_by,
                 filter_operation=_expand_bare_names_per_workspace(parsed_filter.operation, listed_workspaces),
                 sort=sort,
                 page=page,

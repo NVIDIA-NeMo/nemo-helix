@@ -171,8 +171,11 @@ describe('Model Catalog Fine-tunable tab', () => {
     server.use(
       http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/ws1/models`, ({ request }) => {
         const { searchParams } = new URL(request.url);
-        if (searchParams.get('fallback_workspaces') !== DEFAULT_WORKSPACE) {
-          return HttpResponse.json({ detail: 'expected default fallback' }, { status: 400 });
+        if (
+          searchParams.get('include_workspaces') !== DEFAULT_WORKSPACE ||
+          searchParams.get('unique_by') !== 'name'
+        ) {
+          return HttpResponse.json({ detail: 'expected default, unique by name' }, { status: 400 });
         }
         const fineTunableOnly = searchParams.get('filter[fileset]') === 'true';
         const workspaceModels = fineTunableOnly ? [] : [workspaceModel, shadowingModel];

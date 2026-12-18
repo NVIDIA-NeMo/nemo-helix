@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
@@ -215,14 +215,20 @@ async def list_models(
         default=False,
         description="Whether to include full spec details",
     ),
-    fallback_workspaces: str | None = Query(
+    include_workspaces: str | None = Query(
         default=None,
         description=(
-            "Comma-separated workspaces to also list, after the requested one. A model whose name is already "
-            "listed from an earlier workspace is left out, so counts and pages cover each name once. "
+            "Comma-separated workspaces to list together with the requested one, in order of precedence after it. "
             "Returns 403 if any of them is not accessible."
         ),
         examples=["default"],
+    ),
+    unique_by: Literal["name"] | None = Query(
+        default=None,
+        description=(
+            "Return one model per name, from the earliest workspace that has a match. "
+            "Requires `include_workspaces`. Filters apply before deduplication."
+        ),
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
     auth_client: AuthClient = Depends(get_auth_client),
@@ -244,13 +250,15 @@ async def list_models(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Workspace-restricted keys cannot filter on adapter relationships",
             )
-        fallbacks = fallback_workspaces.split(",") if fallback_workspaces is not None else None
-        if fallbacks is not None and ALL_WORKSPACES in (filter_workspace, *fallbacks):
+        included = include_workspaces.split(",") if include_workspaces is not None else None
+        if unique_by is not None and included is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="unique_by requires include_workspaces")
+        if included is not None and ALL_WORKSPACES in (filter_workspace, *included):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"fallback_workspaces can't be used with the '{ALL_WORKSPACES}' workspace",
+                detail=f"include_workspaces can't be used with the '{ALL_WORKSPACES}' workspace",
             )
-        if workspace_only and fallbacks is not None and any(fallback != workspace for fallback in fallbacks):
+        if workspace_only and included is not None and any(other != workspace for other in included):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
 
         result = await service.list_model_entities(
@@ -261,7 +269,8 @@ async def list_models(
             sort=sort,
             verbose=verbose,
             workspace_only=workspace_only,
-            fallback_workspaces=fallbacks,
+            include_workspaces=included,
+            unique_by=unique_by,
         )
 
         return result
