@@ -860,10 +860,14 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(
 
 
 @pytest.mark.parametrize("profile", ["public", "confidential"])
-def test_direct_login_to_protected_api_then_logout(profile, broker_app, broker_signing_key_file, monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_direct_login_to_protected_api_then_logout(profile, split, broker_app, broker_signing_key_file, monkeypatch):
     broker, _transactions, credentials = broker_app
     settings = (_public_broker_auth_config() if profile == "public" else _confidential_auth_config()).model_dump()
     settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    if split:
+        # TestClient models the browser frontend at port 443 and the internal socket at 8443.
+        settings["listener_ports"] = {"http": 443, "https": 8443}
     settings["token_signing"]["private_key_file"] = str(broker_signing_key_file)
     settings["oidc"]["workload"] = {"client_id": "workload"}
     Configuration.set_override(AuthConfig.model_validate(settings))
@@ -901,6 +905,9 @@ def test_direct_login_to_protected_api_then_logout(profile, broker_app, broker_s
     handle = client.cookies["nhx_session"]
     response = client.get("/apis/example/whoami")
     assert response.json() == {"id": "user-1"} and "authorization" not in response.headers
+    if split:
+        # Same host and valid session cookie, but no bearer credential on the internal port.
+        assert client.get("https://nemo.example.com:8443/apis/example/whoami").status_code == 401
     assert (
         client.post(
             "/apis/auth/v2/logout", headers={"Origin": "https://nemo.example.com", "X-Source": "NeMo Studio"}
