@@ -660,7 +660,7 @@ def _validate_harbor_fabric_options(target: HarborRunnerTarget) -> None:
     }:
         if kwargs["fabric_telemetry"] not in ("none", "relay"):
             raise ValueError("FabricAgent expects agent_kwargs.fabric_telemetry to be 'none' or 'relay'.")
-    elif target.agent_name is not None and harbor_agent_forbids_option(target.agent_name, "fabric_telemetry"):
+    elif harbor_agent_forbids_option(target.agent_name, target.agent_import_path, "fabric_telemetry"):
         raise ValueError(f"Harbor agent {agent!r} does not accept agent_kwargs.fabric_telemetry. Remove it.")
 
 

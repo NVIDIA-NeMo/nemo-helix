@@ -1275,11 +1275,23 @@ async def test_harbor_fabric_telemetry_rejected_before_worker_preflight(
     assert AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target).target == target
 
 
-@pytest.mark.parametrize("name", ["codex", "claude-code", "acp:example"])
-def test_harbor_builtin_rejects_undeclared_telemetry_option(name: str) -> None:
-    target = HarborRunnerTarget(source=HarborBuiltinAgentSource(name=name), agent_kwargs={"fabric_telemetry": "relay"})
+@pytest.mark.parametrize(
+    "source",
+    [
+        HarborBuiltinAgentSource(name="codex"),
+        HarborBuiltinAgentSource(name="claude-code"),
+        HarborBuiltinAgentSource(name="acp:example"),
+        HarborBuiltinAgentSource(name="harbor.agents.installed.codex:Codex"),
+        HarborImportedAgentSource(import_path="harbor.agents.installed.codex:Codex"),
+    ],
+)
+def test_harbor_builtin_rejects_undeclared_telemetry_option(
+    source: HarborBuiltinAgentSource | HarborImportedAgentSource,
+) -> None:
+    target = HarborRunnerTarget(source=source, agent_kwargs={"fabric_telemetry": "relay"})
+    config = AgentConfig(name=target.agent_name, import_path=target.agent_import_path, kwargs=target.agent_kwargs)
     with pytest.raises(ValueError, match="fabric_telemetry"):
-        AgentFactory.run_preflight(AgentConfig(name=name, kwargs=target.agent_kwargs))
+        AgentFactory.run_preflight(config)
     with pytest.raises(ValidationError, match=r"agent_kwargs\.fabric_telemetry.*Remove"):
         AgentEvalInputSpec(tasks=TasksetRef("suite"), target=target)
 
@@ -1312,7 +1324,14 @@ def test_upstream_harbor_fabric_telemetry_matches_preflight(
 
 
 @pytest.mark.parametrize(
-    "source", [{"import_path": "custom:NemoFabricAgent"}, {"name": "custom:FabricAgent"}, {"name": "oracle"}]
+    "source",
+    [
+        {"import_path": "custom:NemoFabricAgent"},
+        {"name": "custom:FabricAgent"},
+        {"import_path": "custom:Codex"},
+        {"import_path": "acp:CustomAgent"},
+        {"name": "oracle"},
+    ],
 )
 def test_harbor_telemetry_is_not_reserved_for_other_agents(source: dict[str, str]) -> None:
     kwargs = {"fabric_telemetry": {"enabled": True}, "fabric_config": {}, "fabric_max_turns": 3}
