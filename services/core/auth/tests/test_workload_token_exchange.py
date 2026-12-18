@@ -2231,6 +2231,8 @@ def _signed_kubernetes_token(
         "https://issuer.example:8443/team/keys",
         "https://issuer.example/team-two/keys",
         "http://issuer.example/team/keys",
+        pytest.param("ftp://issuer.example/team/keys", id="non-http-scheme"),
+        pytest.param("https://issuer.example/team/keys;v=1", id="invalid-path-character"),
         "https://user@issuer.example/team/keys",
         "https://issuer.example/team/keys?set=other",
         "https://issuer.example/team/%2e%2e/other/keys",
