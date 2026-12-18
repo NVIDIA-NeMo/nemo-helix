@@ -9,7 +9,7 @@ import { TasksetFormModal } from '@studio/routes/evaluation/tasksets/TasksetForm
 import { renderRoute } from '@studio/tests/util/render';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 
 const TASKSET_URL = `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/tasksets/:name`;
 
@@ -78,6 +78,21 @@ describe('TasksetFormModal', () => {
 
     expect(await screen.findByText(/already exists/)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('shows the loading row in the task picker while tasks load', async () => {
+    server.use(
+      http.get(`${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/tasks`, async () => {
+        await delay('infinite');
+        return HttpResponse.json({});
+      })
+    );
+    renderModal();
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Tasks' }));
+
+    expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
   });
 
   it('offers a retry when the tasks fail to load', async () => {

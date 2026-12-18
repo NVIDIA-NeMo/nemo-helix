@@ -104,7 +104,7 @@ describe('SearchBaseModels', () => {
       expect(await screen.findByText('gpt-4')).toBeInTheDocument();
     });
 
-    it('shows spinner when fetching data', async () => {
+    it('shows the loading row in the menu while fetching data', async () => {
       mockUseListModels.mockReturnValue(
         createMockQueryResult({
           isFetching: true,
@@ -114,7 +114,20 @@ describe('SearchBaseModels', () => {
 
       render(<SearchBaseModels {...defaultProps} />, { wrapper: createWrapper() });
 
-      expect(await screen.findByTestId('nv-spinner-spinner')).toBeInTheDocument();
+      await userEvent.click(screen.getByPlaceholderText('Search base models...'));
+
+      expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
+      expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+      expect(screen.queryByTestId('nv-spinner-spinner')).not.toBeInTheDocument();
+    });
+
+    it('does not show the loading row when not fetching', async () => {
+      render(<SearchBaseModels {...defaultProps} />, { wrapper: createWrapper() });
+
+      await userEvent.click(screen.getByPlaceholderText('Search base models...'));
+
+      expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
+      expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
     });
   });
 
