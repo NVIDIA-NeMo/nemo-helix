@@ -7,6 +7,15 @@ import { UnauthorizedWorkspace } from '@studio/components/Layouts/UnauthorizedWo
 const meta: Meta<typeof UnauthorizedWorkspace> = {
   component: UnauthorizedWorkspace,
   title: 'Studio/Layouts/UnauthorizedWorkspace',
+  parameters: { layout: 'fullscreen' },
+  // The screen centers itself in its parent's height, as it does in the page's content area.
+  decorators: [
+    (Story) => (
+      <div className="h-screen bg-surface-sunken">
+        <Story />
+      </div>
+    ),
+  ],
 };
 
 export default meta;
