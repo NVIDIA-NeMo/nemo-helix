@@ -21,19 +21,6 @@ from nemo_helix_plugin.agents.ethos import ETHOS_FILENAME as ETHOS_FILENAME
 from nemo_helix_plugin.agents.ethos import ethos_file_ref as ethos_file_ref
 from nemo_helix_plugin.agents.ethos import ethos_fileset_name as ethos_fileset_name
 from nemo_helix_plugin.agents.types import (
-    CONTEXT_SCHEMA_DESCRIPTION,
-    DEFAULT_INPUT_DESCRIPTION,
-    LABELS_DESCRIPTION,
-    NOOP_POST_RUN_ACTION_KIND,
-    PLUGIN_MANAGED_AGENT_DESCRIPTION,
-    POST_RUN_ACTIONS_DESCRIPTION,
-    GatewayReadTimeoutSeconds,
-    Labels,
-    PluginManagedAgentSpec,
-    PostRunActionKinds,
-    ReferenceConfig,
-)
-from nemo_helix_plugin.agents.types import (
     NAT_WORKFLOW_CONFIG_FORMAT as NAT_WORKFLOW_CONFIG_FORMAT,
 )
 from nemo_helix_plugin.agents.types import (
@@ -41,6 +28,9 @@ from nemo_helix_plugin.agents.types import (
 )
 from nemo_helix_plugin.agents.types import (
     AgentEnvironmentInline as AgentEnvironmentInline,
+)
+from nemo_helix_plugin.agents.types import (
+    AgentInline as AgentInline,
 )
 from nemo_helix_plugin.agents.types import (
     ComputeResources as ComputeResources,
@@ -64,10 +54,17 @@ from nemo_helix_plugin.agents.types import (
     FilesetSkillSource as FilesetSkillSource,
 )
 from nemo_helix_plugin.agents.types import (
+    GatewayReadTimeoutSeconds,
+    RegisteredAgentFields,
+)
+from nemo_helix_plugin.agents.types import (
     McpFulfillment as McpFulfillment,
 )
 from nemo_helix_plugin.agents.types import (
     ModelProviderOverride as ModelProviderOverride,
+)
+from nemo_helix_plugin.agents.types import (
+    PluginManagedAgentSpec as PluginManagedAgentSpec,
 )
 from nemo_helix_plugin.agents.types import (
     SkillInline as SkillInline,
@@ -76,7 +73,7 @@ from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from nemo_helix_plugin.refs import FilesetRef
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field
+from pydantic import ConfigDict, Field, PrivateAttr, computed_field
 
 
 class SessionStatus(StrEnum):
@@ -252,40 +249,9 @@ class Skill(NemoEntity, SkillInline, entity_type="agent_skill"):
     """
 
 
-class AgentInline(BaseModel):
-    """Inline Agent - an agent definition without entity identity.
-
-    The shared shape behind the :class:`Agent` entity: the entity embeds these
-    fields and adds name/workspace, and a field that accepts an agent can take
-    either a ``"workspace/name"`` ref string or this model. Lets a caller
-    execute an agent it composes at request time — models chosen per request,
-    settings scoped to one run — without first persisting an Agent.
-
-    Deliberately as permissive as the entity: consumers impose their own
-    requirements rather than this model narrowing them for everyone. The
-    ``agents.execute`` job, for example, accepts only ``nemo-agents-spec-v1``
-    and rejects a config that is not a valid agent spec.
-    """
-
-    description: str = Field(default="", description="Human-readable description of the agent.")
-    config: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Agent config dict interpreted according to config_format.",
-    )
-    config_format: str = Field(
-        default=NAT_WORKFLOW_CONFIG_FORMAT,
-        description=(
-            "platform-internal schema version tag for the agent config dict. "
-            "`nat-workflow-v1` is the default legacy NAT workflow format; "
-            "`nemo-agents-spec-v1` identifies the Platform-owned agent.yaml spec format."
-        ),
-    )
-    context_schema: dict[str, Any] | None = Field(default=None, description=CONTEXT_SCHEMA_DESCRIPTION)
-
-
 # TODO: first-class environment, sandbox, and harness specs are planned for the
 # Agent entity. Add those specs to this object once the contract is finalized.
-class Agent(NemoEntity, AgentInline, entity_type="agent"):
+class Agent(NemoEntity, RegisteredAgentFields, entity_type="agent"):
     """An agent definition — stores agent config and metadata.
 
     Entity type: ``agent``
@@ -296,19 +262,6 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     are **not** stored on the entity because the paths are fully derivable
     from ``(workspace, name)``.
     """
-
-    # Kept beside ``config`` rather than inside it: how a run starts is the
-    # platform's concern, and the config belongs to the harness.
-    default_input: str | None = Field(default=None, description=DEFAULT_INPUT_DESCRIPTION)
-    # An agent stored before this field existed reads back as noop-only.
-    post_run_actions: PostRunActionKinds = Field(
-        default_factory=lambda: {NOOP_POST_RUN_ACTION_KIND}, description=POST_RUN_ACTIONS_DESCRIPTION
-    )
-    reference: ReferenceConfig | None = Field(default=None, description="Agent source and container references.")
-    labels: Labels = Field(default_factory=dict, description=LABELS_DESCRIPTION)
-    plugin_managed_agent: PluginManagedAgentSpec | None = Field(
-        default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
-    )
 
 
 REDEPLOY_LOCK_TTL_SECONDS = 60
