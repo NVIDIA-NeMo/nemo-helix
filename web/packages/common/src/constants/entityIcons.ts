@@ -101,6 +101,7 @@ export const ENTITY_ICONS = {
   telemetryTraces: ChartTree,
   insightTraces: ChartTree,
   telemetrySpans: ListBullet,
+  agentSessions: ChatMulti,
 
   // NeMo Assistant. In-app chat surfaces rather than platform entities — they
   // have no CLI equivalent, so they carry copy and a glyph but no bridge.
