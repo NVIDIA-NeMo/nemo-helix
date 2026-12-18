@@ -8,13 +8,19 @@ import {
 } from '@nemo/common/src/components/ModelSelectV2';
 import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
-import { hasModelProvider, toInferenceModelName } from '@nemo/common/src/utils/models';
+import {
+  hasModelProvider,
+  modelOutputTokenLimit,
+  toInferenceModelName,
+  UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT,
+} from '@nemo/common/src/utils/models';
 import { Collapse, Trash } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import {
+  capMaxTokens,
   CHAT_INFERENCE_PARAM_FIELDS,
-  CHAT_INFERENCE_PARAM_METADATA,
+  chatParamMetadataForModel,
   DEFAULT_CHAT_INFERENCE_PARAMS,
   mergeChatParams,
 } from '@studio/components/chat/params';
@@ -88,6 +94,15 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
   const modelWorkspace = parts?.workspace || fallbackWorkspace;
 
   const modelEntity = useModelEntity(panel.modelURN);
+  const outputTokenLimit = modelOutputTokenLimit(modelEntity) ?? UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT;
+  const paramMetadata = useMemo(
+    () => chatParamMetadataForModel(outputTokenLimit),
+    [outputTokenLimit]
+  );
+  const cappedParams = useMemo(
+    () => capMaxTokens(inferenceParams, outputTokenLimit),
+    [inferenceParams, outputTokenLimit]
+  );
   const adapter = useMemo(
     () =>
       panel.adapter ? modelEntity?.adapters?.find((a) => a.name === panel.adapter) : undefined,
@@ -174,8 +189,8 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           // A locked panel pins the model, not its sampling settings.
           paramsDisabled={false}
           paramsFields={CHAT_INFERENCE_PARAM_FIELDS}
-          paramsFieldMetadata={CHAT_INFERENCE_PARAM_METADATA}
-          inferenceParams={inferenceParams}
+          paramsFieldMetadata={paramMetadata}
+          inferenceParams={cappedParams}
           onInferenceParamsChange={(next) =>
             setInferenceParams((prev) => mergeChatParams(prev, next))
           }
@@ -210,7 +225,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
                   }
                 : undefined
           }
-          promptData={{ ...panel.promptData, inference_params: inferenceParams }}
+          promptData={{ ...panel.promptData, inference_params: cappedParams }}
           reasoning={reasoning}
           composerMode={composerMode}
           slotComposerEnd={slotComposerEnd}

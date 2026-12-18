@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { WorkspaceModelSelectProps } from '@nemo/common/src/components/ModelSelectV2';
+import { UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT } from '@nemo/common/src/utils/models';
 import type { InferenceParams, ModelEntity, PromptData } from '@nemo/sdk/generated/platform/schema';
 import {
   CHAT_INFERENCE_PARAM_FIELDS,
-  CHAT_INFERENCE_PARAM_METADATA,
+  chatParamMetadataForModel,
 } from '@studio/components/chat/params';
 import { ModelChatPanel } from '@studio/components/ModelChatPanel';
 import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
@@ -212,7 +213,7 @@ describe('ModelChatPanel — inference params', () => {
         showParams: true,
         paramsIconOnly: true,
         paramsFields: CHAT_INFERENCE_PARAM_FIELDS,
-        paramsFieldMetadata: CHAT_INFERENCE_PARAM_METADATA,
+        paramsFieldMetadata: chatParamMetadataForModel(UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT),
         inferenceParams: { temperature: 0.7, max_tokens: 512 },
       })
     );
@@ -269,6 +270,47 @@ describe('ModelChatPanel — inference params', () => {
     expect(lastChatPropsFor('model-1').promptData).toEqual({
       inference_params: { temperature: 0.7, max_tokens: 512 },
     });
+  });
+});
+
+describe('ModelChatPanel — max tokens', () => {
+  const withOutputLimit = (max_output_tokens: number) =>
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { max_output_tokens },
+    } as ModelEntity);
+
+  beforeEach(() => {
+    modelChatSpy.mockClear();
+    modelSelectSpy.mockClear();
+  });
+
+  afterEach(() => {
+    modelEntityMock.mockReset();
+  });
+
+  it("caps Max Tokens at the model's output limit", () => {
+    withOutputLimit(32768);
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsFieldMetadata?.max_tokens?.max).toBe(32768);
+  });
+
+  it('sends a value chosen above a smaller model limit at that limit', () => {
+    withOutputLimit(32768);
+    renderPanel('nvidia/llama-70b');
+    act(() => lastSelectProps().onInferenceParamsChange?.({ temperature: 0.7, max_tokens: 32768 }));
+
+    withOutputLimit(8192);
+    act(() => lastSelectProps().onInferenceParamsChange?.({ temperature: 0.5 }));
+
+    expect(lastSelectProps().inferenceParams?.max_tokens).toBe(8192);
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        promptData: { inference_params: { temperature: 0.5, max_tokens: 8192 } },
+      })
+    );
   });
 });
 

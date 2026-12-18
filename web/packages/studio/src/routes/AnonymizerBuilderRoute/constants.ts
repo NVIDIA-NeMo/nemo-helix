@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT } from '@nemo/common/src/utils/models';
 import { RiskTolerance } from '@nemo/sdk/generated/anonymizer/schema/RiskTolerance';
 import type { Tag } from '@nvidia/foundations-react-core';
 import type { ComponentProps } from 'react';
@@ -250,7 +251,6 @@ export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
 export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
-export const MAX_MODEL_MAX_TOKENS = 65536;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
@@ -264,7 +264,7 @@ export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   top_p: { default: DEFAULT_MODEL_TOP_P },
   max_tokens: {
     default: defaultMaxTokens(maxOutputTokens),
-    max: maxOutputTokens ?? MAX_MODEL_MAX_TOKENS,
+    max: maxOutputTokens ?? UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT,
   },
 });
 

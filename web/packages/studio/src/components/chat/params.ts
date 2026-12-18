@@ -38,6 +38,24 @@ export const chatParamMetadataWithMaxTokens = (maxTokens: number): ChatParamMeta
   max_tokens: { ...CHAT_INFERENCE_PARAM_METADATA.max_tokens, default: maxTokens },
 });
 
+/** Chat's bounds with Max Tokens capped at what the model can generate. */
+export const chatParamMetadataForModel = (outputTokenLimit: number): ChatParamMetadata => ({
+  ...CHAT_INFERENCE_PARAM_METADATA,
+  max_tokens: {
+    ...CHAT_INFERENCE_PARAM_METADATA.max_tokens,
+    max: outputTokenLimit,
+    default: Math.min(CHAT_INFERENCE_PARAM_METADATA.max_tokens.default, outputTokenLimit),
+  },
+});
+
+/** Params with max_tokens lowered to the cap, for a value chosen before switching to a smaller model. */
+export const capMaxTokens = (params: InferenceParams, maxTokens: number): InferenceParams => {
+  if (params.max_tokens === undefined || params.max_tokens <= maxTokens) {
+    return params;
+  }
+  return { ...params, max_tokens: maxTokens };
+};
+
 /**
  * Apply params over the current ones, skipping any left unset (a null in a saved prompt): chat keeps
  * sending the last value rather than dropping the param or sending null.
