@@ -103,3 +103,7 @@ def test_collector_keeps_a_gone_pods_audit_and_kernel_events_across_export_rotat
     expected = hmac.new(key, json.dumps(body, sort_keys=True, separators=(",", ":")).encode(), hashlib.sha256)
     assert collector.sign(key, evidence) == expected.hexdigest()
     assert collector.loss_delta({"a": 1}, None)["status"] == "unknown"
+    # Restarted mid-pod with its counters back above where they started: still unknown.
+    started = {**dict.fromkeys(collector.LOSS_METRICS, 0.0), collector.TETRAGON_START: 100.0}
+    restarted = {**started, collector.TETRAGON_START: 200.0, "tetragon_missed_prog_probes_total": 1.0}
+    assert collector.loss_delta(started, restarted)["reason"] == "tetragon_restarted"

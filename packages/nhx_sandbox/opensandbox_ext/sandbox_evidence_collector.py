@@ -62,7 +62,9 @@ LOSS_METRICS = (
     "tetragon_missed_link_probes_total",
     "tetragon_export_ratelimit_events_dropped_total",
 )
-LOSS_LINE = re.compile(r"^(" + "|".join(LOSS_METRICS) + r")(\{[^}]*\})?\s+([0-9.eE+-]+)$")
+#: Changes when Tetragon restarts; it sees no events while down, and its counters start over.
+TETRAGON_START = "process_start_time_seconds"
+LOSS_LINE = re.compile(r"^(" + "|".join((*LOSS_METRICS, TETRAGON_START)) + r")(\{[^}]*\})?\s+([0-9.eE+-]+)$")
 STARTED_AT = time.time()
 LOCK = threading.Lock()
 
@@ -107,7 +109,7 @@ def loss_counters():
             text = response.read().decode(errors="replace")
     except Exception:
         return None
-    totals = dict.fromkeys(LOSS_METRICS, 0.0)
+    totals = dict.fromkeys((*LOSS_METRICS, TETRAGON_START), 0.0)
     for line in text.splitlines():
         match = LOSS_LINE.match(line)
         if match:
@@ -379,8 +381,8 @@ def loss_delta(start, end):
     if start is None or end is None:
         return {"status": "unknown", "start": start, "end": end}
     delta = {name: end[name] - start[name] for name in LOSS_METRICS}
-    if any(value < 0 for value in delta.values()):
-        # The counters went backwards: Tetragon restarted while the pod ran.
+    if start.get(TETRAGON_START) != end.get(TETRAGON_START) or any(value < 0 for value in delta.values()):
+        # Tetragon restarted while the pod ran.
         return {"status": "unknown", "start": start, "end": end, "reason": "tetragon_restarted"}
     return {"status": "possible" if any(delta.values()) else "none", "delta": delta}
 
