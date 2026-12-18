@@ -845,6 +845,8 @@ async def _score_metric(
         metadata={
             "row_index": row_index,
             "trial_metadata": trial.metadata,
+            # A failed trial can still emit a scalar Gym zero. Keep its status for omitted outputs.
+            **({TRIAL_STATUS_DETAIL: trial.status.value} if trial.status is AgentEvalTrialStatus.FAILED else {}),
         },
     )
 
