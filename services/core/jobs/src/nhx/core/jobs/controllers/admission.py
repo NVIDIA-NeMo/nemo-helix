@@ -40,7 +40,7 @@ class AdmissionController(Protocol):
     def check(self, step: HelixJobStepWithContext) -> AdmissionDecision: ...
 
     def release(self, step: HelixJobStepWithContext) -> None:
-        """Undo an admitted check when group admission defers dispatch."""
+        """Undo an admitted check when group admission defers dispatch; may run on a worker thread."""
         ...
 
 

@@ -829,7 +829,15 @@ def test_scheduler_pass_uses_controller_retry_policy(
 
 def _many_steps(template: HelixJobStepWithContext, count: int) -> list[HelixJobStepWithContext]:
     return [
-        template.model_copy(update={"id": f"step-{i}-id", "name": f"step-{i}", "job": f"job-{i}"}) for i in range(count)
+        template.model_copy(
+            update={
+                "id": f"step-{i}-id",
+                "name": f"step-{i}",
+                "job": f"job-{i}",
+                "auth_context": AuthContext(principal_id="user-one"),
+            }
+        )
+        for i in range(count)
     ]
 
 
@@ -923,19 +931,18 @@ def test_concurrent_scheduling_propagates_contextvars(
 
 
 @pytest.mark.parametrize(
-    "limits",
-    [
-        {"executor_limits": {("cpu", "default"): 2}, "max_active_jobs_per_workspace": 100},
-        {"executor_limits": {}, "max_active_jobs_per_workspace": 2},
-    ],
-    ids=["executor", "workspace"],
+    ("executor_limit", "workspace_limit", "user_limit"),
+    [(2, 100, 100), (100, 2, 100), (100, 100, 2)],
+    ids=["executor", "workspace", "user"],
 )
 def test_concurrent_scheduling_never_admits_past_a_limit(
     backend_registry: BackendRegistry,
     mock_nemo_client,
     mock_jobs_client,
     test_step_created: HelixJobStepWithContext,
-    limits: dict,
+    executor_limit: int,
+    workspace_limit: int,
+    user_limit: int,
 ):
     steps = _many_steps(test_step_created, 6)
     mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
@@ -943,7 +950,13 @@ def test_concurrent_scheduling_never_admits_past_a_limit(
     )
     workspaces = Mock()
     workspaces.get_workspace.return_value = data_response(Mock(limits=None))
-    admission = ConcurrencyAdmission(mock_jobs_client, workspaces, max_active_jobs_per_user=100, **limits)
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={("cpu", "default"): executor_limit},
+        max_active_jobs_per_workspace=workspace_limit,
+        max_active_jobs_per_user=user_limit,
+    )
     scheduler = JobScheduler(backend_registry, mock_nemo_client, admission=admission, max_concurrent_step_schedules=8)
     backend = backend_registry.get_backend(provider="cpu", profile="default")
     assert isinstance(backend, MockDockerCPUJobBackend)
@@ -991,11 +1004,13 @@ def test_concurrent_scheduling_isolates_a_failing_step(
     }
 
 
-def test_concurrent_scheduling_survives_a_status_write_failure(
+@pytest.mark.parametrize("workers", [1, 4])
+def test_scheduling_survives_a_failing_error_handler(
     backend_registry: BackendRegistry,
     mock_nemo_client,
     mock_jobs_client,
     test_step_created: HelixJobStepWithContext,
+    workers: int,
 ):
     mock_jobs_client.list_steps.return_value = paginated_response(_many_steps(test_step_created, 4))
     written: list[str] = []
@@ -1007,8 +1022,51 @@ def test_concurrent_scheduling_survives_a_status_write_failure(
         return data_response(None)
 
     mock_jobs_client.update_job_step_status.side_effect = update
-    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=4)
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=workers)
 
     scheduler.step()
 
     assert sorted(written) == ["step-0", "step-2", "step-3"]
+
+
+def test_group_deferral_frees_capacity_for_a_waiting_step_in_the_same_pass(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    steps = _many_steps(test_step_created, 3)
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        steps if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    workspaces = Mock()
+    workspaces.get_workspace.return_value = data_response(Mock(limits=None))
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={("cpu", "default"): 1},
+        max_active_jobs_per_workspace=100,
+        max_active_jobs_per_user=100,
+    )
+    group_admission = Mock(spec=JobGroupAdmission)
+
+    def reserve(step: HelixJobStepWithContext, **kwargs) -> None:
+        if step.name != "step-2":
+            raise JobGroupAdmissionDeferred("Waiting for JobGroup capacity")
+
+    group_admission.reserve.side_effect = reserve
+    scheduler = JobScheduler(
+        backend_registry,
+        mock_nemo_client,
+        admission=admission,
+        group_admission=group_admission,
+        max_concurrent_step_schedules=4,
+    )
+
+    scheduler.step()
+
+    assert _status_by_step(mock_jobs_client) == {
+        "step-0": HelixJobStatus.QUEUED,
+        "step-1": HelixJobStatus.QUEUED,
+        "step-2": HelixJobStatus.PENDING,
+    }

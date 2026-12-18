@@ -87,7 +87,7 @@ class JobScheduler(HeartbeatMixin, Controller):
             if max_concurrent_step_schedules is None
             else max_concurrent_step_schedules
         )
-        # Multiple dispatch workers can release admission reservations concurrently.
+        # Dispatch workers release reservations concurrently and the counters are not atomic.
         self._admission_lock = threading.Lock()
         self._nemo_client = nemo_client
         # Typed Jobs client sharing the platform client's transport; every call passes
@@ -241,7 +241,7 @@ class JobScheduler(HeartbeatMixin, Controller):
             self._schedule_steps_concurrently(ordered)
             return
         for step in ordered:
-            self._process_step(step, self._admit(step))
+            self._run_step(step, self._admit(step))
 
     def _admit(self, step: HelixJobStepWithContext) -> AdmissionDeferred | None:
         """Check admission for ``step``; return the deferral to record, or ``None`` if it is admitted."""
@@ -261,23 +261,48 @@ class JobScheduler(HeartbeatMixin, Controller):
         return None
 
     def _schedule_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
-        """Admit steps serially, then dispatch them on a bounded context-aware pool."""
-        workers = min(self._max_concurrent_step_schedules, len(steps))
-        work_items = [(step, self._admit(step)) for step in steps]
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jobs-schedule-step") as pool:
-            futures = [
-                pool.submit(contextvars.copy_context().run, self._process_step, step, deferral)
-                for step, deferral in work_items
-            ]
-        for future in futures:
-            if (error := future.exception()) is not None:
-                logger.error(
-                    "Job step scheduling task failed",
-                    exc_info=(type(error), error, error.__traceback__),
-                )
+        """Admit steps serially, then dispatch them on a bounded pool.
 
-    def _process_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> None:
-        """Dispatch one step, or record ``deferral`` if admission did not admit it."""
+        Steps deferred by capacity are admitted again after dispatch if a JobGroup deferral freed a slot.
+        """
+        workers = min(self._max_concurrent_step_schedules, len(steps))
+        waiting = steps
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jobs-schedule-step") as pool:
+            while waiting:
+                decisions = [(step, self._admit(step)) for step in waiting]
+                released = self._dispatch(pool, [(step, d) for step, d in decisions if d is None])
+                deferred = [(step, d) for step, d in decisions if d is not None]
+                if not (released and deferred):
+                    self._dispatch(pool, deferred)
+                    return
+                waiting = [step for step, _ in deferred]
+
+    def _dispatch(
+        self,
+        pool: ThreadPoolExecutor,
+        work: list[tuple[HelixJobStepWithContext, AdmissionDeferred | None]],
+    ) -> bool:
+        """Run the steps on ``pool``, each in a copy of the caller's context; True if any released a slot."""
+        futures = [pool.submit(contextvars.copy_context().run, self._run_step, step, d) for step, d in work]
+        return any([future.result() for future in futures])
+
+    def _run_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+        """Process one step; a failure in its own error handling must not stop the rest of the pass."""
+        try:
+            return self._process_step(step, deferral)
+        except Exception:
+            logger.exception(
+                "Job step scheduling failed",
+                extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+            )
+            return False
+
+    def _process_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+        """Dispatch one step, or record ``deferral`` if admission did not admit it.
+
+        Returns True if a JobGroup deferral released the step's admission reservation.
+        """
+        released = False
         with start_span_with_ctx(tracer, "jobs_scheduler/schedule_step", JobContext(id=step.job, step_name=step.name)):
             try:
                 if deferral is not None:
@@ -287,12 +312,14 @@ class JobScheduler(HeartbeatMixin, Controller):
             except ResourceAllocationError as error:
                 self._handle_resource_allocation_error(step, error)
             except SchedulingDeferred as error:
+                released = isinstance(error, JobGroupAdmissionDeferred)
                 self._handle_scheduling_deferral(step, error)
             except Exception as error:
                 self._handle_unexpected_scheduling_error(step, error)
             finally:
                 # Completing any queue item is scheduler progress.
                 self.emit_heartbeat()
+        return released
 
     def _schedule_admitted_step(self, step: HelixJobStepWithContext) -> JobUpdate:
         started_at = time.monotonic()
@@ -324,7 +351,7 @@ class JobScheduler(HeartbeatMixin, Controller):
                 error_details=update.error_details,
             )
         except NemoHTTPError as error:
-            # Ignore only a conflict proving another controller advanced this snapshot.
+            # Stopgap: a stale PENDING write must not mark a step that another controller already advanced as ERROR.
             if not self._should_ignore_conflicting_pending_update(step, update, error):
                 raise
             logger.info(
@@ -366,7 +393,8 @@ class JobScheduler(HeartbeatMixin, Controller):
             extra={"job": step.job, "step": step.name, "workspace": step.workspace, "reason": error.message},
         )
         deferred_status = self._deferred_status(step, error)
-        # Waiting-state rewrites retrigger job and attempt propagation after partial failures.
+        # Skip a write already recorded so load does not scale with queue depth x poll rate; queued and
+        # resuming steps are re-sent so the dispatcher can retry job and attempt propagation.
         if (
             HelixJobStatus(step.status) == deferred_status
             and deferred_status not in (HelixJobStatus.QUEUED, HelixJobStatus.RESUMING)
