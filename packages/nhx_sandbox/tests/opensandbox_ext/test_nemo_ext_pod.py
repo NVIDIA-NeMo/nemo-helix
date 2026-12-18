@@ -23,6 +23,7 @@ from kubernetes.client import (
 from nemo_ext_pod import (
     add_agent_bundle,
     add_process_oom_kill,
+    add_sandbox_audit,
     add_services,
     agent_bundle_state,
     move_egress_api,
@@ -568,3 +569,37 @@ def test_an_oom_kill_request_annotates_only_the_sandbox_container_for_the_nri_pl
     add_process_oom_kill(metadata)
 
     assert metadata["annotations"] == {"existing": "kept", "memory.oom.group.memory-qos.nri.io/sandbox": "0"}
+
+
+def test_audit_sidecar_receives_egress_denials_and_holds_the_only_key_mount() -> None:
+    for services in (None, SERVICES):
+        pod_spec = stock_pod_spec()
+        if services is not None:
+            add_services(pod_spec, services, "IfNotPresent")
+        batchsandbox = {"metadata": {"name": "sb-1"}, "spec": {"template": {"spec": pod_spec}}}
+        assert add_sandbox_audit(batchsandbox, "python:3.12-slim", "print()", "audit-key", "IfNotPresent")
+
+        everything = [*pod_spec["initContainers"], *pod_spec["containers"]]
+        egress = next(c for c in everything if c["name"] == "egress")
+        audit = next(c for c in everything if c["name"] == "nemo-sandbox-audit")
+        webhook = next(e["value"] for e in egress["env"] if e["name"] == "OPENSANDBOX_EGRESS_DENY_WEBHOOK")
+        token = next(e["value"] for e in audit["env"] if e["name"] == "NEMO_SANDBOX_AUDIT_TOKEN")
+        assert webhook == f"http://127.0.0.1:18099/deny/{token}"
+        assert audit["command"][-1] == "print()" and audit["securityContext"]["runAsNonRoot"]
+        # Only the audit container mounts the key or knows the token.
+        assert [
+            c["name"]
+            for c in everything
+            if c.get("volumeMounts") and any(m["name"] == "nemo-sandbox-audit" for m in c["volumeMounts"])
+        ] == ["nemo-sandbox-audit"]
+        assert token not in str(pod_spec["containers"][0])
+        assert batchsandbox["spec"]["template"]["metadata"]["labels"]["nemo.nvidia.com/sandbox-audit"] == "enabled"
+        if services is None:
+            assert pod_spec["containers"][-1] is audit
+        else:
+            init = pod_spec["initContainers"]
+            assert init[init.index(egress) + 1] is audit and audit["restartPolicy"] == "Always"
+
+    no_egress = {"metadata": {"name": "sb-2"}, "spec": {"template": {"spec": stock_pod_spec(egress=False)}}}
+    assert not add_sandbox_audit(no_egress, "python:3.12-slim", "print()", None, "IfNotPresent")
+    assert "labels" not in no_egress["metadata"]

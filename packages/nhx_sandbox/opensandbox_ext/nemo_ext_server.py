@@ -26,6 +26,8 @@ manifest:
   * ``GET /v1/nemo-ext/sandboxes/{id}/services``: whether the bundle or a service failed, and
     which aren't ready yet.
   * ``POST /v1/nemo-ext/sandboxes/{id}/services/{name}/exec``: runs a command in one service.
+  * ``GET /v1/nemo-ext/sandboxes/{id}/audit``: the audit sidecar's signed records so far, for a sandbox
+    created while the server set ``SANDBOX_AUDIT_IMAGE_ENV_VAR``.
 
 ``attach_egress_auth_headers`` replaces the stock service's attachment of the egress token to endpoints, which
 only knows port 18080, so that the token follows the egress policy API when a compose service takes 18080.
@@ -45,15 +47,21 @@ import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse
 from kubernetes import client as k8s
 from kubernetes.stream import stream
 from nemo_ext_pod import (
+    SANDBOX_AUDIT_CONTAINER,
+    SANDBOX_AUDIT_LABEL,
     SANDBOX_CONTAINER,
     add_agent_bundle,
     add_process_oom_kill,
+    add_sandbox_audit,
     add_services,
     agent_bundle_state,
     move_egress_api,
@@ -106,6 +114,13 @@ _FAILED_CONTAINER_KEY = "nemoFailedContainer"
 # Set to "true" only where every sandbox node's NRI memory-qos plugin allows memory.oom.group: a plugin that doesn't
 # rejects the container.
 OOM_KILL_PROCESS_ENV_VAR = "NEMO_EXT_OOM_KILL_PROCESS"
+
+# Set to an image with python3 to add the audit sidecar to every sandbox with a network policy; unset, nothing changes.
+# The optional Secret, in the sandbox namespace, holds the HMAC key (key ``key``) the sidecar signs its records with.
+SANDBOX_AUDIT_IMAGE_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_IMAGE"
+SANDBOX_AUDIT_KEY_SECRET_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_KEY_SECRET"
+# The audit route returns at most this much of the sidecar's log.
+AUDIT_LOG_LIMIT_BYTES = 8 * 1024 * 1024
 
 # The label a server with tenants puts on a tenant's sandboxes and their pods. Spelled out here because
 # ``SANDBOX_TENANT_LABEL`` doesn't exist in servers without tenants, and importing it would stop them.
@@ -201,6 +216,16 @@ class NemoComposeProvider(BatchSandboxProvider):
                 # attach_egress_auth_headers can find both later.
                 workload_annotations = batchsandbox.setdefault("metadata", {}).setdefault("annotations", {})
                 workload_annotations[EGRESS_API_PORT_ANNOTATION] = str(services.egress_api_port)
+
+        audit_image = os.environ.get(SANDBOX_AUDIT_IMAGE_ENV_VAR)
+        if audit_image:
+            add_sandbox_audit(
+                batchsandbox,
+                audit_image,
+                _audit_source(),
+                os.environ.get(SANDBOX_AUDIT_KEY_SECRET_ENV_VAR),
+                pull_policy,
+            )
 
     def get_workload(self, sandbox_id: str, namespace: str) -> dict[str, Any] | None:
         """The stock workload, with its pod's stopped or refused container if it has one."""
@@ -317,13 +342,7 @@ class NemoComposeProvider(BatchSandboxProvider):
         server has tenants (see ``_caller_scope``). Tenants can share a namespace, and the stock server hides
         one tenant's sandbox from the others as not found, so a pod labeled for another tenant is not found here too.
         """
-        pods = self.k8s_client.list_pods(namespace=namespace, label_selector=f"{SANDBOX_ID_LABEL}={sandbox_id}")
-        pod = pods[0] if pods else None
-        if pod is not None and tenant is not None:
-            owner = (pod.metadata.labels or {}).get(TENANT_LABEL)
-            # An unlabeled pod isn't any tenant's, as in the stock server.
-            if owner is not None and owner != tenant:
-                pod = None
+        pod = self._sandbox_pod(sandbox_id, namespace, tenant)
         annotations = (pod.metadata.annotations or {}) if pod is not None else {}
         raw_services = annotations.get(POD_ANNOTATION)
         raw_bundle = annotations.get(AGENT_BUNDLE_POD_ANNOTATION)
@@ -336,6 +355,32 @@ class NemoComposeProvider(BatchSandboxProvider):
             pod,
             ComposeServices.model_validate_json(raw_services) if raw_services is not None else None,
             SandboxAgentBundle.model_validate_json(raw_bundle) if raw_bundle is not None else None,
+        )
+
+    def _sandbox_pod(self, sandbox_id: str, namespace: str, tenant: str | None) -> Any:
+        """The sandbox's pod, or None if it has none or it's another tenant's."""
+        pods = self.k8s_client.list_pods(namespace=namespace, label_selector=f"{SANDBOX_ID_LABEL}={sandbox_id}")
+        pod = pods[0] if pods else None
+        if pod is not None and tenant is not None:
+            owner = (pod.metadata.labels or {}).get(TENANT_LABEL)
+            # An unlabeled pod isn't any tenant's, as in the stock server.
+            if owner is not None and owner != tenant:
+                pod = None
+        return pod
+
+    def audit_log(self, sandbox_id: str, namespace: str, tenant: str | None = None) -> str:
+        """The audit sidecar's log: one signed JSON record per line. 404 if the sandbox has no audit sidecar.
+
+        Records only reach the log once written, so a read before the sandbox stops lacks the end records.
+        """
+        pod = self._sandbox_pod(sandbox_id, namespace, tenant)
+        if pod is None or (pod.metadata.labels or {}).get(SANDBOX_AUDIT_LABEL) != "enabled":
+            raise _error(404, "NOT_FOUND", f"sandbox {sandbox_id} has no audit sidecar")
+        return self.k8s_client.get_core_v1_api().read_namespaced_pod_log(
+            pod.metadata.name,
+            pod.metadata.namespace,
+            container=SANDBOX_AUDIT_CONTAINER,
+            limit_bytes=AUDIT_LOG_LIMIT_BYTES,
         )
 
     def services_status(self, sandbox_id: str, namespace: str, tenant: str | None = None) -> dict[str, Any]:
@@ -531,6 +576,20 @@ async def exec_in_service(sandbox_id: str, service: str, req: ExecRequest) -> Ex
         )
 
 
+@router.get("/sandboxes/{sandbox_id}/audit", response_class=PlainTextResponse)
+async def audit_log(sandbox_id: str) -> str:
+    """The sandbox's audit records as JSON lines; see ``NemoComposeProvider.audit_log``."""
+    provider = _require_provider()
+    namespace, tenant = _caller_scope(provider)
+    return await asyncio.get_running_loop().run_in_executor(_pool, provider.audit_log, sandbox_id, namespace, tenant)
+
+
+@cache
+def _audit_source() -> str:
+    """The audit sidecar's program, shipped beside this file in the extension ConfigMap."""
+    return Path(__file__).with_name("sandbox_audit.py").read_text()
+
+
 def install(argv: list[str]) -> None:
     """Load the extension into the server process that ``argv`` starts. Raises if it can't."""
     # Overriding a method the server no longer has would silently drop the services.
@@ -550,6 +609,8 @@ def install(argv: list[str]) -> None:
         )
     if "--reload" in argv:
         raise RuntimeError("--reload starts the server in a subprocess, without the extension")
+    if os.environ.get(SANDBOX_AUDIT_IMAGE_ENV_VAR) and not Path(__file__).with_name("sandbox_audit.py").is_file():
+        raise RuntimeError(f"{SANDBOX_AUDIT_IMAGE_ENV_VAR} is set, but the ConfigMap's sandbox_audit.py isn't mounted")
 
     # Importing the server's main module loads its config and builds the provider, so register
     # ours and point it at the config file first, as the server CLI would.

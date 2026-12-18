@@ -61,6 +61,8 @@ data:
       * ``GET /v1/nemo-ext/sandboxes/{id}/services``: whether the bundle or a service failed, and
         which aren't ready yet.
       * ``POST /v1/nemo-ext/sandboxes/{id}/services/{name}/exec``: runs a command in one service.
+      * ``GET /v1/nemo-ext/sandboxes/{id}/audit``: the audit sidecar's signed records so far, for a sandbox
+        created while the server set ``SANDBOX_AUDIT_IMAGE_ENV_VAR``.
 
     ``attach_egress_auth_headers`` replaces the stock service's attachment of the egress token to endpoints, which
     only knows port 18080, so that the token follows the egress policy API when a compose service takes 18080.
@@ -80,15 +82,21 @@ data:
     import os
     import time
     from concurrent.futures import ThreadPoolExecutor
+    from functools import cache
+    from pathlib import Path
     from typing import Any
 
     from fastapi import APIRouter, HTTPException
+    from fastapi.responses import PlainTextResponse
     from kubernetes import client as k8s
     from kubernetes.stream import stream
     from nemo_ext_pod import (
+        SANDBOX_AUDIT_CONTAINER,
+        SANDBOX_AUDIT_LABEL,
         SANDBOX_CONTAINER,
         add_agent_bundle,
         add_process_oom_kill,
+        add_sandbox_audit,
         add_services,
         agent_bundle_state,
         move_egress_api,
@@ -141,6 +149,13 @@ data:
     # Set to "true" only where every sandbox node's NRI memory-qos plugin allows memory.oom.group: a plugin that doesn't
     # rejects the container.
     OOM_KILL_PROCESS_ENV_VAR = "NEMO_EXT_OOM_KILL_PROCESS"
+
+    # Set to an image with python3 to add the audit sidecar to every sandbox with a network policy; unset, nothing changes.
+    # The optional Secret, in the sandbox namespace, holds the HMAC key (key ``key``) the sidecar signs its records with.
+    SANDBOX_AUDIT_IMAGE_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_IMAGE"
+    SANDBOX_AUDIT_KEY_SECRET_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_KEY_SECRET"
+    # The audit route returns at most this much of the sidecar's log.
+    AUDIT_LOG_LIMIT_BYTES = 8 * 1024 * 1024
 
     # The label a server with tenants puts on a tenant's sandboxes and their pods. Spelled out here because
     # ``SANDBOX_TENANT_LABEL`` doesn't exist in servers without tenants, and importing it would stop them.
@@ -236,6 +251,16 @@ data:
                     # attach_egress_auth_headers can find both later.
                     workload_annotations = batchsandbox.setdefault("metadata", {}).setdefault("annotations", {})
                     workload_annotations[EGRESS_API_PORT_ANNOTATION] = str(services.egress_api_port)
+
+            audit_image = os.environ.get(SANDBOX_AUDIT_IMAGE_ENV_VAR)
+            if audit_image:
+                add_sandbox_audit(
+                    batchsandbox,
+                    audit_image,
+                    _audit_source(),
+                    os.environ.get(SANDBOX_AUDIT_KEY_SECRET_ENV_VAR),
+                    pull_policy,
+                )
 
         def get_workload(self, sandbox_id: str, namespace: str) -> dict[str, Any] | None:
             """The stock workload, with its pod's stopped or refused container if it has one."""
@@ -352,13 +377,7 @@ data:
             server has tenants (see ``_caller_scope``). Tenants can share a namespace, and the stock server hides
             one tenant's sandbox from the others as not found, so a pod labeled for another tenant is not found here too.
             """
-            pods = self.k8s_client.list_pods(namespace=namespace, label_selector=f"{SANDBOX_ID_LABEL}={sandbox_id}")
-            pod = pods[0] if pods else None
-            if pod is not None and tenant is not None:
-                owner = (pod.metadata.labels or {}).get(TENANT_LABEL)
-                # An unlabeled pod isn't any tenant's, as in the stock server.
-                if owner is not None and owner != tenant:
-                    pod = None
+            pod = self._sandbox_pod(sandbox_id, namespace, tenant)
             annotations = (pod.metadata.annotations or {}) if pod is not None else {}
             raw_services = annotations.get(POD_ANNOTATION)
             raw_bundle = annotations.get(AGENT_BUNDLE_POD_ANNOTATION)
@@ -371,6 +390,32 @@ data:
                 pod,
                 ComposeServices.model_validate_json(raw_services) if raw_services is not None else None,
                 SandboxAgentBundle.model_validate_json(raw_bundle) if raw_bundle is not None else None,
+            )
+
+        def _sandbox_pod(self, sandbox_id: str, namespace: str, tenant: str | None) -> Any:
+            """The sandbox's pod, or None if it has none or it's another tenant's."""
+            pods = self.k8s_client.list_pods(namespace=namespace, label_selector=f"{SANDBOX_ID_LABEL}={sandbox_id}")
+            pod = pods[0] if pods else None
+            if pod is not None and tenant is not None:
+                owner = (pod.metadata.labels or {}).get(TENANT_LABEL)
+                # An unlabeled pod isn't any tenant's, as in the stock server.
+                if owner is not None and owner != tenant:
+                    pod = None
+            return pod
+
+        def audit_log(self, sandbox_id: str, namespace: str, tenant: str | None = None) -> str:
+            """The audit sidecar's log: one signed JSON record per line. 404 if the sandbox has no audit sidecar.
+
+            Records only reach the log once written, so a read before the sandbox stops lacks the end records.
+            """
+            pod = self._sandbox_pod(sandbox_id, namespace, tenant)
+            if pod is None or (pod.metadata.labels or {}).get(SANDBOX_AUDIT_LABEL) != "enabled":
+                raise _error(404, "NOT_FOUND", f"sandbox {sandbox_id} has no audit sidecar")
+            return self.k8s_client.get_core_v1_api().read_namespaced_pod_log(
+                pod.metadata.name,
+                pod.metadata.namespace,
+                container=SANDBOX_AUDIT_CONTAINER,
+                limit_bytes=AUDIT_LOG_LIMIT_BYTES,
             )
 
         def services_status(self, sandbox_id: str, namespace: str, tenant: str | None = None) -> dict[str, Any]:
@@ -566,6 +611,20 @@ data:
             )
 
 
+    @router.get("/sandboxes/{sandbox_id}/audit", response_class=PlainTextResponse)
+    async def audit_log(sandbox_id: str) -> str:
+        """The sandbox's audit records as JSON lines; see ``NemoComposeProvider.audit_log``."""
+        provider = _require_provider()
+        namespace, tenant = _caller_scope(provider)
+        return await asyncio.get_running_loop().run_in_executor(_pool, provider.audit_log, sandbox_id, namespace, tenant)
+
+
+    @cache
+    def _audit_source() -> str:
+        """The audit sidecar's program, shipped beside this file in the extension ConfigMap."""
+        return Path(__file__).with_name("sandbox_audit.py").read_text()
+
+
     def install(argv: list[str]) -> None:
         """Load the extension into the server process that ``argv`` starts. Raises if it can't."""
         # Overriding a method the server no longer has would silently drop the services.
@@ -585,6 +644,8 @@ data:
             )
         if "--reload" in argv:
             raise RuntimeError("--reload starts the server in a subprocess, without the extension")
+        if os.environ.get(SANDBOX_AUDIT_IMAGE_ENV_VAR) and not Path(__file__).with_name("sandbox_audit.py").is_file():
+            raise RuntimeError(f"{SANDBOX_AUDIT_IMAGE_ENV_VAR} is set, but the ConfigMap's sandbox_audit.py isn't mounted")
 
         # Importing the server's main module loads its config and builds the provider, so register
         # ours and point it at the config file first, as the server CLI would.
@@ -619,6 +680,7 @@ data:
       memory-backed ``emptyDir`` mounted only in that container.
     * An OOM kill request annotates the pod so the NRI memory-qos plugin, where a node runs it, kills
       only the process in ``sandbox`` that ran out of memory.
+    * Where the server enables it, a ``nemo-sandbox-audit`` sidecar records what ``egress`` denied.
 
     Pure functions over manifest dicts and kubernetes ``V1Pod`` objects; no API calls.
     """
@@ -626,6 +688,7 @@ data:
     from __future__ import annotations
 
     import posixpath
+    import secrets
     from pathlib import PurePosixPath
     from typing import Any
 
@@ -647,6 +710,13 @@ data:
     # The env var the egress sidecar reads its policy API address from. OpenSandbox's server doesn't set it, so the
     # sidecar falls back to :18080.
     EGRESS_HTTP_ADDR_ENV = "OPENSANDBOX_EGRESS_HTTP_ADDR"
+    # The optional audit sidecar (add_sandbox_audit): its container, the label on its pods, where its signing key is
+    # mounted, the loopback port egress posts denials to, and the egress env it sets.
+    SANDBOX_AUDIT_CONTAINER = "nemo-sandbox-audit"
+    SANDBOX_AUDIT_LABEL = "nemo.nvidia.com/sandbox-audit"
+    SANDBOX_AUDIT_KEY_DIR = "/var/run/nemo-sandbox-audit"
+    SANDBOX_AUDIT_PORT = 18099
+    EGRESS_AUDIT_ENV = frozenset({"OPENSANDBOX_EGRESS_SANDBOX_ID", "OPENSANDBOX_EGRESS_DENY_WEBHOOK"})
     # The volume the bundle is installed into when the template doesn't already mount /installed-agent.
     INSTALLED_AGENT_VOLUME = "nemo-installed-agent"
     # Folders the sandbox templates mount empty and writable for Harbor, so non-root images can write there. A task that
@@ -865,6 +935,86 @@ data:
         A node without the plugin ignores the annotation.
         """
         template_metadata.setdefault("annotations", {})[NRI_OOM_GROUP_ANNOTATION] = "0"
+
+
+    def add_sandbox_audit(
+        batchsandbox: dict[str, Any], image: str, source: str, key_secret: str | None, image_pull_policy: str
+    ) -> bool:
+        """Add the audit sidecar that records ``egress``'s denials; False, changing nothing, for a pod without ``egress``.
+
+        ``egress`` gets the sandbox's ID and a deny webhook whose path holds a fresh token that only the audit container
+        also has, so ``sandbox`` can neither post fake denials nor read the token. The sidecar runs ``source``
+        (sandbox_audit.py) and, with ``key_secret``, signs its records with the Secret's ``key``, mounted only in it.
+        """
+        template = batchsandbox["spec"]["template"]
+        pod_spec = template["spec"]
+        containers, init = _pod_containers(pod_spec)
+        egress = next((c for c in [*containers, *init] if c.get("name") == EGRESS_CONTAINER), None)
+        if egress is None:
+            return False
+
+        token = secrets.token_urlsafe(24)
+        egress_env = {variable.get("name"): variable.get("value") for variable in egress.get("env") or []}
+        egress_port = (egress_env.get(EGRESS_HTTP_ADDR_ENV) or ":18080").rsplit(":", 1)[-1]
+        egress["env"] = [
+            variable for variable in egress.get("env") or [] if variable.get("name") not in EGRESS_AUDIT_ENV
+        ] + [
+            {"name": "OPENSANDBOX_EGRESS_SANDBOX_ID", "value": batchsandbox["metadata"]["name"]},
+            {"name": "OPENSANDBOX_EGRESS_DENY_WEBHOOK", "value": f"http://127.0.0.1:{SANDBOX_AUDIT_PORT}/deny/{token}"},
+        ]
+        audit: dict[str, Any] = {
+            "name": SANDBOX_AUDIT_CONTAINER,
+            "image": image,
+            "imagePullPolicy": image_pull_policy,
+            "command": ["python3", "-u", "-c", source],
+            "env": [
+                {"name": "NEMO_SANDBOX_AUDIT_SANDBOX_ID", "value": batchsandbox["metadata"]["name"]},
+                {"name": "NEMO_SANDBOX_AUDIT_TOKEN", "value": token},
+                {"name": "NEMO_SANDBOX_AUDIT_PORT", "value": str(SANDBOX_AUDIT_PORT)},
+                {"name": "NEMO_SANDBOX_AUDIT_EGRESS_API", "value": f"http://127.0.0.1:{egress_port}"},
+                {"name": "NEMO_SANDBOX_AUDIT_EGRESS_TOKEN", "value": egress_env.get("OPENSANDBOX_EGRESS_TOKEN") or ""},
+            ],
+            "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "128Mi"}},
+            "securityContext": {
+                "runAsUser": 65534,
+                "runAsNonRoot": True,
+                "readOnlyRootFilesystem": True,
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+            },
+        }
+        if key_secret:
+            pod_spec.setdefault("volumes", []).append(
+                {
+                    "name": SANDBOX_AUDIT_CONTAINER,
+                    "secret": {"secretName": key_secret, "items": [{"key": "key", "path": "key"}]},
+                }
+            )
+            audit["volumeMounts"] = [
+                {"name": SANDBOX_AUDIT_CONTAINER, "mountPath": SANDBOX_AUDIT_KEY_DIR, "readOnly": True}
+            ]
+
+        if egress in init:
+            # A native sidecar right after egress: later init containers start only once denials can be received.
+            # ponytail: the probe only checks the port is open; a compose service on SANDBOX_AUDIT_PORT would pass it.
+            audit["restartPolicy"] = "Always"
+            audit["startupProbe"] = {
+                "exec": {
+                    "command": [
+                        "python3",
+                        "-c",
+                        f"import socket; socket.create_connection(('127.0.0.1', {SANDBOX_AUDIT_PORT}), 1)",
+                    ]
+                },
+                "periodSeconds": 1,
+                "failureThreshold": EGRESS_STARTUP_PROBE_FAILURES,
+            }
+            init.insert(init.index(egress) + 1, audit)
+        else:
+            containers.append(audit)
+        for metadata in (batchsandbox.setdefault("metadata", {}), template.setdefault("metadata", {})):
+            metadata.setdefault("labels", {})[SANDBOX_AUDIT_LABEL] = "enabled"
+        return True
 
 
     def agent_bundle_state(pod: Any) -> tuple[str | None, bool]:
@@ -1556,3 +1706,128 @@ data:
         if not isinstance(raw, dict):
             raise ValueError(f"compose_services must be a mapping, got {type(raw).__name__}")
         return ComposeServices.model_validate(raw)
+  sandbox_audit.py: |
+    # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+    # SPDX-License-Identifier: Apache-2.0
+
+    """The sandbox audit sidecar: records what the egress sidecar denied, outside the task's reach.
+
+    The extension runs this file with ``python3 -c`` in its own container beside ``sandbox``, so it needs
+    nothing but the standard library. ``egress`` posts each denial to a webhook on 127.0.0.1 that only
+    accepts the per-sandbox path the extension put in both containers' env (never in ``sandbox``'s).
+
+    Every record is one JSON line on stdout, the container log the extension's audit route serves:
+    ``{"seq": n, "record": {...}, "mac": hex}``. With a key at ``KEY_PATH`` (a Secret mounted only here),
+    ``mac`` is HMAC-SHA256 over the previous line's ``mac`` and this line's canonical ``seq`` and ``record``, so
+    anyone holding the key can tell an edited, reordered or truncated log. Without a key ``mac`` is null and the
+    start record says so.
+
+    Records: ``start``, ``policy`` (start and end), ``egress_deny``, ``rejected_post``, ``gap`` and ``complete``.
+    """
+
+    import hashlib
+    import hmac
+    import json
+    import os
+    import signal
+    import sys
+    import threading
+    import time
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    KEY_PATH = "/var/run/nemo-sandbox-audit/key"
+    SANDBOX_ID = os.environ["NEMO_SANDBOX_AUDIT_SANDBOX_ID"]
+    TOKEN = os.environ["NEMO_SANDBOX_AUDIT_TOKEN"]
+    PORT = int(os.environ["NEMO_SANDBOX_AUDIT_PORT"])
+    EGRESS_API = os.environ["NEMO_SANDBOX_AUDIT_EGRESS_API"]
+    EGRESS_TOKEN = os.environ.get("NEMO_SANDBOX_AUDIT_EGRESS_TOKEN", "")
+    # egress posts small JSON events; anything larger is not one.
+    MAX_EVENT_BYTES = 65536
+
+    try:
+        with open(KEY_PATH, "rb") as key_file:
+            KEY = key_file.read().strip() or None
+    except OSError:
+        KEY = None
+
+    LOCK = threading.Lock()
+    STATE = {"seq": 0, "mac": "", "counts": {"egress_deny": 0, "rejected_post": 0, "malformed_deny": 0}, "gaps": set()}
+
+
+    def emit(kind, **fields):
+        """Write one chained record line."""
+        with LOCK:
+            record = {"kind": kind, "sandbox_id": SANDBOX_ID, "observed_at": time.time(), **fields}
+            body = json.dumps({"seq": STATE["seq"], "record": record}, sort_keys=True, separators=(",", ":"))
+            mac = hmac.new(KEY, (STATE["mac"] + body).encode(), hashlib.sha256).hexdigest() if KEY else None
+            sys.stdout.write(json.dumps({"seq": STATE["seq"], "record": record, "mac": mac}, sort_keys=True) + "\n")
+            sys.stdout.flush()
+            STATE["seq"] += 1
+            STATE["mac"] = mac or ""
+
+
+    def gap(code, **fields):
+        STATE["gaps"].add(code)
+        emit("gap", code=code, **fields)
+
+
+    def snapshot_policy(phase, attempts):
+        """Record egress's policy; at start it may not be up yet, at the end it may already be stopping."""
+        error = None
+        for _ in range(attempts):
+            try:
+                request = urllib.request.Request(EGRESS_API + "/policy", headers={"OPENSANDBOX-EGRESS-AUTH": EGRESS_TOKEN})
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    emit("policy", phase=phase, policy=json.loads(response.read()))
+                    return
+            except Exception as exc:
+                error = type(exc).__name__
+                time.sleep(1)
+        gap(f"policy_{phase}_unavailable", error=error)
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), MAX_EVENT_BYTES))
+            if self.path != "/deny/" + TOKEN:
+                STATE["counts"]["rejected_post"] += 1
+                emit("rejected_post", bytes=len(raw))
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                STATE["counts"]["malformed_deny"] += 1
+                gap("egress_deny_malformed")
+            else:
+                STATE["counts"]["egress_deny"] += 1
+                emit("egress_deny", event=event)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+
+    def main():
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        except OSError as exc:
+            server = None
+            gap("deny_receiver_unavailable", error=type(exc).__name__)
+        emit("start", receiver=server is not None, signed=KEY is not None)
+        if server is not None:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=snapshot_policy, args=("start", 60), daemon=True).start()
+        stopping = threading.Event()
+        signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+        signal.signal(signal.SIGINT, lambda *_: stopping.set())
+        stopping.wait()
+        snapshot_policy("end", 3)
+        emit("complete", counts=dict(STATE["counts"]), gaps=sorted(STATE["gaps"]))
+
+
+    if __name__ == "__main__":
+        main()

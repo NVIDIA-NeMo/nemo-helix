@@ -5,8 +5,8 @@
 """
 Generate the OpenSandbox compose services extension ConfigMap from its source files.
 
-The extension is four Python files that the stock OpenSandbox server loads from a ConfigMap. All four
-live in the shared nhx-sandbox package: three in its opensandbox_ext directory, which is never installed,
+The extension is five Python files that the stock OpenSandbox server loads from a ConfigMap. All five
+live in the shared nhx-sandbox package: four in its opensandbox_ext directory, which is never installed,
 and the Compose services model the extension shares with the Harbor environment. The chart ships a
 generated copy, with no namespace, at k8s/helm/files/opensandbox-ext/configmap.yaml, and renders it into
 the OpenSandbox server's namespace.
@@ -43,6 +43,7 @@ SOURCES: dict[str, Path] = {
     "nemo_ext_server.py": EXTENSION_DIR / "nemo_ext_server.py",
     "nemo_ext_pod.py": EXTENSION_DIR / "nemo_ext_pod.py",
     "harbor_opensandbox_services.py": SANDBOX_PACKAGE_DIR / "harbor_opensandbox_services.py",
+    "sandbox_audit.py": EXTENSION_DIR / "sandbox_audit.py",
 }
 
 HEADER = f"""\
