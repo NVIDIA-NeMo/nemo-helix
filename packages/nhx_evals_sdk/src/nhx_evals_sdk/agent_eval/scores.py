@@ -25,7 +25,8 @@ class AgentEvalScoreStatus(str, Enum):
 #: produced nothing to score — rather than because the metric itself raised. Both are reported as
 #: ``FAILED``, but they mean different things to a reader: a failed trial did not pass, a
 #: failed metric is a failed *measurement*. Consumers that must tell them apart read this key via
-#: :func:`is_trial_failure`.
+#: :func:`is_trial_failure`. If a failed trial still produces a score, its status goes in score
+#: metadata so only outputs it omitted count as failed attempts.
 TRIAL_STATUS_DETAIL = "trial_status"
 
 

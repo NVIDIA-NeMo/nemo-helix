@@ -1382,14 +1382,21 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
 
     _allocate_head_server_port(global_config)
 
-    run_helper = RunHelper()
-    run_helper.start(
-        GlobalConfigDictParserConfig(
-            initial_global_config_dict=DictConfig(global_config),
-            skip_load_from_cli=True,
-            skip_load_from_dotenv=True,
-        )
+    parser_config = GlobalConfigDictParserConfig(
+        initial_global_config_dict=DictConfig(global_config),
+        skip_load_from_cli=True,
+        skip_load_from_dotenv=True,
     )
+    if overrides := os.environ.get("NHX_GYM_HOST_OVERRIDES"):
+        # Gym generates the Ray pin during parsing and caches the result for RunHelper.
+        # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.
+        from nemo_gym.config.global_config import HEAD_SERVER_CONSTRAINTS_KEY_NAME
+
+        resolved = get_global_config_dict(parser_config)
+        resolved[HEAD_SERVER_CONSTRAINTS_KEY_NAME].extend(Path(overrides).read_text().splitlines())
+
+    run_helper = RunHelper()
+    run_helper.start(parser_config)
     # Gym may choose another port if the requested one is taken before bind.
     head_port = get_global_config_dict()[HEAD_SERVER_KEY_NAME]["port"]
     head_server_config = BaseServerConfig(host="127.0.0.1", port=head_port)

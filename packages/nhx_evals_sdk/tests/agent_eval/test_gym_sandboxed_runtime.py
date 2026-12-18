@@ -150,6 +150,22 @@ async def test_the_examples_posted_carry_the_index_we_stamped(tasks, tmp_path, m
     assert all("responses_create_params" in example for example in host.posted)
 
 
+async def test_mcqa_preserves_bundled_route_and_defaults_only_unassigned_rows(tmp_path, monkeypatch) -> None:
+    dataset = tmp_path / "mcqa.jsonl"
+    row = {"task_source": "mcqa", "responses_create_params": {"input": "Choose A or B"}}
+    bundled = {**row, "agent_ref": {"name": "mcqa_simple_agent"}}
+    dataset.write_text(json.dumps(bundled) + "\n" + json.dumps(row) + "\n")
+    host = _FakeHost()
+    runner = runner_against(host, monkeypatch, agent_ref_name="simple_agent")
+
+    await runner.run_tasks(discover_gym_tasks(dataset), AgentEvalRunConfig(work_dir=tmp_path))
+
+    assert [(r["task_source"], r["agent_ref"]["name"]) for r in host.posted] == [
+        ("mcqa", "mcqa_simple_agent"),
+        ("mcqa", "simple_agent"),
+    ]
+
+
 async def test_each_repeat_becomes_its_own_trial(tasks, tmp_path, monkeypatch) -> None:
     host = _FakeHost()
     runner = runner_against(host, monkeypatch, num_repeats=3)
