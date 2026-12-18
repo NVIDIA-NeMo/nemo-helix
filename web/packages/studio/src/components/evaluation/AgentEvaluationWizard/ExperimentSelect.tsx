@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ControlledSearchableSelect } from '@nemo/common/src/components/form/ControlledSearchableSelect';
+import { Add } from '@nemo/icons/icons';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
-import { MenuItem } from '@nvidia/foundations-react-core';
 import {
   defaultExperimentName,
   isDefaultExperiment,
@@ -57,16 +57,13 @@ export const ExperimentSelect = <T extends FieldValues>({
         triggerPlaceholder={noneLabel}
         searchPlaceholder="Search experiments..."
         emptyMessage="No experiment matches that search"
-        listFooter={({ close }) => (
-          <MenuItem
-            onClick={() => {
-              close();
-              setIsCreating(true);
-            }}
-          >
-            New Experiment
-          </MenuItem>
-        )}
+        actions={[
+          {
+            children: 'New Experiment',
+            slotStart: <Add className="size-4" />,
+            onSelect: () => setIsCreating(true),
+          },
+        ]}
         formFieldProps={{
           slotLabel: 'Experiment (Optional)',
           slotHelp:

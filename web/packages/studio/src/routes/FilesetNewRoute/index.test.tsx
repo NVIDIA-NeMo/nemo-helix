@@ -123,7 +123,7 @@ describe('FilesetNewRoute', () => {
 
     await user.click(await screen.findByRole('tab', { name: 'External' }));
     await user.click(await screen.findByRole('combobox', { name: 'Secret Key' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+    await user.click(await screen.findByRole('option', { name: 'New Secret' }));
 
     const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
     expect(secretDialog).toBeInTheDocument();
