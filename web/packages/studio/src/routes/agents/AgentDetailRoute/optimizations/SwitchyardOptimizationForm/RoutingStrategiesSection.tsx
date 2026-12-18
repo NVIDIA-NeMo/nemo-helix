@@ -6,8 +6,7 @@ import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2'
 import {
   Button,
   Card,
-  Checkbox,
-  Divider,
+  CardControl,
   Flex,
   FormField,
   Stack,
@@ -19,7 +18,6 @@ import {
   type RoutingStrategyOption,
   type SwitchyardFormValues,
 } from '@studio/routes/agents/AgentDetailRoute/optimizations/SwitchyardOptimizationForm/formValues';
-import cn from 'classnames';
 import type { FC } from 'react';
 import { useController, useFormContext } from 'react-hook-form';
 
@@ -99,8 +97,8 @@ const StrategySettings: FC<SectionProps & { option: RoutingStrategyOption }> = (
 };
 
 /**
- * The routing strategies to build, one card each. A strategy's settings open inside its card once
- * it is picked, so every knob sits beside the choice it tunes.
+ * The routing strategies to build, one selectable card each. A picked strategy's settings open
+ * right under its card: they hold form inputs, so they cannot sit inside the card's `<label>`.
  */
 export const RoutingStrategiesSection: FC<SectionProps> = ({ workspace, disabled }) => {
   const {
@@ -120,29 +118,31 @@ export const RoutingStrategiesSection: FC<SectionProps> = ({ workspace, disabled
       {ROUTING_STRATEGIES.map((option) => {
         const checked = value.includes(option.id);
         return (
-          <Card key={option.id} className={cn('w-full', checked && 'border-interaction-selected')}>
-            <Stack gap="density-md" className="w-full">
-              <Checkbox
-                disabled={disabled}
-                checked={checked}
-                onCheckedChange={(next) => toggle(option.id, next === true)}
-                slotLabel={
-                  <Stack gap="density-xxs">
-                    <Text kind="body/bold/md">{option.title}</Text>
-                    <Text kind="body/regular/sm" color="secondary">
-                      {option.description}
-                    </Text>
-                  </Stack>
-                }
-              />
-              {checked && (
-                <>
-                  <Divider />
-                  <StrategySettings option={option} workspace={workspace} disabled={disabled} />
-                </>
-              )}
-            </Stack>
-          </Card>
+          <Stack key={option.id} gap="density-md" className="w-full">
+            <Card asChild>
+              <label>
+                <CardControl
+                  type="checkbox"
+                  name="routingStrategies"
+                  value={option.id}
+                  checked={checked}
+                  disabled={disabled}
+                  onChange={(event) => toggle(option.id, event.target.checked)}
+                />
+                <Stack gap="density-xxs">
+                  <Text kind="body/bold/md">{option.title}</Text>
+                  <Text kind="body/regular/sm" color="secondary">
+                    {option.description}
+                  </Text>
+                </Stack>
+              </label>
+            </Card>
+            {checked && (
+              <div className="w-full pl-4">
+                <StrategySettings option={option} workspace={workspace} disabled={disabled} />
+              </div>
+            )}
+          </Stack>
         );
       })}
     </Stack>

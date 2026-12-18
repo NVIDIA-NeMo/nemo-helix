@@ -6,7 +6,10 @@ name = "nhx-gym-host"
 version = "0.0.0"
 requires-python = ">=3.13.14,<3.14"
 dependencies = [
-    "nemo-gym",
+    # Only these agents require Ray: anyterminal_agent, harbor_agent, harbor_agent_general,
+    # mini_swe_agent, mini_swe_agent_2, osworld_agent and swe_agents.
+    # Some resource and model servers also use Ray.
+    "nemo-gym[ray]",
     "nemo-sandboxed-gym[runtime]",
     "tiktoken==0.13.0",
 ]

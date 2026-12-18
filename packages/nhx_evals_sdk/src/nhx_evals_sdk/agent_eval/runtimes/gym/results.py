@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from google.protobuf.json_format import MessageToDict
-from nhx_evals_sdk.agent_eval.reward_keys import GYM_REWARD_COMPONENTS_KEY, reward_key_rejection
+from nhx_evals_sdk.agent_eval.reward_keys import GYM_COUNT_AS_ZERO_KEY, GYM_REWARD_COMPONENTS_KEY, reward_key_rejection
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, GymScoring, model_call_capture_dir
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     ENV_LOG_NAME,
@@ -866,6 +866,34 @@ def _rollout_trial_id(
     return f"{task_id}:{missing_label}{seq}{suffix}"
 
 
+def _counted_zero_rows(failures: Sequence[dict[str, Any]], successes: Sequence[AgentEvalTrial]) -> set[int]:
+    """Select sidecar row numbers for Gym's metric-only zeros, preserving every attempt for diagnostics."""
+    latest: dict[tuple[int, int], tuple[int, int]] = {}
+    for i, row in enumerate(failures):
+        task, rollout, attempt = row.get(NG_TASK_INDEX), row.get(NG_ROLLOUT_INDEX), row.get(NG_ATTEMPT_INDEX, 0)
+        if type(task) is not int or type(rollout) is not int or type(attempt) is not int:
+            continue
+        # Drained dispatches and unrouted errors are evidence only. Other interruptions
+        # supersede an earlier failure even though they contribute no score themselves.
+        if row.get("_ng_omitted_rollout") and (
+            row.get("_ng_dispatch_drained") or row.get("_ng_unrouted_run_error") is True
+        ):
+            continue
+        key = (task, rollout)
+        if key not in latest or attempt >= latest[key][0]:
+            latest[key] = (attempt, i)
+
+    for trial in successes:
+        rollout = trial.metadata[NG_ROLLOUT_INDEX]
+        if type(rollout) is int:
+            latest.pop((trial.metadata[NG_TASK_INDEX], rollout), None)
+    return {
+        i
+        for _, i in latest.values()
+        if not failures[i].get("_ng_omitted_rollout") and failures[i].get("_ng_failure_counts_as_zero") is True
+    }
+
+
 def trials_from_rollouts(
     rollouts_path: Path,
     tasks: Sequence[AgentEvalTask],
@@ -1002,7 +1030,9 @@ def trials_from_rollouts(
     if failures_path.exists():
         failures_file = EvidenceDescriptor(kind="filesystem", format="file", ref=str(failures_path))
         # tolerant: a truncated line in the abnormal-termination sidecar must not sink the good trials.
-        for record in read_jsonl(failures_path, tolerant=True):
+        failures = read_jsonl(failures_path, tolerant=True)
+        counted = _counted_zero_rows(failures, trials) if scoring == "gym" else set()
+        for row_number, record in enumerate(failures):
             # strict=False to match this loop's tolerant read: an odd record is counted, not fatal.
             task_id = _resolve_task_id(record, index_to_task_id, strict=False)
             if task_id is None:
@@ -1041,6 +1071,7 @@ def trials_from_rollouts(
                     measurements=_usage_measurements(record),
                     metadata={
                         "reward": None,
+                        **({GYM_COUNT_AS_ZERO_KEY: True} if row_number in counted else {}),
                         "gym_run_id": run_id,
                         "gym_failure": next((value for value in map(record.get, _FAILURE_MESSAGE_KEYS) if value), None),
                         GYM_FAILURE_RECORD: {

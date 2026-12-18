@@ -11,12 +11,14 @@ export const NEMOTRON_PERSONAS_LOCALES = [
   'en_IN',
   'en_SG',
   'de_DE',
+  'es_SV',
   'fr_FR',
   'hi_Deva_IN',
   'hi_Latn_IN',
   'ja_JP',
   'ko_KR',
   'pt_BR',
+  'vi_VN',
 ] as const;
 
 export const isNemotronPersonasLocale = (locale: string): locale is NemotronPersonasLocale =>

@@ -1339,20 +1339,6 @@ target "root-golang-base" {
   platforms  = get_platforms()
 }
 
-target "root-golang-base-1-24" {
-  target     = "root-golang-base-1-24"
-  context    = "."
-  dockerfile = "docker/Dockerfile.bake"
-  platforms  = get_platforms()
-}
-
-target "root-golang-base-1-25" {
-  target     = "root-golang-base-1-25"
-  context    = "."
-  dockerfile = "docker/Dockerfile.bake"
-  platforms  = get_platforms()
-}
-
 target "root-golang-artifacts" {
   target     = "root-golang-artifacts"
   context    = "."
@@ -1517,7 +1503,7 @@ target "nhx-unsloth-training" {
 target "nhx-guardrails-callout-test" {
   target = "test"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   cache-from      = maybe_registry_cache_from("nhx-guardrails-callout")
   context         = "services/guardrails/callouts"
@@ -1529,7 +1515,7 @@ target "nhx-guardrails-callout-test" {
 target "nhx-guardrails-callout-docker" {
   target = "docker"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   context    = "services/guardrails/callouts"
   dockerfile = "../../../docker/dockerfiles/services/guardrails/callouts/Dockerfile.bake"
@@ -1545,7 +1531,7 @@ target "nhx-guardrails-callout-docker" {
 target "nhx-guardrails-callout-mock-llm" {
   target = "mock-llm"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   context    = "services/guardrails/callouts"
   dockerfile = "../../../docker/dockerfiles/services/guardrails/callouts/Dockerfile.bake"

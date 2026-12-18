@@ -161,9 +161,10 @@ class RetrievalPrepareJobConfig(BaseModel):
     tokenizer_backend: Literal["nemo_wrapped_auto", "nemo_auto"] = Field(
         default="nemo_wrapped_auto",
         description=(
-            "How the mining encoder's tokenizer is loaded. 'nemo_wrapped_auto' uses the checkpoint's Hugging Face "
-            "tokenizer, the one the encoder is served with. 'nemo_auto' lets Automodel prefer a model-type "
-            "tokenizer such as Mistral's tekken.json; use it only for an encoder that ships one."
+            "How the mining encoder's tokenizer is loaded. 'nemo_wrapped_auto' uses Hugging Face AutoTokenizer, "
+            "which loads a Mistral-family checkpoint's tekken.json when it ships one and tokenizer.json otherwise. "
+            "'nemo_auto' lets Automodel prefer a model-type tokenizer such as Mistral's tekken.json; use it only "
+            "for an encoder that ships one."
         ),
     )
     dist_backend: str = "nccl"
