@@ -988,7 +988,9 @@ def get_contract_version() -> str:
         return UNRESOLVED_CONTRACT_VERSION
 
 
-def require_installable_contract_version(contract_version: str, *, pins_contract_version: bool = True) -> None:
+def require_installable_contract_version(
+    contract_version: str, *, pins_contract_version: bool = True, env: Mapping[str, str] = os.environ
+) -> None:
     """Reject a version no index can serve: a local identifier or a ``.dev`` release.
 
     ``pins_contract_version`` is False for a caller-supplied ``--template``,
@@ -1003,7 +1005,7 @@ def require_installable_contract_version(contract_version: str, *, pins_contract
     if not pins_contract_version:
         return
 
-    if os.environ.get("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", "").strip().lower() in {"1", "true", "yes"}:
+    if env.get("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", "").strip().lower() in {"1", "true", "yes"}:
         return
 
     public, _, local = contract_version.partition("+")

@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from subprocess import SubprocessError, run
 from typing import Any
@@ -426,11 +426,11 @@ def resolve_latest_wheel() -> Path:
     return wheels[0]
 
 
-def resolve_env_wheel() -> Path | None:
+def resolve_env_wheel(env: Mapping[str, str] = os.environ) -> Path | None:
     """Return the wheel ``NEMO_AGENTS_WHEEL`` names, resolving ``LATEST``, or None when unset."""
     from nemo_agents_plugin.container.template import WHEEL_ENV, WHEEL_LATEST
 
-    from_env = os.environ.get(WHEEL_ENV, "").strip()
+    from_env = env.get(WHEEL_ENV, "").strip()
     if not from_env:
         return None
     # A real path wins over the sentinel, so a file named LATEST is still usable.

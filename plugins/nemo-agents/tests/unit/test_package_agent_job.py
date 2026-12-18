@@ -31,6 +31,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile,
     DockerJobExecutionProfileConfig,
     SubprocessJobExecutionProfile,
+    SubprocessJobExecutionProfileConfig,
 )
 from nemo_helix_plugin.refs import FilesetRef
 from packaging.requirements import Requirement
@@ -295,6 +296,23 @@ class TestCompile:
         monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
         monkeypatch.setenv(WHEEL_ENV, str(tmp_path / "nemo_helix-0.12.0-py3-none-any.whl"))
         with _patch_profiles([_subprocess_profile()]):
+            await self._compile()
+
+    @pytest.mark.parametrize(
+        "profile_env",
+        [
+            {WHEEL_ENV: "/dist/nemo_helix-0.12.0-py3-none-any.whl"},
+            {"NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION": "1"},
+        ],
+    )
+    async def test_dev_contract_honors_the_profile_env(
+        self, monkeypatch: pytest.MonkeyPatch, profile_env: dict
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        profile = SubprocessJobExecutionProfile(
+            profile="default", config=SubprocessJobExecutionProfileConfig(env=profile_env)
+        )
+        with _patch_profiles([profile]):
             await self._compile()
 
     async def test_latest_without_a_built_wheel_fails_at_submit(
