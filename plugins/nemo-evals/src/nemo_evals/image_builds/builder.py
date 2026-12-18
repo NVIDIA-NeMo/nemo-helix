@@ -146,15 +146,15 @@ async def ensure_build(
 
 
 async def _job_appears(builder: ImageBuilder, image: ContainerImage) -> bool:
-    """Whether ``image``'s job, missing now, appears within a few seconds: a submit creates it just after the rows.
+    """Whether ``image``'s job exists, or appears within a few seconds: a submit creates it just after the rows.
 
-    False when it was already there: Builder refused this request with the job in place.
+    One already there may have appeared since Builder's refusal, so it counts too: submitting again tells whether it
+    is this request's.
     """
     job = image.provenance.job.rpartition("/")[2]
-    if await builder.job_status(job) is not None:
-        return False
-    for delay in _JOB_WAITS:
-        await asyncio.sleep(delay)
+    for delay in (0.0, *_JOB_WAITS):
+        if delay:
+            await asyncio.sleep(delay)
         if await builder.job_status(job) is not None:
             return True
     return False

@@ -333,7 +333,8 @@ async def submit_build_set(
             # said, and write nothing: a retry of the same request may yet succeed.
             raise JobsRefused(f"Jobs refused the job: {exc.detail}") from None
         if existing.request_digest != digest or (submitter is not None and existing.created_by != submitter):
-            await fail_rows(entity_client, images, f"not built: {_held_by_another(plan.job_name)}")
+            # Only the rows this attempt wrote: an earlier attempt's are its submitter's to retry.
+            await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
             raise BuildConflict(_held_by_another(plan.job_name)) from None
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
 

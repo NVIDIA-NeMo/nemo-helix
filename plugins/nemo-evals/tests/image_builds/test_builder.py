@@ -200,6 +200,15 @@ async def test_ensure_build_joins_a_revision_once_its_job_appears(no_waiting: No
     assert submitted.job == "builder-harbor-env-0123456789ab-1"
 
 
+async def test_ensure_build_joins_a_revision_whose_job_appeared_just_after_the_refusal(no_waiting: None) -> None:
+    builder = _JobComing(checks=1)
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
 async def test_ensure_build_moves_on_when_the_revisions_job_never_appears(no_waiting: None) -> None:
     """Its submit died, or Jobs refused the job: a revision whose job won't come would fail once JOB_GRACE is up."""
     builder = _JobComing(checks=None)
@@ -223,11 +232,12 @@ async def test_ensure_build_moves_on_when_the_revision_whose_job_appears_is_anot
 
 
 async def test_ensure_build_moves_past_a_pending_revision_whose_job_is_another_requests() -> None:
+    """Its job may have appeared only since the refusal, so the same revision is tried once more before moving on."""
     builder = _Builder(["pending"], conflicting=frozenset({1}), written=datetime.now(timezone.utc))
 
     submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
 
-    assert builder.submitted == [1, 2]
+    assert builder.submitted == [1, 1, 2]
     assert submitted.job == "builder-harbor-env-0123456789ab-2"
 
 

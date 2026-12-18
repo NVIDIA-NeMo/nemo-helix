@@ -525,6 +525,30 @@ class TestWhoseRowsAndJobs:
         assert {row.status for row in client.rows.values()} == {"failed"}
 
     @pytest.mark.asyncio
+    async def test_a_job_taking_the_name_during_a_retry_leaves_the_earlier_attempts_rows_alone(self) -> None:
+        """Only rows the refused attempt wrote are failed, as when the lookup finds the job: the earlier attempt's
+        stay pending, so their submitter can retry once the name is free again."""
+
+        class TakenMeanwhile(FakeJobs):
+            async def create_job(self, request: CreateHelixJobRequest) -> CreateHelixJobRequest:
+                assert request.name is not None
+                if request.name not in self.jobs:
+                    self.jobs[request.name] = request
+                    self.creators[request.name] = "mallory"
+                return await super().create_job(request)
+
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        await _submit(client, jobs)
+        del jobs.jobs["builder-demo-1"]  # Never created: the rows wait on alice's retry.
+        taken = TakenMeanwhile(client.events)
+
+        with pytest.raises(BuildConflict, match="held by a job this request did not create"):
+            await _submit(client, taken)
+
+        assert {row.status for row in client.rows.values()} == {"pending"}
+
+    @pytest.mark.asyncio
     async def test_a_retry_of_that_refusal_is_refused_too(self) -> None:
         """The platform client retries a 409. The first refusal failed the rows, and the job still can't be the
         one that built them: its creator didn't submit them."""
