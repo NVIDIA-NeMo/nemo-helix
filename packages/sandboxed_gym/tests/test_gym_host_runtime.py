@@ -788,6 +788,7 @@ def test_server_find_links_omits_rebuilt_wheel_only_from_locked_installs(tmp_pat
     _stage_wheelhouse(tmp_path, monkeypatch)
     (tmp_path / "wheels" / built).touch()
     package = runtime._load_runtime_environment_package(str(tmp_path), required=True)
+    assert isinstance(package, WheelsV1Package)
 
     view, source_pool = runtime._server_find_links(package)
 
