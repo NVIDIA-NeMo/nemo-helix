@@ -24,7 +24,7 @@ from nemo_agent_hardener_plugin.jobs import manifest as manifest_mod
 from nemo_agent_hardener_plugin.jobs import run as run_module
 from nemo_agent_hardener_plugin.jobs.errors import CATEGORY_MANIFEST, AgentHardenerRunError
 from nemo_agent_hardener_plugin.jobs.records import _manifest_models, _manifest_rounds
-from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.job_context import JobContext
 
@@ -417,10 +417,10 @@ def test_service_driven_generate_persists_suite_and_stops_before_attack(
     assert [c[1] for c in commands] == ["up", "down"]
 
 
-async def test_compile_builds_subprocess_step_carrying_the_spec() -> None:
+async def test_compile_builds_subprocess_step_carrying_the_spec(empty_secrets_client: AsyncNemoClient) -> None:
     spec = run_module.WarGameSpec(config="agent-hardener.yaml", driver="service")
     job_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=None
+        workspace="default", spec=spec, entity_client=None, job_name=None, async_sdk=empty_secrets_client
     )
 
     steps = list(job_spec["steps"])
@@ -451,7 +451,7 @@ async def test_compile_builds_subprocess_step_carrying_the_spec() -> None:
     }
 
 
-async def test_compile_precreates_run_record_for_service_manifest() -> None:
+async def test_compile_precreates_run_record_for_service_manifest(empty_secrets_client: AsyncNemoClient) -> None:
     created: dict[str, Any] = {}
 
     class FakeEntityClient:
@@ -465,7 +465,11 @@ async def test_compile_precreates_run_record_for_service_manifest() -> None:
 
     spec = run_module.WarGameSpec(manifest_id="m1", driver="service")
     job_spec = await run_module.AgentHardenerRunJob.compile(
-        workspace="default", spec=spec, entity_client=FakeEntityClient(), job_name="job-1", async_sdk=None
+        workspace="default",
+        spec=spec,
+        entity_client=FakeEntityClient(),
+        job_name="job-1",
+        async_sdk=empty_secrets_client,
     )
 
     # The pre-created run's name rides in the step config so the worker reuses it (no second record).
@@ -475,7 +479,7 @@ async def test_compile_precreates_run_record_for_service_manifest() -> None:
     assert created["entity"].status == "running"
 
 
-async def test_compile_skips_precreation_when_generating_suite() -> None:
+async def test_compile_skips_precreation_when_generating_suite(empty_secrets_client: AsyncNemoClient) -> None:
     async def _fail(*_a: Any, **_k: Any) -> Any:
         pytest.fail("generate-only (stop_after_synth) runs must not pre-create a run record")
 
@@ -485,7 +489,7 @@ async def test_compile_skips_precreation_when_generating_suite() -> None:
         spec=spec,
         entity_client=SimpleNamespace(get=_saved_manifest, create=_fail),
         job_name="job-1",
-        async_sdk=None,
+        async_sdk=empty_secrets_client,
     )
     assert "run_name" not in list(job_spec["steps"])[0]["config"]
 
