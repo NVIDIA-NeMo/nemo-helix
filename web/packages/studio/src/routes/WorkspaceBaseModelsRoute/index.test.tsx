@@ -13,8 +13,8 @@
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { suppressConsoleError } from '@nemo/testing/utils/suppress-console';
+import { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { ROUTES } from '@studio/constants/routes';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -203,7 +203,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
           <button type="button" onClick={() => onOpenChange?.(false)}>
             Close panel
           </button>
-          <button type="button" onClick={() => onTabChange?.(ModelDetailTab.Chat)}>
+          <button type="button" onClick={() => onTabChange?.(ModelPanelTab.Chat)}>
             Open chat tab
           </button>
           <button type="button" onClick={() => onModelDeleted?.()}>
@@ -285,7 +285,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
       expect(panel).toHaveAttribute('data-open', 'true');
     });
     expect(panel).toHaveAttribute('data-model-name', 'my-model');
-    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Chat);
+    expect(panel).toHaveAttribute('data-default-tab', ModelPanelTab.Chat);
   });
 
   it("refreshes the deleted model's workspace lists and counts after a delete", async () => {
@@ -316,7 +316,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
       expect(panel).toHaveAttribute('data-open', 'true');
     });
     expect(panel).toHaveAttribute('data-model-name', 'my-model');
-    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Details);
+    expect(panel).toHaveAttribute('data-default-tab', ModelPanelTab.Details);
   });
 
   it('redirects a model path without a tab segment to /details', async () => {
@@ -333,7 +333,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     });
     const panel = screen.getByTestId('model-panel');
     expect(panel).toHaveAttribute('data-open', 'true');
-    expect(panel).toHaveAttribute('data-default-tab', ModelDetailTab.Details);
+    expect(panel).toHaveAttribute('data-default-tab', ModelPanelTab.Details);
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
@@ -353,7 +353,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     });
     expect(screen.getByTestId('model-panel')).toHaveAttribute(
       'data-default-tab',
-      ModelDetailTab.Details
+      ModelPanelTab.Details
     );
   });
 

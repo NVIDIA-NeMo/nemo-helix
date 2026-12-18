@@ -14,14 +14,14 @@ import { useModelsGetProvider } from '@nemo/sdk/generated/platform/model-provide
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Grid, Stack } from '@nvidia/foundations-react-core';
 import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
+import { AdaptersSection } from '@studio/routes/ModelDetailRoute/DeploymentTab/AdaptersSection';
 import {
   getConfigFields,
   getConfigTiles,
 } from '@studio/routes/ModelDetailRoute/DeploymentTab/configFields';
 import { GatewayPanel } from '@studio/routes/ModelDetailRoute/DeploymentTab/GatewayPanel';
-import { AdaptersSection } from '@studio/routes/ModelDetailRoute/DetailsTab/AdaptersSection';
+import { LineageCard } from '@studio/routes/ModelDetailRoute/DeploymentTab/LineageCard';
 import { DetailPanel } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailPanel';
-import { LineageCard } from '@studio/routes/ModelDetailRoute/DetailsTab/LineageSection/LineageCard';
 import { getWorkspaceDeploymentDetailsRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 

@@ -28,9 +28,7 @@ vi.mock('@studio/providers/breadcrumbs/useBreadcrumbs', async (importOriginal) =
   useBreadcrumbs: vi.fn(),
 }));
 vi.mock('@studio/routes/ModelDetailRoute/DetailsTab/DetailsActions', () => ({
-  DetailsActions: ({ canDelete }: { canDelete: boolean }) => (
-    <button type="button">details actions{canDelete ? ' with delete' : ''}</button>
-  ),
+  DetailsActions: () => <button type="button">details actions</button>,
 }));
 vi.mock('@studio/routes/ModelDetailRoute/DetailsTab', () => ({
   DetailsTab: () => <div>details content</div>,
@@ -44,7 +42,9 @@ vi.mock('@studio/routes/ModelDetailRoute/DeploymentTab', () => ({
 vi.mock('@studio/routes/ModelDetailRoute/DeploymentTab/DeploymentActions', () => ({
   DeploymentActions: () => <button type="button">deployment actions</button>,
 }));
-vi.mock('@studio/routes/ModelDetailRoute/ChatTab', () => ({ ChatTab: () => <div /> }));
+vi.mock('@studio/routes/ModelDetailRoute/AdaptersTab', () => ({
+  AdaptersTab: () => <div>adapters content</div>,
+}));
 vi.mock('@studio/components/dataViews/EvaluationResultsDataView', () => ({
   EvaluationResultsDataView: ({ targetModelName }: { targetModelName?: string }) => (
     <div>evaluations for {targetModelName}</div>
@@ -122,19 +122,61 @@ describe('ModelDetailRoute', () => {
     renderPage('/workspaces/ws/fine-tune/models/my-model');
 
     expect(await screen.findByTestId('nv-page-header-heading')).toHaveTextContent('my-model');
-    for (const name of [
+    const tabNames = [
       'Details',
-      'Chat',
+      'Adapters',
       'Evaluations',
       'Files',
       'Deployment',
       'Training',
       'Logs',
-    ]) {
+    ];
+    for (const name of tabNames) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument();
     }
     expect(screen.getAllByRole('tab')).toHaveLength(7);
     expect(screen.getByText('details content')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'details actions' })).toBeInTheDocument();
+  });
+
+  it('copies the name code sends to the model', async () => {
+    mockLineage({ adapter });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
+
+    expect(
+      await screen.findByRole('button', { name: 'Copy model name for inference' })
+    ).toHaveAttribute('title', 'Copy ws/my-model&adapters/ws/my-adapter');
+  });
+
+  it('lists the adapters of a base model on their own tab', async () => {
+    mockLineage({ model: { ...model, base_model: undefined } as ModelEntity });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters');
+
+    expect(await screen.findByText('adapters content')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Adapters' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('has no Adapters tab on a fine-tuned model without adapters', async () => {
+    mockLineage({ model: { ...model, adapters: [] } as ModelEntity });
+    renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+    await screen.findByTestId('nv-page-header-heading');
+    expect(screen.queryByRole('tab', { name: 'Adapters' })).not.toBeInTheDocument();
+  });
+
+  it('has no Adapters tab on an adapter', async () => {
+    mockLineage({ adapter });
+    renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
+
+    await screen.findByTestId('nv-page-header-heading');
+    expect(screen.queryByRole('tab', { name: 'Adapters' })).not.toBeInTheDocument();
+  });
+
+  it('lands an old Chat tab link on Details, where the chat now lives', async () => {
+    mockLineage();
+    renderPage('/workspaces/ws/fine-tune/models/my-model/chat');
+
+    expect(await screen.findByText('details content')).toBeInTheDocument();
   });
 
   it('opens the tab named in the URL, with its actions', async () => {
@@ -247,7 +289,17 @@ describe('ModelDetailRoute', () => {
     renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
 
     expect(await screen.findByTestId('nv-page-header-heading')).toHaveTextContent('my-adapter');
-    expect(screen.getByText('Model: my-model')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Base model: my-model' })).toHaveAttribute(
+      'href',
+      '/workspaces/ws/fine-tune/models/my-model'
+    );
+    expect(useBreadcrumbs).toHaveBeenLastCalledWith({
+      items: [
+        { href: '/workspaces/ws/fine-tune/models', slotLabel: 'Fine-tuning' },
+        { href: '/workspaces/ws/fine-tune/models/my-model/adapters', slotLabel: 'my-model' },
+        { slotLabel: 'my-adapter' },
+      ],
+    });
   });
 
   it('reports a model that cannot be loaded', async () => {
@@ -283,26 +335,11 @@ describe('ModelDetailRoute', () => {
       });
     });
 
-    it('offers delete on Details while no provider serves the model', async () => {
-      mockLineage({
-        model: baseModel,
-        job: { jobName: undefined, workspace: 'ws', isLoading: false },
-      });
-      renderPage('/workspaces/ws/base-models/my-model');
+    it('lists the adapters trained on it', async () => {
+      mockLineage({ model: baseModel });
+      renderPage('/workspaces/ws/base-models/my-model/adapters');
 
-      expect(
-        await screen.findByRole('button', { name: 'details actions with delete' })
-      ).toBeInTheDocument();
-    });
-
-    it('withholds delete while a provider serves the model', async () => {
-      mockLineage({
-        model: { ...baseModel, model_providers: ['ws/provider'] } as ModelEntity,
-        job: { jobName: undefined, workspace: 'ws', isLoading: false },
-      });
-      renderPage('/workspaces/ws/base-models/my-model');
-
-      expect(await screen.findByRole('button', { name: 'details actions' })).toBeInTheDocument();
+      expect(await screen.findByText('adapters content')).toBeInTheDocument();
     });
 
     it('opens the tab named in the catalog URL', async () => {
@@ -406,7 +443,7 @@ describe('ModelDetailRoute', () => {
     });
   });
 
-  it('sits under the Fine-tuning breadcrumb, without the catalog actions', async () => {
+  it('sits under the Fine-tuning breadcrumb', async () => {
     mockLineage();
     renderPage('/workspaces/ws/fine-tune/models/my-model');
 
@@ -417,6 +454,5 @@ describe('ModelDetailRoute', () => {
         { slotLabel: 'my-model' },
       ],
     });
-    expect(screen.queryByRole('button', { name: /details actions/ })).not.toBeInTheDocument();
   });
 });

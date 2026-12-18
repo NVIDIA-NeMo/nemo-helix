@@ -26,10 +26,9 @@ import {
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/components';
 import {
   MODEL_PANEL_DEFAULT_TAB,
-  type ModelPanelTab,
+  ModelPanelTab,
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
-import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   type ComponentProps,
@@ -116,8 +115,8 @@ export const ModelPanel: FC<ModelPanelProps> = ({
   );
   const tabItems = useMemo(
     () => [
-      { value: ModelDetailTab.Details, children: 'Model Details' },
-      { value: ModelDetailTab.Chat, children: 'Chat Playground' },
+      { value: ModelPanelTab.Details, children: 'Model Details' },
+      { value: ModelPanelTab.Chat, children: 'Chat Playground' },
     ],
     []
   );
@@ -177,7 +176,7 @@ export const ModelPanel: FC<ModelPanelProps> = ({
         </Block>
       </Stack>
     );
-  } else if (selectedTab === ModelDetailTab.Details) {
+  } else if (selectedTab === ModelPanelTab.Details) {
     content = (
       <Stack className="overflow-auto">
         <Block padding="4">
