@@ -31,7 +31,7 @@ are under `/apis/intake/v2/workspaces/${WORKSPACE}`.
 ## Pre-flight
 
 Confirm the target platform is reachable before doing anything. If this fails, report the target as
-unreachable and stop; route to `setup`/`nemo-status` only for a local platform.
+unreachable and stop; route to `nemo-setup`/`nemo-status` only for a local platform.
 
 ```bash
 set -euo pipefail

@@ -35,7 +35,7 @@ the 15% nDCG@10 / Recall@10 README bar.
 ## Resolve CLI
 
 Use `nemo`, or `uv run nemo` from the nemo-helix root. If neither works, route
-to `setup`. The CLI defaults to `http://localhost:8080`; `NHX_BASE_URL` overrides
+to `nemo-setup`. The CLI defaults to `http://localhost:8080`; `NHX_BASE_URL` overrides
 it for a remote platform. Confirm `/health/ready` on the resolved base URL before
 submitting jobs, and recheck it before rereading a command that returned empty or
 non-JSON output — that is an unreachable platform, not a missing entity.

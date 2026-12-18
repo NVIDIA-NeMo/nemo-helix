@@ -25,6 +25,18 @@ Invoke an existing NeMo agent through a deployment or directly from a local YAML
 
 ## Pre-flight
 
+Resolve the installed `nemo` binary first (source checkout `.venv` or global `uv tool install` on `PATH`); if neither exists, route to `nemo-setup` and stop:
+
+```bash
+if [ -x .venv/bin/nemo ]; then
+  NEMO_BIN=.venv/bin/nemo
+elif command -v nemo >/dev/null 2>&1; then
+  NEMO_BIN=$(command -v nemo)
+else
+  echo "CLI_MISSING"; exit 1
+fi
+```
+
 Choose the invocation mode from the user's target:
 
 - **Local one-shot:** the user provides an `agent.yaml` or legacy NAT workflow
@@ -42,7 +54,7 @@ Choose the invocation mode from the user's target:
   Platform is reachable by listing deployments:
 
 ```bash
-.venv/bin/nemo agents deployments list 2>/dev/null || { echo "PLATFORM_UNREACHABLE"; exit 1; }
+"$NEMO_BIN" agents deployments list 2>/dev/null || { echo "PLATFORM_UNREACHABLE"; exit 1; }
 ```
 
 When the user explicitly selects a local Platform, override any remote CLI
@@ -53,7 +65,7 @@ listing deployments:
 export NHX_BASE_URL=http://localhost:8080   # nhx-base-url-allow: intentional local override when the user explicitly selects the local Platform
 lsof -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1 || { echo "PLATFORM_DOWN"; exit 1; }
 curl -sS --connect-timeout 2 --max-time 5 "$NHX_BASE_URL/health/ready" -o /dev/null -w "%{http_code}\n" 2>/dev/null | grep -q "^200$" || { echo "PLATFORM_WEDGED"; exit 1; }
-.venv/bin/nemo agents deployments list 2>/dev/null
+"$NEMO_BIN" agents deployments list 2>/dev/null
 ```
 
 Do not use `nemo services status` for the local process check; it can report
@@ -87,11 +99,11 @@ local invocation or a NAT config with directly usable explicit endpoints.
 
 ```bash
 if [ "$INVOCATION_MODE" = "local" ]; then
-  RESP=$(.venv/bin/nemo agents invoke \
+  RESP=$("$NEMO_BIN" agents invoke \
     --agent-config "$AGENT_CONFIG_PATH" \
     --input "$USER_QUERY")
 else
-  RESP=$(.venv/bin/nemo agents invoke \
+  RESP=$("$NEMO_BIN" agents invoke \
     --agent-deployment "$DEPLOYMENT_NAME" \
     --input "$USER_QUERY")
 fi
@@ -126,14 +138,14 @@ If `INVOKE_FAILED` or `EMPTY_RESPONSE`: surface that to the user and stop. Do no
 
 | Symptom | Cause | Recovery |
 |---|---|---|
-| 404 "deployment not found" | Deployment was removed or the wrong name was used | Re-run `.venv/bin/nemo agents deployments list`; ask the user to pick from the new list |
-| Deployment is not `running` | Deployment is still starting or failed | Inspect it with `.venv/bin/nemo agents deployments get <name>`; do not invoke until it is running |
+| 404 "deployment not found" | Deployment was removed or the wrong name was used | Re-run `"$NEMO_BIN" agents deployments list`; ask the user to pick from the new list |
+| Deployment is not `running` | Deployment is still starting or failed | Inspect it with `"$NEMO_BIN" agents deployments get <name>`; do not invoke until it is running |
 | Config validation error | Local YAML is invalid or references missing artifacts | Surface the validation details; route local YAML fixes or migrations to `nemo-agent-config`; use `nemo-build-agent` only when the user explicitly requests redeployment |
 | Adapter or runtime error | Required harness package or runtime dependency is unavailable | Surface the structured invocation error and required dependency; do not substitute model chat |
 | 5xx or platform error | Platform or deployed runtime is unhealthy | Route to `nemo-status` to surface the underlying error |
 | Empty response on a spec-handled question | Quality issue, not invocation issue | Stop and report; do not loop until the user decides next step |
 | "I cannot help" on every question | System prompt or tool wiring wrong in YAML | Route to `nemo-build-agent` to inspect and redeploy |
-| `agents plugin unavailable` | Plugin not installed | Route to `nemo-setup` Step 3 |
+| `agents plugin unavailable` | Plugin not installed | Route to `nemo-build-agent` or `nemo-setup` to install the NeMo Agents plugin extra |
 
 ## Gotchas
 
