@@ -4772,3 +4772,22 @@ async def test_pausing_a_preempted_step_keeps_it_paused(
     stored = await mock_store.get_by_id(HelixJobStep, step.id)
     assert stored.status == HelixJobStatus.PAUSING
     assert (stored.status_details["pause_reason"], stored.status_details["user_paused"]) == ("preempted", True)
+
+
+@pytest.mark.asyncio
+async def test_a_step_preempted_before_it_was_seen_running_keeps_its_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert (details["pause_reason"], details["preemption_count"]) == ("preempted", 1)

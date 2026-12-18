@@ -203,8 +203,9 @@ def _hold(jobs: _Jobs, *, exits_after: float | None = None, **kwargs: Any) -> tu
     return held, now
 
 
-def test_sigterm_waits_while_the_step_is_pausing_or_about_to_be():
-    held, now = _hold(_Jobs(HelixJobStatus.ACTIVE, HelixJobStatus.PAUSING), exits_after=1800)
+@pytest.mark.parametrize("before", [HelixJobStatus.ACTIVE, HelixJobStatus.PENDING])
+def test_sigterm_waits_while_the_step_is_pausing_or_about_to_be(before):
+    held, now = _hold(_Jobs(before, HelixJobStatus.PAUSING), exits_after=1800)
 
     assert held
     assert now[0] >= 1800
@@ -218,7 +219,13 @@ def test_sigterm_keeps_waiting_through_failed_reads_once_the_pause_was_seen():
 
 
 @pytest.mark.parametrize(
-    "jobs", [_Jobs(HelixJobStatus.ACTIVE), _Jobs(RuntimeError("api down")), _Jobs(HelixJobStatus.CANCELLING)]
+    "jobs",
+    [
+        _Jobs(HelixJobStatus.ACTIVE),
+        _Jobs(HelixJobStatus.PENDING),
+        _Jobs(RuntimeError("api down")),
+        _Jobs(HelixJobStatus.CANCELLING),
+    ],
 )
 def test_sigterm_stops_training_when_the_step_is_not_pausing(jobs):
     held, now = _hold(jobs, detect_seconds=10)

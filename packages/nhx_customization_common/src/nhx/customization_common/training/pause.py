@@ -217,7 +217,7 @@ def hold_sigterm_for_pause(
 ) -> bool:
     """After SIGTERM, wait for a step the platform is pausing (a preempted pod) to checkpoint and exit.
 
-    Waits while the step is ``pausing``, and up to ``detect_seconds`` while it is still ``active``. Any other status,
+    Waits while the step is ``pausing``, and up to ``detect_seconds`` while it is still ``pending`` or ``active``. Any other status,
     such as ``cancelling``, returns at once. Returns True when training exited by itself.
     """
     owned_client = None
@@ -237,7 +237,7 @@ def hold_sigterm_for_pause(
             except Exception as e:
                 # Keep a confirmed pause through a failed read. Otherwise the step still counts as active.
                 logger.warning(f"Could not read the step status after SIGTERM: {e}")
-            if status == HelixJobStatus.ACTIVE:
+            if status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE):
                 if clock() - started >= detect_seconds:
                     return False
             elif status != HelixJobStatus.PAUSING:

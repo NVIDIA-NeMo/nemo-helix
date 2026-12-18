@@ -1353,8 +1353,12 @@ class JobDispatcher:
             # Stamp against the step as it is now, so a retry after a refetch does not carry
             # a clock stamped for a transition that another writer already made.
             details = requested_details
-            if status == HelixJobStatus.PAUSING and previous_step_status != HelixJobStatus.ACTIVE and details:
-                # Only a step preempted while active may carry the preemption. A pause the user already
+            if (
+                status == HelixJobStatus.PAUSING
+                and previous_step_status not in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
+                and details
+            ):
+                # Only a step preempted while pending or active may carry the preemption. A pause the user already
                 # requested must not be resumed automatically by a stale report.
                 details = {k: v for k, v in details.items() if k not in (PAUSE_REASON, PREEMPTION_COUNT)}
             status_details = with_lifecycle_timestamps(step_to_save, status, details)
