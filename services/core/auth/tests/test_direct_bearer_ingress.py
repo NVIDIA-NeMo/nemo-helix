@@ -4,7 +4,9 @@
 """Exercise the platform runner and registered auth routes with no proxy in front."""
 
 import json
+import logging
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -15,8 +17,10 @@ from fastapi.testclient import TestClient
 from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
 from nhx.common.auth.workload_tokens import issue_service_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
+from nhx.common.observability.otel import otel_headers_context
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.service import AuthService
+from nhx.platform_runner import server
 from nhx.platform_runner.server import create_app
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
@@ -85,6 +89,27 @@ def test_direct_boundary_precedes_public_routes_and_never_registers_callout(dire
         with client.websocket_connect("/socket"):
             pytest.fail("WebSockets should not reach the app")
     assert exc.value.code == 1008
+
+
+def test_instrumented_direct_runner_logs_allowed_and_rejected_requests_as_external(direct_config, monkeypatch, caplog):
+    serve = Mock()
+    monkeypatch.setattr(server, "uvicorn_run", serve)
+    monkeypatch.setattr(server, "docker_listener_host", lambda host: None)
+    monkeypatch.setattr(server, "preflight_embedded_auth_policy_wasm", lambda config: None)
+    server.run_server([AuthService()])
+    app = serve.call_args.args[0]
+    path = "/studio/log-check"
+
+    @app.get(path)
+    async def echo(request: Request):
+        return [request.headers.get("x-nhx-internal"), (otel_headers_context.get() or {}).get("x-nhx-internal")]
+
+    client = TestClient(app)
+    with caplog.at_level(logging.INFO, logger="nhx.request"):
+        assert client.get(path, headers={"X-NHX-Internal": "true"}).json() == [None, None]
+        assert client.get(path, headers={"X-NHX-Internal": "true", "X-NHX-Principal-Id": "test"}).status_code == 400
+    records = [r for r in caplog.records if r.name == "nhx.request" and getattr(r, "path", None) == path]
+    assert [(getattr(r, "status_code"), getattr(r, "internal", False)) for r in records] == [(200, False), (400, False)]
 
 
 def test_direct_profile_requires_embedded_auth(direct_config):

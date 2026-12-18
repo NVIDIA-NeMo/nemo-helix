@@ -443,9 +443,12 @@ def run_server(
     controllers_started: bool = False,
 ) -> None:
     """Run the platform API server."""
-    preflight_embedded_auth_policy_wasm(get_auth_config())
+    auth_config = get_auth_config()
+    preflight_embedded_auth_policy_wasm(auth_config)
     app = create_app(services or [], controllers_started=controllers_started)
-    setup_fastapi_instrumentations(app)
+    # Keep the logger outside the guard so it also records rejected requests, but
+    # never classify direct-listener traffic using a caller-supplied marker.
+    setup_fastapi_instrumentations(app, trust_internal_header=not auth_config.direct_bearer_ingress)
     docker_host = docker_listener_host(host)
     if socket_path or docker_host or ":" in host:
         _run_server_on_bound_sockets(
