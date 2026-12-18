@@ -73,4 +73,16 @@ def test_context_window_does_not_leak_fragment_of_cut_token(tmp_path: Path, caps
     text = f"{EMAIL} {'.' * 60}{GITHUB_PAT}\n"
     report = _scan_report(tmp_path, text, capsys)
 
-    assert GITHUB_PAT[8:28] not in report
+    assert json.loads(report)["counts_by_type"] == {"email": 1, "github_pat_classic": 1}
+    assert GITHUB_PAT[:19] not in report
+
+
+@pytest.mark.parametrize("newline", ["\n", "\\n"], ids=["raw-newline", "json-escaped-newline"])
+def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixture[str], newline: str) -> None:
+    header = "-----BEGIN RSA PRIVATE KEY-----"
+    body = "MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6yHcLmBtE4"
+    report = _scan_report(tmp_path, f"key {header}{newline}{body}{newline}-----END RSA PRIVATE KEY-----\n", capsys)
+
+    assert json.loads(report)["counts_by_type"] == {"private_key_block": 1}
+    assert header in report
+    assert body[:20] not in report

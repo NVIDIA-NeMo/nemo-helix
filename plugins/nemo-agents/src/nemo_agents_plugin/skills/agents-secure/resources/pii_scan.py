@@ -90,6 +90,12 @@ def _mask_prefix(value: str, prefix_len: int) -> str:
     return value[:prefix_len] + _mask_middle(value[prefix_len:], keep=2)
 
 
+def _mask_key_body(value: str) -> str:
+    """Keep the BEGIN header verbatim and mask the key material after it."""
+    header_len = value.index("PRIVATE KEY-----") + len("PRIVATE KEY-----")
+    return value[:header_len] + "*" * (len(value) - header_len)
+
+
 # --------------------------------------------------------------------------- #
 # False-positive guards
 # --------------------------------------------------------------------------- #
@@ -251,8 +257,11 @@ PATTERNS: tuple[PatternSpec, ...] = (
     ),
     PatternSpec(
         name="private_key_block",
-        regex=re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"),
-        mask=lambda s: s,  # the marker itself isn't sensitive; keep verbatim
+        # The header plus the base64 body (raw or JSON-escaped newlines) that follows it.
+        regex=re.compile(
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----(?:[A-Za-z0-9+/=\r\n]|\\[nr])*"
+        ),
+        mask=_mask_key_body,
     ),
 )
 
@@ -305,12 +314,10 @@ class _MaskedSpans:
         return cls(starts, ends, masks)
 
     def window(self, text: str, lo: int, hi: int) -> str:
-        """Return text[lo:hi] on one line with every overlapping span masked in full."""
+        """Return text[lo:hi] on one line; a span cut by the window edge is masked in full."""
         lo, hi = max(0, lo), min(len(text), hi)
         first = bisect.bisect_right(self.ends, lo)
         last = bisect.bisect_left(self.starts, hi)
-        if first < last:
-            lo, hi = min(lo, self.starts[first]), max(hi, self.ends[last - 1])
         parts: list[str] = []
         pos = lo
         for i in range(first, last):
