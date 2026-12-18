@@ -42,7 +42,9 @@ from nemo_agents_plugin.fabric.serving_models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseMessage,
+    SessionMessagesResponse,
 )
+from nemo_agents_plugin.fabric.session_history import session_messages
 from nemo_agents_plugin.fabric.session_manager import (
     DEFAULT_IDLE_SESSION_TIMEOUT_SECONDS,
     DEFAULT_MAX_CONCURRENT_INVOCATIONS,
@@ -517,6 +519,14 @@ def create_fabric_serving_app(
         if response_headers is not None:
             response.headers.update(response_headers)
         return completion
+
+    @app.get("/v1/sessions/{session_id}/messages")
+    async def list_session_messages(session_id: str) -> SessionMessagesResponse:
+        try:
+            session = await app.state.session_registry.get(session_id)
+        except FabricSessionNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return SessionMessagesResponse(data=session_messages(session.runtime.messages))
 
     @app.delete("/v1/sessions/{session_id}", status_code=204)
     async def close_session(session_id: str) -> Response:

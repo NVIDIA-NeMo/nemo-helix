@@ -1371,3 +1371,34 @@ async def test_idle_cleanup_runs_periodically_until_shutdown() -> None:
     await cleanup
 
     assert cleanup_calls == [30.0]
+
+
+def test_session_messages_serve_the_runtime_history_without_starting_a_runtime(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+    runtime = SimpleNamespace(
+        messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}],
+        stop=AsyncMock(),
+    )
+
+    with TestClient(app) as client:
+        missing = client.get(f"/v1/sessions/{SESSION_ID}/messages")
+        asyncio.run(app.state.session_registry.register(cast(Any, runtime), session_id=SESSION_ID))
+        response = client.get(f"/v1/sessions/{SESSION_ID}/messages")
+
+    assert missing.status_code == 404
+    assert response.json() == {
+        "data": [
+            {"id": "message-0", "parent_id": None, "role": "user", "text": "hi", "reasoning": None, "tool_calls": []},
+            {
+                "id": "message-1",
+                "parent_id": "message-0",
+                "role": "assistant",
+                "text": "hello",
+                "reasoning": None,
+                "tool_calls": [],
+            },
+        ]
+    }
