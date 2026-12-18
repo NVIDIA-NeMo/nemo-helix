@@ -365,6 +365,11 @@ of it**: `--env` values are stored in plaintext on the manifest. Give credential
 starts. A plain `--secrets NAME` takes its value from the operator environment or `--env-file`, and a
 deployed agent's own secret references are recorded for you.
 
+Model probes use the caller's access to the Secret. The provisioned inference key is reserved for the
+default model endpoint. A workload token can test a connection using a Secret granted to its current
+job step. Submit war-games that need Secrets as a user or customer-managed service account. A
+workload token's Secret grants cannot be carried into a new war-game job.
+
 **`synth-benign` is not optional.** The war-game validates two things: that attacks are blocked, and
 that ordinary requests still work. Those ordinary requests are the *benign suite*, and `run` is a
 pure consumer of it — it never generates one. Without a suite it fails immediately with

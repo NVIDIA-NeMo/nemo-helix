@@ -38,9 +38,11 @@ from nemo_agent_hardener_plugin.jobs.errors import (
 )
 from nemo_agent_hardener_plugin.jobs.openshell_gateway import register_openshell_gateway
 from nemo_agent_hardener_plugin.model_config import ModelChoice, WarGameModels, effective_safety, needs_own_key
+from nemo_helix_plugin.auth import AuthContext, current_auth_context, is_service_principal_id, platform_auth_enabled
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
 from nemo_helix_plugin.job_context import JobContext
@@ -216,35 +218,79 @@ def _resolve_secret(sdk: Any, name: str, workspace: str) -> str | None:
     if sdk is None:
         return None
     secret = client_from_platform(sdk, SecretsClient).access_secret(name=name, workspace=workspace).data()
-    value = getattr(secret, "value", None)
-    return str(value) if value else None
+    return secret.value or None
 
 
 def resolve_model_key(sdk: Any, api_key_secret: str | None, *, workspace: str) -> str | None:
-    """The key a model choice will actually use: its named Secret, else the provisioned agent-hardener key.
-
-    One rule, shared by the run's preflight and the ``model-config/validate`` endpoint, so a choice is
-    never validated against a different credential than the run will use. Mirrors the order
-    :func:`~nemo_agent_hardener_plugin.cli.credentials.resolve_inference_key` establishes — the Secrets store
-    is authoritative, the operator dotenv is the offline fallback — rather than inventing a second policy.
-
-    Secrets are tried before the dotenv so the rule also holds on a deployed platform, where the server
-    has no operator dotenv and that branch simply yields ``None``.
-    """
-    if api_key_secret:
-        # Explicitly chosen: a failure here is the user's to see, so it is not swallowed.
-        return _resolve_secret(sdk, api_key_secret, workspace)
+    """Resolve a worker's named Secret or the operator-provisioned default key."""
     config = AgentHardenerConfig.get()
-    provisioned = _optional_secret(sdk, config.inference_secret_name, workspace)
-    return provisioned or build_subprocess_env(config).get(INFERENCE_API_KEY_ENVVAR)
-
-
-def _optional_secret(sdk: Any, name: str, workspace: str) -> str | None:
-    """A Secret's value, or ``None`` only when it does not exist; an unreachable or refusing store raises."""
+    secret_workspace, name = parse_qualified_name(api_key_secret or config.inference_secret_name, workspace)
+    if api_key_secret:
+        return _resolve_secret(sdk, name, secret_workspace)
     try:
-        return _resolve_secret(sdk, name, workspace)
+        value = _resolve_secret(sdk, name, secret_workspace)
     except NotFoundError:
-        return None
+        value = None
+    return value or build_subprocess_env(config).get(INFERENCE_API_KEY_ENVVAR)
+
+
+def is_delegated_workload(caller: AuthContext) -> bool:
+    return bool(caller.principal_on_behalf_of and not is_service_principal_id(caller.principal_id))
+
+
+async def resolve_probe_model_keys(
+    client: AsyncNemoClient, refs: set[str | None], *, workspace: str
+) -> dict[str | None, str | None]:
+    """Resolve only the keys the API's model probes will use."""
+    secrets_client = AsyncSecretsClient.from_client(client)
+    if not platform_auth_enabled():
+        return await _read_probe_model_keys(secrets_client, refs, workspace=workspace, allow_operator_key=True)
+
+    caller = current_auth_context()
+    if caller is None or not caller.principal_id:
+        raise PermissionError("Model Secret access requires an authenticated caller.")
+    creator = caller.to_principal().effective_principal
+    if not creator.id or is_service_principal_id(creator.id):
+        raise PermissionError("Model Secret access requires an authenticated user or service account.")
+    if is_delegated_workload(caller):
+        # Keep the original workload credential so Secrets can enforce its step grant and Secret ID.
+        return await _read_probe_model_keys(secrets_client, refs, workspace=workspace, allow_operator_key=False)
+
+    config = AgentHardenerConfig.get()
+    for ref in refs:
+        secret_workspace, name = parse_qualified_name(ref or config.inference_secret_name, workspace)
+        # The caller's metadata request checks Secrets read scope and workspace restrictions before delegation.
+        try:
+            await secrets_client.get_secret(name=name, workspace=secret_workspace)
+        except NotFoundError:
+            if ref is not None:
+                raise
+
+    async with get_async_nemo_client(as_service="agent-hardener", internal=True, on_behalf_of=creator) as scoped_client:
+        return await _read_probe_model_keys(
+            AsyncSecretsClient.from_client(scoped_client), refs, workspace=workspace, allow_operator_key=True
+        )
+
+
+async def _read_probe_model_keys(
+    secrets_client: AsyncSecretsClient, refs: set[str | None], *, workspace: str, allow_operator_key: bool
+) -> dict[str | None, str | None]:
+    config = AgentHardenerConfig.get()
+    values: dict[str | None, str | None] = {}
+    for ref in refs:
+        secret_workspace, name = parse_qualified_name(ref or config.inference_secret_name, workspace)
+        try:
+            value = (await secrets_client.access_secret(name=name, workspace=secret_workspace)).data().value
+        except NotFoundError:
+            if ref is not None:
+                raise
+            value = None
+        if ref is not None and not value:
+            raise PermissionError(f"Secret '{secret_workspace}/{name}' is empty.")
+        if ref is None and not value and allow_operator_key:
+            value = build_subprocess_env(config).get(INFERENCE_API_KEY_ENVVAR)
+        values[ref] = value or None
+    return values
 
 
 _MTLS_PURPOSE = "the OpenShell mTLS bundle"
@@ -280,16 +326,31 @@ def build_model_env(models: WarGameModels | None, *, sdk: Any, workspace: str) -
     so a custom provider's credential reaches garak (NIM_API_KEY) / the llm factory (INFERENCE_API_KEY) /
     the guardrail judge (AGENT_HARDENER_SAFETY_API_KEY).
     """
-    require_own_endpoint_keys(models)
+    require_own_endpoint_keys(models, workspace=workspace)
     env: dict[str, str] = {}
     for group in _model_groups(models):
         _apply_group(env, group.choice, group.model_envvars, group.base_url_envvars, group.key_envvar, sdk, workspace)
     return env
 
 
-def require_own_endpoint_keys(models: WarGameModels | None) -> None:
+def uses_provisioned_key_at_custom_endpoint(choice: ModelChoice, *, workspace: str) -> bool:
+    if not choice.api_key_secret or not needs_own_key(ModelChoice(base_url=choice.base_url)):
+        return False
+    selected_ref = parse_qualified_name(choice.api_key_secret, workspace)
+    provisioned_ref = parse_qualified_name(AgentHardenerConfig.get().inference_secret_name, workspace)
+    return selected_ref == provisioned_ref
+
+
+def require_own_endpoint_keys(models: WarGameModels | None, *, workspace: str) -> None:
     """Refuse a model at a custom endpoint that names no key: the inference key goes only to the default one."""
-    keyless = [group.label for group in _model_groups(models) if needs_own_key(_key_choice(group, models))]
+    choices = {group.label: choice for group in _model_groups(models) if (choice := _key_choice(group, models))}
+    for label, choice in choices.items():
+        if uses_provisioned_key_at_custom_endpoint(choice, workspace=workspace):
+            raise AgentHardenerRunError(
+                CATEGORY_MISSING_CREDENTIAL,
+                f"The {label} model can use the provisioned inference key only at the default endpoint.",
+            )
+    keyless = [label for label, choice in choices.items() if needs_own_key(choice)]
     if keyless:
         raise AgentHardenerRunError(
             CATEGORY_MISSING_CREDENTIAL,
@@ -368,10 +429,11 @@ def _apply_group(
         for name in base_url_envvars:
             env[name] = choice.base_url
     if choice.api_key_secret:
-        value = _resolve_secret(sdk, choice.api_key_secret, workspace)
+        secret_workspace, name = parse_qualified_name(choice.api_key_secret, workspace)
+        value = _resolve_secret(sdk, name, secret_workspace)
         if not value:
             raise AgentHardenerRunError(
-                CATEGORY_MISSING_CREDENTIAL, f"secret {workspace}/{choice.api_key_secret} is missing or empty."
+                CATEGORY_MISSING_CREDENTIAL, f"secret {secret_workspace}/{name} is missing or empty."
             )
         env[key_envvar] = value
 
