@@ -109,8 +109,10 @@ RC=$?
 A "successful" invocation requires all of: (a) the CLI returns exit code 0, (b) a JSON body reports no `error` and no `status` other than `succeeded`, and (c) the answer itself (`choices[0].message.content` or `response`) is a non-blank string. A non-empty JSON body wrapping an empty answer is a quality signal, not a success. Unparseable or unexpectedly shaped JSON fails closed. Plain-text output from a legacy NAT config passes when it has non-blank content, so an empty workflow result surrounded by log text is not detected. Requires `jq`.
 
 ```bash
-CHECK='def verdict: if type != "object" then (if . == null or (type == "string" and (test("\\S") | not)) then "EMPTY_RESPONSE" else "OK" end)
-    elif (.error // null) != null or (.status // "succeeded") != "succeeded" then "INVOKE_ERROR"
+CHECK='def verdict: if . == null or (type == "string" and (test("\\S") | not)) then "EMPTY_RESPONSE"
+    elif type == "string" then "OK"
+    elif type != "object" then "INVOKE_ERROR"
+    elif (.error != null) or (.status != null and .status != "succeeded") then "INVOKE_ERROR"
     elif (.choices[0].message.content // .response // "") | (type == "string" and test("\\S")) then "OK"
     else "EMPTY_RESPONSE" end;
   [inputs | try verdict catch "INVOKE_ERROR"] | map(select(. != "OK")) | first // "OK"'
@@ -122,7 +124,7 @@ elif ! command -v jq >/dev/null 2>&1; then
   echo "VERIFY_UNAVAILABLE (install jq)"
 elif printf '%s' "$RESP" | jq empty 2>/dev/null; then
   printf '%s' "$RESP" | jq -nr "$CHECK" || echo "INVOKE_ERROR"
-elif [[ $RESP =~ ^[[:space:]]*[\{\[] ]]; then
+elif [[ $RESP =~ ^[[:space:]]*\{ ]]; then
   echo "INVOKE_ERROR"
 else
   echo "OK"
