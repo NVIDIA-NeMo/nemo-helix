@@ -81,8 +81,8 @@ class RlJobInput(RlSchema):
     environment_image: GymEnvironmentImage | None = Field(
         default=None,
         description=(
-            "GRPO environment built into a container image, in place of an environment fileset. "
-            "The image must be pinned by digest and approved by the platform operator."
+            "GRPO environment built into a container image, in place of an environment fileset: an image "
+            "pinned by digest that the platform operator approved, or one the platform's image builder built."
         ),
     )
     training: TrainingMethod = Field(description="Training method and hyperparameters (DPO or GRPO).")

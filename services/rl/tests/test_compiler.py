@@ -592,21 +592,33 @@ def test_grpo_training_step_config_sandboxed(sandbox_capable: None) -> None:
     assert sc.training.lora is None
 
 
+BUILT_ENV = IMAGE_ENV.model_copy(update={"container_image": "default/math-env-1"})
+UNRESOLVED_ENV = GymEnvironmentImage(container_image="math-env-1", config_paths=IMAGE_ENV.config_paths)
+
+
 @pytest.mark.parametrize(
-    ("approved", "sandboxed", "error"),
+    ("environment_image", "approved", "sandboxed", "error"),
     [
-        ([IMAGE_ENV.image], True, None),
-        (["registry.example.com/envs/other@sha256:" + "b" * 64], True, "not approved"),
-        ([IMAGE_ENV.image], False, "runs in the Gym sandbox"),
+        (IMAGE_ENV, [IMAGE_ENV.image], True, None),
+        (IMAGE_ENV, ["registry.example.com/envs/other@sha256:" + "b" * 64], True, "not approved"),
+        (IMAGE_ENV, [IMAGE_ENV.image], False, "runs in the Gym sandbox"),
+        # Submit pinned it from the builder's record: no operator entry needed.
+        (BUILT_ENV, [], True, None),
+        (UNRESOLVED_ENV, [], True, "not resolved"),
     ],
-    ids=["approved", "unapproved", "unsandboxed"],
+    ids=["approved", "unapproved", "unsandboxed", "builder", "builder-unresolved"],
 )
 def test_grpo_environment_image_training_step_config(
-    sandbox_capable: None, monkeypatch: pytest.MonkeyPatch, approved: list[str], sandboxed: bool, error: str | None
+    sandbox_capable: None,
+    monkeypatch: pytest.MonkeyPatch,
+    environment_image: GymEnvironmentImage,
+    approved: list[str],
+    sandboxed: bool,
+    error: str | None,
 ) -> None:
     monkeypatch.setattr("nhx.rl.app.jobs.compiler.config.gym_environment_images", approved, raising=False)
     monkeypatch.setattr("nhx.rl.app.jobs.compiler.config.sandboxed_gym_default", sandboxed, raising=False)
-    job = _make_job_output(GRPOTraining(type="grpo"), environment_image=IMAGE_ENV)
+    job = _make_job_output(GRPOTraining(type="grpo"), environment_image=environment_image)
     if error is not None:
         with pytest.raises(HelixJobCompilationError, match=error):
             _build_training_step_config(job, trust_remote_code=False)

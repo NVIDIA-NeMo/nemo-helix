@@ -159,6 +159,8 @@ platformConfig:
 
 The list is empty by default, which approves none. A job naming an image that is not on it, or not pinned by digest, fails at submit. The node pulls the image when the sandbox starts, so it must be in a registry the cluster nodes can pull from.
 
+Images that Builder built (`builder.enabled: true`) need no entry. A job names one by its ContainerImage name in `environment_image.container_image`, and submit pins it to the digest Builder recorded. The nodes must be able to pull from Builder's registry.
+
 ## How the sandbox is isolated
 
 Two boundaries apply. OpenSandbox's egress sidecar is on every Gym sandbox the documented server creates. The per-step NetworkPolicy is ingress to the training pod, and the jobs controller creates it only when both network-policy flags are on.

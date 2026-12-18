@@ -26,9 +26,10 @@ _SUBMIT_HELP = """Create a NeMo-RL training job on the platform.
 Pass the path to a job JSON file holding one RlJobInput object: the base
 model, the dataset, and how to align it. Set training.type to 'dpo' or 'grpo';
 GRPO also needs an environment: an environment fileset in 'environment', or
-'environment_image', a Gym environment built into a container image pinned by
-digest that the platform operator has approved. The command fails immediately if
-the platform has no kubernetes_job backend.
+'environment_image', a Gym environment built into a container image: one pinned
+by digest that the platform operator has approved, or one the platform's Builder
+built, named in container_image. The command fails immediately if the platform
+has no kubernetes_job backend.
 
 The command validates the file before creating the job, so an invalid field is
 reported immediately. The platform then creates the job and runs it on the

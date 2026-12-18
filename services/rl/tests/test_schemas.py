@@ -144,6 +144,7 @@ IMAGE_ENV = {"image": PINNED_IMAGE, "config_paths": ["resources_servers/math/con
         ({"type": "grpo"}, "default/env", IMAGE_ENV, "exactly one of environment"),
         ({"type": "grpo"}, "default/env", None, None),
         ({"type": "grpo"}, None, IMAGE_ENV, None),
+        ({"type": "grpo"}, None, {"container_image": "math-env-1", "config_paths": IMAGE_ENV["config_paths"]}, None),
         ({"type": "dpo"}, None, IMAGE_ENV, "applies only to GRPO"),
     ],
 )
@@ -174,8 +175,10 @@ def test_grpo_takes_one_environment(
         {**IMAGE_ENV, "config_paths": []},
         {**IMAGE_ENV, "config_paths": ["/abs/config.yaml"]},
         {**IMAGE_ENV, "config_paths": ["../outside.yaml"]},
+        {"config_paths": IMAGE_ENV["config_paths"]},
+        {"container_image": "a/b/c", "config_paths": IMAGE_ENV["config_paths"]},
     ],
-    ids=["unpinned", "no-configs", "absolute", "escapes"],
+    ids=["unpinned", "no-configs", "absolute", "escapes", "no-image", "container-image-path"],
 )
 def test_environment_image_rejects_invalid(environment_image: dict) -> None:
     with pytest.raises(ValueError):

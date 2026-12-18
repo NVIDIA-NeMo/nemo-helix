@@ -5976,15 +5976,27 @@ components:
     RlGymEnvironmentImage:
       properties:
         image:
-          type: string
-          pattern: '@sha256:[0-9a-f]{64}$'
           title: Image
           description: Image pinned by digest (registry/repo@sha256:<64 hex>), built
             FROM the nhx-gym-host-rl image of this release with the environment's
             servers under /opt/nemo-rl/3rdparty/Gym-workspace/Gym and their venvs
             prefetched. The platform operator approves it in platformConfig.rl.gym_environment_images.
+            Set this or container_image; for a container_image, submit sets it to
+            the image the builder recorded.
           examples:
           - nvcr.io/my-org/math-env@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          type: string
+          pattern: '@sha256:[0-9a-f]{64}$'
+        container_image:
+          title: Container Image
+          description: 'The same image built by the platform''s image builder: its
+            ContainerImage name, ''name'' or ''workspace/name''. Submit pins image
+            to the digest the builder recorded, and the image needs no operator approval.
+            Set this or image.'
+          examples:
+          - math-env-1
+          type: string
+          pattern: ^([^/]+/)?[^/]+$
         config_paths:
           items:
             type: string
@@ -6000,7 +6012,6 @@ components:
       additionalProperties: false
       type: object
       required:
-      - image
       - config_paths
       title: RlGymEnvironmentImage
       description: A NeMo Gym environment built into a container image, which the
@@ -6031,9 +6042,9 @@ components:
         environment_image:
           allOf:
           - $ref: '#/components/schemas/RlGymEnvironmentImage'
-          description: GRPO environment built into a container image, in place of
-            an environment fileset. The image must be pinned by digest and approved
-            by the platform operator.
+          description: 'GRPO environment built into a container image, in place of
+            an environment fileset: an image pinned by digest that the platform operator
+            approved, or one the platform''s image builder built.'
         training:
           oneOf:
           - $ref: '#/components/schemas/RlDPOTraining'
