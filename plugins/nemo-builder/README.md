@@ -577,8 +577,13 @@ Each workspace keeps the base images its builds use on the work volume, under `b
 manifest digest. No other workspace's builds read them. Every sandbox starts with two init
 containers, which run the builder's own code and kaniko's warmer before any Dockerfile runs:
 
-1. `nhx-build cache-prune` deletes each base image fetched more than `ttl_hours` and an hour ago.
-2. The warmer fetches each of the sandbox's Dockerfiles' base images that the cache doesn't hold.
+1. `nhx-build cache-prune` deletes each base image fetched more than `ttl_hours` ago, and anything a
+   killed warmer left, but only while no other sandbox may be reading the cache. Each pruner marks its
+   own sandbox as reading, and the mark lasts until that sandbox's deadline has passed, so a workspace
+   with a build in every 80 minutes keeps its base images until it has a quiet spell.
+2. The warmer fetches each of the sandbox's Dockerfiles' base images that the cache doesn't hold,
+   taking at most ten minutes for all of them. It reads the Dockerfiles at paths of its own, not where
+   the build mounts them, so no mount can replace a program it runs.
 
 The build mounts the cache read-only, reads each base image from it, and asks the registry only which
 digest each tag names. Neither init container fails the sandbox: a cache that can't be filled makes
@@ -597,7 +602,7 @@ images still build, push and complete. The failed image's row fails once the job
 | `fetch` | `nhx-build-fetch` | a Files client, acting for the submitter | yes | no |
 | `build` (runs `nhx-build supervise`) | `nhx-build-control` | permission to manage pods in the build namespace | no | no |
 | sandbox (kaniko) | no ServiceAccount token | nothing | its own context and its workspace's base-image cache read-only; one output directory per image | yes |
-| sandbox's init containers | no ServiceAccount token | nothing | its workspace's base-image cache, and its own context read-only | no |
+| sandbox's init containers | no ServiceAccount token | nothing | its workspace's base-image cache, and its own context and mounts read-only | no |
 | `push` | `nhx-build-push` | the workspace's registry credential and signing key, unless the deployment turned them off | yes | no |
 
 ## Publishing and signing

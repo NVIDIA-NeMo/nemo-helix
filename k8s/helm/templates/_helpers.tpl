@@ -74,6 +74,12 @@ chart-managed token signing wiring.
 {{- $merge := dict "items" (default (list) $jobs.executors) "extra" (list $build) "keys" (list "provider" "profile") -}}
 {{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
+{{- /* Here, not in baseHelixConfig, which an install may have replaced with a copy that predates it. */ -}}
+{{- $evals := default (dict) $config.evals -}}
+{{- if not (hasKey $evals "task_image_build_executor_profile") -}}
+{{- $_ := set $evals "task_image_build_executor_profile" "task-image-build" -}}
+{{- $_ := set $config "evals" $evals -}}
+{{- end -}}
 {{- end }}{{ end -}}
 {{- $deploymentExecutors := include "nemo-helix.openshell.deploymentExecutors" . | fromYamlArray -}}
 {{- if $deploymentExecutors }}

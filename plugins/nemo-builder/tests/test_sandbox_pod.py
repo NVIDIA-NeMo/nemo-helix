@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -657,7 +656,8 @@ class TestTheCacheFlags:
             "--cache=true",
             "--cache-run-layers=false",
             "--cache-copy-layers=false",
-            "--cache-ttl=336h",
+            # The pruner alone expires a base: kaniko pulling one past a TTL of its own pulls it in every build.
+            "--cache-ttl=876000h",
             "--cache-dir=/nhx-cache/bases",
             "--no-push-cache",
         ):
@@ -688,22 +688,52 @@ class TestTheCachesWriters:
     def test_the_pruner_runs_the_step_image_over_the_bases_alone(self) -> None:
         prune = _cached_pod().spec.init_containers[0]
         assert prune.image == "nhx-builder-tasks:test"
-        assert prune.command == ["nhx-build", "cache-prune", "--bases=/nhx-cache/bases", "--ttl-hours=336"]
+        assert prune.command == [
+            "nhx-build",
+            "cache-prune",
+            "--bases=/nhx-cache/bases",
+            "--ttl-hours=336",
+            # Past the sandbox's deadline, with room for the nodes' clocks to disagree.
+            f"--reader-seconds={supervise._POD_DEADLINE_SECONDS + 15 * 60}",
+        ]
         assert _mounts(prune) == {"/nhx-cache/bases": ("builder-cache/ws-0123/bases", False)}
         assert prune.security_context.capabilities.add == []
 
-    def test_the_warmer_writes_only_the_bases_and_reads_the_contexts(self) -> None:
+    def test_the_warmer_writes_only_the_bases_and_reads_its_inputs_at_paths_of_its_own(self) -> None:
+        # A mount at a path of the spec's choosing, such as /usr/local/bin, could replace what the warmer runs.
+        group = SandboxGroup(
+            source=ContextSource(fileset="ws/fs-a"),
+            mounts=[
+                SandboxMount(source=ContextSource(fileset="ws/fs-b"), target="/opt/shared"),
+                SandboxMount(source=ContextSource(fileset="ws/fs-c"), target="/usr/local/bin"),
+            ],
+            images=[
+                SandboxImage(image="demo-1-0", platform="linux/arm64", dockerfile="/opt/shared/sub/Dockerfile"),
+                SandboxImage(image="demo-1-1", platform="linux/amd64", dockerfile="Dockerfile"),
+            ],
+        )
+        warm = _cached_pod(group).spec.init_containers[1]
+        assert warm.image == "nhx-kaniko:test"
+        mounts = _mounts(warm)
+        assert [path for path, (_, read_only) in mounts.items() if not read_only] == ["/nhx-cache/bases"]
+        assert "/opt/shared" not in mounts and "/usr/local/bin" not in mounts
+        volume = WorkLayout(PurePosixPath("jobs/default/abc"))
+        assert mounts["/nhx-warm/0"] == (str(volume.context(ContextSource(fileset="ws/fs-b"))), True)
+        script = warm.command[2]
+        assert "--dockerfile=/nhx-warm/0/sub/Dockerfile --customPlatform=linux/arm64" in script
+        assert f"--dockerfile={SANDBOX_ROOT}/" in script
+        assert " timeout " not in f" {script}"
+        assert "/busybox/timeout" in script
+
+    def test_the_build_still_sees_its_mounts_where_it_asked(self) -> None:
         group = SandboxGroup(
             source=ContextSource(fileset="ws/fs-a"),
             mounts=[SandboxMount(source=ContextSource(fileset="ws/fs-b"), target="/opt/shared")],
             images=[SandboxImage(image="demo-1-0", platform="linux/arm64", dockerfile="/opt/shared/Dockerfile")],
         )
-        warm = _cached_pod(group).spec.init_containers[1]
-        assert warm.image == "nhx-kaniko:test"
-        writable = [path for path, (_, read_only) in _mounts(warm).items() if not read_only]
-        assert writable == ["/nhx-cache/bases"]
-        assert "/opt/shared" in _mounts(warm)
-        assert "--dockerfile=/opt/shared/Dockerfile --customPlatform=linux/arm64" in warm.command[2]
+        build = _cached_pod(group).spec.containers[0]
+        assert "/opt/shared" in _mounts(build)
+        assert "--dockerfile=/opt/shared/Dockerfile" in build.command[2]
 
     def test_the_cache_writers_fit_inside_the_sandboxs_own_resources(self) -> None:
         pod = _cached_pod()
@@ -716,21 +746,39 @@ class TestTheCachesWriters:
     def test_a_base_the_warmer_cannot_fetch_never_fails_the_sandbox(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        # A `timeout` of the test's own, which only drops its first argument: macOS has none.
-        (bin_dir / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
-        warmer = tmp_path / "warmer"
-        warmer.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{tmp_path / 'calls'}'\nexit 1\n")
-        for tool in (bin_dir / "timeout", warmer):
-            tool.chmod(0o755)
-        monkeypatch.setattr(supervise, "KANIKO_WARMER", str(warmer))
-        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-
+        warmer = _fake_busybox(tmp_path, monkeypatch, warmer_exit=1)
         result = subprocess.run(["sh", "-c", _warm_script(_group(2))], capture_output=True, text=True, check=False)
         assert result.returncode == 0
-        assert len((tmp_path / "calls").read_text().splitlines()) == 2
+        assert len(warmer.read_text().splitlines()) == 2
         assert "demo-1-1: base images not cached" in result.stdout
+
+    def test_warming_shares_one_budget_so_the_builds_keep_their_time(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = _fake_busybox(tmp_path, monkeypatch, warmer_exit=0, warm_seconds=2)
+        monkeypatch.setattr(supervise, "_WARM_BUDGET_SECONDS", 3)
+        result = subprocess.run(["sh", "-c", _warm_script(_group(4))], capture_output=True, text=True, check=False)
+        assert result.returncode == 0
+        timeouts = [int(line.split()[0]) for line in calls.read_text().splitlines()]
+        # Each warm gets what is left of the budget; once it is spent the rest are left to kaniko to pull.
+        assert 2 <= timeouts[0] <= 3 and all(t <= 3 for t in timeouts) and len(timeouts) < 4
+        assert "base images not cached: no time left to warm them" in result.stdout
+
+
+def _fake_busybox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, warmer_exit: int, warm_seconds: int = 0) -> Path:
+    """A busybox of the test's own: `timeout` records its limit and runs the rest; `date` is the host's."""
+    busybox = tmp_path / "busybox"
+    busybox.mkdir()
+    calls = tmp_path / "calls"
+    (busybox / "timeout").write_text(f'#!/bin/sh\nprintf "%s %s\\n" "$1" "$*" >> \'{calls}\'\nshift\nexec "$@"\n')
+    (busybox / "date").symlink_to("/bin/date")
+    warmer = tmp_path / "warmer"
+    warmer.write_text(f"#!/bin/sh\nsleep {warm_seconds}\nexit {warmer_exit}\n")
+    for tool in (busybox / "timeout", warmer):
+        tool.chmod(0o755)
+    monkeypatch.setattr(supervise, "KANIKO_WARMER", str(warmer))
+    monkeypatch.setattr(supervise, "BUSYBOX", busybox)
+    return calls
 
 
 class TestTheCachesLogs:

@@ -22,6 +22,7 @@ from nemo_builder_plugin.run.utils import job_identity, read_step_config
 from nemo_builder_plugin.steps import (
     SandboxCache,
     SandboxGroup,
+    SandboxImage,
     SandboxSpec,
     SuperviseStepConfig,
     WorkLayout,
@@ -45,8 +46,16 @@ RESULT_MARKER = "NHX_IMAGE_RESULT"
 CACHE_BASES = PurePosixPath("/nhx-cache/bases")
 #: The container that runs the Dockerfiles, whose log holds each image's result.
 BUILD_CONTAINER = "build"
-#: How long the warmer may spend on one Dockerfile's base images before the build goes on without them.
-_WARM_TIMEOUT_SECONDS = 10 * 60
+#: Where the warmer reads the group's mounts: paths of Builder's own, as a mount at a path of the spec's choosing
+#: could replace a program the warmer runs.
+WARM_MOUNTS = PurePosixPath("/nhx-warm")
+#: Where the warmer's shell finds the programs it runs, by path rather than by name for the same reason.
+BUSYBOX = PurePosixPath("/busybox")
+#: How long the warmer may spend on all the group's base images before the builds go on without the rest.
+_WARM_BUDGET_SECONDS = 10 * 60
+#: kaniko's own TTL for a cached base image, past which it pulls the image in every build rather than read it.
+#: Long enough never to pass: the pruner alone expires base images.
+_NO_EXPIRY = "876000h"
 
 KANIKO_EXECUTOR = "/kaniko/executor"
 KANIKO_WARMER = "/kaniko/warmer"
@@ -55,6 +64,9 @@ _POD_TIMEOUT_SECONDS = 60 * 60
 
 #: Enforced by the kubelet, so a sandbox ends even if this step is killed before it can delete it.
 _POD_DEADLINE_SECONDS = _POD_TIMEOUT_SECONDS + 5 * 60
+#: How long a pruner counts another sandbox as reading the cache: past its deadline, with room for the nodes' clocks
+#: to disagree.
+_READER_SECONDS = _POD_DEADLINE_SECONDS + 15 * 60
 # How long to wait before watching a sandbox again after a watch ends without its result.
 _REWATCH_DELAY_SECONDS = 5
 # How long each watch lasts before the server closes it and it's opened again.
@@ -81,7 +93,7 @@ _NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 _RUNTIME_ROOT_FILES = ("/product_uuid", "/product_name")
 
 
-def _cache_args(cache: SandboxCache) -> list[str]:
+def _cache_args() -> list[str]:
     """kaniko's flags to read base images from the cache, and to cache no layer.
 
     kaniko reads ``--cache-dir`` only with ``--cache=true``, which on its own would cache layers too: a ``RUN`` runs
@@ -91,7 +103,7 @@ def _cache_args(cache: SandboxCache) -> list[str]:
         "--cache=true",
         "--cache-run-layers=false",
         "--cache-copy-layers=false",
-        f"--cache-ttl={cache.ttl_hours}h",
+        f"--cache-ttl={_NO_EXPIRY}",
         f"--cache-dir={CACHE_BASES}",
     ]
 
@@ -124,7 +136,7 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
             f"--custom-platform={image.platform}",
             "--no-push",
             "--no-push-cache",
-            *(_cache_args(sandbox.cache) if sandbox.cache else []),
+            *(_cache_args() if sandbox.cache else []),
             f"--oci-layout-path={layout}",
             # Not `--reproducible`, even with the fork's preserve-base-layers flag: it took more than 16Gi on a 2.4 GiB
             # base that builds in about 1.3Gi without it. So a rebuild's new layers can differ in their timestamps.
@@ -139,34 +151,56 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
     return "\n".join(lines)
 
 
+def _warm_dockerfile(group: SandboxGroup, image: SandboxImage) -> PurePosixPath | None:
+    """Where the warmer reads ``image``'s Dockerfile, which the build reads in its context or one of its mounts."""
+    dockerfile = PurePosixPath(image.dockerfile)
+    if not dockerfile.is_absolute():
+        return WorkLayout(SANDBOX_ROOT).context(group.source) / dockerfile
+    for index, mount in enumerate(group.mounts):
+        if dockerfile.is_relative_to(mount.target):
+            return WARM_MOUNTS / str(index) / dockerfile.relative_to(mount.target)
+    return None
+
+
 def _warm_script(group: SandboxGroup) -> str:
     """The shell the warmer runs: each Dockerfile's base images into the cache, before any Dockerfile runs.
 
-    A base it can't fetch is left for kaniko to pull, so it never fails the sandbox.
+    A base it can't fetch in time is left for kaniko to pull, so it never fails the sandbox.
     """
-    view = WorkLayout(SANDBOX_ROOT)
-    lines = ["set -u"]
+    lines = ["set -u", f"end=$(( $({BUSYBOX}/date +%s) + {_WARM_BUDGET_SECONDS} ))"]
     for image in group.images:
-        dockerfile = PurePosixPath(image.dockerfile)
-        path = dockerfile if dockerfile.is_absolute() else view.context(group.source) / dockerfile
+        skipped = shlex.quote(f"{image.image}: base images not cached")
+        dockerfile = _warm_dockerfile(group, image)
+        if dockerfile is None:
+            lines.append(f"echo {skipped}")
+            continue
         args = [
-            "timeout",
-            str(_WARM_TIMEOUT_SECONDS),
             KANIKO_WARMER,
             f"--cache-dir={CACHE_BASES}",
-            f"--dockerfile={path}",
+            f"--dockerfile={dockerfile}",
             f"--customPlatform={image.platform}",
             "--verbosity=info",
         ]
-        lines.append(
-            " ".join(shlex.quote(a) for a in args) + f" || echo {shlex.quote(f'{image.image}: base images not cached')}"
-        )
+        lines += [
+            f"left=$(( end - $({BUSYBOX}/date +%s) ))",
+            'if [ "$left" -gt 0 ]; then',
+            f'  {BUSYBOX}/timeout "$left" ' + " ".join(shlex.quote(a) for a in args) + f" || echo {skipped}",
+            "else",
+            f"  echo {skipped}': no time left to warm them'",
+            "fi",
+        ]
     lines.append("exit 0")
     return "\n".join(lines)
 
 
 def _prune_command(cache: SandboxCache) -> list[str]:
-    return ["nhx-build", "cache-prune", f"--bases={CACHE_BASES}", f"--ttl-hours={cache.ttl_hours}"]
+    return [
+        "nhx-build",
+        "cache-prune",
+        f"--bases={CACHE_BASES}",
+        f"--ttl-hours={cache.ttl_hours}",
+        f"--reader-seconds={_READER_SECONDS}",
+    ]
 
 
 def _context_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1VolumeMount]:
@@ -185,6 +219,14 @@ def _context_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1Volum
             for mount in group.mounts
         ),
     ]
+
+
+def _warm_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1VolumeMount]:
+    """The group's context where the build sees it, and its mounts under `WARM_MOUNTS`, all read-only."""
+    context, *mounts = _context_mounts(group, volume)
+    for index, mount in enumerate(mounts):
+        mount.mount_path = str(WARM_MOUNTS / str(index))
+    return [context, *mounts]
 
 
 def _bases_mount(cache: SandboxCache, *, read_only: bool) -> k8s.V1VolumeMount:
@@ -215,7 +257,7 @@ def _init_containers(
             command=["/busybox/sh", "-c", _warm_script(group)],
             security_context=_security_context(KANIKO_CAPABILITIES),
             volume_mounts=[
-                *_context_mounts(group, WorkLayout(PurePosixPath(job_sub_path))),
+                *_warm_mounts(group, WorkLayout(PurePosixPath(job_sub_path))),
                 _bases_mount(cache, read_only=False),
             ],
             resources=resources,

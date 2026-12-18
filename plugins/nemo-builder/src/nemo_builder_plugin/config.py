@@ -65,7 +65,10 @@ class SandboxCacheConfig(BaseModel):
     ttl_hours: int = Field(
         default=336,
         gt=0,
-        description="How long a cached base image is used for after it was fetched: two weeks by default.",
+        description=(
+            "How long a cached base image is kept after it was fetched: two weeks by default. One that another "
+            "build may still be reading is kept until it isn't."
+        ),
     )
 
 

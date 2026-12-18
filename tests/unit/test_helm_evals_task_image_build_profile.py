@@ -78,3 +78,19 @@ def test_disabled_the_builds_stay_on_the_default_profile() -> None:
 
     assert _build_executors(config) == []
     assert EvaluatorConfig.model_validate(config["evals"]).task_image_build_executor_profile == "default"
+
+
+def test_an_install_that_kept_its_own_base_config_still_queues_its_builds() -> None:
+    """Upgraded with a `baseHelixConfig` copied before the profile existed, which never names it."""
+    base = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["baseHelixConfig"]
+    old_base = "\n".join(line for line in base.splitlines() if "task_image_build_executor_profile" not in line)
+    config = _platform_config({"baseHelixConfig": old_base})
+
+    assert [executor["profile"] for executor in _build_executors(config)] == ["task-image-build"]
+    assert EvaluatorConfig.model_validate(config["evals"]).task_image_build_executor_profile == "task-image-build"
+
+
+def test_an_operators_own_choice_of_profile_is_kept() -> None:
+    config = _platform_config({"platformConfig": {"evals": {"task_image_build_executor_profile": "default"}}})
+
+    assert EvaluatorConfig.model_validate(config["evals"]).task_image_build_executor_profile == "default"

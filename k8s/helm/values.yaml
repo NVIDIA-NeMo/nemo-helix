@@ -121,7 +121,8 @@ evals:
   # so Jobs queues a large taskset's builds rather than starting them all at once, and the scheduler counts the
   # memory of those it starts. A `cpu/task-image-build` entry in `platformConfig.jobs.executors` replaces it.
   taskImageBuildProfile:
-    # -- Render the profile and set `evals.task_image_build_executor_profile` to it.
+    # -- Render the profile and, unless the platform config names another, set
+    # `evals.task_image_build_executor_profile` to it.
     enabled: true
     # -- Most task-builder Jobs running at once. Builder's own `builder.maxConcurrentBuilds` bounds the image builds
     # these start; a few more than that keeps Builder busy while the rest wait their turn.
@@ -1188,9 +1189,6 @@ baseHelixConfig: |
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
     {{- if (.Values.evals.gymProfile | default dict).enabled }}
     gym_job_executor_profile: gym
-    {{- end }}
-    {{- if (.Values.evals.taskImageBuildProfile | default dict).enabled }}
-    task_image_build_executor_profile: task-image-build
     {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
