@@ -263,6 +263,21 @@ def test_harbor_optional_trial_concurrency_keeps_the_openapi_nullable_marker():
     assert schema["nullable"] is True
 
 
+def test_harbor_submit_rejects_flat_options_for_the_installed_fabric_agent(monkeypatch):
+    config = HarborRuntimeConfig(
+        agent_import_path="nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_installed_agent:FabricInstalledAgent",
+        agent_kwargs={"fabric_telemetry": "none", "fabric_max_turns": 3},
+    )
+    evaluator = Evaluator(client=EvaluatorClient(base_url="http://test", workspace="default"))
+    create_job = Mock()
+    monkeypatch.setattr(evaluator._executor, "create_agent_eval", create_job)
+    with pytest.raises(
+        ValidationError, match=r"agent_kwargs\.fabric_max_turns.*agent_kwargs\.fabric_telemetry.*fabric_config"
+    ):
+        evaluator.submit(tasks=TasksetRef("suite"), target=HarborAgentTaskRunner(config=config))
+    create_job.assert_not_called()
+
+
 @pytest.mark.parametrize("field,value", HARBOR_REJECTED_VALUES.items())
 def test_harbor_rejects_settings_the_job_cannot_preserve(tmp_path, monkeypatch, field, value):
     config = HarborRuntimeConfig(jobs_dir=tmp_path, agent_import_path="custom_agent:Agent", **{field: value})

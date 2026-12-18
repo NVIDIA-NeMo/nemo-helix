@@ -29,7 +29,7 @@ from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefin
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
-from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
+from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities, harbor_agent_forbids_option
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSource
@@ -628,6 +628,40 @@ class HarborRunnerTarget(_EvalTarget):
         # An adapter is called by its full composite id on the workspace route; a model by its name on its own route.
         name = ref if split_adapter_ref(ref)[1] is not None else ref.partition("/")[2]
         return (env.model_prefix if env is not None else "") + name
+
+
+def _validate_harbor_fabric_options(target: HarborRunnerTarget) -> None:
+    """Check known agent contracts without running preflight against the submitter's files or environment."""
+    kwargs = target.agent_kwargs
+    # Harbor also accepts module:Class in the name field.
+    agent = target.agent_import_path or target.agent_name
+    if agent in {
+        REGISTERED_AGENT_HARBOR_IMPORT_PATH,
+        "nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent",
+    }:
+        # FabricInstalledAgent wraps NemoFabricAgent, whose constructor rejects even explicit defaults.
+        from nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent import FLAT_CONFIG_KWARGS
+
+        rejected = sorted(FLAT_CONFIG_KWARGS.intersection(kwargs))
+        if not rejected:
+            return
+        fields = ", ".join(f"agent_kwargs.{key}" for key in rejected)
+        if isinstance(target.source, RegisteredAgentSource):
+            hint = "Set telemetry.enabled" if "fabric_telemetry" in rejected else "Configure these settings"
+            raise ValueError(f"Remove {fields}. {hint} in the registered agent's definition.")
+        hint = "Configure telemetry and relay" if "fabric_telemetry" in rejected else "Configure these settings"
+        raise ValueError(f"Remove {fields}. {hint} in agent_kwargs.fabric_config.")
+
+    if "fabric_telemetry" not in kwargs:
+        return
+    if agent in {
+        "nemo_fabric.integrations.harbor:FabricAgent",
+        "nemo_fabric.integrations.harbor.fabric_agent:FabricAgent",
+    }:
+        if kwargs["fabric_telemetry"] not in ("none", "relay"):
+            raise ValueError("FabricAgent expects agent_kwargs.fabric_telemetry to be 'none' or 'relay'.")
+    elif harbor_agent_forbids_option(target.agent_name, target.agent_import_path, "fabric_telemetry"):
+        raise ValueError(f"Harbor agent {agent!r} does not accept agent_kwargs.fabric_telemetry. Remove it.")
 
 
 class GymAgentSource(BaseModel):
@@ -1248,6 +1282,14 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
             source = "precomputed `trials`" if self.target is None else f"a `{self.target.kind}` target"
             raise ValueError(f"a FileSet task source needs a `gym` target, not {source}")
         return self
+
+    @field_validator("target")
+    @classmethod
+    def _check_harbor_fabric_options(cls, target: Target | None) -> Target | None:
+        # The same target also appears in stored jobs, which must remain readable.
+        if isinstance(target, HarborRunnerTarget) and target.agent_kwargs:
+            _validate_harbor_fabric_options(target)
+        return target
 
     @model_validator(mode="after")
     def _reject_empty_inline_tasks(self) -> Self:
