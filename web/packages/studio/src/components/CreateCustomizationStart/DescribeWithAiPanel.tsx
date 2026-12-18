@@ -7,6 +7,7 @@ import { FilesetSearchableSelect } from '@nemo/common/src/components/FilesetSear
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ModelSelectV2 } from '@nemo/common/src/components/ModelSelectV2/ModelSelectV2';
 import { getEntityReference, getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import {
   Banner,
@@ -53,7 +54,7 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const baseModelSearch = useModelSearch({
     workspace,
     enabled: isBaseModelOpen,
-    filter: { fileset: true },
+    filter: FINE_TUNABLE_MODEL_FILTER,
   });
 
   // A valid draft replaces the form until Edit; a failed one stays on the form, where

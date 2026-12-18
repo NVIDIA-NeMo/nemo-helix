@@ -14,8 +14,6 @@ import { Text } from '@nvidia/foundations-react-core';
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
-  type StartedAtFilterEntry,
-  useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
 import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
@@ -45,22 +43,12 @@ export interface IntakeTracesTableProps {
   agentName?: string;
 }
 
-export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
-  // Seed the default started_at filter into the URL before the table mounts,
-  // so the dataview state initializes from it directly — one render, one
-  // request, no unfiltered first fetch.
+export const IntakeTracesTable: FC<IntakeTracesTableProps> = ({
+  workspace: workspaceProp,
+  slotEndPortalTargetId,
+  agentName,
+}) => {
   const [defaultStartedAtFilter] = useState(makeDefaultStartedAtFilter);
-  const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
-
-  if (!filtersSeeded) {
-    return null;
-  }
-  return <SeededIntakeTracesTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
-};
-
-const SeededIntakeTracesTable: FC<
-  IntakeTracesTableProps & { defaultStartedAtFilter: StartedAtFilterEntry }
-> = ({ workspace: workspaceProp, slotEndPortalTargetId, agentName, defaultStartedAtFilter }) => {
   const openRow = useRowNavigation();
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
@@ -69,11 +57,12 @@ const SeededIntakeTracesTable: FC<
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'started_at', desc: true }],
+    defaultColumnFilters: [defaultStartedAtFilter],
   });
 
-  // The seeded started_at default doesn't count as user filtering: an empty
+  // The started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) => !isDefaultStartedAtFilter(filter, defaultStartedAtFilter)
   );
 

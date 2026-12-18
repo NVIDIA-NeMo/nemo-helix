@@ -881,6 +881,8 @@ class TestIntakeAuthorization:
         static_authz_data["authz"]["principals"] = {
             "viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}},
             "editor@test.com": {"workspaces": {"my-ws": ["Editor"]}},
+            "admin@test.com": {"workspaces": {"my-ws": ["Admin"]}},
+            "platform-admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}},
         }
         static_authz_data["authz"]["workspaces"] = {"my-ws": {}, "other-ws": {}}
         set_policy_data(static_authz_data)
@@ -956,6 +958,77 @@ class TestIntakeAuthorization:
             },
         )
         assert read_scoped["allowed"] is False
+
+    @pytest.mark.parametrize(
+        ("principal", "allowed"),
+        [
+            ("viewer@test.com", False),
+            ("editor@test.com", False),
+            ("admin@test.com", True),
+            ("platform-admin@test.com", True),
+        ],
+    )
+    def test_session_delete_requires_admin(self, static_authz_data, principal, allowed):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": principal,
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/my-ws/sessions/target",
+                "scopes": ["intake:write"],
+            },
+        )
+        assert result["allowed"] is allowed
+
+    @pytest.mark.parametrize("principal", ["admin@test.com", "platform-admin@test.com"])
+    @pytest.mark.parametrize(
+        ("scope", "allowed"),
+        [
+            ("intake:write", True),
+            ("platform:write", True),
+            ("intake:read", False),
+            ("platform:read", False),
+            ("jobs:write", False),
+        ],
+    )
+    def test_session_delete_requires_write_scope(self, static_authz_data, principal, scope, allowed):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": principal,
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/my-ws/sessions/target",
+                "scopes": [scope],
+            },
+        )
+        assert result["allowed"] is allowed
+
+    def test_workspace_admin_cannot_delete_other_workspace_telemetry(self, static_authz_data):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/other-ws/sessions/target",
+                "scopes": ["intake:write"],
+            },
+        )
+        assert result["allowed"] is False
+
+    def test_platform_admin_can_delete_telemetry_across_workspaces(self, static_authz_data):
+        self._setup_principals(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "platform-admin@test.com",
+                "method": "DELETE",
+                "path": "/apis/intake/v2/workspaces/other-ws/sessions/target",
+            },
+        )
+        assert result["allowed"] is True
 
 
 class TestGenericEntitiesApiBlocked:
@@ -1367,9 +1440,18 @@ class TestWasmNativeBuiltins:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["evaluator:read", "evaluator:write"])
-@pytest.mark.parametrize("workspace", ["source", "inaccessible"])
-async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, workspace):
+@pytest.mark.parametrize(
+    ("scope", "method", "path", "allowed"),
+    [
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/source/tasks/task", True),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/source/tasks/task", False),
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "POST", "/apis/jobs/v2/workspaces/source/jobs", False),
+        ("evaluator:write jobs:write", "POST", "/apis/files/v2/workspaces/source/filesets", False),
+    ],
+)
+async def test_request_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, method, path, allowed):
     """Exercise the injected authorizer against real policy, not a canned 403 response."""
     from fastapi import HTTPException
     from nhx.common.auth.client import AuthClient, AuthorizationResult
@@ -1402,12 +1484,13 @@ async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz
     try:
         request = Request({"type": "http", "headers": [(b"x-nhx-scopes", scope.encode())]})
         check = get_request_authorizer(request)
-        if scope == "evaluator:read" and workspace == "source":
-            await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+        if allowed:
+            await check(method, path)
         else:
             with pytest.raises(HTTPException) as denied:
-                await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+                await check(method, path)
             assert denied.value.status_code == 403
+            assert denied.value.detail == f"Access denied for {method} {path}"
     finally:
         auth_client_context.reset(token)
 

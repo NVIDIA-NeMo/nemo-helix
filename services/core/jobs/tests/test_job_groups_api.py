@@ -4,14 +4,18 @@
 import asyncio
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.entities.types import EntityCreateInput
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.api.utils import tweak_spec
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.entities.client import EntityClient
@@ -101,6 +105,39 @@ async def test_submission_saves_only_the_group(groups_client: AsyncClient, mock_
         {"index": 1, "job_id": None, "attempt_id": None, "status": "pending", "reason": None}
     ]
     assert page.json()["pagination"]["total_results"] == 2
+
+
+async def test_submission_records_the_secrets_its_submitter_can_read(
+    groups_client: AsyncClient, mock_store: EntityClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Members are created later by the controller; they keep the Secrets authorized here."""
+    lookup = AsyncMock(return_value=SimpleNamespace(id="secret-submitted"))
+    monkeypatch.setattr(AsyncSecretsClient, "get_secret", lookup)
+    submission = deepcopy(SUBMISSION)
+    submission["template"]["steps"][0]["environment"] = [{"name": "TOKEN", "from_secret": {"name": "credential"}}]
+    submission["template"]["steps"][0]["secret_ids"] = {"default/credential": "forged"}
+
+    response = await groups_client.post(GROUPS, json=submission)
+
+    assert response.status_code == 201, response.text
+    group = await mock_store.get_by_id(HelixJobGroup, response.json()["id"])
+    assert group.submission.template.steps[0].secret_ids == {"default/credential": "secret-submitted"}
+    assert lookup.await_args.kwargs == {"name": "credential", "workspace": "default"}
+
+
+async def test_submission_rejects_a_secret_its_submitter_cannot_read(
+    groups_client: AsyncClient, mock_store: EntityClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://test")))
+    monkeypatch.setattr(AsyncSecretsClient, "get_secret", AsyncMock(side_effect=missing))
+    submission = deepcopy(SUBMISSION)
+    submission["template"]["steps"][0]["environment"] = [{"name": "TOKEN", "from_secret": {"name": "credential"}}]
+
+    response = await groups_client.post(GROUPS, json=submission)
+
+    assert response.status_code == 422
+    assert "default/credential" in response.json()["detail"]
+    assert (await mock_store.list(HelixJobGroup)).data == []
 
 
 async def test_job_group_pages_match_exported_response_schemas(groups_client: AsyncClient) -> None:

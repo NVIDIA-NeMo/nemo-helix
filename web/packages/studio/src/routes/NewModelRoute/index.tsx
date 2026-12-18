@@ -44,7 +44,7 @@ import {
   type CreateModelFormOutput,
   createModelFormSchema,
 } from '@studio/routes/NewModelRoute/schema';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
 import { useController, useForm } from 'react-hook-form';
@@ -129,10 +129,12 @@ export const NewModelRoute: FC = () => {
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });
     toast.success(`Model ${values.name} was created.`);
     navigate(
-      getWorkspaceBaseModelsRoute(workspace, {
-        model: values.name,
-        ...(!MODEL_DETAILS_ENABLED && { searchParams: catalogSearchParams }),
-      }),
+      MODEL_DETAILS_ENABLED
+        ? getBaseModelDetailRoute(workspace, values.name)
+        : getWorkspaceBaseModelsRoute(workspace, {
+            model: values.name,
+            searchParams: catalogSearchParams,
+          }),
       { replace: true }
     );
   };

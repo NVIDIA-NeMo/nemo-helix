@@ -46,6 +46,10 @@ inputs:
       already enforces NetworkPolicy, so this changes the provider, not whether policies apply.
     required: false
     default: "false"
+  kind-worker-nodes:
+    description: Worker nodes to create next to the control plane. 0 keeps the single-node cluster.
+    required: false
+    default: "0"
   kind-enable-gateway:
     description: Install Gateway API, run cloud-provider-kind, and create the test Gateway
     required: false
@@ -59,6 +63,12 @@ inputs:
   opensandbox-server-host:
     description: OpenSandbox listener (0.0.0.0 or ::); separate from the Helix chart's networking settings
     default: "0.0.0.0"
+  install-kai-scheduler:
+    description: >
+      Install KAI Scheduler before NeMo Helix, for lanes whose multi-node jobs it schedules.
+      Pass e2e/k8s/values/kai-scheduler.yaml in helm-extra-args. The version matches docs/set-up/helm/kai-scheduler.mdx.
+    required: false
+    default: "false"
   wait-for-api:
     description: Wait for the Gateway-routed API endpoint after installing NeMo Helix
     required: false
@@ -73,6 +83,14 @@ inputs:
     description: NGC API key (can be a placeholder for CPU-only)
     required: false
     default: not-used
+  dockerhub-username:
+    description: Optional Docker Hub username for authenticated pulls
+    required: false
+    default: ""
+  dockerhub-token:
+    description: Optional Docker Hub access token for authenticated pulls
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -142,6 +160,13 @@ runs:
         enable-cache: true
         cache-dependency-glob: uv.lock
 
+    - name: Log in to Docker Hub
+      if: inputs['dockerhub-username'] != '' && inputs['dockerhub-token'] != ''
+      uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+      with:
+        username: ${{ inputs['dockerhub-username'] }}
+        password: ${{ inputs['dockerhub-token'] }}
+
     - name: Start kind cluster
       shell: bash
       env:
@@ -152,6 +177,7 @@ runs:
         KIND_ENABLE_GATEWAY: ${{ inputs['kind-enable-gateway'] }}
         KIND_ENABLE_NETWORK_POLICIES: ${{ inputs['kind-enable-network-policies'] }}
         KIND_IP_FAMILY: ${{ inputs['kind-ip-family'] }}
+        KIND_WORKER_NODES: ${{ inputs['kind-worker-nodes'] }}
       run: bash e2e/k8s/scripts/setup_local_kind_cpu.sh
 
     - name: Set default kubectl namespace
@@ -230,6 +256,34 @@ runs:
           done
           exit 1
         fi
+
+    - name: Install KAI Scheduler
+      if: ${{ inputs['install-kai-scheduler'] == 'true' }}
+      shell: bash
+      env:
+        KUBE_CONTEXT: kind-${{ inputs['kind-cluster-name'] }}
+      run: |
+        set -euo pipefail
+        helm upgrade -i kai-scheduler \
+          oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler \
+          --kube-context "${KUBE_CONTEXT}" -n kai-scheduler --create-namespace \
+          --version v0.18.9 --wait --timeout 5m
+        # --wait returns once the operator is up. The operator then creates the scheduler, binder and admission
+        # Deployments from its Config, so wait for them to exist before waiting for them to become Available.
+        # `kubectl wait --all` only sees what exists when it runs and can pass with none of them created.
+        for component in scheduler binder admission; do
+          deadline=$((SECONDS + 300))
+          until kubectl --context "${KUBE_CONTEXT}" get deployment -n kai-scheduler -o name | grep -q "/.*${component}"; do
+            if (( SECONDS >= deadline )); then
+              echo "::error::The KAI operator did not create the ${component} Deployment within 300s"
+              kubectl --context "${KUBE_CONTEXT}" get deployments,pods -n kai-scheduler || true
+              exit 1
+            fi
+            sleep 5
+          done
+        done
+        kubectl --context "${KUBE_CONTEXT}" wait --for=condition=Available deployment --all -n kai-scheduler --timeout=300s
+        kubectl --context "${KUBE_CONTEXT}" wait --for=condition=Ready pod --all -n kai-scheduler --timeout=300s
 
     - name: Pre-pull GHCR images into kind
       if: ${{ inputs['install-nemo-helix'] == 'true' }}

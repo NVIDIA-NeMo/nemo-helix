@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.client.types import RESPONSE_VALIDATION_CONTEXT
@@ -16,6 +16,7 @@ from nemo_helix_plugin.entities.types import WORKSPACE_NOT_FOUND_CODE
 from nemo_helix_plugin.models.types import ModelMetadata
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.auth import AuthClient, AuthContext, Principal, get_auth_client
+from nhx.common.auth.target import match_workspace_scoped_route
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.errors.sdk_exception_handlers import register_sdk_exception_handlers
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
@@ -54,6 +55,7 @@ def mock_auth_client():
     """Create a mock AuthClient with auth disabled."""
     client = MagicMock(spec=AuthClient)
     client.auth_enabled = False
+    client.scoped_workspace_id.return_value = None
     client.is_service_principal = False
     client.principal = Principal(id="test-principal", email="test@example.com", groups=[])
     return client
@@ -185,6 +187,36 @@ def test_list_models_with_workspace_filter(client, mock_model_entity_service, sa
     assert response.status_code == 200
     call_args = mock_model_entity_service.list_model_entities.call_args
     assert call_args.kwargs["workspace"] == "nvidia"
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["filter[workspace]=other", 'filter={"workspace":"other"}', "filter[adapters]=true", 'filter={"adapters":false}'],
+)
+def test_scoped_model_list_rejects_cross_workspace_filters(client, mock_auth_client, mock_model_entity_service, query):
+    mock_auth_client.scoped_workspace_id.return_value = "workspace-123"
+
+    response = client.get(f"/apis/models/v2/workspaces/nvidia/models?{query}")
+
+    assert response.status_code == 403
+    mock_model_entity_service.list_model_entities.assert_not_awaited()
+
+
+def test_scoped_model_list_uses_route_workspace(client, mock_auth_client, mock_model_entity_service, sample_page):
+    mock_auth_client.scoped_workspace_id.return_value = "workspace-123"
+    mock_model_entity_service.list_model_entities.return_value = sample_page
+
+    response = client.get("/apis/models/v2/workspaces/nvidia/models?filter[workspace]=nvidia")
+
+    assert response.status_code == 200
+    assert mock_model_entity_service.list_model_entities.await_args.kwargs["workspace"] == "nvidia"
+    assert mock_model_entity_service.list_model_entities.await_args.kwargs["workspace_only"] is True
+
+
+def test_model_delete_route_does_not_allow_workspace_scoped_keys(test_app: FastAPI) -> None:
+    scope = {"type": "http", "path": "/apis/models/v2/workspaces/nvidia/models/example", "app": test_app}
+    assert match_workspace_scoped_route(Request({**scope, "method": "GET"})) == "nvidia"
+    assert match_workspace_scoped_route(Request({**scope, "method": "DELETE"})) is None
 
 
 def test_list_models_cross_workspace(client, mock_model_entity_service, sample_page):
@@ -851,7 +883,9 @@ def test_get_model_default_verbose_false(client, mock_model_entity_service, samp
     response = client.get("/apis/models/v2/workspaces/nvidia/models/my-model")
 
     assert response.status_code == 200
-    mock_model_entity_service.get_model_entity.assert_called_once_with("nvidia", "my-model", verbose=False)
+    mock_model_entity_service.get_model_entity.assert_called_once_with(
+        "nvidia", "my-model", verbose=False, workspace_only=False
+    )
 
 
 def test_get_model_with_verbose_true(client, mock_model_entity_service, sample_model_entity):
@@ -861,4 +895,6 @@ def test_get_model_with_verbose_true(client, mock_model_entity_service, sample_m
     response = client.get("/apis/models/v2/workspaces/nvidia/models/my-model?verbose=true")
 
     assert response.status_code == 200
-    mock_model_entity_service.get_model_entity.assert_called_once_with("nvidia", "my-model", verbose=True)
+    mock_model_entity_service.get_model_entity.assert_called_once_with(
+        "nvidia", "my-model", verbose=True, workspace_only=False
+    )

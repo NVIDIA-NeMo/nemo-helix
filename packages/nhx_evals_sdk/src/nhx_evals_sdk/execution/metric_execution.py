@@ -32,11 +32,14 @@ from nhx_evals_sdk.execution.pipeline import (
     GeneratedSampleEvent,
     GeneratedSampleScoringPipeline,
     PipelineRuntime,
+    wait_for_workers,
+    run_pipeline_workers,
 )
 from nhx_evals_sdk.execution.samples import build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
     empty_evaluation_result,
     finalize_evaluation_result,
+    find_token_budget_error,
     nan_metric_result,
     score_row,
 )
@@ -48,7 +51,8 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from nhx_evals_sdk.resilience.api import run_indexed_tasks, use_resilience_session
+from nhx_evals_sdk.resilience.api import run_indexed_tasks
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime, timed_target_call, untimed
 from nhx_evals_sdk.resilience.errors import get_evaluation_error
 from nhx_evals_sdk.session import begin_evaluation_session
@@ -343,6 +347,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnlineModel | None = None,
+    allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn,
     client: AsyncOpenAI | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -376,6 +381,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnline | RunConfigOnlineModel | None = None,
+    allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn | AgentInferenceFn,
     client: AsyncOpenAI | httpx.AsyncClient | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -389,7 +395,8 @@ async def generate_online_sample(
 
     - ``target: Model`` pairs with ``inference_fn: InferenceFn``. Default
       max-token caps are applied and ``default_headers`` is forwarded
-      to the inference fn.
+      to the inference fn. Set ``allow_reasoning_fallback`` only for callers
+      such as AgentEvaluator that can use reasoning as trial output.
     - ``target: Agent`` pairs with ``inference_fn: AgentInferenceFn``.
       ``default_headers`` is forwarded to the inference fn.
     """
@@ -434,6 +441,11 @@ async def generate_online_sample(
     else:
         invocation = None
         response_payload = cast(dict[str, Any], response)
+    if isinstance(target, Model):
+        postprocess_hooks = [
+            *(postprocess_hooks or ()),
+            inference.RejectReasoningOnly("target", allow_reasoning_fallback=allow_reasoning_fallback),
+        ]
     processed_response, processed_output_text = _process_online_response(
         response_payload,
         index=index,
@@ -718,7 +730,10 @@ class ComputeMetricPipeline:
         """Convert inference failures into NaN rows when the job allows ignoring them."""
         # Prefer row-derived root causes when we can identify them. Generic
         # inference failures fall back to the original exception summary.
-        if _has_empty_message_content(row):
+        if budget_error := find_token_budget_error(error):
+            error = budget_error
+            error_message = str(budget_error)
+        elif _has_empty_message_content(row):
             error_message = (
                 f"Row {index} has empty message content and failed inference: "
                 f"{_format_exception_summary(error)}. {_DATASET_INPUT_FAILURE_HINT}"
@@ -733,7 +748,7 @@ class ComputeMetricPipeline:
                 f"Row {index} failed inference: {_format_exception_summary(error)}. {_INFERENCE_FAILURE_HINT}"
             )
 
-        if fail_fast_from_params(self.params):
+        if fail_fast_from_params(self.params) or isinstance(error, ResilienceCancelledError):
             raise EvaluationError(
                 index,
                 error_message,
@@ -852,19 +867,19 @@ async def run_generated_sample_scoring_pipeline(
         results=[None] * len(pipeline.rows),
     )
 
-    async with use_resilience_session():
-        async with asyncio.TaskGroup() as tg:
-            for _ in range(worker_count):
-                tg.create_task(_score_pipeline_samples(runtime))
-            try:
-                await run_indexed_tasks(
-                    list(range(len(pipeline.rows))),
-                    partial(_generate_pipeline_item, runtime=runtime),
-                    parallelism=worker_count,
-                )
-            finally:
-                for _ in range(worker_count):
-                    await runtime.sample_queue.put(_QUEUE_END)
+    async def produce() -> None:
+        await run_indexed_tasks(
+            list(range(len(pipeline.rows))), partial(_generate_pipeline_item, runtime=runtime), parallelism=worker_count
+        )
+        for _ in range(worker_count):
+            await runtime.sample_queue.put(_QUEUE_END)
+
+    async def run_workers() -> None:
+        consumers = [_score_pipeline_samples(runtime) for _ in range(worker_count)]
+        await run_pipeline_workers([*consumers, produce()])
+
+    async with begin_evaluation_session():
+        await wait_for_workers(run_workers())
 
     if any(result is None for result in runtime.results):
         raise RuntimeError("Internal error: missing row evaluation result after online execution")
@@ -892,7 +907,7 @@ async def evaluate_metric(
         log.warning("No rows found in dataset, returning empty evaluation result")
         return empty_evaluation_result()
 
-    async with begin_evaluation_session():
+    async with begin_evaluation_session(params):
         return await _evaluate_metric_in_session(
             metric=metric,
             rows=rows,
@@ -1000,15 +1015,13 @@ async def _evaluate_metric_in_session(
                 postprocess_hooks=merged_postprocess_hooks,
             )
 
-    try:
-        completed = await run_generated_sample_scoring_pipeline(pipeline)
-    except Exception as e:
-        evaluation_error = get_evaluation_error(e)
-        if isinstance(evaluation_error, EvaluationError) and evaluation_error.__cause__ is not None:
-            raise evaluation_error from evaluation_error.__cause__
-        raise evaluation_error from e
-    finally:
-        if client_close_fn:
-            await client_close_fn()
+    async with inference.closing_inference_client(client_close_fn):
+        try:
+            completed = await run_generated_sample_scoring_pipeline(pipeline)
+        except Exception as e:
+            evaluation_error = get_evaluation_error(e)
+            if isinstance(evaluation_error, EvaluationError) and evaluation_error.__cause__ is not None:
+                raise evaluation_error from evaluation_error.__cause__
+            raise evaluation_error from e
 
     return await finalize_evaluation_result(metric, completed)

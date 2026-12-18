@@ -111,7 +111,7 @@ describe('WorkspaceMemberModal', () => {
         </TestProviders>
       );
 
-      await user.click(screen.getByRole('radio', { name: /^Editor$/i }));
+      await user.click(screen.getByRole('radio', { name: /^Editor/i }));
       await user.click(screen.getByRole('button', { name: 'Save' }));
 
       await waitFor(() => {

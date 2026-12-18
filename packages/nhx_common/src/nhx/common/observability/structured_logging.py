@@ -402,6 +402,8 @@ def quiet_loggers() -> None:
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # OTel warns on every truncated or dropped attribute; OTLP already reports the dropped count.
+    logging.getLogger("opentelemetry.attributes").setLevel(logging.ERROR)
 
 
 def apply_extra_log_config() -> None:

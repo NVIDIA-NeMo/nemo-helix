@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { getGetSessionQueryKey } from '@nemo/sdk/generated/platform/sessions';
 import { getListTracesQueryKey } from '@nemo/sdk/generated/platform/traces';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { mockTracesPage } from '@studio/mocks/intake/telemetry';
@@ -34,6 +35,20 @@ const renderSessionDetail = (search = '') =>
   });
 
 describe('EvaluationSessionDetailRoute', () => {
+  it('does not offer deletion when the evaluation session is missing', async () => {
+    server.use(
+      http.get(
+        mockApiUrl(getGetSessionQueryKey, ':workspace', ':sessionId'),
+        () => new HttpResponse(null, { status: 404 })
+      )
+    );
+    renderSessionDetail();
+    expect(await screen.findByText('Session Not Found')).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Delete session telemetry' })
+    ).not.toBeInTheDocument();
+  });
+
   it('renders an evaluation session summary', async () => {
     const traceModes: Array<string | null> = [];
     server.use(
@@ -60,6 +75,9 @@ describe('EvaluationSessionDetailRoute', () => {
 
     expect(await screen.findByText('Test case: case-0042')).toBeInTheDocument();
     expect(screen.queryByText('2 traces')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Delete session telemetry' })
+    ).not.toBeInTheDocument();
     await waitFor(() => expect(traceModes).toEqual(['summary']));
   });
 
@@ -71,6 +89,9 @@ describe('EvaluationSessionDetailRoute', () => {
     await user.click(screen.getByRole('tab', { name: 'Trace' }));
     expect(await screen.findByText('Evaluation Context')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Intake' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Delete session telemetry' })
+    ).not.toBeInTheDocument();
   });
 
   it('offers the "Compare against evaluation run" entry point on the single session view', async () => {

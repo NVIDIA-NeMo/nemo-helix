@@ -5,27 +5,14 @@ import { ColumnFilterPanel } from '@nemo/common/src/components/DataView/ColumnFi
 import { FilterPanel } from '@nemo/common/src/components/DataView/FilterPanel';
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import '@nemo/common/src/components/DataView/StudioDataView.css';
+import { StudioDataViewPagination } from '@nemo/common/src/components/DataView/StudioDataViewPagination';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/DataView/StudioDataViewToolbar';
 import {
   type RowClickHandler,
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
-import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
-import {
-  PaginationArrowButton,
-  PaginationDivider,
-  PaginationControlsGroup,
-  PaginationItemRangeText,
-  PaginationNavigationGroup,
-  PaginationPageCountText,
-  PaginationPageInput,
-  PaginationPageSizeSelect,
-  Text,
-  Flex,
-  Block,
-  Stack,
-} from '@nvidia/foundations-react-core';
+import { Flex, Block, Stack } from '@nvidia/foundations-react-core';
 import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState } from 'react';
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
@@ -198,7 +185,12 @@ export const StudioDataView = <DataType,>({
     >
       <Stack className="relative flex-1 min-h-0 min-w-0 overflow-y-hidden" gap="density-xl">
         {dataViewTabs && (
-          <DataView.Tabs tabs={dataViewTabs} value={dataViewState.tab.state} kind="secondary" />
+          <DataView.Tabs
+            tabs={dataViewTabs}
+            value={dataViewState.tab.state}
+            kind="secondary"
+            className="shrink-0"
+          />
         )}
         <StudioDataViewToolbar<DataType>
           searchField={searchField}
@@ -232,37 +224,7 @@ export const StudioDataView = <DataType,>({
                 {...attributes?.DataViewTableContent}
                 className={`studio-data-view-table flex-1 min-w-0 ${rowClickClassName} ${attributes?.DataViewTableContent?.className ?? ''}`}
               />
-              <DataView.Pagination
-                className="bg-surface-raised px-density-2xl py-density-lg"
-                showItemsPerPage
-                showWhileEmpty
-                showWhileLessThanPageSize
-                pageSizeOptions={DEFAULT_PAGE_SIZE_OPTIONS}
-                {...attributes?.DataViewPagination}
-              >
-                <>
-                  <PaginationControlsGroup>
-                    <Text className="@max-2xl:hidden">Items per page</Text>
-                    <PaginationPageSizeSelect />
-                    {!isEmpty && (
-                      <>
-                        <PaginationDivider className="@max-lg:hidden" />
-                        <PaginationItemRangeText className="@max-lg:hidden" />
-                      </>
-                    )}
-                  </PaginationControlsGroup>
-                  <PaginationNavigationGroup className="gap-2">
-                    <PaginationArrowButton direction="first" />
-                    <PaginationArrowButton direction="previous" />
-                    <PaginationPageInput />
-                    <PaginationPageCountText
-                      pageCountTextFormatFn={(pageMeta) => `of ${pageMeta.total}`}
-                    />
-                    <PaginationArrowButton direction="next" />
-                    <PaginationArrowButton direction="last" />
-                  </PaginationNavigationGroup>
-                </>
-              </DataView.Pagination>
+              <StudioDataViewPagination isEmpty={isEmpty} {...attributes?.DataViewPagination} />
             </div>
           )}
           <FilterPanel

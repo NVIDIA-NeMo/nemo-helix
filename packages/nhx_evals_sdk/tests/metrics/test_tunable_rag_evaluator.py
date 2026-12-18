@@ -9,10 +9,12 @@ from typing import Any
 import pytest
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.enums import MetricType
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import validate_metric_result
 from nhx_evals_sdk.metrics.tunable_rag_defaults import normalize_score_weights
 from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric, _parse_json_object
 from nhx_evals_sdk.values.models import Model
+from nhx_evals_sdk.values.params import InferenceParams
 
 
 def _make_model() -> Model:
@@ -224,6 +226,53 @@ async def test_custom_scoring_emits_average_score_only() -> None:
     values = {output.name: output.value for output in result.outputs}
     assert values["average_score"] == 0.75
     assert values["reasoning"] == "good answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("judge_inference", "expected"),
+    [
+        (None, {"max_tokens": 1024}),
+        (InferenceParams(max_tokens=2048), {"max_tokens": 2048}),
+        (InferenceParams(max_completion_tokens=8192), {"max_completion_tokens": 8192}),
+    ],
+)
+async def test_request_sends_a_single_token_limit(
+    judge_inference: InferenceParams | None, expected: dict[str, int]
+) -> None:
+    metric = TunableRagEvaluatorMetric(model=_make_model(), default_scoring=False, inference=judge_inference)
+    captured: dict[str, Any] = {}
+
+    async def fake_inference(model: Model, request: dict, max_retries: int | None, **kwargs: Any) -> dict:
+        captured.update(request)
+        return _judge_response({"score": 1.0, "reasoning": "ok"})
+
+    metric.set_inference_fn(fake_inference)
+    await compute_scores(
+        metric,
+        {"inputs": {"instruction": "q"}, "reference": {"answer": "a"}},
+        {"output_text": "a"},
+    )
+    limits = {key: captured[key] for key in ("max_tokens", "max_completion_tokens") if key in captured}
+    assert limits == expected
+
+
+@pytest.mark.asyncio
+async def test_reasoning_only_judge_is_fatal_but_ordinary_empty_output_still_fails_scoring() -> None:
+    metric = TunableRagEvaluatorMetric(model=_make_model(), default_scoring=True)
+    message: dict[str, Any] = {"content": None, "reasoning_content": "PRIVATE"}
+
+    async def fake_inference(*args: Any, **kwargs: Any) -> dict:
+        return {"choices": [{"message": message}]}
+
+    metric.set_inference_fn(fake_inference)
+    row = {"inputs": {"instruction": "q"}, "reference": {"answer": "a"}}
+    with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
+        await compute_scores(metric, row, {"output_text": "a"})
+
+    del message["reasoning_content"]
+    result = await compute_scores(metric, row, {"output_text": "a"})
+    assert {output.name: output.value for output in result.outputs}["reasoning"] == "Judge returned empty output."
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge
 from nhx_evals_sdk.logging_utils import escape_log_value
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
 
@@ -211,6 +212,7 @@ async def detect_structured_output_mode(
     api_key: str | None,
     probe_schema: dict | None = None,
     use_cache: bool = True,
+    max_retries: int = 1,
 ) -> StructuredOutputMode:
     """Detect the structured output mode an endpoint actually honours.
 
@@ -227,7 +229,7 @@ async def detect_structured_output_mode(
     cache = session_cache() if use_cache else None
     if cache is None:
         return await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema
+            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
         )
 
     # Keyed on the endpoint, not the credential: a session is assumed to be single-principal.
@@ -241,7 +243,7 @@ async def detect_structured_output_mode(
         if cached is not None:
             return cached
         mode = await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema
+            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
         )
         cache[cache_key] = mode
         return mode
@@ -253,6 +255,7 @@ async def _probe_structured_output_mode(
     inference_fn: InferenceFn,
     api_key: str | None,
     probe_schema: dict | None,
+    max_retries: int,
 ) -> StructuredOutputMode:
     """Probe an endpoint for the structured output encoding it honours, without consulting cache."""
     probe_schema = _default_probe_schema() if probe_schema is None else probe_schema
@@ -281,7 +284,9 @@ async def _probe_structured_output_mode(
     for mode in candidates:
         probe.set_mode(mode)
         try:
-            response = await inference_fn(model, {**base_request, **probe.inference_param}, 1, api_key=api_key)
+            response = await inference_fn(
+                model, {**base_request, **probe.inference_param}, max_retries, api_key=api_key
+            )
             content = _extract_chat_content(response)
             if content and _is_probe_valid_json(content, probe_schema):
                 return mode
@@ -293,6 +298,8 @@ async def _probe_structured_output_mode(
                     _PROBE_MAX_TOKENS,
                     mode.value,
                 )
+        except ResilienceCancelledError:
+            raise
         except Exception as e:
             if _looks_like_unsupported_guided_json_error(str(e)):
                 continue

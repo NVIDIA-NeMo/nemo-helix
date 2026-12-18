@@ -6,17 +6,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from nhx_evals_sdk.agent_eval.dashboard import write_dashboard
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, BundleLocation
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 #: Filename of the rendered HTML dashboard inside a bundle.
 DASHBOARD_FILENAME = "report.html"
+#: Filename of the exact tasks file a job ran, when the caller passes one to persist.
+FROZEN_TASKS_FILENAME = "frozen_tasks.json"
 
 
 def persist_run(
@@ -24,6 +26,8 @@ def persist_run(
     output_dir: str | Path,
     *,
     write_html_dashboard: bool = True,
+    extra_artifacts: Mapping[str, JsonValue] | None = None,
+    frozen_tasks: bytes | None = None,
 ) -> BundleLocation:
     """Write a completed run to a bundle at ``output_dir`` and report where it landed.
 
@@ -33,7 +37,15 @@ def persist_run(
 
     Set ``write_html_dashboard=False`` to skip rendering ``report.html`` — the dashboard is written
     here so the manifest can record it in a single pass.
+
+    ``frozen_tasks`` is written unchanged as ``frozen_tasks.json``, so it still hashes to the digest of the
+    tasks file it came from.
     """
+    extras = extra_artifacts or {}
+    reserved = {"metadata", "tasks", "trials", "scores", "summary", "run", "report", "frozen_tasks"}
+    for name in extras:
+        if not name or name in reserved or any(not (c.isascii() and (c.isalnum() or c in "_-")) for c in name):
+            raise ValueError(f"Invalid or reserved artifact name: {name!r}")
     validated_trials = [AgentEvalTrial.model_validate(trial) for trial in result.trials]
     path = Path(output_dir)
     path.mkdir(parents=True, exist_ok=True)
@@ -46,14 +58,20 @@ def persist_run(
     _write_trials(path / "trials.jsonl", validated_trials, base=path)
     _write_jsonl(path / "scores.jsonl", result.scores)
     _write_json(path / "summary.json", result.summary)
+    if frozen_tasks is not None:
+        (path / FROZEN_TASKS_FILENAME).write_bytes(frozen_tasks)
 
     location = BundleLocation(output_dir=path, dashboard_path=dashboard_path)
-    _write_json(path / "run.json", _run_manifest(result, location))
+    manifest = _run_manifest(result, location, has_frozen_tasks=frozen_tasks is not None)
+    for name, payload in extras.items():
+        _write_json(path / f"{name}.json", payload)
+        manifest["artifacts"][name] = f"{name}.json"
+    _write_json(path / "run.json", manifest)
     return location
 
 
-def _run_manifest(result: AgentEvalResult, location: BundleLocation) -> dict[str, Any]:
-    return {
+def _run_manifest(result: AgentEvalResult, location: BundleLocation, *, has_frozen_tasks: bool) -> dict[str, Any]:
+    manifest = {
         "run_id": result.run_id,
         "output_dir": str(location.output_dir),
         "dashboard_path": str(location.dashboard_path) if location.dashboard_path is not None else None,
@@ -65,9 +83,12 @@ def _run_manifest(result: AgentEvalResult, location: BundleLocation) -> dict[str
             "summary": "summary.json",
         },
     }
+    if has_frozen_tasks:
+        manifest["artifacts"]["frozen_tasks"] = FROZEN_TASKS_FILENAME
+    return manifest
 
 
-def _write_json(path: Path, value: BaseModel | dict[str, Any]) -> None:
+def _write_json(path: Path, value: BaseModel | JsonValue) -> None:
     if isinstance(value, BaseModel):
         payload = value.model_dump(mode="json")
     else:

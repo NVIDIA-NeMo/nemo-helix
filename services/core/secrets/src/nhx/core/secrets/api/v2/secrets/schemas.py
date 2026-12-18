@@ -38,6 +38,7 @@ class HelixSecretResponse(_HelixSecretResponse):
     def from_entity(cls, secret: HelixSecret) -> HelixSecretResponse:
         """Create a HelixSecretResponse from a HelixSecret entity."""
         return cls(
+            id=secret.id or None,
             name=secret.name,
             workspace=secret.workspace,
             description=secret.description,

@@ -127,7 +127,7 @@ export const AnonymizerJobsDataView: FC = () => {
   );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   const makeColumns: ComponentProps<typeof StudioDataView<AnonymizerJobWithId>>['makeColumns'] =
     useCallback(

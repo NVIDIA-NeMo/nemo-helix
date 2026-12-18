@@ -19,6 +19,7 @@ from nemo_evals.taskset_runs.bundle_writer import write_taskset_bundle
 from nemo_evals.taskset_runs.specs import TasksetBundleSpec
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
+from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import ContainerSpec, CPUExecutionProviderSpec, HelixJobSpec, HelixJobStep
@@ -39,7 +40,7 @@ class TasksetBundleJob(NemoJob):
 
     @classmethod
     async def compile(cls, *, spec: TasksetBundleSpec, profile: str, image: str, **_: Any) -> HelixJobSpec:  # ty: ignore[invalid-method-override]
-        """One step on the run's pinned dispatcher image; it reads and writes Files only."""
+        """One step on the run's pinned dispatcher image. It reads Files and Intake and writes Files only."""
         step = HelixJobStep(
             name=BUNDLE_STEP_NAME,
             executor=CPUExecutionProviderSpec(
@@ -56,7 +57,14 @@ class TasksetBundleJob(NemoJob):
         spec = TasksetBundleSpec.model_validate(config)
         with tempfile.TemporaryDirectory(prefix="taskset-bundle-out-") as scratch:
             out_dir = Path(scratch) / DEFAULT_RESULT_NAME
-            result = asyncio.run(write_taskset_bundle(spec, out_dir, files=AsyncFilesClient.from_client(async_client)))
+            result = asyncio.run(
+                write_taskset_bundle(
+                    spec,
+                    out_dir,
+                    files=AsyncFilesClient.from_client(async_client),
+                    intake=AsyncIntakeClient.from_client(async_client),
+                )
+            )
             artifact = ctx.results.save(DEFAULT_RESULT_NAME, out_dir)
             ctx.results.save(SUMMARY_RESULT_NAME, out_dir / SUMMARY_FILE_NAME)
         return {

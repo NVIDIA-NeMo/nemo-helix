@@ -20,6 +20,7 @@ from nemo_evals.api.v2 import taskset_runs as taskset_run_routes
 from nemo_evals.api.v2 import tasksets as tasksets_routes
 from nemo_evals.authz import scope
 from nemo_evals.core import say_hello
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.evaluate import EvaluateJob
@@ -68,7 +69,18 @@ class EvaluatorPluginService(NemoService):
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
         # Explicit, though it's the derived value: the job-runtime result route admits Jobs by this source.
-        jobs_router = add_job_routes(EvaluateJob, service_name=EVALUATE_JOB_SOURCE, authz=scope)
+        # ``acting_service``: both job types set a result grant, so Evals creates their Jobs for the submitter.
+        # Named reads also accept compatible jobs stored before the evaluator-to-evals rename.
+        # The earliest agent jobs shared the row source, but only row jobs have a dataset.
+        jobs_router = add_job_routes(
+            EvaluateJob,
+            service_name=EVALUATE_JOB_SOURCE,
+            authz=scope,
+            acting_service=EVALS_SERVICE,
+            get_job_filter=lambda job: (
+                job.source == EVALUATE_JOB_SOURCE or (job.source == "nemo-evaluator" and "dataset" in job.spec)
+            ),
+        )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
         # vice versa. See nemo_evals.job_sources.
@@ -78,11 +90,14 @@ class EvaluatorPluginService(NemoService):
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
+            acting_service=EVALS_SERVICE,
+            get_job_filter=lambda job: job.source in (AGENT_EVAL_JOB_SOURCE, "nemo-evaluator.agent-evaluate"),
         )
         retrieve_jobs_router = add_job_routes(
             RetrieveEvalJob,
             service_name=RETRIEVE_EVAL_JOB_SOURCE,
             authz=scope,
+            get_job_filter=lambda job: job.source in (RETRIEVE_EVAL_JOB_SOURCE, "nemo-evaluator.retrieve-eval"),
         )
 
         @router.get("/healthz")

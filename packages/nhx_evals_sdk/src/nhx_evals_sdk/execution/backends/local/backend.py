@@ -112,7 +112,7 @@ class LocalBackend:
             A namespaced single-metric evaluation result.
         """
         # Preparation runs each metric's preflight, so it belongs inside the session.
-        async with begin_evaluation_session():
+        async with begin_evaluation_session(params):
             return await self._evaluate_one_in_session(
                 metric=metric,
                 metric_key=metric_key,
@@ -192,7 +192,7 @@ class LocalBackend:
         rows = _prepare_rows(dataset, params, field_mapping)
         metric_keys = unique_metric_keys(metrics)
         # Preparation runs each metric's preflight, so it belongs inside the session.
-        async with begin_evaluation_session():
+        async with begin_evaluation_session(params):
             return await self._evaluate_dataset_in_session(
                 metrics=metrics,
                 metric_keys=metric_keys,

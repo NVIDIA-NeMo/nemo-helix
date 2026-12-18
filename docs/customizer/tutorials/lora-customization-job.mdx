@@ -12,8 +12,6 @@ description: ""
 </div>
 
 {/* Temporarily disabled in E2E: training exceeds the 1800-second cell timeout. */}
-# LoRA Model Customization Job
-
 Learn how to use NeMo Helix to create a LoRA (Low-Rank Adaptation) customization job using a custom dataset. In this tutorial we use LoRA to fine-tune [NVIDIA Nemotron 3.5 Lightning 30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) into a **question-answering model** with the SQuAD dataset.
 
 LoRA is a parameter-efficient fine-tuning method that requires fewer computational resources than full fine-tuning. If you need full model fine-tuning instead, see the [Full SFT Customization Job](/documentation/customizer-reference/tutorials/sft-customization-job) tutorial.
@@ -318,7 +316,7 @@ spec = AutomodelJobInput(
 job = customization.automodel.jobs.create(
     spec=spec, workspace="default", name=JOB_NAME
 )
-print(f"Submitted job: {job.job.name}")
+print(f"Submitted job: {job.data().name}")
 print(f"Output adapter: {OUTPUT_NAME}")
 
 ```
@@ -333,7 +331,7 @@ import time
 # Poll the job until it reaches a terminal state
 status = None
 while True:
-    status = client.jobs.get_job_status(name=job.job.name, workspace="default").data()
+    status = client.jobs.get_job_status(name=job.data().name, workspace="default").data()
     print(f"Status: {status.status}")
     if status.status.lower() in ("completed", "failed", "cancelled", "error"):
         break

@@ -57,6 +57,7 @@ NeMo Helix uses Azure AD as an OIDC identity provider. The Azure token must be a
 - `email_claim` and `require_verified_email`: Azure AD access tokens do not carry `email_verified`, so NeMo Helix does not treat their email claims as an identity. Do not set `require_verified_email: false` for `upn`: Microsoft advises against using `upn` for authorization because it can be reassigned to another user, which would let that user inherit an email-based role binding. Bind roles to `oid` or to groups instead.
 - `subject_claim`: often `oid` for Azure AD access tokens.
 - `groups_claim`: `groups` when Azure emits group IDs in the token.
+- `refresh_token_includes_scope`: set to `true` on brokered profiles (`confidential_client` or `public_client` with `server_side_sessions: true`) so Entra ID v2.0 refresh requests target the configured API audience and rotate refresh tokens (`offline_access`).
 
 ## NeMo Helix Configuration
 

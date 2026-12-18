@@ -3,19 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-build-agent
-description: Use when a customer asks NeMo Helix to build, implement, package, register, or deploy a new agent from confirmed requirements. Builds the supported LangChain Deep Agents shape through Fabric. Do not use for design-only work, focused agent.yaml editing, testing an existing deployment, onboarding an existing non-Deep-Agents agent, or maintaining NAT workflows.
-triggers:
-  - nemo-build-agent
-  - build an agent
-  - implement the approved agent
-  - package the agent
-  - deploy the new agent
-  - onboard the new agent through Fabric
-not-for:
-  - nemo-agent-config (use for focused agent.yaml authoring or validation)
-  - nemo-try-agent (use to query an existing deployment)
-  - existing agent onboarding through another Fabric adapter
-  - migration or continued operation of NVIDIA NeMo Agent Toolkit workflows
+description: Build a new agent with LangChain Deep Agents and NeMo Fabric. Confirm the customer's requirements and approvals, then implement, test, package, register, or deploy the agent. Use for an end-to-end build, not design-only advice, isolated config edits, or maintenance of an existing workflow.
 preconditions:
   - nemo_setup_complete
   - workspace_exists

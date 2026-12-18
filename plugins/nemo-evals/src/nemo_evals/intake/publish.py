@@ -89,6 +89,7 @@ class PublishReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     evaluation_name: str = Field(description="Name of the Evaluation the results were published under.")
+    evaluation_id: str = Field(description="Immutable ID of the Evaluation checked before publishing.")
     workspace: str = Field(description="Workspace the writes targeted.")
     run_id: str = Field(description="Source AgentEvalResult run id.")
     published_trials: list[PublishedTrial] = Field(
@@ -223,7 +224,7 @@ async def publish_to_intake(
         )
 
     try:
-        await intake.get_evaluation(name=evaluation_name, workspace=resolved_workspace)
+        evaluation = (await intake.get_evaluation(name=evaluation_name, workspace=resolved_workspace)).data()
     except NotFoundError as error:
         raise PublishError(
             f"Cannot publish run {result.run_id!r}: evaluation {evaluation_name!r} does not exist in "
@@ -383,6 +384,7 @@ async def publish_to_intake(
 
     report = PublishReport(
         evaluation_name=evaluation_name,
+        evaluation_id=evaluation.id,
         workspace=resolved_workspace,
         run_id=result.run_id,
         published_trials=published,

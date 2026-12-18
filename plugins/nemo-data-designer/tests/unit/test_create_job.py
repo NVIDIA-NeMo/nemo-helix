@@ -183,7 +183,10 @@ async def test_validate_hf_token_secret() -> None:
         u.make_mock_client_context() as client_context,
         u.setup_mock_secret(client_context),
     ):
-        await u.compile_create_job(dd_job_config, async_client=client_context.async_client)
+        platform_job_spec = await u.compile_create_job(dd_job_config, async_client=client_context.async_client)
+
+    # The step reads the token through the Secrets API, so it must declare it.
+    assert u._normalize_job_config(platform_job_spec)["steps"][0]["secret_refs"] == [u.SECRET_NAME]
 
 
 @pytest.mark.asyncio
@@ -255,6 +258,7 @@ async def test_successful_compilation() -> None:
     assert len(dd_step_config.model_providers) == 1
     model_provider = dd_step_config.model_providers[0]
     assert model_provider.name == u.RESTRICTED_PROVIDER_NAME
+    assert platform_job_step["secret_refs"] == []
 
 
 @pytest.mark.asyncio

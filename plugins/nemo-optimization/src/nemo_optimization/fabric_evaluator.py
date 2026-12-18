@@ -21,6 +21,8 @@ from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskS
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.execution.values import EvaluationError
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import Metric
 from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric
 from nhx_evals_sdk.values.common import SecretRef
@@ -103,17 +105,24 @@ class FabricCandidateEvaluator:
                 **overlay_metadata,
             },
         )
-        result = AgentEvaluator().run_sync(
-            tasks=tasks,
-            target=runtime,
-            config=AgentEvalRunConfig(
-                work_dir=self._trial_output_dir(trial_number, rep),
-                parallelism=self._parallelism,
-                # Keep scoring the rest of the dataset when one metric raises;
-                # reduce_agent_eval_scores skips FAILED task scores.
-                fail_fast=False,
-            ),
-        )
+        try:
+            result = AgentEvaluator().run_sync(
+                tasks=tasks,
+                target=runtime,
+                config=AgentEvalRunConfig(
+                    work_dir=self._trial_output_dir(trial_number, rep),
+                    parallelism=self._parallelism,
+                    # Keep scoring the rest of the dataset when one metric raises;
+                    # reduce_agent_eval_scores skips FAILED task scores.
+                    fail_fast=False,
+                ),
+            )
+        except EvaluationError as exc:
+            if not isinstance(exc.__cause__, TokenBudgetExhaustedError):
+                raise
+            # A judge that ran out of tokens stops this evaluation even with
+            # fail_fast=False. Fail the candidate so the study can try the next one.
+            raise CandidateEvaluationError(str(exc)) from exc
         # ``run`` no longer stores the bundle; keep writing one per trial as before. No dashboard —
         # each trial bundle is intermediate evidence for the study, not something anyone opens.
         result.persist(write_dashboard=False)

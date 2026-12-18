@@ -15,7 +15,12 @@ def isolated_gym_host_process_state(monkeypatch: pytest.MonkeyPatch) -> None:
     # The helper writes its uv wheel search path, uv offline switch and Python import path straight
     # into os.environ. setenv first so monkeypatch records each key even when it was unset, and
     # teardown restores the caller's value or removes the helper's.
-    for key in (runtime.UV_FIND_LINKS_ENV_KEY, runtime.UV_OFFLINE_ENV_KEY, "PYTHONPATH"):
+    for key in (
+        runtime.UV_FIND_LINKS_ENV_KEY,
+        runtime.UV_OFFLINE_ENV_KEY,
+        runtime.UV_DEFAULT_INDEX_ENV_KEY,
+        "PYTHONPATH",
+    ):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
     # Let the helper extend a copy of the import path instead of this process's sys.path.

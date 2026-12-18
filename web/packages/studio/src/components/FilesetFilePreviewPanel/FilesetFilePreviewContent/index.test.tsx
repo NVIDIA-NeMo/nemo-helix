@@ -20,8 +20,8 @@ vi.mock('@studio/api/datasets/useDatasetFileContent', async (importOriginal) => 
   return { ...actual, useDatasetFileContent: vi.fn(actual.useDatasetFileContent) };
 });
 
-vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview', () => ({
-  FilesetVideoPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
+vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetMediaPreview', () => ({
+  FilesetMediaPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
 }));
 
 const baseProps = {
@@ -126,21 +126,27 @@ describe('FilesetFilePreviewContent', () => {
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
   });
 
-  it.each(['folder/episode.mp4', 'folder/episode.MP4', 'folder/episode.webm'])(
-    'uses a video player without requesting text for %s',
-    (filePath) => {
-      render(
-        <TestProviders>
-          <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
-        </TestProviders>
-      );
-      expect(screen.getByLabelText(filePath)).toBeInTheDocument();
-      expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
-      expect(useDatasetFileContent).toHaveBeenLastCalledWith(
-        expect.objectContaining({ path: filePath, enabled: false })
-      );
-    }
-  );
+  it.each([
+    'folder/episode.mp4',
+    'folder/episode.MP4',
+    'folder/episode.webm',
+    'folder/episode.m4v',
+    'folder/episode.ogv',
+    'folder/episode.mov',
+    'folder/sample.WAV',
+    'folder/sample.mp3',
+  ])('uses a media player without requesting text for %s', (filePath) => {
+    render(
+      <TestProviders>
+        <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
+      </TestProviders>
+    );
+    expect(screen.getByLabelText(filePath)).toBeInTheDocument();
+    expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
+    expect(useDatasetFileContent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: filePath, enabled: false })
+    );
+  });
 
   it('keeps unsupported videos out of the text editor', () => {
     render(

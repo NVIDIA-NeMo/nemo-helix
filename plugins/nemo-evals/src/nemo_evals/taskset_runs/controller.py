@@ -1884,6 +1884,7 @@ async def _bundle_request(
         workspace=run.workspace,
         plan_ref=run.plan_ref,
         plan_digest=run.plan_digest,
+        frozen_tasks_digest=run.frozen_tasks_digest,
         accepted=accepted,
         started_at=run.accepted_at,
         finished_at=finished_at,
