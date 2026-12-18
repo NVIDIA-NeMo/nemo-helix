@@ -8,10 +8,12 @@ from __future__ import annotations
 import pytest
 from nhx_sandbox.core.backend import (
     Capabilities,
+    HelperService,
     Isolation,
     PlatformEgress,
     Resources,
     SandboxRef,
+    SandboxServices,
     SandboxSpec,
     WorkloadNeeds,
     WorkloadUser,
@@ -133,3 +135,47 @@ def test_specs_are_checked_where_they_are_built() -> None:
         SandboxSpec(image="i", ttl_s=-1)
     spec = SandboxSpec.model_validate({"image": "i", "egress": {"reason": "agent egress is the namespace's"}})
     assert isinstance(spec.egress, PlatformEgress)
+
+
+def test_a_spec_with_helpers_is_refused_where_one_container_runs_whatever_the_needs_say() -> None:
+    """Otherwise a backend's ``create``, which checks the spec alone, would run the main container without them."""
+    spec = SandboxSpec(image="i", services=SandboxServices(services=[HelperService(name="db", image="postgres")]))
+
+    (reason,) = capability_refusals(PER_SANDBOX, spec, WorkloadNeeds())
+    assert "containers" in reason
+    assert capability_refusals(_caps(egress_per_sandbox=True, multi_container=True), spec, WorkloadNeeds()) == []
+
+
+@pytest.mark.parametrize(
+    ("services", "message"),
+    [
+        ({"services": [{"name": "db", "image": "a"}, {"name": "db", "image": "b"}]}, "unique"),
+        ({"services": [{"name": "main", "image": "a"}]}, "main container's name"),
+        (
+            {"services": [{"name": "a", "image": "a", "ports": [80]}, {"name": "b", "image": "b", "ports": [80]}]},
+            "same port",
+        ),
+        ({"services": [{"name": "a", "image": "a", "volume_mounts": [{"volume": "data", "path": "/data"}]}]}, "data"),
+        ({"main_volume_mounts": [{"volume": "logs", "path": "/logs"}]}, "logs"),
+    ],
+)
+def test_helpers_that_clash_across_containers_are_refused(services: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        SandboxServices.model_validate(services)
+
+
+def test_helpers_that_share_declared_volumes_are_accepted() -> None:
+    mount = {"volume": "data", "path": "/data"}
+    services = SandboxServices.model_validate(
+        {
+            "volumes": ["data"],
+            "services": [
+                {"name": "init", "image": "a", "role": "run_once", "volume_mounts": [mount]},
+                {"name": "web", "image": "b", "ports": [8080], "volume_mounts": [mount]},
+            ],
+            "main_volume_mounts": [mount],
+        }
+    )
+
+    assert [service.name for service in services.services] == ["init", "web"]
+    assert services.services[1].role == "sidecar"
