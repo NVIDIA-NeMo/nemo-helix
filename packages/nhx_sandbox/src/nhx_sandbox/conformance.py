@@ -473,6 +473,7 @@ _MAIN_ENV = {"CONFORMANCE_MAIN_ENV": "from-main-env"}
 
 
 def _services(image: str) -> SandboxServices:
+    """The helpers described above, all run from ``image``."""
     mount = ServiceVolumeMount(volume=_SHARED_VOLUME, path=_SHARED_PATH)
     read_only = ServiceVolumeMount(volume=_READ_ONLY_VOLUME, path=_READ_ONLY_PATH)
     return SandboxServices(
@@ -542,12 +543,14 @@ async def _services_sandbox(ctx: _Context) -> SandboxRef:
 
 
 def _service_access(ctx: _Context) -> ServiceAccess:
+    """The backend as ``ServiceAccess``, or skip the case on a backend that can't reach helpers."""
     if not isinstance(ctx.backend, ServiceAccess) or not ctx.backend.capabilities.service_access:
         raise _Skip("the backend can't reach into helper containers")
     return ctx.backend
 
 
 async def _main_exec(ctx: _Context, ref: SandboxRef, command: str) -> ExecResult:
+    """Run ``command`` in the main container of ``ref``, which may be another sandbox than the suite's."""
     return await ctx.backend.exec(ref, ExecRequest(command=command, timeout_s=60))
 
 
@@ -590,6 +593,7 @@ async def _service_shared_volume(ctx: _Context) -> None:
 
 
 async def _service_exec(ctx: _Context) -> None:
+    """A command in a helper returns its exit code and output, as one in the main container does."""
     access = _service_access(ctx)
     ref = await _services_sandbox(ctx)
     result = await access.service_exec(ref, _WEB, ExecRequest(command="echo out; exit 3"))
@@ -623,18 +627,26 @@ async def _service_read_folder(ctx: _Context) -> None:
         ),
     )
     _expect(wrote.exit_code == 0, f"the helper couldn't write {folder}: {wrote.stderr.strip()}")
+
     pack = await access.service_exec(ref, _WEB, ExecRequest(command=f"tar cf {packed} -C {folder} ."))
     _expect(pack.exit_code == 0, f"the helper couldn't pack {folder} into /tmp: {pack.stderr.strip()}")
     try:
         data = await access.service_read_file(ref, _WEB, packed)
     finally:
         await access.service_exec(ref, _WEB, ExecRequest(command=f"rm -f {packed}"))
+
+    files = _tar_files(data)
+    _expect(files == {"nested/a.txt": b"a", "b.txt": b"b"}, f"the packed folder held {sorted(files)}")
+
+
+def _tar_files(data: bytes) -> dict[str, bytes]:
+    """The regular files of a tar, by name relative to where it was packed from."""
     files: dict[str, bytes] = {}
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for member in archive.getmembers():
             if member.isfile() and (content := archive.extractfile(member)) is not None:
                 files[member.name.removeprefix("./")] = content.read()
-    _expect(files == {"nested/a.txt": b"a", "b.txt": b"b"}, f"the packed folder held {sorted(files)}")
+    return files
 
 
 async def _service_main_env(ctx: _Context) -> None:

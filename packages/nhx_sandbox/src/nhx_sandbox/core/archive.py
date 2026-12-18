@@ -81,8 +81,10 @@ def unpack_regular_into(archive: bytes, target: Path) -> list[str]:
     skipped: list[str] = []
 
     def regular_only(member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo | None:
+        """Keep directories and regular files; skip the rest, unless the ``data`` filter refuses its name."""
         if member.isfile() or member.isdir():
             return _safe_keeping_modes(member, dest_path)
+        # Run the filter only for what it says about the name: a refusal of the member's kind doesn't matter here.
         try:
             tarfile.data_filter(member, dest_path)
         except _KIND_REFUSALS:

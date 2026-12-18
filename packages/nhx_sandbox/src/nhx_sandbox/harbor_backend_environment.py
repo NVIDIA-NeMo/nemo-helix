@@ -356,6 +356,27 @@ def _parse_services(services: dict[str, Any] | str | None) -> SandboxServices | 
     return expand_sandbox_env(parsed, os.environ)
 
 
+def _output_tail(result: ExecResult | BackendExecResult) -> str:
+    """The end of a command's error output, or of its output when it wrote no errors, short enough for a message."""
+    return (result.stderr or result.stdout or "").strip()[-2000:]
+
+
+def _empty_dir_steps(path: str) -> list[str]:
+    """Shell steps that leave ``path`` an empty directory, emptying a link to a directory through the link.
+
+    Such a link may be how a backend with a read-only image made the folder writable, so it's kept. A file or a
+    link to anything else is replaced, and a missing folder is created.
+    """
+    quoted = shlex.quote(path)
+    return [
+        f"if [ -L {quoted} ] && [ -d {quoted} ]; then :; "
+        f"elif [ -L {quoted} ] || {{ [ -e {quoted} ] && [ ! -d {quoted} ]; }}; then rm -f {quoted}; fi",
+        f"mkdir -p {quoted}",
+        # The trailing slash makes ``find`` start inside a linked directory rather than at the link.
+        f"find {shlex.quote(f'{path}/')} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +",
+    ]
+
+
 class _BackendTerminationDiagnostics:
     """Tells ``check_termination`` whether a sandbox has stopped, by asking the backend's ``get``.
 
@@ -855,20 +876,24 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """
         if self._services is None:
             return None
-        helpers: list[HelperService] = []
-        for helper in self._services.services:
-            folders = self._helper_writable_paths.get(helper.name, ())
-            extra = [
-                folder
-                for folder in [*folders, *([HELPER_PACK_DIR] if folders else [])]
-                if folder not in helper.writable_paths and not _covered_by_volume(helper, folder)
-            ]
-            helpers.append(
-                helper.model_copy(update={"writable_paths": (*helper.writable_paths, *dict.fromkeys(extra))})
-                if extra
-                else helper
-            )
+        helpers = [self._with_collected_folders(helper) for helper in self._services.services]
         return self._services.model_copy(update={"services": helpers})
+
+    def _with_collected_folders(self, helper: HelperService) -> HelperService:
+        """``helper``, also asked to write the folders Harbor collects from it, and ``/tmp`` to pack them in."""
+        folders = self._helper_writable_paths.get(helper.name, ())
+        if not folders:
+            return helper
+
+        wanted = dict.fromkeys([*folders, HELPER_PACK_DIR])
+        extra = [
+            folder
+            for folder in wanted
+            if folder not in helper.writable_paths and not _covered_by_volume(helper, folder)
+        ]
+        if not extra:
+            return helper
+        return helper.model_copy(update={"writable_paths": (*helper.writable_paths, *extra)})
 
     @override
     async def start(self, force_build: bool) -> None:
@@ -947,13 +972,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """How to build each separate verifier's environment, as Harbor would, named for messages.
 
         Harbor doesn't give an environment the task's verifier settings, so they're read from the task's
-        ``task.toml`` next to ``environment_dir``, with Harbor's own rules for which verifier runs where. Harbor
-        passes the verifier's environment the agent's arguments except for its directory, session, task config,
-        network and mounts, which are worked out here the same way:
-
-        - The network starts as the verifier's environment sets it, or, when it inherits the task's, as the
-          agent's does, which already has the run's extra hosts merged in.
-        - The only mount is the verifier's log directory, which ``_log_dirs`` asks for anyway, so none is passed.
+        ``task.toml`` next to ``environment_dir``, with Harbor's own rules for which verifier runs where.
 
         Nothing is checked when the task has no ``task.toml`` (an environment Harbor didn't make for a trial),
         when the run turns verification off, or on a Harbor without separate verifier steps (0.20).
@@ -970,32 +989,48 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
         task = TaskConfig.model_validate_toml(paths.config_path.read_text())
         builds: list[tuple[str, Callable[[], SandboxBackendEnvironment]]] = []
+        # A task without steps has one verifier, the task's own, which Harbor resolves for step None.
         for step in task.steps or [None]:
             definition = resolve_verifier_environment_definition(task, paths, step)
             if definition is None:
                 continue
-            own_environment = (step is not None and step.verifier.environment is not None) or (
-                task.verifier.environment is not None
-            )
-            network = definition.config.resolve_baseline() if own_environment else self._network_policy
-            phase = (step.verifier.explicit_phase_policy() if step is not None else None) or (
-                task.verifier.explicit_phase_policy()
-            )
-            key = step.name if step is not None else "verifier"
-            overrides = {
-                "environment_dir": definition.directory,
-                "environment_name": self.environment_name,
-                "session_id": f"{self.trial_paths.trial_dir.name}__verifier__{key}",
-                "trial_paths": self.trial_paths,
-                "task_env_config": definition.config,
-                "mounts": None,
-                "network_policy": network,
-                "phase_network_policies": [phase or network],
-                "extra_docker_compose": [],
-                "enable_environment_dir_upload": not definition.bundled_tests,
-            }
-            builds.append((f"step {step.name!r}" if step is not None else "verifier", self._sibling(overrides)))
+            name = f"step {step.name!r}" if step is not None else "verifier"
+            builds.append((name, self._sibling(self._verifier_overrides(task, step, definition))))
         return builds
+
+    def _verifier_overrides(self, task: TaskConfig, step: Any, definition: Any) -> dict[str, Any]:
+        """The constructor arguments Harbor gives a separate verifier's environment in place of the agent's.
+
+        Harbor passes the verifier's environment the agent's arguments except for its directory, session, task
+        config, network and mounts, which are worked out here the same way:
+
+        - The network starts as the verifier's environment sets it, or, when it inherits the task's, as the
+          agent's does, which already has the run's extra hosts merged in.
+        - The only mount is the verifier's log directory, which ``_log_dirs`` asks for anyway, so none is passed.
+
+        ``step`` and ``definition`` are Harbor types that Harbor 0.20 doesn't have, so they're typed loosely.
+        """
+        own_environment = (step is not None and step.verifier.environment is not None) or (
+            task.verifier.environment is not None
+        )
+        network = definition.config.resolve_baseline() if own_environment else self._network_policy
+        phase = (step.verifier.explicit_phase_policy() if step is not None else None) or (
+            task.verifier.explicit_phase_policy()
+        )
+
+        key = step.name if step is not None else "verifier"
+        return {
+            "environment_dir": definition.directory,
+            "environment_name": self.environment_name,
+            "session_id": f"{self.trial_paths.trial_dir.name}__verifier__{key}",
+            "trial_paths": self.trial_paths,
+            "task_env_config": definition.config,
+            "mounts": None,
+            "network_policy": network,
+            "phase_network_policies": [phase or network],
+            "extra_docker_compose": [],
+            "enable_environment_dir_upload": not definition.bundled_tests,
+        }
 
     def _sibling(self, overrides: Mapping[str, Any]) -> Callable[[], SandboxBackendEnvironment]:
         """A builder for an environment of this class from this one's constructor arguments, with ``overrides``."""
@@ -1026,15 +1061,18 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """
         if self._services is None or not self._services.main_readiness:
             return
+
         command = shlex.join(self._services.main_readiness)
         deadline = time.monotonic() + self._ready_timeout_sec
         while True:
+            # Each run gets what's left of the wait, capped, so the last one can't overrun the ready timeout.
             left = deadline - time.monotonic()
             result = await self._exec(command, timeout_sec=max(1, min(READINESS_COMMAND_TIMEOUT_SEC, int(left))))
             if result.exit_code == 0 and not result.timed_out:
                 return
+
             if time.monotonic() + READINESS_INTERVAL_SEC > deadline:
-                output = (result.stderr or result.stdout or "").strip()[-2000:]
+                output = _output_tail(result)
                 outcome = "timed out" if result.timed_out else f"exited {result.exit_code}"
                 raise RuntimeError(
                     f"The main container wasn't ready within {self._ready_timeout_sec:g}s: its readiness check "
@@ -1316,34 +1354,29 @@ class SandboxBackendEnvironment(BaseEnvironment):
         if getattr(self, "os", "linux") != "linux":
             return await super().empty_dirs(dirs, chmod=chmod)
 
-        steps = ["set -e"]
-        for path in dirs:
-            quoted = shlex.quote(str(path))
-            steps += [
-                f"if [ -L {quoted} ] && [ -d {quoted} ]; then :; "
-                f"elif [ -L {quoted} ] || {{ [ -e {quoted} ] && [ ! -d {quoted} ]; }}; then rm -f {quoted}; fi",
-                f"mkdir -p {quoted}",
-                # The trailing slash makes ``find`` start inside a linked directory rather than at the link.
-                f"find {shlex.quote(f'{path}/')} -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +",
-            ]
+        steps = ["set -e", *(step for path in dirs for step in _empty_dir_steps(str(path)))]
         result = await self.exec("; ".join(steps), user=self._reset_dirs_user())
         if result.return_code != 0:
             raise RuntimeError(
                 f"Could not empty {', '.join(str(path) for path in dirs)} (exit {result.return_code}): "
-                f"{(result.stderr or result.stdout or '').strip()[-2000:]}"
+                f"{_output_tail(result)}"
             )
 
         if chmod:
-            quoted = " ".join(shlex.quote(str(path)) for path in dirs)
-            opened = await self.exec(f"chmod 777 {quoted}", user=self._reset_dirs_user())
-            if opened.return_code != 0:
-                self.logger.warning(
-                    "Could not make %s writable by everyone (exit %s): %s",
-                    quoted,
-                    opened.return_code,
-                    (opened.stderr or opened.stdout or "").strip(),
-                )
+            await self._open_to_everyone(dirs)
         return result
+
+    async def _open_to_everyone(self, dirs: Sequence[str | PurePath]) -> None:
+        """``chmod 777`` the folders, warning rather than raising: their contents are what the verifier reads."""
+        quoted = " ".join(shlex.quote(str(path)) for path in dirs)
+        opened = await self.exec(f"chmod 777 {quoted}", user=self._reset_dirs_user())
+        if opened.return_code != 0:
+            self.logger.warning(
+                "Could not make %s writable by everyone (exit %s): %s",
+                quoted,
+                opened.return_code,
+                (opened.stderr or opened.stdout or "").strip(),
+            )
 
     @override
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:
@@ -1435,6 +1468,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
             raise ServiceOperationsUnsupportedError(
                 f"Service {service!r} isn't one of this sandbox's helpers ({', '.join(names) or 'none'})"
             )
+        # The same object twice: callers use it both as ``ServiceAccess`` and as a ``SandboxBackend``.
         return backend, backend, ref
 
     def _helper_user(self, backend: SandboxBackend, user: str | int | None) -> str | int | None:
@@ -1557,6 +1591,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """
         require_absolute_path(source_dir)
         access, _, ref = self._helper_access(service)  # Refused here, before there's anything to clean up.
+
         packed = f"{HELPER_PACK_DIR}/.nhx-collect-{uuid.uuid4().hex}.tar"
         excludes = "".join(f" --exclude={shlex.quote(pattern)}" for pattern in exclude)
         try:
@@ -1568,11 +1603,12 @@ class SandboxBackendEnvironment(BaseEnvironment):
             if result.exit_code != 0:
                 raise RuntimeError(
                     f"Could not pack {source_dir} in service {service!r} (exit {result.exit_code}): "
-                    f"{(result.stderr or result.stdout or '').strip()[-2000:]}"
+                    f"{_output_tail(result)}"
                 )
             archive = await self._call(access.service_read_file(ref, service, packed))
         finally:
             await self._remove_helper_file(service, packed)
+
         skipped = await asyncio.to_thread(unpack_regular_into, archive, target)
         if skipped:
             self.logger.warning(
