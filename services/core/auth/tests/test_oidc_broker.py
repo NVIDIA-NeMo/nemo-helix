@@ -1894,7 +1894,7 @@ async def test_exchange_rejects_grant_expiring_during_signing_before_rotation(
 
     monkeypatch.setattr(routes, "mint_broker_access_token", sign_after_expiry)
     with pytest.raises(HTTPException, match="Sign-in has expired") as failure:
-        await routes._helix_token_response(record, credentials)
+        await routes._helix_token_response(routes._broker_client("confidential"), record, credentials)
     assert failure.value.status_code == 401
     assert await credentials.get_active("token_authorization_code", "expiring-code") == record
 

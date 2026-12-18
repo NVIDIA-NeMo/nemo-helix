@@ -176,6 +176,7 @@ class AdvertisedOidcClient:
     client_id: str
     client_authentication: OidcClientAuthentication
     default: bool
+    issuer: str | None = None
     server_side_sessions: bool = False
     default_scopes: str = DEFAULT_OAUTH_SCOPES
     bearer_token_source: BearerTokenSource = "access_token"
@@ -206,19 +207,36 @@ class NHXOIDCConfig:
     token_exchange_endpoint: str | None = None
 
 
-def select_advertised_client(config: NHXOIDCConfig, name: OidcClientName | None = None) -> AdvertisedOidcClient:
-    """Return the named client, or the deployment's one default client."""
-    if name is not None:
-        for client in config.clients:
-            if client.name == name:
-                return client
-        known = ", ".join(client.name for client in config.clients) or "none"
-        raise ValueError(f"OIDC client '{name}' is not configured on this deployment. Configured clients: {known}")
+def select_advertised_client(
+    config: NHXOIDCConfig,
+    name: OidcClientName | None = None,
+    *,
+    client_id: str | None = None,
+    issuer: str | None = None,
+) -> AdvertisedOidcClient:
+    """Select a client by issuer and ID, client type, or the configured default."""
+    candidates = [
+        client
+        for client in config.clients
+        if (name is None or client.name == name)
+        and (client_id is None or client.client_id == client_id)
+        and (issuer is None or client.issuer == issuer)
+    ]
+    if client_id is not None or issuer is not None:
+        if len(candidates) != 1:
+            raise ValueError("Specify a client_id and issuer that identify exactly one OIDC client")
+        return candidates[0]
 
-    defaults = [client for client in config.clients if client.default]
-    if len(defaults) != 1:
+    defaults = [client for client in candidates if client.default]
+    if len(defaults) == 1:
+        return defaults[0]
+    if name is None:
         raise ValueError("OIDC discovery must advertise exactly one default client")
-    return defaults[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        raise ValueError(f"OIDC client '{name}' is not configured on this deployment")
+    raise ValueError(f"Multiple OIDC clients have type '{name}'; specify client_id and issuer")
 
 
 def refresh_client(config: NHXOIDCConfig, token_broker_url: str | None) -> AdvertisedOidcClient:
@@ -243,22 +261,28 @@ def refresh_target(config: NHXOIDCConfig, token_broker_url: str | None) -> tuple
     return client.token_endpoint or "", client.client_id
 
 
-def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
+def _parse_advertised_clients(raw: object, issuer: str) -> tuple[AdvertisedOidcClient, ...]:
     if not isinstance(raw, list):
         raise ValueError("OIDC discovery clients must be a list")
     clients: list[AdvertisedOidcClient] = []
-    names: set[OidcClientName] = set()
+    pairs: set[tuple[str, str]] = set()
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("OIDC discovery client entries must be objects")
         name = _parse_oidc_client_name(item.get("name"))
-        if name in names:
-            raise ValueError(f"OIDC discovery advertises duplicate '{name}' clients")
-        names.add(name)
         client_id = item.get("client_id")
         method = _parse_oidc_client_authentication(item.get("client_authentication"))
         if not isinstance(client_id, str) or not client_id:
             raise ValueError("OIDC advertised client_id must be a non-empty string")
+        client_issuer = item.get("issuer", issuer)
+        if not isinstance(client_issuer, str) or not client_issuer:
+            raise ValueError("OIDC advertised issuer must be a non-empty string")
+        pair = (client_issuer, client_id)
+        if pair in pairs:
+            raise ValueError(
+                f"OIDC discovery advertises duplicate client_id {client_id!r} for issuer {client_issuer!r}"
+            )
+        pairs.add(pair)
         default_scopes = item.get("default_scopes")
         if not isinstance(default_scopes, str) or not default_scopes:
             raise ValueError("OIDC advertised default_scopes must be a non-empty string")
@@ -276,6 +300,7 @@ def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
             AdvertisedOidcClient(
                 name=name,
                 client_id=client_id,
+                issuer=client_issuer,
                 client_authentication=method,
                 default=item.get("default") is True,
                 server_side_sessions=server_side_sessions,
@@ -399,7 +424,11 @@ def parse_nhx_config(data: object) -> NHXOIDCConfig:
     issuer = oidc.get("issuer")
     if not isinstance(issuer, str) or not issuer:
         raise ValueError("OIDC discovery issuer must be a non-empty string")
-    clients = _parse_advertised_clients(oidc.get("clients")) if "clients" in oidc else _parse_legacy_public_client(oidc)
+    clients = (
+        _parse_advertised_clients(oidc.get("clients"), issuer)
+        if "clients" in oidc
+        else _parse_legacy_public_client(oidc)
+    )
     return NHXOIDCConfig(
         auth_enabled=auth_enabled,
         issuer=issuer,

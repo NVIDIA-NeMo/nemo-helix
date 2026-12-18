@@ -178,6 +178,29 @@ describe('server-side browser sessions', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('passes the discovered issuer and client ID to the broker', async () => {
+    discoveryResult = {
+      data: {
+        ...confidentialAuthentication,
+        serverSessionProfile: {
+          issuer: 'https://idp.example.com/alternate',
+          clientId: 'studio+web',
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
+    sessionResult = { data: undefined, isPending: false, isError: false };
+
+    renderHook(() => useAuthAutoLogin(), { wrapper });
+
+    await waitFor(() =>
+      expect(window.location.assign).toHaveBeenCalledWith(
+        'http://localhost:8080/apis/auth/v2/login?client_id=studio%2Bweb&issuer=https%3A%2F%2Fidp.example.com%2Falternate&return_to=%2Fstudio%2Fworkspaces%2Fexample%3Ftab%3Dmodels%23details'
+      )
+    );
+  });
+
   it('shows an auth error instead of repeating a recent server-session login redirect', () => {
     sessionResult = { data: undefined, isPending: false, isError: false };
     window.sessionStorage.setItem(

@@ -198,12 +198,13 @@ paths:
         \n- `auth_enabled`: Whether authentication is enabled on this cluster\n- `oidc`:\
         \ OIDC configuration (only present when OIDC is enabled)\n  - `issuer`: The\
         \ OIDC issuer URL\n  - `userinfo_endpoint`: UserInfo endpoint\n  - `clients`:\
-        \ Configured public and confidential login clients. If present, exactly one\
-        \ is the default.\n  - `token_exchange_client_id`: Public client ID for external\
-        \ OIDC token exchange\n  - `token_exchange_endpoint`: Endpoint for external\
-        \ OIDC token exchange\n  - `workload_token_exchange_enabled`: Whether SDK\
-        \ workload identity token exchange is enabled\n  - `workload_client_id`: OAuth\
-        \ client ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
+        \ Configured public and confidential login clients. Each entry represents\
+        \ a selectable issuer and client pair. If present, exactly one is the default.\n\
+        \  - `token_exchange_client_id`: Public client ID for external OIDC token\
+        \ exchange\n  - `token_exchange_endpoint`: Endpoint for external OIDC token\
+        \ exchange\n  - `workload_token_exchange_enabled`: Whether SDK workload identity\
+        \ token exchange is enabled\n  - `workload_client_id`: OAuth client ID to\
+        \ use for workload identity token exchange\n  - `workload_token_endpoint`:\
         \ Token endpoint to use only for workload identity token exchange\n  - `workload_audience`:\
         \ RFC 8693 audience for exchanged workload tokens\n  - `workload_scope`: OAuth\
         \ scopes for exchanged workload tokens"
@@ -714,6 +715,18 @@ paths:
           type: string
           default: confidential
           title: Client
+      - name: client_id
+        in: query
+        required: false
+        schema:
+          title: Client Id
+          type: string
+      - name: issuer
+        in: query
+        required: false
+        schema:
+          title: Issuer
+          type: string
       requestBody:
         required: true
         content:
@@ -962,6 +975,18 @@ paths:
           type: string
           default: confidential
           title: Client
+      - name: client_id
+        in: query
+        required: false
+        schema:
+          title: Client Id
+          type: string
+      - name: issuer
+        in: query
+        required: false
+        schema:
+          title: Issuer
+          type: string
       responses:
         '302':
           description: Redirect to the identity provider or the CLI loopback callback
@@ -13752,6 +13777,10 @@ components:
           type: array
           title: Principal Authz Aliases
           description: Alternate trusted identifiers for the principal
+        client_profile_id:
+          title: Client Profile Id
+          description: Authenticated OIDC client profile ID
+          type: string
         principal_on_behalf_of:
           title: Principal On Behalf Of
           description: If acting on behalf of another principal, their principal ID
@@ -13829,6 +13858,10 @@ components:
           type: array
           title: Principal Authz Aliases
           description: Alternate trusted identifiers for the principal
+        client_profile_id:
+          title: Client Profile Id
+          description: Authenticated OIDC client profile ID
+          type: string
         principal_on_behalf_of:
           title: Principal On Behalf Of
           description: If acting on behalf of another principal, their principal ID
@@ -14519,6 +14552,9 @@ components:
         client_id:
           type: string
           title: Client Id
+        issuer:
+          type: string
+          title: Issuer
         default:
           type: boolean
           title: Default
@@ -14553,6 +14589,7 @@ components:
       type: object
       required:
       - client_id
+      - issuer
       - default
       - authorization_start_endpoint
       - broker_token_endpoint
@@ -24686,6 +24723,9 @@ components:
         client_id:
           type: string
           title: Client Id
+        issuer:
+          type: string
+          title: Issuer
         default:
           type: boolean
           title: Default
@@ -24746,6 +24786,7 @@ components:
       type: object
       required:
       - client_id
+      - issuer
       - default
       title: PublicOidcAdvertisedClient
       description: Public client using direct provider tokens or NeMo-managed sessions.

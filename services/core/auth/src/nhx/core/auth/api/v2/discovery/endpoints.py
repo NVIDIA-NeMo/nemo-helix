@@ -5,6 +5,7 @@
 
 import logging
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter
 from httpx import AsyncClient
@@ -16,7 +17,7 @@ from nhx.common.auth.discovery import (
     PublicOidcAdvertisedClient,
 )
 from nhx.common.config import get_auth_config, get_platform_config
-from nhx.common.config.base import OIDCConfig
+from nhx.common.config.base import OIDCClientProfile, OIDCPublicClientConfig
 from nhx.core.auth.api.v2.workload_token_exchange import workload_token_endpoint_url
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ need to authenticate with this NeMo Helix deployment.
 - `oidc`: OIDC configuration (only present when OIDC is enabled)
   - `issuer`: The OIDC issuer URL
   - `userinfo_endpoint`: UserInfo endpoint
-  - `clients`: Configured public and confidential login clients. If present, exactly one is the default.
+  - `clients`: Configured public and confidential login clients. Each entry represents a selectable issuer and client pair. If present, exactly one is the default.
   - `token_exchange_client_id`: Public client ID for external OIDC token exchange
   - `token_exchange_endpoint`: Endpoint for external OIDC token exchange
   - `workload_token_exchange_enabled`: Whether SDK workload identity token exchange is enabled
@@ -112,58 +113,52 @@ def _optional_string(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _advertised_clients(oidc: OIDCConfig, discovery: dict[str, object]) -> list[OidcAdvertisedClient]:
-    """Return complete user-login client contracts for this deployment."""
-    clients: list[OidcAdvertisedClient] = []
-    public = oidc.public_client
-    confidential = oidc.confidential_client
-    advertised_base_url = get_platform_config().effective_advertised_base_url.rstrip("/")
-    if public is not None:
-        if public.server_side_sessions:
-            clients.append(
-                PublicOidcAdvertisedClient(
-                    client_id=public.client_id,
-                    default=True,
-                    server_side_sessions=True,
-                    bearer_token_source="access_token",
-                    default_scopes=public.default_scopes,
-                    scope_prefix=public.scope_prefix,
-                    authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize?client=public",
-                    broker_token_endpoint=f"{advertised_base_url}/apis/auth/v2/token?client=public",
-                )
-            )
-        else:
-            clients.append(
-                PublicOidcAdvertisedClient(
-                    client_id=public.client_id,
-                    default=True,
-                    server_side_sessions=False,
-                    bearer_token_source=public.bearer_token_source,
-                    default_scopes=public.default_scopes,
-                    scope_prefix=public.scope_prefix,
-                    authorization_endpoint=public.authorization_endpoint
-                    or _optional_string(discovery.get("authorization_endpoint")),
-                    token_endpoint=public.token_endpoint or _optional_string(discovery.get("token_endpoint")),
-                    device_authorization_endpoint=public.device_authorization_endpoint
-                    or _optional_string(discovery.get("device_authorization_endpoint")),
-                    device_authorization_requires_device_id=public.device_authorization_requires_device_id,
-                    device_authorization_display_name=public.device_authorization_display_name,
-                    device_token_request_includes_scope=public.device_token_request_includes_scope,
-                )
-            )
-    if confidential is not None:
-        clients.append(
-            ConfidentialOidcAdvertisedClient(
-                client_id=confidential.client_id,
-                default=public is None,
-                bearer_token_source="access_token",
-                authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize",
-                broker_token_endpoint=f"{advertised_base_url}/apis/auth/v2/token",
-                default_scopes=confidential.default_scopes,
-                scope_prefix=confidential.scope_prefix,
-            )
+def _advertised_client(
+    client: OIDCClientProfile,
+    *,
+    suffix: str,
+    default: bool,
+    discovery: dict[str, object],
+    base_url: str,
+    issuer: str,
+) -> OidcAdvertisedClient:
+    if not isinstance(client, OIDCPublicClientConfig):
+        return ConfidentialOidcAdvertisedClient(
+            client_id=client.client_id,
+            issuer=issuer,
+            default=default,
+            authorization_start_endpoint=f"{base_url}/apis/auth/v2/authorize{suffix}",
+            broker_token_endpoint=f"{base_url}/apis/auth/v2/token{suffix}",
+            default_scopes=client.default_scopes,
+            scope_prefix=client.scope_prefix,
         )
-    return clients
+    if client.server_side_sessions:
+        return PublicOidcAdvertisedClient(
+            client_id=client.client_id,
+            issuer=issuer,
+            default=default,
+            server_side_sessions=True,
+            default_scopes=client.default_scopes,
+            scope_prefix=client.scope_prefix,
+            authorization_start_endpoint=f"{base_url}/apis/auth/v2/authorize{suffix}",
+            broker_token_endpoint=f"{base_url}/apis/auth/v2/token{suffix}",
+        )
+    return PublicOidcAdvertisedClient(
+        client_id=client.client_id,
+        issuer=issuer,
+        default=default,
+        bearer_token_source=client.bearer_token_source,
+        default_scopes=client.default_scopes,
+        scope_prefix=client.scope_prefix,
+        authorization_endpoint=client.authorization_endpoint
+        or _optional_string(discovery.get("authorization_endpoint")),
+        token_endpoint=client.token_endpoint or _optional_string(discovery.get("token_endpoint")),
+        device_authorization_endpoint=client.device_authorization_endpoint
+        or _optional_string(discovery.get("device_authorization_endpoint")),
+        device_authorization_requires_device_id=client.device_authorization_requires_device_id,
+        device_authorization_display_name=client.device_authorization_display_name,
+        device_token_request_includes_scope=client.device_token_request_includes_scope,
+    )
 
 
 async def get_auth_discovery() -> AuthDiscoveryResponse:
@@ -178,7 +173,25 @@ async def get_auth_discovery() -> AuthDiscoveryResponse:
     if config.oidc.enabled and config.oidc.issuer:
         discovery = await _fetch_idp_discovery(config.oidc.issuer, config.oidc.discovery_cache_ttl)
 
-        clients = _advertised_clients(config.oidc, discovery)
+        base_url = get_platform_config().effective_advertised_base_url.rstrip("/")
+        aliases = {client.client_id: alias for alias, client in config.oidc.client_aliases.items()}
+        clients: list[OidcAdvertisedClient] = []
+        for (issuer, client_id), client in config.oidc.login_clients.items():
+            alias = aliases.get(client_id)
+            if alias is None:
+                suffix = "?" + urlencode({"client_id": client_id, "issuer": issuer})
+            else:
+                suffix = "?client=public" if alias == "public" else ""
+            clients.append(
+                _advertised_client(
+                    client,
+                    suffix=suffix,
+                    default=not clients,
+                    discovery=discovery,
+                    base_url=base_url,
+                    issuer=issuer,
+                )
+            )
         workload = config.oidc.workload
         exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
 

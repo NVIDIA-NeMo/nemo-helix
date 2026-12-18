@@ -160,6 +160,44 @@ class OIDCConfidentialClientConfig(_NestedAuthConfig):
         return values
 
 
+class _OIDCClientProfileConfig(_NestedAuthConfig):
+    """Settings shared by entries in auth.oidc.clients."""
+
+    issuers: Annotated[list[str], Field(min_length=1)] | None = Field(
+        default=None,
+        description="Subset of the trusted OIDC issuers for this client. Defaults to all configured issuers.",
+    )
+    id: Annotated[str, Field(pattern=r"\S")] | None = Field(
+        default=None,
+        description="Optional deployment-defined profile ID for future authorization rules.",
+    )
+    audiences: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description="Additional aud values allowed on ID tokens issued to this client.",
+    )
+
+
+class OIDCPublicClientProfile(OIDCPublicClientConfig, _OIDCClientProfileConfig):
+    """Public client in auth.oidc.clients."""
+
+    type: Literal["public"]
+    client_id: str = Field(min_length=1)
+
+
+class OIDCConfidentialClientProfile(OIDCConfidentialClientConfig, _OIDCClientProfileConfig):
+    """Confidential client in auth.oidc.clients."""
+
+    type: Literal["confidential"]
+    client_id: str = Field(min_length=1)
+
+
+OIDCClientProfile = OIDCPublicClientConfig | OIDCConfidentialClientConfig
+OIDCAdditionalClient = Annotated[
+    OIDCPublicClientProfile | OIDCConfidentialClientProfile,
+    Field(discriminator="type"),
+]
+
+
 class OIDCServerSessionsConfig(_NestedAuthConfig):
     """Configuration for server-managed OIDC sessions."""
 
@@ -289,32 +327,87 @@ class OIDCConfig(_NestedAuthConfig):
     server_sessions: OIDCServerSessionsConfig | None = None
     workload: OIDCWorkloadConfig | None = None
 
+    clients: list[OIDCAdditionalClient] = Field(
+        default_factory=list,
+        description="Additional public or confidential OIDC profiles, identified by issuer and client_id. "
+        "Each profile uses bearer_token_source to select access_token or id_token. "
+        "Set id to identify the profile in future authorization rules.",
+    )
+
+    @property
+    def client_aliases(self) -> dict[str, OIDCClientProfile]:
+        profiles: dict[str, OIDCClientProfile] = {}
+        if self.public_client is not None:
+            profiles["public"] = self.public_client
+        if self.confidential_client is not None:
+            profiles["confidential"] = self.confidential_client
+        return profiles
+
+    @property
+    def client_profiles(self) -> tuple[OIDCClientProfile, ...]:
+        return (*self.client_aliases.values(), *self.clients)
+
+    @property
+    def trusted_issuers(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.issuer, *self.additional_issuers)))
+
+    def client_issuers(self, client: OIDCClientProfile) -> tuple[str, ...]:
+        if isinstance(client, _OIDCClientProfileConfig) and client.issuers is not None:
+            return tuple(dict.fromkeys(client.issuers))
+        return self.trusted_issuers
+
+    @property
+    def clients_by_issuer(self) -> dict[tuple[str, str], OIDCAdditionalClient]:
+        return {(issuer, client.client_id): client for client in self.clients for issuer in self.client_issuers(client)}
+
+    @property
+    def login_clients(self) -> dict[tuple[str, str], OIDCClientProfile]:
+        """Return selectable clients in discovery order, with the default first."""
+        clients = {(self.issuer, client.client_id): client for client in self.client_aliases.values()}
+        clients.update(self.clients_by_issuer)
+        return clients
+
+    @property
+    def exchange_clients(self) -> dict[tuple[str, str], OIDCPublicClientConfig]:
+        return {
+            (issuer, client.client_id): client
+            for client in self.client_profiles
+            if isinstance(client, OIDCPublicClientConfig) and client.token_exchange
+            for issuer in self.client_issuers(client)
+        }
+
     @property
     def token_exchange_client_id(self) -> str | None:
-        public_client = self.public_client
-        if public_client is not None and public_client.token_exchange:
-            return public_client.client_id
-        return None
+        first = next(iter(self.exchange_clients), None)
+        return first[1] if first is not None else None
 
     @property
     def user_token_signing_enabled(self) -> bool:
-        return self.brokered_login_enabled or self.token_exchange_client_id is not None
+        return self.brokered_login_enabled or bool(self.exchange_clients)
 
     @property
     def brokered_login_enabled(self) -> bool:
-        return self.confidential_client is not None or (
-            self.public_client is not None and self.public_client.server_side_sessions
+        return any(
+            isinstance(client, OIDCConfidentialClientConfig) or client.server_side_sessions
+            for client in self.client_profiles
         )
 
     @property
     def broker_id_token_client_ids(self) -> frozenset[str]:
         return frozenset(
             client.client_id
-            for client in (self.public_client, self.confidential_client)
-            if client is not None
-            and client.bearer_token_source == "id_token"
+            for client in self.client_profiles
+            if client.bearer_token_source == "id_token"
             and (isinstance(client, OIDCConfidentialClientConfig) or client.server_side_sessions)
         )
+
+    def id_token_audiences(self, client_id: str, issuer: str | None = None) -> frozenset[str]:
+        listed = self.clients_by_issuer.get((issuer, client_id)) if issuer is not None else None
+        audiences = set(listed.audiences) if listed is not None else set()
+        other_ids = {client.client_id for client in self.client_profiles} - {client_id}
+        if self.audience and self.audience not in other_ids:
+            audiences.add(self.audience)
+        return frozenset(audiences)
 
     jwks_uri: str | None = Field(
         default=None,
@@ -364,17 +457,13 @@ class OIDCConfig(_NestedAuthConfig):
 
     @model_validator(mode="after")
     def validate_interactive_clients(self) -> Self:
-        for client in (self.public_client, self.confidential_client):
-            if (
-                client is not None
-                and client.bearer_token_source == "id_token"
-                and "openid" not in client.default_scopes.split()
-            ):
+        profiles = self.client_profiles
+        for client in profiles:
+            if client.bearer_token_source == "id_token" and "openid" not in client.default_scopes.split():
                 raise ValueError("bearer_token_source=id_token requires the openid scope")
-        if any(
-            client is not None and client.bearer_token_source == "id_token"
-            for client in (self.public_client, self.confidential_client)
-        ) and (not self.enabled or not self.issuer):
+        if any(client.bearer_token_source == "id_token" for client in profiles) and (
+            not self.enabled or not self.issuer
+        ):
             raise ValueError("bearer_token_source=id_token requires an enabled OIDC issuer")
         if self.brokered_login_enabled and self.server_sessions is None:
             raise ValueError(
@@ -386,23 +475,40 @@ class OIDCConfig(_NestedAuthConfig):
             and self.public_client.client_id == self.confidential_client.client_id
         ):
             raise ValueError("auth.oidc public_client and confidential_client must use different client_id values")
-        prefixes = {
-            client.scope_prefix
-            for client in (self.public_client, self.confidential_client)
-            if client is not None and client.scope_prefix is not None
-        }
+        client_ids = {client.client_id for client in profiles}
+        pairs: set[tuple[str, str]] = set()
+        for client in profiles:
+            issuers = self.client_issuers(client)
+            if isinstance(client, _OIDCClientProfileConfig) and client.issuers is not None:
+                if any(not issuer.strip() or issuer not in self.trusted_issuers for issuer in issuers):
+                    raise ValueError("auth.oidc.clients issuers must be configured under auth.oidc")
+            for issuer in issuers:
+                pair = (issuer, client.client_id)
+                if pair in pairs:
+                    raise ValueError(
+                        f"auth.oidc client pair must be unique: issuer {issuer!r}, client_id {client.client_id!r}"
+                    )
+                pairs.add(pair)
+        for client in self.clients:
+            if client.audiences and client.bearer_token_source != "id_token":
+                raise ValueError("auth.oidc.clients audiences require bearer_token_source=id_token")
+            if not client.client_id.strip() or any(not audience.strip() for audience in client.audiences):
+                raise ValueError("auth.oidc.clients client_id and audiences must be non-empty")
+            if client_ids.intersection(client.audiences):
+                raise ValueError("auth.oidc.clients audiences must not name an OIDC client_id")
+        prefixes = {client.scope_prefix for client in profiles if client.scope_prefix is not None}
         if len(prefixes) > 1:
-            raise ValueError("auth.oidc public_client and confidential_client must use the same scope_prefix")
+            raise ValueError("auth.oidc clients must use the same scope_prefix")
         return self
 
     @model_validator(mode="after")
     def validate_token_exchange(self) -> Self:
-        client_id = self.token_exchange_client_id
-        if client_id is None:
+        clients = self.exchange_clients
+        if not clients:
             return self
         if not self.enabled or not self.issuer.strip():
-            raise ValueError("auth.oidc.public_client.token_exchange requires an enabled OIDC issuer")
-        if self.workload is not None and self.workload.client_id == client_id:
+            raise ValueError("auth.oidc token_exchange requires an enabled OIDC issuer")
+        if self.workload is not None and any(client_id == self.workload.client_id for _, client_id in clients):
             raise ValueError("OIDC and workload token exchange require different client_id values")
         return self
 
@@ -432,9 +538,9 @@ class OIDCConfig(_NestedAuthConfig):
         """Return the shared scope prefix used to normalize validated tokens."""
         if self.confidential_client is not None and self.confidential_client.scope_prefix is not None:
             return self.confidential_client.scope_prefix
-        if self.public_client is not None:
+        if self.public_client is not None and self.public_client.scope_prefix is not None:
             return self.public_client.scope_prefix
-        return None
+        return next((client.scope_prefix for client in self.clients if client.scope_prefix is not None), None)
 
     resolve_opaque_tokens_via_userinfo: bool = Field(
         default=False,
@@ -457,10 +563,8 @@ class OIDCConfig(_NestedAuthConfig):
 
     additional_audiences: list[str] = Field(
         default_factory=list,
-        description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
-        "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these. For direct ID-token authentication "
-        "(public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.",
+        description="Extra access-token audiences accepted alongside audience. Some providers use an OAuth client ID as the aud claim. "
+        "An access token can match the configured audience or any of these values.",
     )
 
     email_claim: str = Field(

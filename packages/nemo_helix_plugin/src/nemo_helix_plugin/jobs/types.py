@@ -139,6 +139,7 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the principal",
     )
+    client_profile_id: str | None = Field(default=None, description="Authenticated OIDC client profile ID")
     principal_on_behalf_of: Optional[str] = Field(
         default=None, description="If acting on behalf of another principal, their principal ID"
     )

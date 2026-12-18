@@ -65,6 +65,34 @@ describe('parseOidcBrowserAuthentication', () => {
     ).toEqual({ authEnabled: true, serverSessionClient: 'confidential' });
   });
 
+  it('selects the configured issuer when two profiles share a client ID', () => {
+    const issuer = 'https://idp.example.com';
+    const alternate = `${issuer}/alternate`;
+    const client = {
+      name: 'confidential',
+      client_id: 'studio',
+      client_authentication: 'client_secret_basic',
+    };
+    const discovery = {
+      auth_enabled: true,
+      oidc: {
+        clients: [
+          { ...client, issuer, default: true },
+          { ...client, issuer: alternate },
+        ],
+      },
+    };
+
+    expect(() => parseOidcBrowserAuthentication(discovery, 'studio')).toThrow(
+      'exactly one profile'
+    );
+    expect(parseOidcBrowserAuthentication(discovery, 'studio', alternate)).toEqual({
+      authEnabled: true,
+      serverSessionClient: 'confidential',
+      serverSessionProfile: { issuer: alternate, clientId: 'studio' },
+    });
+  });
+
   it('selects a public client that opts into server-side sessions', () => {
     expect(
       parseOidcBrowserAuthentication({
@@ -150,6 +178,37 @@ describe('getOidcBrowserAuthentication', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['disabled', { authEnabled: false }],
+    ['direct', { authEnabled: true }],
+    [
+      'confidential',
+      {
+        authEnabled: true,
+        serverSessionClient: 'confidential',
+        serverSessionProfile: { issuer: 'https://idp.example.test/alternate', clientId: 'studio' },
+      },
+    ],
+  ] as const)('reuses the bundled %s configuration without discovery', async (mode, expected) => {
+    vi.stubEnv('VITE_AUTH_CLIENT_ID', 'build-time-client');
+    vi.stubGlobal('document', {
+      getElementById: vi.fn().mockReturnValue({
+        textContent: JSON.stringify({
+          VITE_AUTH_MODE: mode,
+          VITE_AUTH_AUTHORITY: 'https://idp.example.test/alternate',
+          VITE_AUTH_CLIENT_ID: 'studio',
+        }),
+      }),
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { getOidcBrowserAuthentication } = await importFreshBrowserAuthentication();
+
+    await expect(getOidcBrowserAuthentication()).resolves.toEqual(expected);
+    await expect(getOidcBrowserAuthentication()).resolves.toEqual(expected);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('fetches discovery without credentials', async () => {

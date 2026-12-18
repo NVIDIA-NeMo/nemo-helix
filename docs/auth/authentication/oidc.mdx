@@ -79,12 +79,16 @@ callback to the browser that started it. It expires after ten minutes, and Helix
 clears it on successful sign-in. For direct public sign-in, Studio uses the provider's
 authorization code flow and the CLI uses the provider's device flow by default.
 
-Studio and the CLI use the public profile by default when it is configured and
-the confidential profile when it is the only profile. To choose a different
-profile for bundled Studio, set `studio.oidc_client_id` to its exact client ID.
-For example, select the confidential client for Studio while leaving the public
-client available to the CLI. A standalone Studio build can select an advertised
-client ID through `VITE_AUTH_CLIENT_ID`. The CLI selects profiles by name.
+Bundled Studio resolves its login profile at startup and embeds the selection
+in the page. It uses the [discovery default](#direct-public-clients) unless
+you set `studio.oidc_client_id` or the Studio process environment variable
+`VITE_AUTH_CLIENT_ID`. If that ID appears under multiple issuers, set
+`VITE_AUTH_AUTHORITY` to the desired issuer. For example, you can choose the
+confidential client for Studio while the CLI uses the default public client.
+
+Standalone builds use auth discovery to select a profile.
+`VITE_AUTH_CLIENT_ID` and `VITE_AUTH_AUTHORITY` select a specific entry there
+as well.
 
 ### Choose which provider token the broker validates
 
@@ -132,24 +136,74 @@ grant checks were added require a new sign-in.
 
 With `server_side_sessions: false`, Helix accepts the configured provider token
 directly. In `access_token` mode, Helix validates the token against the configured
-provider and API audience. Client ID claims do not determine acceptance, including
-when both public and confidential profiles are configured.
+provider and API audience. With the `public_client` and `confidential_client`
+shortcut fields, client ID claims do not determine direct access-token acceptance.
 
-In direct `id_token` mode, the signed ID token must name the configured public
-client, or a client listed in `additional_audiences`, in its audience. Helix uses
-role bindings to grant permissions.
+Use `auth.oidc.clients` to add profiles alongside `public_client` and
+`confidential_client`. Use the identity provider’s `client_id` for each profile. Set
+`type: public` for a browser or device client, or `type: confidential` for a
+brokered client with `client_secret_env_var` and `login_redirect_uri`. Each
+profile can use `bearer_token_source: access_token` or `id_token`.
 
-Listing another client of the same provider in `additional_audiences` lets
-users who signed in to that client call Helix with its ID tokens, for example a
-service that signs users in itself and calls Helix for them. List every `aud`
-value the client's ID tokens carry. Helix accepts such a token only if:
+```yaml
+auth:
+  oidc:
+    public_client:
+      client_id: helix-cli
+      bearer_token_source: access_token
+    clients:
+      - type: public
+        client_id: reporting-cli
+        id: reporting
+        bearer_token_source: id_token
+        audiences: ["s:reporting"]
+        token_exchange: true
+```
 
-- its `iss` matches `issuer` or an entry in `additional_issuers`, and its
-  signature verifies against the configured provider's signing keys.
-- every `aud` value is the public client, `audience` or one of
-  `additional_audiences`;
-- any `azp`, `client_id` or `appid` claim names the client that `aud` names;
-- it carries no `scope` or `scp` claim.
+Use `issuers` to restrict a profile to a subset of the configured `issuer` and
+`additional_issuers`. If omitted, the profile uses the full list. Helix verifies
+tokens from these issuer aliases with the provider’s public signing keys. Profiles can share issuers
+or reuse a client ID across issuers as long as each issuer and client ID pair
+appears only once.
+
+Set the optional `id` to identify the profile in future authorization rules. Helix
+records it as `client_profile_id` in the auth context after authenticating a request
+with that profile. If you omit `id`, the auth context has no profile ID.
+
+The reporting service can present its ID token directly or exchange it using
+`client_id=reporting-cli`. Helix verifies the provider signature and issuer, then
+requires the token's `aud` to include the client ID. The API audience and any
+extra `audiences` configured for that profile are also allowed. Client identity
+claims must agree, and ID tokens carrying `scope` or `scp` are refused. Helix
+uses role bindings to grant permissions for ID tokens.
+
+A direct or exchange access token for a public client in the list must identify that
+client in a verified `azp`, `client_id`, or `appid` claim, target the primary
+Helix API audience, and grant the required API scopes. With
+`server_side_sessions: true` or `type: confidential`, the broker handles login.
+To start a brokered browser login with a profile from the list, pass its
+`client_id` to `/apis/auth/v2/login`. If the ID can select more than one
+issuer, pass `issuer` as well.
+
+Auth discovery returns all selectable profiles in `clients`. Each entry
+includes its `issuer` and `client_id`. When the list contains profiles, Helix
+marks exactly one with `default: true`. The CLI uses that profile for login
+when no client is specified.
+
+Helix chooses the default in this order.
+
+1. The profile configured in `public_client`.
+2. The profile configured in `confidential_client`.
+3. The first entry in `clients`, using the first issuer in that entry's
+   `issuers` list. If the entry omits `issuers`, Helix uses `auth.oidc.issuer`.
+
+To select a specific entry in the Python SDK, pass `issuer` and `client_id`
+to `select_advertised_client`. A `client_id` alone works when exactly one
+entry has that ID.
+
+If a deployment on main uses `additional_audiences` to enroll an outside ID
+token client, add that client under `clients`. Keep the access-token audience
+values in `additional_audiences`.
 
 Helix keys provider accounts by issuer and subject. Sign-ins with the same
 issuer and subject resolve to the same account. With `server_side_sessions: true`,
@@ -289,6 +343,7 @@ nemo workspaces list
 | `subject_claim` | string | JWT claim for subject (default: `sub`). |
 | `groups_claim` | string | JWT claim for groups (default: `groups`). |
 | `jwks_uri` | string | Override JWKS URI. |
+| `clients` | list of objects | Additional public or confidential profiles, identified by issuer and `client_id`. |
 | `public_client` | object | Optional public browser/device client. Holds its client ID, external endpoints, scopes, scope prefix, device-flow options, and optional `server_side_sessions` opt-in. |
 | `confidential_client` | object | Optional server-side Authorization Code + PKCE client. Holds its client ID, secret environment-variable name, public authorization endpoint, internal token endpoint, registered Helix callback, and scopes. |
 | `server_sessions` | object | Shared server-side session encryption configuration. Required for a confidential client or a public client with `server_side_sessions: true`. |
