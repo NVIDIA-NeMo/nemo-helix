@@ -33,6 +33,7 @@ from nhx.common.jobs.constants import (
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.constants import (
+    JOB_ATTEMPT_ID_LABEL,
     JOB_EXECUTION_BACKEND_LABEL,
     JOB_EXECUTION_PROFILE_LABEL,
     JOB_ID_LABEL,
@@ -40,6 +41,7 @@ from nhx.core.jobs.app.constants import (
     JOB_MANAGED_BY_LABEL,
     JOB_STEP_ID_LABEL,
     JOB_STEP_NAME_LABEL,
+    JOB_TYPE_JOB,
     JOB_TYPE_LABEL,
     JOB_TYPE_STORAGE_CLEANUP,
     JOB_UID_LABEL,
@@ -3798,8 +3800,8 @@ def test_reconcilers_sharing_a_namespace_only_delete_their_own_finished_jobs(
     batch_v1 = MagicMock()
     batch_v1.list_namespaced_job.side_effect = lambda **_: SimpleNamespace(items=list(namespace.values()))
     batch_v1.delete_namespaced_job.side_effect = lambda *, name, **_: namespace.pop(name)
-    platform_a._execution_profile_config.cleanup_completed_jobs_immediately = True
     for backend, own_step in ((platform_a, step_a), (platform_b, step_b)):
+        backend._execution_profile_config.cleanup_completed_jobs_immediately = True
         backend._batch_v1 = batch_v1
         backend._jobs = _platform_jobs_client({own_step.job: SimpleNamespace(id=own_step.id, status="completed")})
 
@@ -3840,11 +3842,38 @@ def test_check_step_is_terminal(kubernetes_job, step_status, step_id, missing_is
 
 def test_configmap_sweeper_keeps_the_configmap_of_a_step_this_platform_does_not_know(kubernetes_job):
     kubernetes_job._jobs = _platform_jobs_client({})
-
-    assert (
-        kubernetes_job._configmap_sweeper._step_is_terminal("job-a", "step1", "default", "attempt", step_id="s")
-        is False
+    old_cm = client.V1ConfigMap(
+        metadata=client.V1ObjectMeta(
+            name="other-platform-step",
+            uid="uid-1",
+            resource_version="1",
+            creation_timestamp=datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1),
+            labels={
+                JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
+                JOB_TYPE_LABEL: JOB_TYPE_JOB,
+                JOB_WORKSPACE_ID_LABEL: "default",
+                JOB_ID_LABEL: "job-a",
+                JOB_STEP_NAME_LABEL: "step1",
+                JOB_STEP_ID_LABEL: "other-step-id",
+                JOB_ATTEMPT_ID_LABEL: "attempt-1",
+            },
+        )
     )
+    sweeper = kubernetes_job._configmap_sweeper
+    sweeper._core_v1 = MagicMock()
+    sweeper._core_v1.list_namespaced_config_map.return_value = SimpleNamespace(
+        items=[old_cm], metadata=SimpleNamespace(_continue=None)
+    )
+    sweeper._core_v1.read_namespaced_config_map.return_value = old_cm
+    sweeper._core_v1.list_namespaced_pod.return_value = SimpleNamespace(items=[])
+    sweeper._batch_v1 = MagicMock()
+    sweeper._batch_v1.read_namespaced_job.side_effect = ApiException(status=404)
+    sweeper._custom_v1 = MagicMock()
+    sweeper._custom_v1.get_namespaced_custom_object.side_effect = ApiException(status=404)
+
+    sweeper.sweep()
+
+    sweeper._core_v1.delete_namespaced_config_map.assert_not_called()
 
 
 def test_scheduler_name_applied_to_pod_spec(

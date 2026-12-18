@@ -376,6 +376,9 @@ class VolcanoJobBackend(
         if self._execution_profile_config.max_retry is not None:
             volcano_job_spec["maxRetry"] = self._execution_profile_config.max_retry
 
+        if self._execution_profile_config.ttl_seconds_after_finished is not None:
+            volcano_job_spec["ttlSecondsAfterFinished"] = self._execution_profile_config.ttl_seconds_after_finished
+
         try:
             created = self._custom_v1.create_namespaced_custom_object(
                 group="batch.volcano.sh",
@@ -584,14 +587,14 @@ class VolcanoJobBackend(
             if on_progress is not None:
                 on_progress()
         for job in jobs_by_name.values():
-            # Extract job_id and step_name from labels
-            job_id = job.get("metadata", {}).get("labels", {}).get(JOB_ID_LABEL)
-            attempt_id = job.get("metadata", {}).get("labels", {}).get(JOB_ATTEMPT_ID_LABEL)
-            step_name = job.get("metadata", {}).get("labels", {}).get(JOB_STEP_NAME_LABEL)
-            workspace_id = job.get("metadata", {}).get("labels", {}).get(JOB_WORKSPACE_ID_LABEL)
+            labels = job.get("metadata", {}).get("labels", {})
+            job_id = labels.get(JOB_ID_LABEL)
+            attempt_id = labels.get(JOB_ATTEMPT_ID_LABEL)
+            step_name = labels.get(JOB_STEP_NAME_LABEL)
+            workspace_id = labels.get(JOB_WORKSPACE_ID_LABEL)
 
             # Cleanup jobs have similar labels but are of a different type, and cleanup on their own.
-            job_type = job.get("metadata", {}).get("labels", {}).get(JOB_TYPE_LABEL)
+            job_type = labels.get(JOB_TYPE_LABEL)
             if job_type is not None and job_type != JOB_TYPE_JOB:
                 continue
 
@@ -610,13 +613,22 @@ class VolcanoJobBackend(
 
             # Only delete once this platform stores the step as terminal: a step it does not know may belong
             # to another platform sharing the namespace.
-            if not self.check_step_is_terminal(
-                job=job_id,
-                step_name=step_name,
-                workspace=workspace_id,
-                attempt_id=attempt_id,
-                step_id=job.get("metadata", {}).get("labels", {}).get(JOB_STEP_ID_LABEL),
-            ):
+            try:
+                is_terminal = self.check_step_is_terminal(
+                    job=job_id,
+                    step_name=step_name,
+                    workspace=workspace_id,
+                    attempt_id=attempt_id,
+                    step_id=labels.get(JOB_STEP_ID_LABEL),
+                )
+            except Exception:
+                logger.warning(
+                    "Skipping cleanup for Volcano job because step terminal check failed",
+                    extra={"job_id": job_id, "step_name": step_name, "workspace_id": workspace_id},
+                    exc_info=True,
+                )
+                continue
+            if not is_terminal:
                 logger.debug(
                     "Skipping cleanup for job as step is not in terminal state",
                     extra={"job_id": job_id, "step_name": step_name, "workspace_id": workspace_id},

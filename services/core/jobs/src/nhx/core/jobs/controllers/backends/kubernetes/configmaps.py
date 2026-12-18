@@ -9,6 +9,7 @@ import logging
 from collections import deque
 from collections.abc import Callable
 from time import monotonic
+from typing import Protocol
 
 from kubernetes import client
 from kubernetes.client import CustomObjectsApi
@@ -92,13 +93,25 @@ def _replacement_continue(error: ApiException) -> str:
     return token if isinstance(token, str) else ""
 
 
+class StepTerminalChecker(Protocol):
+    def __call__(
+        self,
+        job: str,
+        step_name: str,
+        workspace: str,
+        attempt_id: str | None = None,
+        *,
+        step_id: str | None = None,
+    ) -> bool: ...
+
+
 class StepConfigMapSweeper:
     def __init__(
         self,
         core_v1: client.CoreV1Api,
         batch_v1: client.BatchV1Api,
         namespace: str,
-        step_is_terminal: Callable[..., bool],
+        step_is_terminal: StepTerminalChecker,
     ) -> None:
         self._core_v1 = core_v1
         self._batch_v1 = batch_v1
