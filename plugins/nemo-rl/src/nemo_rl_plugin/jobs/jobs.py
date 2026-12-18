@@ -7,16 +7,18 @@ Submit-only — executes as a 4-step ``HelixJobSpec`` (download → DPO train �
 upload → model-entity) on the platform's Kubernetes GPU cluster, where the
 training step provisions a Ray cluster.
 
-Shared scaffold (``to_spec``) lives in
-:class:`nhx.customization_common.contributor.jobs.BaseSubmitJob`. ``compile``
-stays here: it gates on the Kubernetes runtime (no local Docker fallback) and
-resolves the execution profile.
+The shared scaffold lives in
+:class:`nhx.customization_common.contributor.jobs.BaseSubmitJob`. ``to_spec`` is
+overridden to give the transform a builder client, which resolves a GRPO
+``environment_image.container_image``. ``compile`` stays here: it gates on the
+Kubernetes runtime (no local Docker fallback) and resolves the execution profile.
 """
 
 from __future__ import annotations
 
 from typing import ClassVar, Literal
 
+from nemo_builder_plugin.client import AsyncBuilderClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.jobs.api_factory import BaseJobsListFilter, HelixJobSpec
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
@@ -26,7 +28,6 @@ from nhx.customization_common.contributor.jobs import BaseSubmitJob, require_dis
 from nhx.customization_common.dry_run import DatasetRows
 from nhx.customization_common.schemas.checkpoint import CheckpointTraits, traits_from_model_spec
 from nhx.customization_common.service.platform_client import (
-    AsyncCustomizationHelixClients,
     async_customization_platform_clients_from_platform,
     fetch_model_entity,
 )
@@ -84,13 +85,23 @@ class RlJob(BaseSubmitJob[RlJobInput, RlJobOutput]):
         ]
 
     @classmethod
-    async def _transform(
+    async def to_spec(
         cls,
-        job_input: RlJobInput,
+        input_spec: BaseModel,
         workspace: str,
-        platform: AsyncCustomizationHelixClients,
+        entity_client: object,
+        async_sdk: AsyncNemoClient,
+        is_local: bool,
     ) -> RlJobOutput:
-        return await transform_input_to_output(job_input, workspace, platform)
+        """As the shared scaffold, plus a builder client to resolve an environment_image.container_image."""
+        del entity_client, is_local
+        job_input = (
+            input_spec if isinstance(input_spec, RlJobInput) else RlJobInput.model_validate(input_spec.model_dump())
+        )
+        platform = async_customization_platform_clients_from_platform(async_sdk)
+        return await transform_input_to_output(
+            job_input, workspace, platform, builder=AsyncBuilderClient.from_client(async_sdk)
+        )
 
     @classmethod
     async def compile(

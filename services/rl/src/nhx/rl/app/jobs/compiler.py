@@ -495,10 +495,17 @@ def _build_grpo_training_step_config(
                 "environment_image runs in the Gym sandbox, and this platform runs Gym unsandboxed "
                 "(NHX_RL_SANDBOXED_GYM_DEFAULT=false). Use an environment fileset instead."
             )
-        if image_environment.image not in config.gym_environment_images:
+        if image_environment.image is None:
+            raise HelixJobCompilationError(
+                f"environment_image names container image {image_environment.container_image}, which was not "
+                "resolved to a digest at submit. Submit the job again."
+            )
+        # Submit resolved a container_image from the builder's own record, so the platform built it.
+        if image_environment.container_image is None and image_environment.image not in config.gym_environment_images:
             raise HelixJobCompilationError(
                 f"environment_image {image_environment.image} is not approved on this platform. "
-                "Ask the platform operator to add it to platformConfig.rl.gym_environment_images."
+                "Ask the platform operator to add it to platformConfig.rl.gym_environment_images, or build it "
+                "with the platform's image builder and name it in environment_image.container_image."
             )
 
     recorded = traits or CheckpointTraits()

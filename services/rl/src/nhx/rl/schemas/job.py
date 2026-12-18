@@ -874,14 +874,26 @@ ENVIRONMENT_DESCRIPTION = "Environment fileset reference. A GRPO job sets this o
 class GymEnvironmentImage(RlSchema):
     """A NeMo Gym environment built into a container image, which the job's Gym sandbox runs."""
 
-    image: str = Field(
+    image: str | None = Field(
+        default=None,
         pattern=PINNED_IMAGE_REF_PATTERN,
         description=(
             "Image pinned by digest (registry/repo@sha256:<64 hex>), built FROM the nhx-gym-host-rl image of "
             f"this release with the environment's servers under {GYM_IMAGE_TREE} and their venvs prefetched. "
-            "The platform operator approves it in platformConfig.rl.gym_environment_images."
+            "The platform operator approves it in platformConfig.rl.gym_environment_images. Set this or "
+            "container_image; for a container_image, submit sets it to the image the builder recorded."
         ),
         examples=["nvcr.io/my-org/math-env@sha256:" + "0" * 64],
+    )
+    container_image: str | None = Field(
+        default=None,
+        pattern=r"^([^/]+/)?[^/]+$",
+        description=(
+            "The same image built by the platform's image builder: its ContainerImage name, 'name' or "
+            "'workspace/name'. Submit pins image to the digest the builder recorded, and the image needs no "
+            "operator approval. Set this or image."
+        ),
+        examples=["math-env-1"],
     )
     config_paths: list[str] = Field(
         min_length=1,
@@ -905,6 +917,12 @@ class GymEnvironmentImage(RlSchema):
             if not path or path.startswith(("/", "\\")) or ".." in path.split("/"):
                 raise ValueError(f"config_paths entry must be relative and contained: {path!r}")
         return paths
+
+    @model_validator(mode="after")
+    def _names_an_image(self) -> Self:
+        if self.image is None and self.container_image is None:
+            raise ValueError("environment_image needs image or container_image")
+        return self
 
 
 class RlJobOutput(RlSchema):

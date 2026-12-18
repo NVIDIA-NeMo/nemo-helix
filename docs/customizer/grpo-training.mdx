@@ -280,7 +280,7 @@ RUN gym env prefetch \
       "++uv_venv_dir=${NEMO_GYM_VENV_DIR}" "++uv_cache_dir=${UV_CACHE_DIR}"
 ```
 
-The platform operator approves each image by digest in `rl.gym_environment_images` (see [Cluster prerequisites](#cluster-prerequisites)). A job naming an image that is not pinned by digest, or not on that list, fails at submit.
+The platform operator approves each image by digest in `rl.gym_environment_images` (see [Cluster prerequisites](#cluster-prerequisites)). A job naming an image that is not pinned by digest, or not on that list, fails at submit. An image Builder built needs no approval: see [Build the image with Builder](#build-the-image-with-builder).
 
 Then set `environment_image` in place of `environment`:
 
@@ -302,6 +302,36 @@ Then set `environment_image` in place of `environment`:
 `config_paths` are relative to the image's Gym tree. Unlike a FileSet package, an image ships no `policy_model` server of its own, so include a policy model config such as Gym's `vllm_model_for_training.yaml`, as above. The image runs offline unless the operator enables `rl.sandbox_allow_internet`.
 
 `nhx-gym-host-rl` itself, once approved, can be the environment image for one of Gym's built-in environments, such as `math_with_judge`. It prebuilds only the policy model server's venv, so the environment's servers install when the job starts, which needs `rl.sandbox_allow_internet`. To run offline, build your own image and prefetch them.
+
+### Build the image with Builder
+
+If your operator enabled Builder (`builder.enabled: true` in the Helm values), the platform can build the image for you. Upload the Dockerfile above, with everything it copies, to a FileSet, and submit a build:
+
+```bash
+curl -s -X POST "$NHX_BASE_URL/apis/builder/v2/workspaces/default/builds" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "math-env",
+    "revision": 1,
+    "build_specs": [
+      {"source": {"fileset": "math-env-context"}, "output": {"repository": "envs/math", "tag": "v1"}}
+    ]
+  }'
+```
+
+The response names the image, `math-env-1`. Once `GET /apis/builder/v2/workspaces/default/container-images/math-env-1` reports `"status": "ready"`, name it in `container_image` instead of `image`:
+
+```json
+"environment_image": {
+  "container_image": "math-env-1",
+  "config_paths": [
+    "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml",
+    "resources_servers/my_server/configs/my_server.yaml"
+  ]
+}
+```
+
+Submit pins the job to the digest Builder recorded for that image, so the image needs no entry in `rl.gym_environment_images`. To name an image in another workspace, write `workspace/name`; you need access to that workspace's images. The sandbox pulls the image from Builder's registry, so the cluster's nodes must be able to pull from it.
 
 ## Prompt dataset format
 
@@ -657,7 +687,7 @@ GRPO fails at submit, before any GPU is claimed, unless the platform operator ha
 | `rl.job_storage_pvc_claim`                                         | The claim the Gym sandbox mounts to read the environment and dataset. The Helm chart sets this to its job-storage PVC. Set it yourself only outside Helm, or when job storage uses a different claim                              |
 | `rl.sandbox_allow_internet`                                        | Needed whenever an environment's venv build has to reach a package index — every `native-v1` package and any wheels package whose closure is incomplete. Converter-built `adapter-wheels-v1` packages do not need it at job start |
 | `rl.sandbox_public_dns_allow`                                      | Extra hosts, consulted only when the above is on. The built-in allowance covers `*.com` and `*.org`, so a host on another TLD (for example `hub.primeintellect.ai`) must be named                                                  |
-| `rl.gym_environment_images`                                        | Environment images jobs may name in `environment_image`, each pinned by digest (`registry/repo@sha256:<64 hex>`). Empty, the default, approves none                                                                                 |
+| `rl.gym_environment_images`                                        | Environment images jobs may name in `environment_image`, each pinned by digest (`registry/repo@sha256:<64 hex>`). Empty, the default, approves none. Images Builder built need no entry                                         |
 | `rl.gym_runtime_image`                                             | The image the Gym sandbox runs for FileSet environments. Defaults to the release's `nhx-gym-host-rl`. The sandbox starts with that image's launcher, `/opt/gym-host-venv/bin/sandboxed-gym-host`, so build a replacement `FROM` it |
 
 Each key can also be overridden with an environment variable. Submit errors use those names: `NHX_SANDBOX_CLUSTER_CAPABLE`, `NHX_RL_JOB_STORAGE_PVC_CLAIM`, `NHX_RL_SANDBOX_ALLOW_INTERNET`, `NHX_RL_SANDBOX_PUBLIC_DNS_ALLOW`, `NHX_RL_GYM_ENVIRONMENT_IMAGES`, and `NHX_RL_GYM_RUNTIME_IMAGE`.

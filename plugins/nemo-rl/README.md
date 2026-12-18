@@ -29,7 +29,8 @@ Thin contributor layer only — the heavy compile glue and container tasks live 
   using any environment you author, in any of the three packaging formats described
   in Environments section below, or as `environment_image`: a container image built
   `FROM` `nhx-gym-host-rl`, pinned by digest and approved in
-  `NHX_RL_GYM_ENVIRONMENT_IMAGES`.
+  `NHX_RL_GYM_ENVIRONMENT_IMAGES`, or built by the platform's Builder and named in
+  `environment_image.container_image`, which submit pins to the recorded digest.
 - **GRPO sandboxed mode** defaults from platform config (`sandboxed_gym_default=true`).
   Compile fails closed when OpenSandbox is unavailable (set
   `NHX_PLATFORM_SANDBOX_CLUSTER_CAPABLE=true` once installed) or when

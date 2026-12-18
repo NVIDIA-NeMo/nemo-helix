@@ -89,7 +89,8 @@ class RlConfig(create_service_config_class("rl")):  # type: ignore[misc]  # ty: 
         description=(
             "Gym environment images GRPO jobs may name in environment_image, each pinned by "
             "digest (registry/repo@sha256:<64 hex>). A job's image must match an entry exactly. "
-            "Empty, the default, approves none. Operator-scoped: jobs cannot set it."
+            "Empty, the default, approves none. Images the platform's image builder built, named in "
+            "environment_image.container_image, need no entry. Operator-scoped: jobs cannot set it."
         ),
     )
 

@@ -8,9 +8,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
+import httpx
 import pytest
-from nemo_rl_plugin.environment import check_environment_package
+from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_rl_plugin.environment import check_environment_package, resolve_environment_image
 from nhx.customization_common.service.platform_client import AsyncCustomizationHelixClients
+from nhx.rl.schemas import GymEnvironmentImage
 
 ADAPTER_MANIFEST = b"""
 format: adapter-wheels-v1
@@ -129,8 +132,14 @@ IMAGE_ENV = {
         ("grpo", None, None, "exactly one of environment"),
         ("grpo", "default/env", IMAGE_ENV, "exactly one of environment"),
         ("dpo", None, IMAGE_ENV, "applies only to GRPO"),
+        (
+            "grpo",
+            None,
+            {"container_image": "math-env-1", "config_paths": IMAGE_ENV["config_paths"]},
+            "needs the platform's image builder",
+        ),
     ],
-    ids=["fileset", "image", "neither", "both", "dpo-image"],
+    ids=["fileset", "image", "neither", "both", "dpo-image", "builder-image-without-builder"],
 )
 async def test_transform_takes_one_grpo_environment(
     monkeypatch: pytest.MonkeyPatch,
@@ -167,3 +176,66 @@ async def test_transform_takes_one_grpo_environment(
     assert output.environment == environment
     assert output.environment_image == spec.environment_image
     assert environment_checks.await_count == (2 if environment else 0)
+
+
+BUILT_REF = "registry.example.com/default/math-env@sha256:" + "c" * 64
+
+
+def _builder(record: object) -> Mock:
+    builder = Mock()
+    if isinstance(record, Exception):
+        builder.get_container_image = AsyncMock(side_effect=record)
+    else:
+        builder.get_container_image = AsyncMock(return_value=Mock(data=Mock(return_value=record)))
+    return builder
+
+
+@pytest.mark.parametrize(
+    ("environment_image", "record", "pinned", "error"),
+    [
+        (
+            {"container_image": "math-env-1"},
+            SimpleNamespace(status="ready", image_ref=BUILT_REF, status_detail=None),
+            BUILT_REF,
+            None,
+        ),
+        (
+            {"container_image": "team/math-env-1"},
+            SimpleNamespace(status="ready", image_ref=BUILT_REF, status_detail=None),
+            BUILT_REF,
+            None,
+        ),
+        (
+            {"container_image": "math-env-1"},
+            SimpleNamespace(status="pending", image_ref=None, status_detail=None),
+            None,
+            "is pending, not ready",
+        ),
+        (
+            {"container_image": "math-env-1"},
+            NotFoundError(httpx.Response(404, json={"detail": "missing"})),
+            None,
+            "not found in workspace 'default'",
+        ),
+        ({"container_image": "math-env-1", "image": IMAGE_ENV["image"]}, None, None, "not both"),
+    ],
+    ids=["ready", "other-workspace", "pending", "missing", "both"],
+)
+async def test_a_container_image_is_pinned_to_the_builders_record(
+    environment_image: dict, record: object, pinned: str | None, error: str | None
+) -> None:
+    """Submit takes the digest from the builder's own record, never from the job."""
+    image = GymEnvironmentImage.model_validate({**environment_image, "config_paths": IMAGE_ENV["config_paths"]})
+    builder = _builder(record)
+
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            await resolve_environment_image(builder, image, "default")
+        return
+    resolved = await resolve_environment_image(builder, image, "default")
+
+    workspace, _, name = environment_image["container_image"].rpartition("/")
+    builder.get_container_image.assert_awaited_once_with(workspace=workspace or "default", name=name)
+    assert resolved.image == pinned
+    assert resolved.container_image == f"{workspace or 'default'}/{name}"
+    assert resolved.config_paths == IMAGE_ENV["config_paths"]
