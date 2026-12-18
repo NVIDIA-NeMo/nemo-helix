@@ -16,6 +16,12 @@
       "synthetic": "Jordan Lee"
     }
   ],
+  "classifications": [
+    {
+      "label": "full_name",
+      "category": "direct_identifier"
+    }
+  ],
   "domain": "OTHER",
   "domain_confidence": 1.0,
   "sensitivity_disposition": [
