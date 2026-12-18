@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from shutil import which
 
+from httpx import AsyncClient, HTTPError
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymRuntimeConfig
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,36 @@ def gym_executable() -> str:
             "ships its own requirements.txt, installed from that server's directory."
         )
     return resolved
+
+
+# Gym prefixes child output with "(instance)". Only the supervisor's own Uvicorn
+# announcement identifies the head, which may have moved after a bind conflict.
+_HEAD_BIND = re.compile(r"^INFO:\s+Uvicorn running on http://([\w.-]+|\[[\da-fA-F:]+\]):(\d+)\s", re.MULTILINE)
+
+
+def bound_head(text: str) -> tuple[str, int] | None:
+    """Use the last head binding before Gym announces that its components have started."""
+    ready = re.search(r"^All \d+ / \d+ servers ready!", text, re.MULTILINE)
+    if not ready:
+        return None
+    bindings = _HEAD_BIND.findall(text, 0, ready.start())
+    if not bindings:
+        raise RuntimeError(
+            "Gym started its components without reporting the head server address. "
+            "Check the Uvicorn startup line in gym_env.log and the installed Gym version."
+        )
+    host, port = bindings[-1]
+    return {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(host, host), int(port)
+
+
+async def head_ready(host: str, port: int) -> bool:
+    """Gym marks the head ready only after its upstream model endpoints answer."""
+    async with AsyncClient(trust_env=False, timeout=2.0) as client:
+        try:
+            response = await client.get(f"http://{host}:{port}/readyz")
+            return response.status_code == 200 and response.json() == {"status": "ok"}
+        except (HTTPError, ValueError):
+            return False
 
 
 _PENDING_SERVERS_RE = re.compile(r"(\d+)\s*/\s*(\d+) servers ready\. Waiting for servers to spin up: \[([^\]]*)\]")
