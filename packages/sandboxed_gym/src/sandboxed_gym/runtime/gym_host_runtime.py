@@ -806,11 +806,7 @@ def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_pat
         )
 
     # Server venvs Gym builds next resolve from this wheelhouse only.
-    server_wheelhouse = package.server_wheelhouse_path
     os.environ[UV_FIND_LINKS_ENV_KEY] = ",".join(map(str, _server_find_links(package)))
-    if server_wheelhouse is not None and not any(os.environ.get(key) for key in UV_INDEX_ENV_KEYS):
-        # Naming an index makes Gym install each locked server through ``--find-links`` (see above).
-        os.environ[UV_DEFAULT_INDEX_ENV_KEY] = DEFAULT_PACKAGE_INDEX_URL
 
     # Offline unless the payload set UV_OFFLINE=0 for allow_internet. A value already in the
     # environment wins, including an operator's own setting from the image.
@@ -821,6 +817,18 @@ def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_pat
         )
     else:
         os.environ[UV_OFFLINE_ENV_KEY] = "1"
+
+    if (pool := package.server_wheelhouse_path) is not None:
+        # Gym needs a named index to select its hash-checked `uv pip install` path.
+        # Offline uv can still prefer cached *index metadata* over find-links, then
+        # fail to fetch an uncached remote wheel. Name only a local index in this mode;
+        # UV_FIND_LINKS above supplies the flat artifact directories.
+        if os.environ[UV_OFFLINE_ENV_KEY].lower() in {"1", "true"}:
+            for key in UV_INDEX_ENV_KEYS:
+                os.environ.pop(key, None)
+            os.environ[UV_DEFAULT_INDEX_ENV_KEY] = pool.as_uri()
+        elif not any(os.environ.get(key) for key in UV_INDEX_ENV_KEYS):
+            os.environ[UV_DEFAULT_INDEX_ENV_KEY] = DEFAULT_PACKAGE_INDEX_URL
 
     # Gym starts agent and resource servers as child Python processes. Prepend the wheel target so
     # those processes can import the environment's vendored dependencies.
