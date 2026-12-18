@@ -580,6 +580,24 @@ def test_submit_reads_the_spec_file_once(submitting, monkeypatch, tmp_path):
     assert "--spec-file '<spec file>'" in result.output  # the stream's path is gone by then
 
 
+def test_submit_rejects_flat_runner_fields_in_a_saved_spec(submitting, tmp_path):
+    spec = tmp_path / "run.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "spec": {"tasks": STORED, "target": {"kind": "harbor", "agent_name": "oracle"}},
+                "execution": {},
+            }
+        )
+    )
+
+    result = submitting.invoke("--spec-file", str(spec))
+
+    assert result.exit_code == 1, result.output
+    assert "target.source" in result.output
+    assert submitting.bodies == submitting.published == submitting.posts == []
+
+
 def test_a_spec_file_alone_is_read_once(submitting, monkeypatch, tmp_path):
     """With no source or --taskset, the spec's taskset is selected from the same read as the request."""
     spec = tmp_path / "run.json"

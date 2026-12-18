@@ -1235,8 +1235,7 @@ def test_gym_target_validation_error_does_not_echo_rejected_secret() -> None:
     with pytest.raises(ValidationError, match="env_vars and env_secrets") as excinfo:
         GymRunnerTarget.model_validate(
             {
-                "agent": "simple_agent",
-                "agent_config": "config.yaml",
+                "source": {"component": "simple_agent", "config": "config.yaml"},
                 "resources_server": "mcqa",
                 "env_secrets": {"KEY": "ws/key"},
                 "env_vars": {"KEY": "LEAKME"},
