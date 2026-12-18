@@ -558,7 +558,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
 
     def preemption_reason(self, step: HelixJobStepWithContext, job: V1Job) -> str | None:
         """Why the scheduler took an active step's pods away, or None (it records an ``Evict`` PodGroup event)."""
-        if step.status != HelixJobStatus.ACTIVE or not self._execution_profile_config.scheduler_name:
+        if step.status not in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE):
+            return None
+        if not self._execution_profile_config.scheduler_name:
             return None
         if job.metadata is None or job.status is None:
             return None

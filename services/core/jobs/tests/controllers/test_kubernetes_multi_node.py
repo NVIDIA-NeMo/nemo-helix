@@ -515,9 +515,12 @@ def _evict_events(kube, step) -> None:
 
 
 @pytest.mark.parametrize("removed", [False, True], ids=["pods deleting", "pod already removed"])
-def test_evicted_pods_pause_the_step_for_automatic_resume(cluster, kube, test_step_active, removed):
+@pytest.mark.parametrize("started", ["active", "pending"], ids=["seen running", "evicted before first sync"])
+def test_evicted_pods_pause_the_step_for_automatic_resume(
+    cluster, kube, test_step_active, test_step_pending, removed, started
+):
     """The Job controller fails the Job when a pod is lost, so the Evict event may be the only evidence left."""
-    step = _preemptible_step(test_step_active)
+    step = _preemptible_step(test_step_active if started == "active" else test_step_pending)
     _evict_events(kube, step)
     pods, job = (
         ([_pod(1, "Failed", exit_code=137)], _failed_job(step))

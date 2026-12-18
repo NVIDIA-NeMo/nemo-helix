@@ -37,6 +37,7 @@ from nhx.core.jobs.app.constants import (
     STOPPED_AT,
     STORAGE_RECLAIMED_AT,
     STORAGE_SWEPT_AT,
+    USER_PAUSED,
 )
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.app.lifecycle import (
@@ -292,8 +293,11 @@ class JobReconciler(HeartbeatMixin, Controller):
 
     def _resume_if_preempted(self, step: HelixJobStepWithContext, updated: HelixJobStepResponse) -> None:
         """Resume a step that just paused because the scheduler preempted it (``max_preemptions`` bounds this)."""
-        if updated.status != HelixJobStatus.PAUSED or (updated.status_details or {}).get(PAUSE_REASON) != (
-            PAUSE_REASON_PREEMPTED
+        details = updated.status_details or {}
+        if (
+            updated.status != HelixJobStatus.PAUSED
+            or details.get(PAUSE_REASON) != PAUSE_REASON_PREEMPTED
+            or details.get(USER_PAUSED)
         ):
             return
         try:

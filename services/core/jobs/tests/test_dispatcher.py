@@ -4771,4 +4771,4 @@ async def test_pausing_a_preempted_step_keeps_it_paused(
 
     stored = await mock_store.get_by_id(HelixJobStep, step.id)
     assert stored.status == HelixJobStatus.PAUSING
-    assert "pause_reason" not in stored.status_details
+    assert (stored.status_details["pause_reason"], stored.status_details["user_paused"]) == ("preempted", True)

@@ -228,14 +228,15 @@ def hold_sigterm_for_pause(
         jobs = JobsClient.from_client(owned_client).with_options(timeout=_POLL_TIMEOUT)
     try:
         started = clock()
+        status = HelixJobStatus.ACTIVE
         while not training_exited():
             try:
                 status = (
                     jobs.get_job_step(name=job_ctx.step, workspace=job_ctx.workspace, job=job_ctx.job_id).data().status
                 )
             except Exception as e:
+                # Keep a confirmed pause through a failed read. Otherwise the step still counts as active.
                 logger.warning(f"Could not read the step status after SIGTERM: {e}")
-                status = HelixJobStatus.ACTIVE
             if status == HelixJobStatus.ACTIVE:
                 if clock() - started >= detect_seconds:
                     return False

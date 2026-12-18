@@ -53,6 +53,7 @@ from nhx.core.jobs.app.constants import (
     PAUSE_REASON,
     PREEMPTION_COUNT,
     STORAGE_RECLAIMED_AT,
+    USER_PAUSED,
 )
 from nhx.core.jobs.app.lifecycle import (
     attempt_can_transition,
@@ -1378,6 +1379,7 @@ class JobDispatcher:
             if status == HelixJobStatus.RESUMING:
                 clear_image_comparison(step_to_save.status_details)
                 step_to_save.status_details.pop(PAUSE_REASON, None)
+                step_to_save.status_details.pop(USER_PAUSED, None)
             if status_details:
                 step_to_save.status_details = self._update_status_details_object(
                     step_to_save.status_details, status_details
@@ -2050,7 +2052,7 @@ class JobDispatcher:
                 job_entity, workspace, [HelixJobStatus.PAUSING, HelixJobStatus.PAUSED]
             )
             if already_pausing is not None:
-                await self._forget_pause_reason(job_entity, already_pausing)
+                await self._keep_user_pause(job_entity, already_pausing)
                 operations_counter.add(1, attributes={"operation": "pause_job"})
                 return create_platform_job_response(job_entity, attempt)
             raise JobOperationConflictError(f"Cannot pause job '{job_entity.name}': the job is {attempt.status.value}.")
@@ -2065,15 +2067,16 @@ class JobDispatcher:
 
         # The lifecycle stamp writes pause_requested_at, which starts the pause deadline.
         _, updated_attempt = await self.update_job_status_from_step(active_or_pending_step, HelixJobStatus.PAUSING)
+        await self._keep_user_pause(job_entity, active_or_pending_step)  # a preemption report may have landed first
         operations_counter.add(1, attributes={"operation": "pause_job"})
         return create_platform_job_response(job_entity, updated_attempt)
 
-    async def _forget_pause_reason(self, job: HelixJob, step: HelixJobStep) -> None:
-        """Keep a step the user paused paused: drop the scheduler's reason, which the reconciler resumes on."""
+    async def _keep_user_pause(self, job: HelixJob, step: HelixJobStep) -> None:
+        """Mark a user's pause of a preempted step. The reason stays, since it explains a SIGKILL exit."""
         async with _get_job_mutation_lock(job.name, job.workspace):
             current = await self.store.get_by_id(HelixJobStep, step.id)
-            if PAUSE_REASON in current.status_details:
-                current.status_details.pop(PAUSE_REASON)
+            if PAUSE_REASON in current.status_details and not current.status_details.get(USER_PAUSED):
+                current.status_details[USER_PAUSED] = True
                 await self.store.update(current)
 
     async def resume_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:

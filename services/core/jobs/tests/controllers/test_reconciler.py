@@ -1567,6 +1567,7 @@ def test_rerun_recovery_excludes_initial_attempts_before_pagination(backend_regi
         (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, False, True),
         (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, True, True),  # 409: the user moved on
         (HelixJobStatus.PAUSED, {}, False, False),  # the user paused it
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted", "user_paused": True}, False, False),
         (HelixJobStatus.PAUSING, {"pause_reason": "preempted"}, False, False),  # still saving its checkpoint
     ],
 )

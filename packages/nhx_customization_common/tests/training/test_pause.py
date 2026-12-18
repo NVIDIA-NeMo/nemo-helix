@@ -210,6 +210,13 @@ def test_sigterm_waits_while_the_step_is_pausing_or_about_to_be():
     assert now[0] >= 1800
 
 
+def test_sigterm_keeps_waiting_through_failed_reads_once_the_pause_was_seen():
+    held, now = _hold(_Jobs(HelixJobStatus.PAUSING, RuntimeError("api down")), exits_after=1800, detect_seconds=10)
+
+    assert held
+    assert now[0] >= 1800
+
+
 @pytest.mark.parametrize(
     "jobs", [_Jobs(HelixJobStatus.ACTIVE), _Jobs(RuntimeError("api down")), _Jobs(HelixJobStatus.CANCELLING)]
 )

@@ -55,6 +55,8 @@ KAI_POD_GROUP_API_VERSION = "scheduling.run.ai/v2alpha2"
 PAUSE_REQUESTED_AT = "pause_requested_at"
 PAUSE_REASON = "pause_reason"
 PAUSE_REASON_PREEMPTED = "preempted"
+# Set when the user pauses a step the scheduler preempted, so it is not resumed automatically.
+USER_PAUSED = "user_paused"
 PREEMPTION_COUNT = "preemption_count"
 RESUMED_AT = "resumed_at"
 STOPPED_AT = "stopped_at"
