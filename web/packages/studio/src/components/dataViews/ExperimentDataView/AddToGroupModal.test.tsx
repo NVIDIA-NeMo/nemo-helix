@@ -176,4 +176,23 @@ describe('AddToGroupModal', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Alpha benchmarks' })).not.toBeInTheDocument();
   });
+  it('leaves create mode when an existing group is chosen after "Create new experiment"', async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    const trigger = screen.getByRole('combobox', { name: /experiment/i });
+    await user.click(trigger);
+    await user.click(await screen.findByRole('option', { name: /create new experiment/i }));
+    // The action never becomes the Select's value; it only switches the modal into create mode.
+    expect(trigger).toHaveTextContent('New experiment');
+    expect(screen.getByRole('textbox', { name: /^name$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create & add' })).toBeDisabled();
+
+    await user.click(trigger);
+    await user.click(await screen.findByRole('option', { name: 'Beta benchmarks' }));
+
+    expect(trigger).toHaveTextContent('Beta benchmarks');
+    expect(screen.queryByRole('textbox', { name: /^name$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+  });
 });

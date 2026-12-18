@@ -479,36 +479,48 @@ describe('ControlledSearchableSelect', () => {
     });
   });
 
-  describe('listFooter', () => {
-    it('should render footer and close the menu when footer action runs close()', async () => {
+  describe('actions', () => {
+    it('should run the action and close the menu without changing the value', async () => {
       const user = userEvent.setup();
-      const onFooterClick = vi.fn();
+      const onSelect = vi.fn();
+      const onChange = vi.fn();
       renderWithForm(
         <ControlledSearchableSelect
           options={defaultOptions}
           useControllerProps={{ name: 'fruit' }}
-          listFooter={({ close }) => (
-            <button
-              type="button"
-              onClick={() => {
-                onFooterClick();
-                close();
-              }}
-            >
-              Add new
-            </button>
-          )}
+          onChange={onChange}
+          actions={[{ children: 'Add new', onSelect }]}
         />
       );
 
       await user.click(await screen.findByRole('combobox'));
-      expect(await screen.findByRole('button', { name: 'Add new' })).toBeInTheDocument();
+      await user.click(await screen.findByRole('option', { name: 'Add new' }));
 
-      await user.click(screen.getByRole('button', { name: 'Add new' }));
-      expect(onFooterClick).toHaveBeenCalled();
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onChange).not.toHaveBeenCalled();
       await waitFor(() => {
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
       });
+      expect(screen.getByRole('combobox')).toHaveTextContent('Select an option');
+    });
+
+    it('should keep actions visible while the search filters out every option', async () => {
+      const user = userEvent.setup();
+      renderWithForm(
+        <ControlledSearchableSelect
+          options={defaultOptions}
+          useControllerProps={{ name: 'fruit' }}
+          searchDebounceMs={0}
+          emptyMessage="No fruit found"
+          actions={[{ children: 'Add new', onSelect: vi.fn() }]}
+        />
+      );
+
+      await user.click(await screen.findByRole('combobox'));
+      await user.type(await screen.findByTestId('fruit-search'), 'zzz');
+
+      expect(await screen.findByText('No fruit found')).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Add new' })).toBeInTheDocument();
     });
   });
 });

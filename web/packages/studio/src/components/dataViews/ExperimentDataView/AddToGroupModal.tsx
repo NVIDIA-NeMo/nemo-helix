@@ -15,8 +15,9 @@ import {
   useListExperiments,
 } from '@nemo/sdk/generated/platform/experiments';
 import {
-  Flex,
   FormField,
+  MenuSection,
+  SelectAction,
   SelectContent,
   SelectItem,
   SelectListbox,
@@ -39,10 +40,6 @@ import { AxiosError } from 'axios';
 import { type FC, type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useForm, type SubmitHandler } from 'react-hook-form';
 
-// Sentinel Select value for the "create a new group" affordance. Reserved so it can't collide with a
-// real group id (group ids are entity ids, never this literal).
-const CREATE_NEW = '__create_new__';
-
 export interface AddToGroupModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   /** Called after the selected evaluations are successfully added (e.g. to clear the row selection). */
   onSuccess?: () => void;
@@ -53,8 +50,8 @@ export interface AddToGroupModalProps extends Pick<FormModalProps, 'open' | 'onC
 
 /**
  * Adds one or more selected evaluations to another Experiment. Offers the workspace's groups in a
- * dropdown — excluding groups every selected evaluation already belongs to — plus a "Create new group"
- * option that reveals a name/description sub-form. On submit it either adds the evaluations to the
+ * dropdown — excluding groups every selected evaluation already belongs to — plus a "Create new
+ * experiment" action that clears the selection and reveals a name/description sub-form. On submit it either adds the evaluations to the
  * chosen group, or creates the group first and then adds them, then refreshes the board and toasts.
  *
  * Membership is owned by the evaluation side (there's no atomic "create group with evaluations"
@@ -72,7 +69,8 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
   const toast = useToast();
   const queryClient = useQueryClient();
   const [selectedGroupId, setSelectedGroupId] = useState('');
-  const isCreating = selectedGroupId === CREATE_NEW;
+  // Create mode is entered through the Select's action row, which never becomes the Select's value.
+  const [isCreating, setIsCreating] = useState(false);
   // Default sort is a single `sort`-param string driven by a custom control (not a registered RHF
   // input), so it's managed here and merged into the create payload (mirrors ExperimentCreateModal).
   const [defaultSort, setDefaultSort] = useState<string>(DEFAULT_SORT);
@@ -93,6 +91,7 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
   useEffect(() => {
     if (open) {
       setSelectedGroupId('');
+      setIsCreating(false);
       setDefaultSort(DEFAULT_SORT);
       reset();
     }
@@ -238,7 +237,7 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
       disabled={busy}
       loading={busy}
       // Nothing chosen yet, or the create sub-form isn't valid (e.g. empty/invalid name).
-      submitDisabled={!selectedGroupId || (isCreating && !isValid)}
+      submitDisabled={isCreating ? !isValid : !selectedGroupId}
       onSubmit={onSubmit}
       onClose={onClose}
       open={open}
@@ -248,34 +247,44 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
         <FormField slotLabel="Experiment">
           <SelectRoot
             value={selectedGroupId}
-            onValueChange={setSelectedGroupId}
+            onValueChange={(groupId) => {
+              setSelectedGroupId(groupId);
+              setIsCreating(false);
+            }}
             disabled={busy || isLoading}
           >
             <SelectTrigger
               className="w-full"
-              placeholder={isLoading ? 'Loading experiments…' : 'Select or create an experiment'}
+              placeholder={
+                isLoading
+                  ? 'Loading experiments…'
+                  : isCreating
+                    ? 'New experiment'
+                    : 'Select or create an experiment'
+              }
               aria-label="Experiment"
-              renderValue={(v) => {
-                if (v === CREATE_NEW) {
-                  return 'Create new experiment';
-                }
-                return typeof v === 'string' && v ? (groupNameById.get(v) ?? undefined) : undefined;
-              }}
+              renderValue={(v) =>
+                typeof v === 'string' && v ? (groupNameById.get(v) ?? undefined) : undefined
+              }
             />
             <SelectContent className="w-(--radix-popper-anchor-width)">
               <SelectListbox>
+                <MenuSection>
+                  <SelectAction
+                    slotStart={<Add className="size-4" />}
+                    onSelect={() => {
+                      setSelectedGroupId('');
+                      setIsCreating(true);
+                    }}
+                  >
+                    Create new experiment
+                  </SelectAction>
+                </MenuSection>
                 {groups.map((group) => (
                   <SelectItem key={group.id} value={group.id}>
                     {group.name}
                   </SelectItem>
                 ))}
-                {/* "Create new" sits at the bottom of the list, matching the workspace dropdown. */}
-                <SelectItem value={CREATE_NEW}>
-                  <Flex gap="density-sm" align="center">
-                    <Add className="size-4" />
-                    Create new experiment
-                  </Flex>
-                </SelectItem>
               </SelectListbox>
             </SelectContent>
           </SelectRoot>
