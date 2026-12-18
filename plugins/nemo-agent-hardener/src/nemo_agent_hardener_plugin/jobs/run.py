@@ -600,8 +600,8 @@ class AgentHardenerRunJob(NemoJob):
         else:
             hitlog_fileset = _live_hitlog_fileset(config, sdk, ctx, artifact_capture)
 
-        # A validate-only run generates no mitigations (defenders: []); it produces the sanity-check
-        # validation.json instead. A normal hardening run produces the mitigations artifact.
+        # A validate-only run generates no mitigations (defenders: []). A normal hardening run produces the
+        # mitigations artifact. Both save validation.json, the run's per-item attack and benign results.
         if validate_only:
             _save_validation(ctx, artifact_capture)
             # Also persist the exact composed workflow that was validated, so the Harden tab can recover it
@@ -609,6 +609,7 @@ class AgentHardenerRunJob(NemoJob):
             _save_composed_guardrails(ctx, config.get("defense_guardrails"))
         elif not config.get("stop_after_synth"):
             _save_mitigations(ctx, artifact_capture)
+            _save_validation(ctx, artifact_capture)
 
         # Finalize the up-front record (service path) or create one now (one-shot). Preserve source_run from
         # the config so a validate-only sanity check stays linked to its harden run (the update replaces the
