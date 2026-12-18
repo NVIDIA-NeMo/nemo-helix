@@ -49,10 +49,13 @@ class AuthorizedHttpClient:
         self._http = platform._client
 
     def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        headers = self._platform.request_headers(kwargs.pop("headers", None), url=url)
+        resolved = self._platform._resolve_url(url)
+        headers = self._platform._merge_request_headers(kwargs.pop("headers", None))
+        self._platform._require_authorization_endpoint(raw_url=url, resolved_url=resolved, headers=headers)
+        headers = self._platform._authorized_headers(headers)
         if headers is not None:
             kwargs["headers"] = headers
-        return getattr(self._http, method.lower())(url, **kwargs)
+        return getattr(self._http, method.lower())(resolved, **kwargs)
 
     def get(self, url: str, **kwargs: Any) -> httpx.Response:
         return self.request("GET", url, **kwargs)
@@ -75,10 +78,13 @@ class AsyncAuthorizedHttpClient:
         self._http = platform._client
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        headers = await self._platform.request_headers(kwargs.pop("headers", None), url=url)
+        resolved = self._platform._resolve_url(url)
+        headers = self._platform._merge_request_headers(kwargs.pop("headers", None))
+        self._platform._require_authorization_endpoint(raw_url=url, resolved_url=resolved, headers=headers)
+        headers = await self._platform._authorized_headers(headers)
         if headers is not None:
             kwargs["headers"] = headers
-        return await getattr(self._http, method.lower())(url, **kwargs)
+        return await getattr(self._http, method.lower())(resolved, **kwargs)
 
     async def get(self, url: str, **kwargs: Any) -> httpx.Response:
         return await self.request("GET", url, **kwargs)

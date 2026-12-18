@@ -258,11 +258,15 @@ def _rewrite_options_uris(
 _PLATFORM_IGW_PATH_MARKER = "/apis/inference-gateway/"
 
 
-def _origin(url: str) -> tuple[str, str] | None:
-    parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
+def _origin(url: str) -> tuple[str, str, int] | None:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+            return None
+        port = parts.port
+    except ValueError:
         return None
-    return parts.scheme, parts.netloc.lower()
+    return parts.scheme, parts.hostname, port if port is not None else (443 if parts.scheme == "https" else 80)
 
 
 def _is_platform_gateway_uri(uri: object) -> bool:

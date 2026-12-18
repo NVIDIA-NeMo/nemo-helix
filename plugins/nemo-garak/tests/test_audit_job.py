@@ -1471,11 +1471,12 @@ def _run_with_target_uri(tmp_path: Path, monkeypatch, uri: str, proxy: _FakeProx
 
 
 class TestGatewayJobIdentity:
+    @pytest.mark.parametrize("uri", [_IGW_URI, _IGW_URI.replace(_PLATFORM, f"{_PLATFORM}:443")])
     def test_platform_gateway_target_is_routed_through_proxy(
-        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch, uri: str
     ) -> None:
         proxy = _FakeProxy(_PROXY)
-        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, _IGW_URI, proxy)
+        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, uri, proxy)
 
         runtime_file = Path(argv[argv.index("--generator_option_file") + 1])
         assert json.loads(runtime_file.read_text()) == {
@@ -1483,14 +1484,15 @@ class TestGatewayJobIdentity:
         }
         # The persisted file keeps the real URI: the proxy port is only valid for this run.
         persisted = json.loads((ctx.storage.persistent / "target_options.json").read_text())
-        assert persisted == {"nim": {"uri": _IGW_URI}}
+        assert persisted == {"nim": {"uri": uri}}
         assert (proxy.entered, proxy.exited) == (1, 1)
 
+    @pytest.mark.parametrize("origin", ["https://evil.example.invalid", f"{_PLATFORM}:444"])
     def test_external_lookalike_gets_no_proxy_and_keeps_its_uri(
-        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch, origin: str
     ) -> None:
         proxy = _FakeProxy(_PROXY)
-        lookalike = "https://evil.example.invalid/apis/inference-gateway/v2/workspaces/ws/provider/p/-/v1"
+        lookalike = _IGW_URI.replace(_PLATFORM, origin)
         argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, lookalike, proxy)
 
         assert proxy.entered == 0

@@ -836,6 +836,7 @@ class _HeaderedHelix(NemoClient):
         super().__init__(
             base_url="https://platform.example.invalid",
             http_client=self.http,
+            url_resolver=lambda url: url.replace("platform.example.invalid", "routed.example.invalid"),
             auth=StaticToken("job-token"),
             default_headers={"X-Test-Header": "kept"},
         )
@@ -847,6 +848,7 @@ class _AsyncHeaderedHelix(AsyncNemoClient):
         super().__init__(
             base_url="https://platform.example.invalid",
             http_client=self.http,
+            url_resolver=lambda url: url.replace("platform.example.invalid", "routed.example.invalid"),
             auth=AsyncFromSyncTokenProvider(StaticToken("job-token")),
             default_headers={"X-Test-Header": "kept"},
         )
@@ -860,6 +862,7 @@ class TestSdkRequestIdentity:
 
         GarakPluginResource(platform).targets.create(workspace="default", name="t", type="test", model="test.Blank")
 
+        assert httpx.URL(platform.http.post.call_args.args[0]).host == "routed.example.invalid"
         headers = platform.http.post.call_args.kwargs["headers"]
         assert headers["X-Test-Header"] == "kept"
         assert headers["Authorization"] == "Bearer job-token"
@@ -895,6 +898,7 @@ class TestSdkRequestIdentity:
             workspace="default", name="t", type="test", model="test.Blank"
         )
 
+        assert httpx.URL(platform.http.post.call_args.args[0]).host == "routed.example.invalid"
         headers = platform.http.post.call_args.kwargs["headers"]
         assert headers["X-Test-Header"] == "kept"
         assert headers["Authorization"] == "Bearer job-token"
