@@ -690,6 +690,7 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     handleReset: resetThread,
     hasActiveRun,
     isRunning,
+    messages,
     replaceMessages,
     runtime,
     submitPrompt,
@@ -904,6 +905,8 @@ export const useAssistantChatRuntime = (options?: UseAssistantChatRuntimeOptions
     inputStatus,
     isRunning,
     loadSession,
+    /** The live thread. The launcher reads it to show what kind of work is in flight. */
+    messages,
     resolveDecisionRequest,
     resolveInputRequest,
     resolveStudioNavigationRequest,
