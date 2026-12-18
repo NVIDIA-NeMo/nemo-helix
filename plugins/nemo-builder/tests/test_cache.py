@@ -66,7 +66,7 @@ class TestPrune:
 
 class TestMain:
     def test_it_prunes_and_exits_0(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(cache.time, "time", lambda: NOW)
+        monkeypatch.setattr(cache, "time", lambda: NOW)
         old = _base(tmp_path, BASE_A, age_hours=TTL_HOURS + 2)
         assert cache.main([f"--bases={tmp_path}", f"--ttl-hours={TTL_HOURS}"]) == 0
         assert not old.exists()

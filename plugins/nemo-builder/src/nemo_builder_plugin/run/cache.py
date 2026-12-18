@@ -14,10 +14,10 @@ import argparse
 import logging
 import re
 import shutil
-import time
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from time import time
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def _delete(path: Path) -> None:
 
 def prune(bases: Path, *, ttl_hours: int, now: float | None = None) -> int:
     """Evict each base image fetched more than ``ttl_hours`` and an hour ago; the number evicted."""
-    now = time.time() if now is None else now
+    now = time() if now is None else now
     if not bases.is_dir():
         return 0
     # Left by a pruner that died mid-delete.

@@ -234,7 +234,7 @@ def test_a_users_profiles_keep_the_builders() -> None:
     config = _platform_config(_helm_template(values=values))
 
     profiles = _profiles(config)
-    assert list(profiles) == ["extra", "build-push", "build-fetch", "build-control", "gym"]
+    assert list(profiles) == ["extra", "build-push", "build-fetch", "build-control", "gym", "task-image-build"]
     # The user's own build-push replaces the chart's.
     assert profiles["build-push"].config.namespace == "elsewhere"
 
