@@ -188,8 +188,9 @@ Platform job specs use `GymRunnerTarget`, the serializable counterpart of the lo
 - `agent_ref_name` identifies the agent instance registered inside the sandbox when that instance
   name differs from the `agent` component name.
 
-On the target these arrive as one field: `source` holds the agent as `{"component": ..., "config": ...,
-"instance": ...}`, so a spec names exactly one agent, and a hand-written spec gives `source` directly:
+In a submitted spec, put the Gym agent under `target.source`. For a saved spec, move `agent` to
+`source.component`, `agent_config` to `source.config`, and `agent_ref_name` to `source.instance`.
+Keep `environment` and `resources_server` on the target.
 
 ```json
 {"kind": "gym", "source": {"component": "simple_agent", "config": "responses_api_agents/simple_agent/configs/simple_agent.yaml"}, "resources_server": "mcqa"}

@@ -985,16 +985,8 @@ def test_a_fabric_source_is_one_shape_or_the_other() -> None:
         FabricRunnerTarget.model_validate({"source": {"config": {"harness": {}}, "environment": {}}})
 
 
-def test_the_legacy_flat_inline_shape_is_lifted_into_source_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
-    """One release of tolerance for specs and persisted jobs written before `source` existed."""
-    legacy = {"kind": "fabric", "config": {"harness": {"adapter_id": "x"}}, "model": "p/m", "timeout_s": 30}
-    with caplog.at_level("WARNING", logger="nemo_evals.jobs.agent_spec"):
-        target = FabricRunnerTarget.model_validate(legacy)
-    assert target.source == FabricConfigSource(config={"harness": {"adapter_id": "x"}}, model="p/m")
-    assert target.timeout_s == 30
-    assert "deprecated" in caplog.text
-    # Only the inline shape is lifted; the pre-release flat `agent` shape never shipped.
-    with pytest.raises(ValidationError):
+def test_a_fabric_agent_reference_must_be_under_source() -> None:
+    with pytest.raises(ValidationError, match="source"):
         FabricRunnerTarget.model_validate({"kind": "fabric", "agent": "calc"})
 
 

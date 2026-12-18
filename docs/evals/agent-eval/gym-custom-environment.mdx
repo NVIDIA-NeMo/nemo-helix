@@ -175,8 +175,7 @@ The model URL must be present in the deployment's sandbox egress configuration.
 
 If the package declares the selected agent instance, you can omit `source.config`.
 `source.instance` defaults to `source.component`; set it explicitly when the package
-registers the instance under a different name. The nested `source` fields replace
-the deprecated flat `agent`, `agent_config`, and `agent_ref_name` fields.
+registers the instance under a different name.
 
 For an environment variable containing a credential, use a platform secret reference:
 

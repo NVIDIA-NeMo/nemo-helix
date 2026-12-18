@@ -36,7 +36,7 @@ from typing import Any, Final, NamedTuple
 from urllib.parse import quote
 
 from filesets import parse_fileset_ref
-from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
+from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef, restore_stored_runner_target
 from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_evals.taskset_runs.plan_storage import (
@@ -191,7 +191,7 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
     """``config`` with its frozen tasks and trials restored from the job attempt it runs in, and the file they came from.
 
     A config without :data:`TASKS_FROM_KEY` (a local run, a taskset-run task Job, a job compiled before
-    the tasks moved out) is returned unchanged, and nothing is read.
+    the tasks moved out) needs no read. Old job steps may still carry a pre-0.8 runner target.
 
     ``client`` reads the attempt. Without one (the async worker), the platform's client provider builds a sync
     task client for the read, the same way the task runner builds the worker's clients, so the read uses the
@@ -202,6 +202,8 @@ def load_attempt_tasks(config: dict, *, ctx: JobContext, client: NemoClient | No
             attempt; the read fails; or the attempt's tasks don't match the digest.
     """
     if TASKS_FROM_KEY not in config:
+        if ctx.job_id is not None and "target" in config:
+            config = {**config, "target": restore_stored_runner_target(config["target"])}
         return AttemptTasks(config, None)
     rest = dict(config)
     source = rest.pop(TASKS_FROM_KEY)

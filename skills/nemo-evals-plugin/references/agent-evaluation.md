@@ -156,6 +156,10 @@ reported score. See
 `AgentTarget` owns its agent request configuration. Runner targets are resolved
 to an `AgentTaskRunner` inside the job runtime.
 
+For submitted Fabric, Harbor, and Gym specs, select the agent under `target.source`.
+When reusing a saved spec, remove the old top-level agent fields even if `source`
+is already present. Helix reads existing jobs in memory without rewriting them.
+
 A Fabric runner target's `source` is either an inline config or a **registered
 agent**; the two shapes share no field. With an agent, the service resolves it
 at submit: it looks the agent up, binds its models to the workspace Inference
@@ -192,7 +196,7 @@ copy. Only `nemo-agents-spec-v1` agents resolve; a legacy `nat-workflow-v1`
 agent is rejected at submit. When publishing to Intake,
 `publication.intake.agent_name` defaults to the registered agent's name.
 
-For [Fabric](https://github.com/nvidia/nemo-fabric), pass one complete `agent.yaml` as a JSON-shaped `config`; the
+For [Fabric](https://github.com/nvidia/nemo-fabric), pass one complete `agent.yaml` as a JSON-shaped `source.config`. The
 `harness.adapter_id` selects the harness:
 
 ```python
