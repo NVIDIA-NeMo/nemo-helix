@@ -22,7 +22,7 @@ import {
   parsePackageResult,
 } from '@studio/api/agents/packageAgent';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 interface UsePackageAgentParams {
   workspace: string;
@@ -44,6 +44,7 @@ export const usePackageAgent = ({
   const [jobName, setJobName] = useState<string | undefined>();
   const [submittedAt, setSubmittedAt] = useState<number | undefined>();
   const [submitError, setSubmitError] = useState<Error | null>(null);
+  const latestSubmit = useRef(0);
   const queryClient = useQueryClient();
   const lastJobQueryKey = ['agents', 'package-job', workspace, agentName, 'latest'];
 
@@ -72,8 +73,15 @@ export const usePackageAgent = ({
   const submit = useMutation({
     mutationFn: (input: Omit<PackageAgentInput, 'agent'> = {}) =>
       agentsCreatePackageJob(workspace, { spec: { agent: agentName, ...input } }),
-    onMutate: () => setSubmitError(null),
-    onError: setSubmitError,
+    onMutate: () => {
+      setSubmitError(null);
+      return ++latestSubmit.current;
+    },
+    onError: (error, _input, submitId) => {
+      if (submitId === latestSubmit.current) {
+        setSubmitError(error);
+      }
+    },
     onSuccess: (job) => {
       setJobName(job.name);
       setSubmittedAt(Date.now());
