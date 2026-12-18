@@ -333,9 +333,17 @@ auth:
       kubernetes_subject_jwks_uri: https://issuer.example/clusters/team/keys
 ```
 
-Auth fetches that HTTPS endpoint without a service account token. It must have the same host
-and port as the discovered issuer and a path beneath it, with no encoded path segments, query
-or fragment. Discovery and pod lookups still use the local Kubernetes API.
+The key URL must have the same HTTPS host and port as the discovered issuer. Its path must
+extend the issuer path with nonempty segments made of letters, digits, `.`, `_`, `~`, or `-`.
+A final slash is allowed; encoded paths, queries, and fragments are not. Auth fetches and
+refreshes the keys directly, using HTTPX’s default CA bundle, without following redirects,
+using environment proxy or CA overrides, or sending a service account token. Discovery and
+pod lookups still use the local Kubernetes API and its mounted CA.
+
+**Rollout:** Upgrade every process that reads the shared platform configuration, including
+the Helm API and core controller, before adding `kubernetes_subject_jwks_uri`. Older readers
+reject the unknown field at startup, even if it is set to `null`. Before rolling back to an
+older image, remove the field and verify the local API key endpoint works again.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,

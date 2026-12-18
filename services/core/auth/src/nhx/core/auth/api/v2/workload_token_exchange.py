@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -188,11 +188,14 @@ class _KubernetesPodBinding:
     service_account: str
 
 
+_JWKSFetchMode = Literal["kubernetes_service_account", "kubernetes_issuer", "none"]
+
+
 @dataclass(frozen=True)
 class _KubernetesSubjectIssuer:
     jwks_uri: str
     issuer: str
-    jwks_auth_mode: str
+    jwks_fetch_mode: _JWKSFetchMode
 
 
 @dataclass(frozen=True)
@@ -424,7 +427,7 @@ class WorkloadTokenExchangeService:
                 issuer = _required_string(discovery, "issuer")
                 keys = _kubernetes_key_source(api_url, issuer, workload.kubernetes_subject_jwks_uri)
                 await self._fetch_subject_jwks(
-                    keys.jwks_uri, keys.jwks_auth_mode, workload.subject_jwks_cache_ttl_seconds
+                    keys.jwks_uri, keys.jwks_fetch_mode, workload.subject_jwks_cache_ttl_seconds
                 )
             except jwt.InvalidTokenError:
                 self._next_kubernetes_discovery_attempt = time.monotonic() + _KUBERNETES_DISCOVERY_RETRY_SECONDS
@@ -441,9 +444,9 @@ class WorkloadTokenExchangeService:
         )
 
     async def _fetch_subject_jwks(
-        self, jwks_uri: str, auth_mode: str, cache_ttl: int, *, refresh: bool = False
+        self, jwks_uri: str, fetch_mode: _JWKSFetchMode, cache_ttl: int, *, refresh: bool = False
     ) -> dict[str, Any]:
-        cache_key = (jwks_uri, auth_mode)
+        cache_key = (jwks_uri, fetch_mode)
         async with self._subject_jwks_locks.setdefault(cache_key, asyncio.Lock()):
             now = time.monotonic()
             cached = self._subject_jwks_cache.get(cache_key)
@@ -457,10 +460,16 @@ class WorkloadTokenExchangeService:
             if refresh:
                 self._subject_jwks_refresh_attempts[cache_key] = now
             try:
-                if auth_mode == "kubernetes_service_account":
+                if fetch_mode == "kubernetes_service_account":
                     jwks = await _get_kubernetes_json(jwks_uri)
                 else:
-                    async with AsyncClient(timeout=30.0) as client:
+                    # Don't inherit proxy or CA environment overrides for the discovered cluster issuer.
+                    jwks_client = (
+                        AsyncClient(timeout=30.0, trust_env=False, follow_redirects=False)
+                        if fetch_mode == "kubernetes_issuer"
+                        else AsyncClient(timeout=30.0)
+                    )
+                    async with jwks_client as client:
                         response = await client.get(jwks_uri)
                     response.raise_for_status()
                     jwks = _json_object(response)
@@ -503,7 +512,7 @@ class WorkloadTokenExchangeService:
 
         async def fetch(refresh: bool) -> dict[str, Any]:
             return await self._fetch_subject_jwks(
-                issuer.jwks_uri, issuer.jwks_auth_mode, workload.subject_jwks_cache_ttl_seconds, refresh=refresh
+                issuer.jwks_uri, issuer.jwks_fetch_mode, workload.subject_jwks_cache_ttl_seconds, refresh=refresh
             )
 
         signing_key = await _get_subject_signing_key(subject_token, fetch)
@@ -733,13 +742,13 @@ def _kubernetes_key_source(api_url: str, issuer: str, override: str | None) -> _
         and root.host
         and root.netloc == keys.netloc
         and not (root.userinfo or keys.userinfo or root.query or root.fragment or keys.fragment)
-        and keys.path.startswith(root.path.rstrip("/") + "/")
+        and keys.path.removesuffix("/").startswith(root.path.rstrip("/") + "/")
         # Check the wire path too: an encoded separator may be decoded differently by the
         # key server. Only unescaped path segments (and no query string) are accepted.
-        and re.fullmatch(rb"(?:/[A-Za-z0-9._~-]+)+", keys.raw_path)
+        and re.fullmatch(rb"(?:/[A-Za-z0-9._~-]+)+/?", keys.raw_path)
     ):
         raise jwt.InvalidTokenError(error)
-    return _KubernetesSubjectIssuer(str(keys), issuer, "none")
+    return _KubernetesSubjectIssuer(str(keys), issuer, "kubernetes_issuer")
 
 
 def _kubernetes_api_url() -> str:

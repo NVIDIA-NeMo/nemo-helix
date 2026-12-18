@@ -2230,6 +2230,7 @@ def _signed_kubernetes_token(
         "https://keys.example/team/keys",
         "https://issuer.example:8443/team/keys",
         "https://issuer.example/team-two/keys",
+        pytest.param("https://issuer.example/team/", id="issuer-root-not-a-descendant"),
         "http://issuer.example/team/keys",
         pytest.param("ftp://issuer.example/team/keys", id="non-http-scheme"),
         pytest.param("https://issuer.example/team/keys;v=1", id="invalid-path-character"),
@@ -2252,7 +2253,9 @@ def test_kubernetes_key_override_is_confined_before_fetch(
     assert requests == ["https://kubernetes.default.svc/.well-known/openid-configuration"]
 
 
-@pytest.mark.parametrize("issuer_keys", [False, True], ids=["cluster-keys", "issuer-keys"])
+@pytest.mark.parametrize(
+    "issuer_keys", [None, "keys", "keys/"], ids=["cluster-keys", "issuer-keys", "issuer-keys-slash"]
+)
 @pytest.mark.parametrize(("namespace", "second_status"), [("nemo-runs", 404), ("builds", 403)])
 def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchange(
     client: TestClient,
@@ -2262,7 +2265,7 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     kubernetes_api: tuple[list[str], KubernetesResponses],
     namespace: str,
     second_status: int,
-    issuer_keys: bool,
+    issuer_keys: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests, responses = kubernetes_api
@@ -2270,7 +2273,7 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     if issuer_keys:
         issuer = "https://issuer.example/clusters/team"
         responses["/.well-known/openid-configuration"][1]["issuer"] = issuer
-        keys_uri = issuer + "/keys"
+        keys_uri = f"{issuer}/{issuer_keys}"
         _workload(exchange_config).kubernetes_subject_jwks_uri = keys_uri
         _, keys = responses.pop("/openid/v1/jwks")
         responses["/openid/v1/jwks"] = (403, {})
@@ -2285,6 +2288,8 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
         def route_client(**kwargs: Any) -> httpx.AsyncClient:
             if "verify" in kwargs:
                 return cluster_client(**kwargs)
+            assert kwargs.get("trust_env") is False
+            assert kwargs.get("follow_redirects") is False
             return httpx.AsyncClient(transport=httpx.MockTransport(serve_keys), **kwargs)
 
         monkeypatch.setattr(exchange, "AsyncClient", route_client)
