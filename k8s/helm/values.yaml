@@ -117,7 +117,7 @@ evals:
         memory: 8Gi
         ephemeral-storage: 16Gi
   # -- A `cpu/task-image-build` Jobs profile for the task-builder Jobs that build a taskset's images, one per task. It
-  # copies `platformConfig.jobs.executor_defaults.kubernetes_job`, replaces its resources and sets `max_active_jobs`,
+  # copies `platformConfig.jobs.executor_defaults.kubernetes_job`, sets its CPU and memory and `max_active_jobs`,
   # so Jobs queues a large taskset's builds rather than starting them all at once, and the scheduler counts the
   # memory of those it starts. A `cpu/task-image-build` entry in `platformConfig.jobs.executors` replaces it.
   taskImageBuildProfile:

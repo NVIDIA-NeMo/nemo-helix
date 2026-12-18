@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, status
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
+from nemo_evals.config import get_config
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
 from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.image_builds.models import (
@@ -194,18 +195,10 @@ class ImageBuildService:
     Revisions with the same contents share builds: their images are the same.
     """
 
-    def __init__(
-        self,
-        entity_client: EntityClient,
-        jobs: ImageBuildJobs,
-        authorize_builds: AuthorizeBuilds,
-        *,
-        job_profile: str = "default",
-    ) -> None:
+    def __init__(self, entity_client: EntityClient, jobs: ImageBuildJobs, authorize_builds: AuthorizeBuilds) -> None:
         self.entity_client = entity_client
         self.jobs = jobs
         self.authorize_builds = authorize_builds
-        self.job_profile = job_profile
 
     async def request_build(
         self, workspace: str, name: str, revision: str, request: ImageBuildRequest
@@ -416,7 +409,9 @@ class ImageBuildService:
         )
         try:
             job_id = await self.jobs.create(
-                task_image_build_job_request(spec, name=build.job, record_id=build.id, profile=self.job_profile)
+                task_image_build_job_request(
+                    spec, name=build.job, record_id=build.id, profile=get_config().task_image_build_executor_profile
+                )
             )
         except ConflictError:
             # A concurrent request may have completed the trusted binding.

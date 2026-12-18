@@ -17,12 +17,12 @@ HELM_DIR = ROOT / "k8s" / "helm"
 HELM_TEMPLATE_TIMEOUT_SECONDS = 60
 
 
-def _platform_config(values: dict | None = None) -> dict:
+def _platform_config(values: dict | None = None, *, chart: Path = HELM_DIR) -> dict:
     if shutil.which("helm") is None:
         pytest.skip("helm is required to render the NeMo Helix chart")
 
     completed = subprocess.run(
-        ["helm", "template", "nemo-helix", str(HELM_DIR), "--namespace", "nhx", "--values", "-"],
+        ["helm", "template", "nemo-helix", str(chart), "--namespace", "nhx", "--values", "-"],
         input=yaml.safe_dump(values or {}),
         check=True,
         capture_output=True,
@@ -94,3 +94,44 @@ def test_an_operators_own_choice_of_profile_is_kept() -> None:
     config = _platform_config({"platformConfig": {"evals": {"task_image_build_executor_profile": "default"}}})
 
     assert EvaluatorConfig.model_validate(config["evals"]).task_image_build_executor_profile == "default"
+
+
+def test_resources_the_defaults_give_that_the_profile_does_not_set_are_kept() -> None:
+    disk = {"requests": {"ephemeral-storage": "4Gi"}, "limits": {"ephemeral-storage": "20Gi"}}
+    values = {"platformConfig": {"jobs": {"executor_defaults": {"kubernetes_job": {"resources": disk}}}}}
+    config = _platform_config(values)
+
+    [executor] = _build_executors(config)
+    assert executor["config"]["resources"] == {
+        "requests": {"cpu": "100m", "memory": "256Mi", "ephemeral-storage": "4Gi"},
+        "limits": {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "20Gi"},
+    }
+
+
+def _chart_without_the_profiles_values(tmp_path: Path) -> Path:
+    """`helm upgrade --reuse-values` keeps the old chart's defaults, which have no evals.taskImageBuildProfile."""
+    chart = tmp_path / "helm"
+    shutil.copytree(HELM_DIR, chart)
+    defaults = yaml.safe_load((chart / "values.yaml").read_text())
+    del defaults["evals"]["taskImageBuildProfile"]
+    (chart / "values.yaml").write_text(yaml.safe_dump(defaults))
+    return chart
+
+
+def test_an_upgrade_that_reuses_old_values_still_queues_its_builds(tmp_path: Path) -> None:
+    defaults = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["evals"]["taskImageBuildProfile"]
+    config = _platform_config(chart=_chart_without_the_profiles_values(tmp_path))
+
+    [executor] = _build_executors(config)
+    assert executor["config"]["max_active_jobs"] == defaults["maxActiveJobs"]
+    for kind in ("requests", "limits"):
+        for name, quantity in defaults["resources"][kind].items():
+            assert str(executor["config"]["resources"][kind][name]) == str(quantity)
+    assert EvaluatorConfig.model_validate(config["evals"]).task_image_build_executor_profile == "task-image-build"
+
+
+def test_disabled_on_upgrade_too(tmp_path: Path) -> None:
+    chart = _chart_without_the_profiles_values(tmp_path)
+    config = _platform_config({"evals": {"taskImageBuildProfile": {"enabled": False}}}, chart=chart)
+
+    assert _build_executors(config) == []

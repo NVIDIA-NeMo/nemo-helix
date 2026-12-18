@@ -97,7 +97,7 @@ class FileSetSource(BaseModel):
 
 
 #: Where a mount may not go: the sandbox's own tools and work volume, and the kernel's filesystems.
-RESERVED_MOUNT_PATHS = ("/busybox", "/dev", "/kaniko", "/nhx-cache", "/nhx-work", "/proc", "/sys")
+RESERVED_MOUNT_PATHS = ("/busybox", "/dev", "/kaniko", "/nhx-work", "/proc", "/sys")
 
 
 class BuildMount(BaseModel):

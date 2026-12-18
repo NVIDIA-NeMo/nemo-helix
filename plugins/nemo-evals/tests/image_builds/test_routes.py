@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from nemo_evals.api.dependencies import get_image_build_service
 from nemo_evals.api.v2 import image_builds as image_builds_routes
+from nemo_evals.config import get_config
 from nemo_evals.entities import TaskEntity
 from nemo_evals.image_builds.models import ImageBuildRequest, TaskImageBuildEntity, build_entity_name, build_job_name
 from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImageBuildSpec
@@ -152,11 +153,14 @@ def test_request_starts_a_build_and_its_job(client, store_task, jobs) -> None:
     assert request.spec == {"workspace": "default", "task": "sort-task", "revision_digest": digest, "attempt": 1}
 
 
-async def test_the_builds_job_runs_on_the_configured_profile(entity_store, store_task, jobs, authorizer) -> None:
+async def test_the_builds_job_runs_on_the_configured_profile(
+    entity_store, store_task, jobs, authorizer, monkeypatch
+) -> None:
     """The deployment's profile, whose `max_active_jobs` queues a large taskset's builds."""
+    monkeypatch.setattr(get_config(), "task_image_build_executor_profile", "task-image-build")
     digest = await store_task()
 
-    service = ImageBuildService(entity_store, jobs, authorizer, job_profile="task-image-build")
+    service = ImageBuildService(entity_store, jobs, authorizer)
     build = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
 
     assert build is not None

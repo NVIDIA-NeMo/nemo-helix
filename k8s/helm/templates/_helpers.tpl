@@ -38,6 +38,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+evals.taskImageBuildProfile's defaults in values.yaml, for an upgrade that reuses values from before it.
+*/}}
+{{- define "nemo-helix.taskImageBuildProfileDefaults" -}}
+maxActiveJobs: 4
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+{{- end -}}
+
+{{/*
 Merge the base platform config, chart executors, and platformConfig overrides before
 chart-managed token signing wiring.
 */}}
@@ -64,10 +78,15 @@ chart-managed token signing wiring.
 {{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end }}{{ end -}}
-{{- with .Values.evals.taskImageBuildProfile }}{{ if .enabled }}
-{{- /* Copied from executor_defaults, as `cpu/gym` is. */ -}}
+{{- /* Over defaults of its own: `helm upgrade --reuse-values` keeps an older chart's values, which have none. */ -}}
+{{- $taskBuildValues := deepCopy (default (dict) .Values.evals.taskImageBuildProfile) -}}
+{{- with mergeOverwrite (include "nemo-helix.taskImageBuildProfileDefaults" . | fromYaml) $taskBuildValues }}
+{{- /* mergeOverwrite never replaces true with false, so `enabled` is read on its own. */ -}}
+{{- if (hasKey $taskBuildValues "enabled" | ternary $taskBuildValues.enabled true) }}
+{{- /* Copied from executor_defaults, as `cpu/gym` is, keeping the resources this profile doesn't set. */ -}}
 {{- $buildConfig := deepCopy (dig "jobs" "executor_defaults" "kubernetes_job" dict $config) -}}
-{{- $_ := set $buildConfig "resources" (deepCopy .resources) -}}
+{{- $resources := mergeOverwrite (deepCopy (default (dict) $buildConfig.resources)) (deepCopy .resources) -}}
+{{- $_ := set $buildConfig "resources" $resources -}}
 {{- $_ := set $buildConfig "max_active_jobs" (.maxActiveJobs | int) -}}
 {{- $build := dict "provider" "cpu" "profile" "task-image-build" "backend" "kubernetes_job" "config" $buildConfig -}}
 {{- $jobs := default (dict) $config.jobs -}}

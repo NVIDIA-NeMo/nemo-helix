@@ -144,7 +144,6 @@ def get_image_build_service(
         entity_client,
         CallerScopedBuildJobs(AsyncJobsClient.from_client(async_client), workspace=workspace, authorize=authorize),
         builder_authorizer(authorize),
-        job_profile=get_config().task_image_build_executor_profile,
     )
 
 

@@ -559,7 +559,6 @@ sequenceDiagram
      capabilities, `RuntimeDefault` seccomp and no privilege escalation
    - public DNS resolvers rather than cluster DNS
    - a deadline the kubelet enforces, so it ends even if `build` is killed first
-   - its workspace's [base-image cache](#the-base-image-cache), read-only
 4. **`push`** treats each layout as untrusted, and checks what crane will read of it: an index with
    exactly one image manifest, and the index, the manifest and every blob it names as regular files,
    not symlinks or FIFOs, under real directories. The registry checks each blob against its digest
@@ -571,28 +570,6 @@ sequenceDiagram
 5. **Completing** writes the row `ready` at the digest the push step names, with how the image starts,
    in one write.
 
-### The base-image cache
-
-Each workspace keeps the base images its builds use on the work volume, under `builder-cache/`, by
-manifest digest. No other workspace's builds read them. Every sandbox starts with two init
-containers, which run the builder's own code and kaniko's warmer before any Dockerfile runs:
-
-1. `nhx-build cache-prune` deletes each base image fetched more than `ttl_hours` ago, and anything a
-   killed warmer left, but only while no other sandbox may be reading the cache. Each pruner marks its
-   own sandbox as reading, and the mark lasts until that sandbox's deadline has passed, so a workspace
-   with a build in every 80 minutes keeps its base images until it has a quiet spell.
-2. The warmer fetches each of the sandbox's Dockerfiles' base images that the cache doesn't hold,
-   taking at most ten minutes for all of them. It reads the Dockerfiles at paths of its own, not where
-   the build mounts them, so no mount can replace a program it runs.
-
-The build mounts the cache read-only, reads each base image from it, and asks the registry only which
-digest each tag names. Neither init container fails the sandbox: a cache that can't be filled makes
-a slower build, not a failed one.
-
-No layer a build makes is cached. kaniko runs a Dockerfile's `RUN` steps as root in the same
-container as itself, so a `RUN` could store a layer of its choosing under another step's cache key,
-and every later build that takes that step would use it.
-
 One failed Dockerfile, or one sandbox that can't run, doesn't stop the rest of the set: the other
 images still build, push and complete. The failed image's row fails once the job has ended (see
 [Reliability](#reliability)). If every image in a set fails, `push` never runs.
@@ -601,8 +578,7 @@ images still build, push and complete. The failed image's row fails once the job
 |---|---|---|---|---|
 | `fetch` | `nhx-build-fetch` | a Files client, acting for the submitter | yes | no |
 | `build` (runs `nhx-build supervise`) | `nhx-build-control` | permission to manage pods in the build namespace | no | no |
-| sandbox (kaniko) | no ServiceAccount token | nothing | its own context and its workspace's base-image cache read-only; one output directory per image | yes |
-| sandbox's init containers | no ServiceAccount token | nothing | its workspace's base-image cache, and its own context and mounts read-only | no |
+| sandbox (kaniko) | no ServiceAccount token | nothing | its own context read-only, and one output directory per image | yes |
 | `push` | `nhx-build-push` | the workspace's registry credential and signing key, unless the deployment turned them off | yes | no |
 
 ## Publishing and signing
@@ -716,10 +692,9 @@ builder:
 die in a pod. Set `repository_prefix` to a path dedicated to builds: left empty, each workspace name
 is a top-level namespace in the registry. The steps run the release's `nhx-builder-tasks` image, and
 the sandboxes its `nhx-kaniko`, both from the platform's `image_registry` at its `image_tag`;
-`sandbox.image` names another kaniko image. The other sandbox settings are `cpu`, `memory`, `ephemeral_storage`,
-`dns_nameservers` and `cache`, each described on `SandboxConfig` and `SandboxCacheConfig` in `config.py`. `cache`
-turns the [base-image cache](#the-base-image-cache) off, and sets how long it uses a base image.
-Where the sandboxes run isn't a builder setting: it comes from the
+`sandbox.image` names another kaniko image. The other sandbox settings are `cpu`, `memory`, `ephemeral_storage` and
+`dns_nameservers`, each described on `SandboxConfig` in `config.py`. Where the sandboxes run isn't a builder setting:
+it comes from the
 [Jobs execution profiles](#jobs-execution-profiles). From the environment, the `sandbox` section is
 one JSON value, `NEMO_BUILDER_SANDBOX`: only its one-word settings can be set on their own.
 
