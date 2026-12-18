@@ -4,7 +4,6 @@
 """Kubernetes entry point for a claimed DeepSWE run or read-only submission recovery."""
 
 import argparse
-import hashlib
 import json
 import logging
 import os
@@ -17,43 +16,25 @@ from kubernetes import client as kube
 from kubernetes import config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError
-from nemo_helix_plugin.client.types import RetryPolicy
-from nemo_helix_plugin.files.client import FilesClient
-from nemo_helix_plugin.files.types import CreateFilesetRequest, FilesetPurpose
 from nemo_helix_plugin.jobs.client import JobsClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/nemo-evals/examples"))
 from deepswe_gym import live as policy  # noqa:E402
 from deepswe_gym import reporting
 from deepswe_gym.claims import Claims, validate_owner, weekly_slot  # noqa:E402
-from deepswe_gym.deepswe import DeadlineBudget, discover  # noqa:E402
+from deepswe_gym.deepswe import DeadlineBudget  # noqa:E402
 from deepswe_gym.driver import (  # noqa:E402
     TERMINAL,
     WORKSPACE,
     NotSubmitted,
     Run,
     SubmissionUnknown,
-    Timing,
     TransitionError,
     anchored_clock,
 )
+from deepswe_gym.execution import approved_request, load_approval, manual_timing, start_evaluation  # noqa: E402
 from deepswe_gym.reconcile import atomic_report, check_cleanup, reconcile  # noqa:E402
-from deepswe_gym.submit import approved_refs, golden_request, submit_once  # noqa:E402
-
-
-def manual_timing(slot, started, now, *, budget=DeadlineBudget()):
-    return Timing.create(
-        slot_at=slot,
-        started_at=started,
-        claim_time=now,
-        startup_s=1800,
-        clock_skew_s=30,
-        termination_grace_s=30,
-        preclaim_s=600,
-        driver_termination_allowance_s=300,
-        recovery_s=3600,
-        budget=budget,
-    )
+from deepswe_gym.submit import golden_request  # noqa: E402
 
 
 def owner_timing(env, batch, slot, now, *, scheduled=False, budget=DeadlineBudget()):
@@ -84,14 +65,20 @@ def execute(
     live=False,
     check_budget=None,
     before_submit=None,
-    prepare_request=None,
+    approval_sha=None,
     weekly=False,
 ):
     """Keep the single submitter and recovery on the same observation path."""
     jobs = JobsClient.from_client(client)
 
-    def submit(timeout):
-        return submit_once(client, WORKSPACE, request, timeout=timeout)
+    def preflight():
+        if check_budget is None or before_submit is None or run.clock() + 120 > run.times.start_not_after:
+            raise NotSubmitted("missing live preflight budget")
+        check_budget(run.remaining())
+        proof = before_submit()
+        fields.update(preflight_tokens=proof["tokens"])
+        atomic_report(report, fields)
+        check_budget(run.remaining())
 
     fields = {
         "deployment": os.environ["DRIVER_NAMESPACE"],
@@ -102,24 +89,7 @@ def execute(
     }
     failed = False
     try:
-        if request is not None:
-            if prepare_request is not None:
-                prepare_request(request)
-            FilesClient.from_client(client).with_options(
-                timeout=run.remaining(), retry=RetryPolicy(max_retries=0)
-            ).create_fileset(
-                workspace=WORKSPACE,
-                body=CreateFilesetRequest(name=request.output_location, purpose=FilesetPurpose.GENERIC),
-            ).data()
-        if request is not None and live:
-            if check_budget is None or before_submit is None or run.clock() + 120 > run.times.start_not_after:
-                raise NotSubmitted("missing live preflight budget")
-            check_budget(run.remaining())
-            proof = before_submit()
-            fields.update(preflight_tokens=proof["tokens"])
-            atomic_report(report, fields)
-            check_budget(run.remaining())
-        parent = run.resolve(submit if request is not None else None)
+        parent = start_evaluation(client, run, tasks, request, approval_sha, before_submit=preflight if live else None)
         fields.update(job_id=run.job_id, attempt_id=run.attempt_id, submission="observed")
         atomic_report(report, fields)
         parent = run.wait(parent, check_budget=check_budget)
@@ -320,14 +290,8 @@ def run_job(args, *, events):
     config.load_incluster_config()
     batch = kube.BatchV1Api()
     claims = Claims(kube.CoreV1Api(), env["DRIVER_NAMESPACE"], clock)
-    raw = Path(env["DEEPSWE_APPROVAL"]).read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    if sha != env["DEEPSWE_APPROVAL_SHA256"]:
-        raise ValueError("Unapproved input")
-    approval = json.loads(raw)
-    tasks, mapping = discover(approval["rows"], tuple(x["task_id"] for x in approval["mapping"]))
-    if mapping != approval["mapping"]:
-        raise ValueError("Unexpected task mapping")
+    sha = env["DEEPSWE_APPROVAL_SHA256"]
+    approval, tasks = load_approval(Path(env["DEEPSWE_APPROVAL"]), sha)
     request = None
     live = args.live or args.report_only
     if live != ("runtime/codex.tar.gz" in approval["files"]):
@@ -374,18 +338,8 @@ def run_job(args, *, events):
             if live
             else {}
         )
-        request = build(
-            WORKSPACE,
-            env["DEEPSWE_PROFILE"],
-            args.run_id,
-            "deepswe-env-" + sha[:16],
-            "deepswe-tasks-" + sha[:16],
-            approval["digest"],
-            approval["concurrency"],
-            budget=limits,
-            start_not_after=timing.start_not_after,
-            output_location="output-" + args.run_id,
-            **route,
+        request = approved_request(
+            approval, sha, env["DEEPSWE_PROFILE"], args.run_id, timing, build=build, budget=limits, **route
         )
 
     ids = [task.id for task in tasks]
@@ -427,11 +381,6 @@ def run_job(args, *, events):
 
     signal.signal(signal.SIGTERM, stop)
     with NemoClient(base_url=env["NHX_BASE_URL"], auth=env["NHX_ACCESS_TOKEN"], workspace=WORKSPACE) as client:
-
-        def prepare_request(submission):
-            refs = approved_refs(client, "deepswe-tasks-" + sha[:16], tasks)
-            submission.spec["tasks"] = [r.root for r in refs]
-
         run = Run.from_client(
             client,
             args.run_id,
@@ -455,7 +404,7 @@ def run_job(args, *, events):
             report,
             live=live,
             check_budget=budget.check if live else None,
-            prepare_request=prepare_request,
+            approval_sha=sha,
             before_submit=prepare_live,
             weekly=weekly,
         )

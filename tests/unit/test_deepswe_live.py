@@ -256,8 +256,11 @@ def test_budget_blocks_submission_even_after_a_successful_probe(monkeypatch, tmp
     run.clock.return_value = 0
     run.times.start_not_after = 180
     monkeypatch.setenv("DRIVER_NAMESPACE", "fixture")
+    from deepswe_gym import execution
+
     files = Mock()
-    monkeypatch.setattr(wrapper, "FilesClient", files)
+    monkeypatch.setattr(execution, "FilesClient", files)
+    monkeypatch.setattr(execution, "approved_refs", Mock(return_value=[]))
     monkeypatch.setattr(wrapper, "JobsClient", Mock())
     check = Mock(side_effect=[{}, live.Exhausted()] if after else [live.Exhausted()])
     probe = Mock(return_value=dict(request_id="fixture", stage="preflight", tokens=8))
@@ -265,11 +268,12 @@ def test_budget_blocks_submission_even_after_a_successful_probe(monkeypatch, tmp
         Mock(),
         run,
         [],
-        SimpleNamespace(output_location="output-pilot"),
+        SimpleNamespace(output_location="output-pilot", spec={}),
         tmp_path / "report",
         live=True,
         check_budget=check,
         before_submit=probe,
+        approval_sha="a" * 64,
     )
     assert probe.call_count == int(after) and result["cause"] == "shared_budget_exhausted"
     assert result.get("preflight_tokens") == (8 if after else None)

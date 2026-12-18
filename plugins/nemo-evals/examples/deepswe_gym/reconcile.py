@@ -144,6 +144,24 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
         or any(s.job_id != run.job_id or s.attempt_id != run.attempt_id for s in steps)
     ):
         raise ValueError("Unexpected executed steps")
+    if not live and parent.status == "completed":
+        attempt = jobs.get_job_attempt(workspace=WORKSPACE, job=run.job_id, attempt=run.attempt_id).data()
+        target = parent.spec["target"]
+        if (
+            attempt.workspace != WORKSPACE
+            or attempt.job != run.job_id
+            or attempt.id != run.attempt_id
+            or attempt.seq != 0
+            or not attempt.is_current
+            or attempt.status != "completed"
+            or any(step.status != "completed" for step in steps)
+            or target["model_type"] != "none"
+            or target.get("env_secrets")
+            or target["num_repeats"] != 1
+            or not target.get("start_not_after")
+            or parent.output_location != "output-" + run.run_id
+        ):
+            raise ValueError("Expected a completed model-free first attempt")
     records = {
         s.name: jobs.with_options(timeout=run.remaining())
         .list_attempt_step_tasks(workspace=WORKSPACE, job=run.job_id, attempt=run.attempt_id, step=s.name)
@@ -155,6 +173,8 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
         jobs, workspace=WORKSPACE, job_id=run.job_id, attempt_id=run.attempt_id, tasks=tasks, remaining=run.remaining
     )
     recovered.check_step_pods(records)
+    if not live and not check_cleanup(recovered.teardown, len(tasks), live=False, complete=False):
+        failed = True
     if parent.status == "completed":
         scores = bundle_scores(jobs, run.job_id, recovered.task_ids, remaining=run.remaining)
     else:
