@@ -221,7 +221,6 @@ class RemoteBuildDriver:
             settings=self._config.settings,
             labels=image.labels,
         )
-
         # The upload counts against the build's time: no build is started once that time has passed.
         deadline = self._monotonic() + build.timeout_seconds
         handle = self._call("uploading the context", lambda: self._service.upload_context(build))
@@ -229,7 +228,6 @@ class RemoteBuildDriver:
             raise ImageFailed(f"the upload took the whole {build.timeout_seconds}s; no build was started")
         build_id = self._call("starting the build", lambda: self._service.start(build, handle))
         logger.info("%s is building as %s", sanitize_for_log(image.name), sanitize_for_log(build_id))
-
         try:
             status = self._wait(build_id, deadline)
         except BaseException:
@@ -238,12 +236,10 @@ class RemoteBuildDriver:
         if isinstance(status, Failed):
             raise ImageFailed(f"the service failed the build: {status.reason}")
         digest = self._check(image, status)
-
         runtime_config = status.runtime_config
         if runtime_config is not None and self._credential and self._credential in runtime_config.model_dump_json():
             logger.warning("dropping %s's runtime config: it holds the credential", sanitize_for_log(image.name))
             runtime_config = None
-
         done = self._builder.complete(image.name, digest, runtime_config)
         if done.status != "ready" or done.digest != digest:
             raise ImageFailed(f"the builder completed it as {done.status} at {done.digest}, not ready at {digest}")
