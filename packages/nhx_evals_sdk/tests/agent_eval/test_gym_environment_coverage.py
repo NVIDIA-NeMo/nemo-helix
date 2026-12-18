@@ -433,7 +433,8 @@ def _selection(case: GymEnvironmentCase, hydra_dir: Path, hydra_params: Mapping[
         case.resources_server,
     ]
     if case.bind_resources_server:
-        argv.append(f"+{case.agent}.responses_api_agents.{case.agent}.resources_server.name={case.resources_server}")
+        ref = f"+{case.agent}.responses_api_agents.{case.agent}.resources_server"
+        argv.extend([f"{ref}.type=resources_servers", f"{ref}.name={case.resources_server}"])
     # Resolved overrides when the caller has them, so validate checks the *same* values the rollout
     # would run — an unresolved `_ABS_ASSETS` placeholder would validate a config nothing ever uses.
     argv.extend(_flatten_overrides(case.hydra_params if hydra_params is None else hydra_params))
