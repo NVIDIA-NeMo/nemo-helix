@@ -43,6 +43,11 @@ rules:
   # before delete. Without get, delete_deployment fails with 403 and the
   # Deployment is stuck in DELETING. Mirrors the configmaps verb set.
   verbs: ["get", "list", "create", "delete"]
+# Read-only: the `runai` deployments executor reads the Knative Service that Run:ai
+# creates for an Inference workload, for its endpoints and for listing.
+- apiGroups: ["serving.knative.dev"]
+  resources: ["services"]
+  verbs: ["get", "list"]
 {{- if include "nemo-helix.stepNetworkPoliciesConfigured" . }}
 # Restricted to job-step policies by networking/job-step-networkpolicy-vap.yaml.
 - apiGroups: ["networking.k8s.io"]
