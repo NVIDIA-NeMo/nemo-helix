@@ -281,8 +281,8 @@ def discover_dataset_files(dataset_path: Path) -> tuple[list[Path], list[Path]]:
         train, val = select_dataset_files(paths)
     except DatasetFormatError as e:
         raise DatasetFormatError(f"{e} Searched {dataset_path}.") from e
-    train_files = [(dataset_path / path).resolve() for path in train]
-    val_files = [(dataset_path / path).resolve() for path in val]
+    train_files = dataset_files.skip_wrapped_json([(dataset_path / path).resolve() for path in train])
+    val_files = dataset_files.skip_wrapped_json([(dataset_path / path).resolve() for path in val])
 
     logger.info(f"Discovered {len(train_files)} training file(s): {[f.name for f in train_files]}")
     if val_files:
@@ -338,36 +338,48 @@ def _create_val_split(
     Returns:
         Tuple of (train_samples, validation_samples).
     """
-    with open(train_file, "r", encoding="utf-8") as f:
-        lines = [line for line in f if line.strip()]
+    total = count_jsonl_samples(train_file)
+    val_size = min(max(1, int(total * val_ratio)), total)
 
-    # Shuffle for reproducibility (important for multi-node!)
-    # Uses global seed if not explicitly provided
-    random.seed(seed)
-    random.shuffle(lines)
-
-    val_size = max(1, int(len(lines) * val_ratio))
-    val_lines = lines[:val_size]
-    train_lines = lines[val_size:]
+    # Choose validation rows by index up front, so the file is streamed rather than loaded.
+    # A local RNG keeps the split deterministic across nodes.
+    val_indices = set(random.Random(seed).sample(range(total), val_size))
 
     output_train.parent.mkdir(parents=True, exist_ok=True)
     output_val.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(output_train, "w", encoding="utf-8") as f:
-        for line in train_lines:
-            # Re-serialize to ensure valid JSON and consistent formatting
-            f.write(json.dumps(json.loads(line)) + "\n")
+    # The auto-split path reads and writes the same merged file; write via a temp file then replace.
+    in_place = train_file.resolve() == output_train.resolve()
+    train_path = output_train.with_name(f"{output_train.name}.tmp") if in_place else output_train
 
-    with open(output_val, "w", encoding="utf-8") as f:
-        for line in val_lines:
-            f.write(json.dumps(json.loads(line)) + "\n")
+    train_count = val_count = 0
+    with (
+        open(train_file, "r", encoding="utf-8") as src,
+        open(train_path, "w", encoding="utf-8") as train_out,
+        open(output_val, "w", encoding="utf-8") as val_out,
+    ):
+        index = 0
+        for line in src:
+            if not line.strip():
+                continue
+            # Re-serialize to ensure valid JSON and consistent formatting
+            row = json.dumps(json.loads(line)) + "\n"
+            if index in val_indices:
+                val_out.write(row)
+                val_count += 1
+            else:
+                train_out.write(row)
+                train_count += 1
+            index += 1
+
+    if in_place:
+        train_path.replace(output_train)
 
     logger.info(
-        f"Created validation split: {len(train_lines)} train samples, {len(val_lines)} val samples "
-        f"({val_ratio:.0%} split)"
+        f"Created validation split: {train_count} train samples, {val_count} val samples ({val_ratio:.0%} split)"
     )
 
-    return len(train_lines), len(val_lines)
+    return train_count, val_count
 
 
 def prepare_dataset(
@@ -413,6 +425,8 @@ def prepare_dataset(
 
     # Discover files
     train_files, val_files = discover_dataset_files(dataset_path)
+    train_files = dataset_files.as_jsonl(train_files, merged_dir / "train_json")
+    val_files = dataset_files.as_jsonl(val_files, merged_dir / "validation_json")
 
     # Merge training files
     if len(train_files) == 1 and not val_files:

@@ -168,6 +168,22 @@ def _prepared_step(
     )
 
 
+def test_compile_grpo_config_sandboxed_reads_a_json_array_dataset(
+    tmp_path: Path, job_ctx: NHXJobContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NHX_JOB_STORAGE_PVC_CLAIM", "nhx-job-storage")
+    step, dataset_pvc = _prepared_step(tmp_path)
+    row = json.loads((dataset_pvc / "training.jsonl").read_text())
+    (dataset_pvc / "training.jsonl").unlink()
+    (dataset_pvc / "training.json").write_text(json.dumps([row, row], indent=2), encoding="utf-8")
+
+    cfg = compile_grpo_config(step, job_ctx)
+
+    train_path = Path(cfg["data"]["train"]["data_path"])
+    assert train_path.is_relative_to(tmp_path / "workspace")
+    assert [json.loads(line) for line in train_path.read_text().splitlines()] == [row, row]
+
+
 def test_compile_grpo_config_sandboxed_paths(
     tmp_path: Path, job_ctx: NHXJobContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:

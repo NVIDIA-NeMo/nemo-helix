@@ -128,6 +128,7 @@ async def test_gym_layout_checks_training_file_below_directory_path() -> None:
         ("default/data", "train.jsonl"),
         ("default/job-fileset#results/artifacts", "results/artifacts/my_train_rows.jsonl"),
         ("default/job-fileset#results/artifacts/", "results/artifacts/training.jsonl"),
+        ("default/data", "training.json"),
     ],
 )
 async def test_gym_layout_accepts_any_training_file_name(ref: str, listed: str) -> None:
@@ -144,7 +145,7 @@ async def test_gym_layout_rejects_a_fileset_without_a_training_file() -> None:
     listed = [SimpleNamespace(path="validation.jsonl"), SimpleNamespace(path="other/train.jsonl")]
     files.list_files = AsyncMock(return_value=SimpleNamespace(data=lambda: SimpleNamespace(data=listed)))
 
-    with pytest.raises(ValueError, match="must contain a training JSONL file"):
+    with pytest.raises(ValueError, match="must contain a training JSONL or JSON array file"):
         await check_gym_dataset_layout(platform, "default/data", "default")
 
 
