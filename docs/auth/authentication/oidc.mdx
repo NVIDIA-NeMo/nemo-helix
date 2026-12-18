@@ -361,6 +361,10 @@ When `device_authorization_requires_device_id` is enabled, the CLI stores a rand
 for later logins. If `device_authorization_display_name` is unset, the CLI sends `NeMo Helix CLI`.
 Set `device_token_request_includes_scope: false` when the provider accepts scopes only on the initial device
 authorization request. The default remains enabled for providers that require the scope again while polling.
+Set `refresh_token_includes_scope: true` on `confidential_client` (or on `public_client` when
+`server_side_sessions: true`) for multi-resource v2.0 providers such as Microsoft Entra ID that require `scope`
+on `refresh_token` requests. The default is `false` per RFC 6749 section 6 so standard providers reuse the
+originally granted scopes without rejecting omitted or provider-dropped scopes.
 
 ## Claim mapping
 

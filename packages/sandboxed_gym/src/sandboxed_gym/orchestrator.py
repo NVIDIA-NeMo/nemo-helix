@@ -387,6 +387,7 @@ def build_gym_host_spec(
         ready_timeout_s=sandbox.ready_timeout_s,
         resources=sandbox.resources,
         runtime_http_port=sandbox.runtime_http_port,
+        rollout_protocol=sandbox.rollout_protocol,
         allow_internet=sandbox.allow_internet,
         public_dns_allow=sandbox.network_policy.public_dns_allow,
         resolver_addresses=sandbox.network_policy.resolver_addresses,

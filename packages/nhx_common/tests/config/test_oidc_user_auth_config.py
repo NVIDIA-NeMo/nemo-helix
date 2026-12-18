@@ -43,6 +43,39 @@ def test_oidc_public_client_accepts_provider_overrides() -> None:
     assert config.public_client.device_authorization_requires_device_id is True
     assert config.public_client.device_authorization_display_name == "NeMo Helix CLI"
     assert config.public_client.device_token_request_includes_scope is False
+    assert config.public_client.refresh_token_includes_scope is False
+
+
+def test_oidc_clients_accept_refresh_token_includes_scope_opt_in() -> None:
+    config = OIDCConfig(
+        public_client=OIDCPublicClientConfig(
+            client_id="nhx-public",
+            server_side_sessions=True,
+            refresh_token_includes_scope=True,
+        ),
+        confidential_client=OIDCConfidentialClientConfig(
+            client_id="nhx-confidential",
+            client_secret_env_var="NHX_OIDC_CLIENT_SECRET",
+            login_redirect_uri="https://gateway.example/apis/auth/v2/login/callback",
+            refresh_token_includes_scope=True,
+        ),
+        server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="NHX_AUTH_SESSION_ENCRYPTION_KEY"),
+    )
+
+    assert config.public_client is not None
+    assert config.public_client.refresh_token_includes_scope is True
+    assert config.confidential_client is not None
+    assert config.confidential_client.refresh_token_includes_scope is True
+
+
+def test_oidc_confidential_client_defaults_refresh_token_includes_scope_false() -> None:
+    client = OIDCConfidentialClientConfig(
+        client_id="nhx-confidential",
+        client_secret_env_var="NHX_OIDC_CLIENT_SECRET",
+        login_redirect_uri="https://gateway.example/apis/auth/v2/login/callback",
+    )
+
+    assert client.refresh_token_includes_scope is False
 
 
 def test_oidc_confidential_client_requires_secret_references_and_redirect() -> None:
