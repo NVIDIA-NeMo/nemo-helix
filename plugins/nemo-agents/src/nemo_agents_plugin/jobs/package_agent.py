@@ -353,12 +353,13 @@ class PackageAgentJob(NemoJob):
 
         *env* layers the profile's env over this process's, as the job sees it.
         """
-        from nemo_agents_plugin.container.builder import resolve_env_wheel
+        from nemo_agents_plugin.container.builder import resolve_env_wheel, wheel_contract_version
         from nemo_agents_plugin.container.template import get_contract_version, require_installable_contract_version
 
         try:
             wheel = resolve_env_wheel(env)
-            require_installable_contract_version(get_contract_version(), pins_contract_version=wheel is None, env=env)
+            contract_version = wheel_contract_version(wheel) if wheel is not None else get_contract_version()
+            require_installable_contract_version(contract_version, pins_contract_version=wheel is None, env=env)
         except ValueError as exc:
             raise HelixJobCompilationError(str(exc)) from exc
 

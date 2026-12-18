@@ -292,8 +292,11 @@ class TestCompile:
             with pytest.raises(HelixJobCompilationError, match=f"export {WHEEL_ENV}={WHEEL_LATEST}"):
                 await self._compile()
 
-    async def test_dev_contract_with_a_wheel_compiles(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+    @pytest.mark.parametrize("host_version", [_DEV_VERSION, "0.0.0"])
+    async def test_dev_contract_with_a_wheel_compiles(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_version: str
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: host_version)
         monkeypatch.setenv(WHEEL_ENV, str(tmp_path / "nemo_helix-0.12.0-py3-none-any.whl"))
         with _patch_profiles([_subprocess_profile()]):
             await self._compile()
