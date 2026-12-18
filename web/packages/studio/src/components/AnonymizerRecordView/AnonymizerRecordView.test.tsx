@@ -26,6 +26,35 @@ const renderRecord = (
   );
 
 describe('AnonymizerRecordView', () => {
+  it('shows rewrite metrics, with Unavailable for missing values', () => {
+    render(
+      <MemoryRouter>
+        <AnonymizerRecordView
+          outputHeading="Rewritten"
+          record={buildAnonymizerRecord(traceRow, 'biography')}
+          rewriteMetrics={{
+            utilityScore: 0.75,
+            leakageMass: null,
+            weightedLeakageRate: 0.1,
+            anyHighLeaked: false,
+            needsHumanReview: null,
+          }}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Rewrite Metrics')).toBeInTheDocument();
+    expect(screen.getByText('0.75')).toBeInTheDocument();
+    expect(screen.getByText('No')).toBeInTheDocument();
+    expect(screen.getAllByText('Unavailable')).toHaveLength(2);
+  });
+
+  it('omits rewrite metrics when none are given', () => {
+    renderRecord(traceRow);
+
+    expect(screen.queryByText('Rewrite Metrics')).not.toBeInTheDocument();
+  });
+
   it('tags detected entities in both columns', () => {
     renderRecord(traceRow);
 
