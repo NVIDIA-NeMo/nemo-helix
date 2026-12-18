@@ -19,7 +19,11 @@ logger = logging.getLogger(__name__)
 def emit_job_lifecycle_event(
     job: HelixJob, attempt: HelixJobAttempt, *, previous_attribution: JobAttribution | None = None
 ) -> None:
-    """Report a persisted Job transition for distinct-Job analysis over event history."""
+    """Report a persisted Job transition for distinct-Job analysis over event history.
+
+    Consumers can order transitions for a Job by its persisted version. Job
+    updates that do not emit lifecycle events can leave gaps between versions.
+    """
     status = job.status
     attribution = attempt.submission_attribution
     if attribution is None and status == HelixJobStatus.CREATED:
@@ -50,6 +54,7 @@ def emit_job_lifecycle_event(
                 {
                     "event": event_name,
                     "job_id": job.id,
+                    "job_version": job.db_version,
                     "workspace": attempt.workspace,
                     "attempt_id": attempt.id,
                     "attempt_seq": attempt.seq,

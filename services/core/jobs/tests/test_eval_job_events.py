@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
@@ -22,6 +23,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
     HelixJobStepsListFilter,
     UpdateHelixJobRequest,
 )
+from nhx.core.jobs.app import dispatcher as dispatcher_module
 from nhx.core.jobs.app.dispatcher import JobDispatcher
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, round_robin_by_user
 from nhx.core.jobs.entities import HelixJob, HelixJobStep, JobsUserConcurrencyLimit
@@ -98,6 +100,7 @@ async def first_step(dispatcher: JobDispatcher, job_id: str, *, workspace: str =
 )
 async def test_saved_submission_attribution_survives_replays_and_never_exports_config(
     mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
     eval_log_exporter: InMemoryLogRecordExporter,
     job_type: str,
@@ -108,8 +111,10 @@ async def test_saved_submission_attribution_survives_replays_and_never_exports_c
     assert job.custom_fields == {"keep": "custom field"}
     step = await first_step(mock_dispatcher, job.id)
     step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    active_job = await mock_store.get_by_id(HelixJob, job.id)
     step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
     step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.COMPLETED)
+    completed_job = await mock_store.get_by_id(HelixJob, job.id)
     await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.COMPLETED)
 
     attribution = {"plugin": "evals", "job_type": job_type}
@@ -123,10 +128,53 @@ async def test_saved_submission_attribution_survives_replays_and_never_exports_c
             "attempt_id": step.attempt_id,
             "attempt_seq": 0,
             "status": status,
+            "job_version": version,
             **attribution,
         }
-        for status in ("active", "completed")
+        for status, version in (("active", active_job.db_version), ("completed", completed_job.db_version))
     ]
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_events_can_be_ordered_when_an_earlier_write_returns_last(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    eval_log_exporter: InMemoryLogRecordExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = await submit(mock_dispatcher, with_attribution(sample_platform_job_request, "agent-evaluate", "gym"))
+    step = await first_step(mock_dispatcher, job.id)
+    active_saved = asyncio.Event()
+    release_active_response = asyncio.Event()
+    update = EntityClient.update
+
+    async def delay_active_response(store, entity):
+        saved = await update(store, entity)
+        if isinstance(saved, HelixJob) and saved.id == job.id and saved.status == HelixJobStatus.ACTIVE:
+            active_saved.set()
+            await release_active_response.wait()
+        return saved
+
+    # Separate API workers share the database but each has its own mutation lock.
+    monkeypatch.setattr(dispatcher_module, "_get_job_mutation_lock", lambda *_: asyncio.Lock())
+    monkeypatch.setattr(EntityClient, "update", delay_active_response)
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE))
+        await active_saved.wait()
+        active_job = await mock_store.get_by_id(HelixJob, job.id)
+        await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+        error_job = await mock_store.get_by_id(HelixJob, job.id)
+        release_active_response.set()
+
+    events = lifecycle_records(eval_log_exporter)
+    assert [(event["job_id"], event["attempt_id"], event["status"]) for event in events] == [
+        (job.id, step.attempt_id, "error"),
+        (job.id, step.attempt_id, "active"),
+    ]
+    assert [event["job_version"] for event in events] == [error_job.db_version, active_job.db_version]
+    assert max(events, key=lambda event: event["job_version"])["status"] == "error"
 
 
 @pytest.mark.asyncio
@@ -318,6 +366,8 @@ async def test_attributed_rerun_keeps_job_identity_and_runner(
     assert {(event["job_id"], event["runner"], event["job_type"]) for event in events} == {
         (job.id, "harbor", "taskset-task")
     }
+    versions = [event["job_version"] for event in events]
+    assert versions == sorted(set(versions))
 
 
 @pytest.mark.asyncio
@@ -408,6 +458,7 @@ async def test_group_retry_reports_only_the_persisted_publication(
             "attempt_id": retry.id,
             "attempt_seq": 1,
             "status": "created",
+            "job_version": job.db_version,
             "plugin": "evals",
             "job_type": "evaluate",
             "runner": "other",
