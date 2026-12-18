@@ -113,12 +113,13 @@ spec:
                   name: {{ include "nemo-helix.defaultEncryptionKeyExistingSecretName" . | quote }}
                   key: {{ include "nemo-helix.defaultEncryptionKeySecretKey" . | quote }}
             {{- end }}
+            {{- $sessionKey := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml }}
             {{- with include "nemo-helix.sessionEncryptionSecretName" . }}
             - name: NHX_AUTH_SESSION_ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ . | quote }}
-                  key: {{ required "secrets.sessionEncryptionKey.existingSecret.key is required" (ternary "session-encryption-key" $.Values.secrets.sessionEncryptionKey.existingSecret.key $.Values.secrets.sessionEncryptionKey.generate) | quote }}
+                  key: {{ required "secrets.sessionEncryptionKey.existingSecret.key is required" (ternary "session-encryption-key" $sessionKey.existingSecret.key $sessionKey.generate) | quote }}
             {{- end }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml

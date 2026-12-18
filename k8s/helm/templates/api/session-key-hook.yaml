@@ -3,7 +3,8 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- if and .Values.api.enabled .Values.secrets.sessionEncryptionKey.generate }}
+{{- $key := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml }}
+{{- if and .Values.api.enabled $key.generate }}
 {{- $name := include "nemo-helix.sessionEncryptionSecretName" . }}
 {{- $annotations := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-weight" "-10" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
 apiVersion: v1
@@ -58,6 +59,9 @@ spec:
         {{- include "nemo-helix.selectorLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
+      {{- with .Values.api.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
       serviceAccountName: {{ $name }}
       automountServiceAccountToken: true
       {{- with include "nemo-common.imagepullsecrets" . }}

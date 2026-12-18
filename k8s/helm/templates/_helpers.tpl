@@ -107,11 +107,18 @@ chart-managed token signing wiring.
 {{ tpl ($config | toYaml) . }}
 {{- end -}}
 
-{{- define "nemo-helix.sessionEncryptionSecretName" -}}
-{{- $key := .Values.secrets.sessionEncryptionKey -}}
-{{- if not (kindIs "bool" $key.generate) -}}
+{{/* --reuse-values may supply defaults from before this feature existed. */}}
+{{- define "nemo-helix.sessionEncryptionKeyConfig" -}}
+{{- $key := (default dict .Values.secrets).sessionEncryptionKey | default dict -}}
+{{- if and (hasKey $key "generate") (not (kindIs "bool" $key.generate)) -}}
 {{- fail "secrets.sessionEncryptionKey.generate must be a boolean" -}}
-{{- else if and $key.generate $key.existingSecret.name -}}
+{{- end -}}
+{{- toYaml (mergeOverwrite (dict "generate" false "existingSecret" (dict "name" "" "key" "session-encryption-key")) $key) -}}
+{{- end -}}
+
+{{- define "nemo-helix.sessionEncryptionSecretName" -}}
+{{- $key := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml -}}
+{{- if and $key.generate $key.existingSecret.name -}}
 {{- fail "set only one of secrets.sessionEncryptionKey.generate and secrets.sessionEncryptionKey.existingSecret.name" -}}
 {{- else if and $key.generate .Values.api.enabled -}}
 {{- printf "%s-web-key" .Release.Name -}}
