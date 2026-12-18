@@ -146,8 +146,8 @@ def _unpack_model_call_captures(records: list[dict[str, Any]], work_dir: Path) -
 def _write_records(records: list[dict[str, Any]], rollouts_path: Path) -> None:
     """Write ``records`` to the files ``gym eval run`` would have, so the shared parser reads them alike.
 
-    Gym's collection loop puts a record carrying a failure class in the failures sidecar, out of the
-    scores. The host returns every record inline, so the routing happens here.
+    The host returns failures inline. Route them to Gym's sidecar so the shared parser can
+    resolve retries and apply the explicit count_as_zero policy.
 
     Unlike Gym, a kill-shaped failure is kept in the sidecar rather than dropped: Gym drops it to
     retry it on resume, and nothing here retries, so dropping it would only lose its diagnosis.
