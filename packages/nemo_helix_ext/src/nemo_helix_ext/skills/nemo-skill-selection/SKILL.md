@@ -65,42 +65,41 @@ relevant rows as a numbered list.
 Before handing off, find out which platform the CLI points at. `nemo setup` can connect the active context to a remote cluster, so do not assume `localhost:8080`:
 
 ```bash
-# 0. Which platform does the active context use? Honors NHX_BASE_URL and NHX_CURRENT_CONTEXT.
-#    Works for both source checkouts (.venv/bin/nemo) and global installs (`uv tool install`).
-#    Prints "no-config" only when there is no CLI install, or NHX_CONFIG_FILE names a missing file.
-if [ -x .venv/bin/nemo ]; then
-  NEMO_BIN=.venv/bin/nemo
-elif command -v nemo >/dev/null 2>&1; then
-  NEMO_BIN=$(command -v nemo)
-else
-  NEMO_BIN=""
-fi
+# 0. Active context (honors NHX_BASE_URL, NHX_CURRENT_CONTEXT, NHX_CLIENT_SSL_CERT_FILE).
+if [ -x .venv/bin/nemo ]; then NEMO_BIN=.venv/bin/nemo
+elif command -v nemo >/dev/null 2>&1; then NEMO_BIN=$(command -v nemo)
+else NEMO_BIN=""; fi
 
+NHX_URL=no-config; NHX_DISPLAY_URL=no-config; NHX_CA=""
 if [ -n "$NEMO_BIN" ]; then
   NEMO_REAL=$NEMO_BIN
   while [ -L "$NEMO_REAL" ]; do
     link=$(readlink "$NEMO_REAL")
-    case "$link" in
-      /*) NEMO_REAL=$link ;;
-      *)  NEMO_REAL="$(dirname "$NEMO_REAL")/$link" ;;
-    esac
+    case "$link" in /*) NEMO_REAL=$link ;; *) NEMO_REAL="$(dirname "$NEMO_REAL")/$link" ;; esac
   done
-  NEMO_BIN_DIR=$(cd "$(dirname "$NEMO_REAL")" && pwd -P)
-  NEMO_PY="$NEMO_BIN_DIR/python"
-  [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
-  [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
-  NHX_URL=$("$NEMO_PY" -c '
+  NEMO_BIN_DIR=$(CDPATH= cd "$(dirname "$NEMO_REAL")" && pwd -P)
+  NEMO_PY="$NEMO_BIN_DIR/python"; [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
+  [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (no Python for $NEMO_BIN)"; exit 1; }
+  CTX_OUT=$("$NEMO_PY" -c '
 from nemo_helix_ext.config.config import get_context
+from nemo_helix_ext.config.urls import display_url
+from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 try:
-    print(str(get_context().cluster.base_url).rstrip("/"))
+    c = get_context().cluster
+    u = str(c.base_url).rstrip("/")
+    print(u); print(display_url(u)); print(client_certificate_authority_from_env(c.certificate_authority) or "")
 except FileNotFoundError:
-    print("no-config")
+    print("no-config\nno-config\n")
 ') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
-else
-  NHX_URL=no-config
+  { IFS= read -r NHX_URL; IFS= read -r NHX_DISPLAY_URL; IFS= read -r NHX_CA; } <<EOF
+$CTX_OUT
+EOF
 fi
-echo "$NHX_URL"
+CA_ARGS=(); [ -n "$NHX_CA" ] && CA_ARGS=(--cacert "$NHX_CA")
+echo "$NHX_DISPLAY_URL"
 ```
+
+Keep this block and the remote/local probe below in one shell call; report only `NHX_DISPLAY_URL` (never raw `NHX_URL`).
 
 If this prints `CONFIG_ERROR`, the CLI config exists but the active context cannot be resolved (for example, `NHX_CURRENT_CONTEXT` names a missing context). Stop and show the user the error. Do not fall through to the local scan, and do not route to `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
 
@@ -108,11 +107,11 @@ If this prints `CONFIG_ERROR`, the CLI config exists but the active context cann
 
 ### Remote platform
 
-If `NHX_URL` is set and its host is not `localhost`, `127.0.0.1`, or `::1`, the user has already run `nemo setup` against a remote cluster. Probe only that URL. Do not use the local port and process scans below, and do not suggest `nemo setup` as an install step.
+If `NHX_URL` is set and its host is not `localhost`, `127.0.0.1`, or `::1`, the user has already run `nemo setup` against a remote cluster. Probe only that URL using `"${CA_ARGS[@]}"`. Do not use the local port and process scans below, and do not suggest `nemo setup` as an install step.
 
 ```bash
 for path in /health/ready /cluster-info; do
-  code=$(curl -sS --connect-timeout 2 --max-time 5 "$NHX_URL$path" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
+  code=$(curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" "$NHX_URL$path" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
   echo "$path $code"
 done
 ```
@@ -152,24 +151,24 @@ Interpretation:
 | (1) empty but (3) finds another `nemo services` process OR more than one data dir / config | **stop, do not hand off yet** | Another install on this host, possibly on a different port. Surface only the redacted PID, user, and executable inventory emitted above. Ask whether to tear that one down first, pick a different port + data dir, or abort. Two installs writing to the same `~/.config/nhx/config.yaml` is how users end up with one Studio frontend pointing at the wrong backend. |
 | (1), (2), and (3) all empty | `nemo-setup`, after [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) | Clean machine, no platform running. Check whether you can host it before anything runs `nemo setup` or `nemo services run`. |
 
-Read-only callers (this skill, `nemo-status`, the build/try pre-flights) should not trust `nemo services status` or `nemo services ls` as an up-check. Both report stale "running" from a held instance lock after the underlying process has died. The lock reconciles automatically the next time `nemo services run` is invoked, but until that happens, `lsof` is ground truth. (Tracking a CLI-side fix for this so we can drop the workaround from skills.)
+Read-only callers (`nemo-skill-selection`, `nemo-status`, pre-flights) must not trust `nemo services status` or `nemo services ls` as an up-check: both can report stale "running" from a held lock after the process dies. `lsof` is ground truth.
 
 ## Starting the platform from a sandboxed agent
 
-The platform is a long-running server. Coding agents often run shell commands inside a sandbox (for example the macOS Seatbelt sandbox in Claude Code) that denies listening sockets, so `nemo services run` and `nemo setup --start-services` fail there no matter which port you pick. Even where the bind is allowed, a server started from an agent's shell inherits its sandbox and usually dies with the session. Probe before starting anything:
+Coding agents often run inside a sandbox (such as macOS Seatbelt) that denies listening sockets, so `nemo services run` and `nemo setup --start-services` fail on every port. Even when binding works, a server started from an agent shell usually dies with the session. Probe before starting anything:
 
 ```bash
-python3 -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print('LISTEN_OK')" 2>&1 | tail -1
+"${NEMO_PY:-python3}" -c "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(1); print('LISTEN_OK')" 2>&1 | tail -1
 ```
 
-Port 0 can never be taken, so `PermissionError: [Errno 1] Operation not permitted` means this shell may not host the platform. `LISTEN_OK` means it can. Any other output (for example, `python3` not found) is inconclusive; resolve it before deciding. If `nemo services run` already failed with `Not permitted to listen on ...`, the CLI ran this check for you.
+Port 0 is never taken: `PermissionError: [Errno 1] Operation not permitted` means this shell cannot host the platform; `LISTEN_OK` means it can; any other output is inconclusive. If `nemo services run` already failed with `Not permitted to listen on ...`, the CLI ran this check for you.
 
-When the probe confirms a denial, or the user wants the platform to outlive this session, **stop and ask the user** how the platform should be hosted. Do not retry on other ports, do not hunt for a process holding the port, and do not bypass the sandbox on your own. Learn enough about the environment to make the options concrete (OS, whether this is a laptop or a shared server, whether Docker is available, whether a platform already runs elsewhere), then offer:
+On denial, or when the platform must outlive this session, **stop and ask the user** how to host it. Do not retry other ports or bypass the sandbox. Offer:
 
-- **The user starts it in their own terminal.** They run `nemo setup` (first time) or `nemo services start` (later) outside the agent. Continue once `curl -sf http://localhost:8080/health/ready` answers from your shell.
-- **You run it outside the sandbox for this session.** Only if your harness supports it and the user explicitly approves. The server stops when the session ends.
-- **A persistent service.** A user-level service manager (a `systemd --user` unit on Linux, a launchd agent on macOS) or a container the user already runs. Ask which one they use before writing any unit or compose file; it needs the same environment as an interactive start (provider API keys, `NHX_DATA_DIR` if set).
-- **An existing platform elsewhere.** Point `NHX_BASE_URL` at it and skip local startup.
+- **The user's own terminal:** run `nemo setup` (first time) or `nemo services start` (later); continue once `curl -sf http://localhost:8080/health/ready` answers.
+- **Outside the sandbox for this session:** only if your harness supports it and the user approves (stops when the session ends).
+- **A persistent service:** `systemd --user`, launchd, or an existing container (carrying provider API keys and `NHX_DATA_DIR`).
+- **An existing remote platform:** point `NHX_BASE_URL` at it and skip local startup.
 
 ## What to announce
 

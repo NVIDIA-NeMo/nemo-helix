@@ -99,11 +99,14 @@ class TestLoadHelixSkills:
         assert "LISTEN_OK" in normalized
         assert "nvidia-nemotron-3-5-super-vl-120b-a12b" in normalized
         assert "nvidia-nemotron-3-5-lightning-30b-a3b" in normalized
-        assert '"$NEMO_BIN" setup --auto' in normalized
+        assert '"$NEMO_BIN" setup --auto --no-start-services' in normalized
         assert "--workspace default" not in normalized
         assert "write-capable retry" in normalized
         assert "OTHER_NEMO_SERVICES" in normalized
         assert "--cacert" in normalized
+        assert "client_certificate_authority_from_env" in skill.content
+        assert "display_url" in skill.content
+        assert 'echo "Platform: $NHX_URL"' not in skill.content
         assert "except FileNotFoundError:" not in skill.content
 
     def test_onboarding_skills_support_global_cli_installs(self):
@@ -112,6 +115,12 @@ class TestLoadHelixSkills:
             content = skills[name].content
             assert "command -v nemo" in content, f"{name} must support global CLI installs without .venv"
             assert "os.path.realpath" not in content, f"{name} must resolve symlinks without ambient python3"
+            if name != "nemo-try-agent":
+                assert "CDPATH=" in content, f"{name} must suppress CDPATH when resolving NEMO_BIN_DIR"
+                assert "display_url" in content, f"{name} must redact platform URLs before printing"
+                assert "client_certificate_authority_from_env" in content, (
+                    f"{name} must honor CLI CA bundle precedence for probes"
+                )
 
     def test_platform_skills_do_not_reference_retired_setup_skill_names_or_steps(self):
         stale_patterns = (
