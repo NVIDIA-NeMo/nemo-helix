@@ -350,6 +350,10 @@ class ModelReasoning(BaseModel):
     )
     budget: ReasoningBudget | None = Field(default=None, description="Request field that caps reasoning tokens.")
     always_on: bool | None = Field(default=None, description="Whether the model reasons on every request.")
+    thinking_types: list[str] = Field(
+        default_factory=list,
+        description="Values the Anthropic Messages API accepts in `thinking.type`, such as `adaptive` or `disabled`.",
+    )
     upstream_validates: bool | None = Field(
         default=None,
         description=(
