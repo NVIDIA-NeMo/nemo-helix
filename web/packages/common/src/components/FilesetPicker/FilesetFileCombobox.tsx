@@ -3,7 +3,6 @@
 
 import { FilesetFileRow } from '@nemo/common/src/components/FilesetPicker/FilesetFileRow';
 import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
-import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import { isAcceptedFileType } from '@nemo/common/src/utils/file';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { Combobox, type ComboboxEntry } from '@nvidia/foundations-react-core';
@@ -25,20 +24,15 @@ export interface FilesetFileComboboxProps {
 
 const getEmptyMessage = ({
   isError,
-  isLoading,
   fileCount,
   noun,
 }: {
   isError: boolean;
-  isLoading: boolean;
   fileCount: number;
   noun: FilesetPickerNoun;
 }): string => {
   if (isError) {
     return "Couldn't load files";
-  }
-  if (isLoading) {
-    return 'Loading files…';
   }
   if (fileCount === 0) {
     return `This ${noun.one} has no files`;
@@ -82,7 +76,7 @@ export const FilesetFileCombobox: FC<FilesetFileComboboxProps> = ({
     [files, acceptedFileExtensions, ineligibleReason]
   );
 
-  const emptyMessage = getEmptyMessage({ isError, isLoading, fileCount: files.length, noun });
+  const emptyMessage = getEmptyMessage({ isError, fileCount: files.length, noun });
 
   return (
     <Combobox
@@ -96,12 +90,13 @@ export const FilesetFileCombobox: FC<FilesetFileComboboxProps> = ({
         )
       }
       emptyStateMessage={emptyMessage}
+      loading={isLoading}
+      slotLoading="Loading files…"
       placeholder="Select a file…"
       dismissible
       disabled={disabled}
       status={status}
       attributes={{ ComboboxTrigger: { onBlur } }}
-      slotEnd={isLoading ? <TextInputSpinner /> : undefined}
     />
   );
 };

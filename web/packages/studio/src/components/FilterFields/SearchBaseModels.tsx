@@ -26,6 +26,9 @@ export const SearchBaseModels = ({ workspace, selectedModels, setSelectedModels 
 
   const [debouncedBaseModelSearch] = useDebounce(filter, 400);
 
+  // The query lags the input by the debounce, so count that gap as loading too.
+  const isSearchPending = !!filter && filter !== debouncedBaseModelSearch;
+
   const handleChange = (value: string) => setSelectedModels([...selectedModels, value]);
 
   const { data: models, isFetching } = useListModels(
@@ -75,9 +78,10 @@ export const SearchBaseModels = ({ workspace, selectedModels, setSelectedModels 
         <ComboboxTrigger placeholder="Search base models..." />
         <ComboboxContent>
           <ComboboxListbox
-            loading={isFetching}
+            loading={isFetching || isSearchPending}
+            slotLoading="Searching base models…"
             emptyStateMessage={
-              !debouncedBaseModelSearch
+              !filter
                 ? 'Start typing to search...'
                 : selectedModels.length > 0 && foundModels.length === 0
                   ? 'All available models are already selected'
