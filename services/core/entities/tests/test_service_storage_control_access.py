@@ -14,8 +14,9 @@ from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
+from nhx.common.entities.constants import PLUGIN_INSTALLATION_ENTITY_TYPE
 from nhx.core.entities.api.v2.entities import endpoints
 from nhx.core.entities.api.v2.entities.endpoints import _validate_parent_access, create_entity, get_entity_by_id
 from nhx.core.entities.api.v2.entities.schemas import EntityCreateInput, EntityUpdate
@@ -201,6 +202,37 @@ async def test_storage_only_grants_cannot_access_control_entities(
     with pytest.raises(HTTPException) as caught:
         await require_control_entity_access(storage_auth, "private", entity_type, operation)
     assert caught.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor,obo,kind,workspace,auth_enabled",
+    [
+        ("admin", None, ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN, "system", True),
+        ("service:studio", None, ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN, "system", True),
+        ("service:plugins", None, ResolvedTokenKind.ACCESS_KEY, "system", True),
+        ("service:plugins", "admin", ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN, "system", True),
+        ("service:plugins", None, ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN, "default", True),
+        ("service:plugins", None, ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN, "system", False),
+    ],
+)
+async def test_private_plugin_records_require_direct_registry_workload(
+    actor: str, obo: str | None, kind: ResolvedTokenKind, workspace: str, auth_enabled: bool
+) -> None:
+    auth = AuthClient(
+        config=AuthConfig(enabled=auth_enabled),
+        principal=Principal(id=actor, on_behalf_of=obo),
+        resolved_bearer_token=ResolvedBearerToken(
+            token_kind=kind,
+            claims=TokenClaims(
+                subject=actor, email=None, groups=[], scopes=["platform:read", "platform:write"], raw_claims={}
+            ),
+        ),
+    )
+    for op in ("create", "read", "list", "update", "delete"):
+        with pytest.raises(HTTPException, match="private to the plugin registry") as denied:
+            await require_control_entity_access(auth, workspace, PLUGIN_INSTALLATION_ENTITY_TYPE, op)
+        assert denied.value.status_code == 403
 
 
 @pytest.mark.asyncio

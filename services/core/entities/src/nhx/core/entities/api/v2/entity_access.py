@@ -9,6 +9,8 @@ from fastapi import HTTPException, status
 from nhx.common.api.filter import FilterOperation, LogicalOperation
 from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
+from nhx.common.auth.token_resolver import ResolvedTokenKind
+from nhx.common.entities.constants import PLUGIN_INSTALLATION_ENTITY_TYPE, SYSTEM_WORKSPACE
 from nhx.core.entities.app.repository import WorkspaceRepositoryInterface
 from nhx.core.entities.utils.filter import RelationshipFilterOperation
 
@@ -22,6 +24,21 @@ async def require_control_entity_access(
     entity_type: str,
     operation: EntityOperation,
 ) -> None:
+    if entity_type == PLUGIN_INSTALLATION_ENTITY_TYPE:
+        # This is the registry's private backing record, not its admin-facing review.
+        # Do not let an auth-disabled instance, a principal header, or an OBO token read it.
+        token = auth_client.resolved_bearer_token
+        if (
+            workspace == SYSTEM_WORKSPACE
+            and auth_client.auth_enabled
+            and token is not None
+            and token.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
+            and token.claims.actor is None
+            and token.claims.subject == auth_client.principal.id == "service:plugins"
+            and not auth_client.principal.on_behalf_of
+        ):
+            return
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Installation records are private to the plugin registry")
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return
     permissions = {
@@ -50,6 +67,9 @@ async def get_control_entity_list_workspaces(
     accessible_workspaces: set[str] | None,
 ) -> set[str] | None:
     """Restrict control collections to real workspaces with the caller's IAM grant."""
+    if entity_type == PLUGIN_INSTALLATION_ENTITY_TYPE:
+        # Even the registry lists its records in system, never via a wildcard/count query.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Installation records cannot be listed across workspaces")
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return accessible_workspaces
 
