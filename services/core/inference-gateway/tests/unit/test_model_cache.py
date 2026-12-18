@@ -1092,7 +1092,7 @@ async def test_refresh_secret_backs_off_after_failure(mock_client, caplog):
     async def provider_getter():
         return [provider]
 
-    missing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("Secret unavailable"))
+    missing = AsyncMock(side_effect=model_cache_module.ProviderCredentialError("synthetic-sensitive-detail"))
     with patch.object(model_cache_module, "resolve_provider_api_key", missing):
         await refresh_model_cache(cache, provider_getter, client=mock_client)
         await refresh_model_cache(cache, provider_getter, client=mock_client)
@@ -1105,6 +1105,7 @@ async def test_refresh_secret_backs_off_after_failure(mock_client, caplog):
     warnings = [r for r in caplog.records if "Failed to read Secret for model provider" in r.getMessage()]
     assert len(warnings) == 1
     assert warnings[0].exc_info is None
+    assert "synthetic-sensitive-detail" not in caplog.text
 
 
 @pytest.mark.asyncio

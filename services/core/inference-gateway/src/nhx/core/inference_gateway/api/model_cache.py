@@ -439,13 +439,12 @@ async def refresh_model_provider_info(
         model_info.secret_value = None
         model_info.secret_refresh_failed_at = now
         model_info.secret_refresh_failed_name = name
-        reason = str(exc) if isinstance(exc, ProviderCredentialError) else type(exc).__name__
+        reason = "check provider authorization" if isinstance(exc, ProviderCredentialError) else "lookup failed"
         logger.warning(
-            "Failed to read Secret for model provider %s/%s (%s). Retrying in %ss.",
+            "Failed to read Secret for model provider %s/%s (%s). Will retry after backoff.",
             provider.workspace,
             provider.name,
             reason,
-            SECRET_REFRESH_FAILURE_BACKOFF_SEC,
         )
     else:
         model_info.secret_expires_at = monotonic() + model_cache.secret_reuse_seconds
