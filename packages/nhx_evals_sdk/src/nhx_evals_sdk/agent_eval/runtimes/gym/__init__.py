@@ -32,9 +32,9 @@ without triggering Gym's split-driven data-prep), preceded by a pre-flight:
 ``gym env validate`` merges the composed config and reports unset ``???`` values,
 bad paths, and dangling cross-references without starting anything; then ``gym env
 start`` brings up the resources-server + agent + model servers, and ``gym eval run
---no-serve --input <materialized dataset>`` collects rollouts against them. Both
-commands receive the identical selection arguments, so what is validated is what
-runs. The runtime shells out to the ``gym`` CLI on PATH, so this SDK never imports
+--no-serve --input <materialized dataset>`` collects rollouts against them. Collection
+uses the validated selection with the head port Gym actually bound, after the head
+reports ready on ``/readyz``. The runtime shells out to the ``gym`` CLI on PATH, so this SDK never imports
 ``nemo_gym``. Subprocess
 output is streamed to log files under the run's work dir *and* mirrored to this
 module's logger at ``DEBUG``, so callers choose terminal visibility through
