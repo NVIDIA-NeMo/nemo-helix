@@ -1212,14 +1212,18 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("bound_port", [5000, 16658])
-def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port):
+def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, tmp_path):
     # Record bootstrap milestones so the assertion verifies ordering rather than only invocation.
     events = []
-    resolved = {}
+    overrides = tmp_path / "overrides.txt"
+    overrides.write_text("datasets==5.0.1\nfsspec==2026.6.0\n")
+    monkeypatch.setenv("NHX_GYM_HOST_OVERRIDES", str(overrides))
+    resolved: dict[str, Any] = {"head_server_constraints": ["ray==2.59.2"]}
 
     class FakeRunHelper:
         def start(self, config):
             assert config["initial_global_config_dict"]["head_server"]["port"] == 5000
+            assert resolved["head_server_constraints"] == ["ray==2.59.2", "datasets==5.0.1", "fsspec==2026.6.0"]
             resolved["head_server"] = {"port": bound_port}
             events.append("gym-started")
 
@@ -1240,7 +1244,9 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port):
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
-    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: resolved)
+    fake_modules["nemo_gym.config.global_config"] = fake_modules["nemo_gym.global_config"]
+    setattr(fake_modules["nemo_gym.global_config"], "HEAD_SERVER_CONSTRAINTS_KEY_NAME", "head_server_constraints")
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda config=None: resolved)
     setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)

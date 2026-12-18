@@ -15,10 +15,10 @@ import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from nhx_evals_sdk.values.common import SecretRef
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -134,12 +134,24 @@ def _flatten_overrides(overrides: Mapping[str, Any], _prefix: str = "") -> list[
     return arguments
 
 
+def _validate_aggregation(params: dict[str, Any]) -> dict[str, Any]:
+    # These options only change Gym's aggregate. Evals computes its own from the individual rows.
+    for key, disabled in (("count_failure_classes_as_zero", []), ("count_missing_rollouts_as_zero", False)):
+        if key in params and params[key] != disabled:
+            raise ValueError(
+                f"Gym's {key} is unsupported in Evals. Remove it from hydra_params. "
+                "Evals counts a failed rollout as zero only when Gym marks the failure itself."
+            )
+    return params
+
+
+GymHydraParams = Annotated[dict[str, Any], AfterValidator(_validate_aggregation)]
+
+
 def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     """The environment/agent/model selection passed to Gym.
 
-    Built once and handed verbatim to ``gym env validate``, ``gym env start`` and
-    ``gym eval run --no-serve``, so what is validated is exactly what runs — a pre-flight against
-    a different config would be worse than none.
+    Validation and startup use the same selection. Collection also gets the bound head port.
     """
     selection = [
         "--config",
@@ -216,7 +228,7 @@ class GymRuntimeConfig(BaseModel):
         "(the composable/Pattern-A agent case, e.g. simple_agent whose config leaves it '???'). Set False for "
         "self-contained agents that already bind their own resources-server.",
     )
-    hydra_params: dict[str, Any] = Field(
+    hydra_params: GymHydraParams = Field(
         default_factory=dict,
         description="Parameters merged into Gym's Hydra config, applied after the auto-derived "
         "resources-server binding. Structured rather than pre-serialized Hydra strings so the config "
