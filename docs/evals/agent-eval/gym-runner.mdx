@@ -175,9 +175,10 @@ So `num_repeats=2` over a 5-row dataset yields 5 tasks and 10 trials.
 | `collection_timeout_s` | no | max wait for collection; `None` is unbounded |
 | `shutdown_grace_s` | no | grace period for the Gym subprocess group to exit on `SIGTERM`, letting Ray shut down cleanly, before escalating to `SIGKILL` |
 
-Anything `GymRuntimeConfig` does not expose can go through `hydra_params`, which is flattened to
-Hydra's override grammar and applied to `gym env start`. For the full set of knobs, see the
-[NeMo Gym documentation](https://github.com/NVIDIA-NeMo/Gym).
+Use `hydra_params` for additional [NeMo Gym settings](https://github.com/NVIDIA-NeMo/Gym).
+Evals scores individual rollout records and honors Gym's explicit `count_as_zero` failures.
+It rejects enabling `count_failure_classes_as_zero` or `count_missing_rollouts_as_zero`
+because those settings change only Gym's aggregate metrics.
 
 Platform job specs use `GymRunnerTarget`, the serializable counterpart of the local
 `GymRuntimeConfig`. Submitting a runner builds one, and the deployment-specific settings come from a
@@ -329,7 +330,8 @@ The runner uses Gym's **two-step** flow, which reads a dataset file directly —
 preparation and no HuggingFace downloads:
 
 1. `gym env start …` brings up the resources-server, agent, and model servers.
-2. `gym eval run --no-serve --input <dataset> …` collects rollouts against them.
+2. Once the head server reports ready on `/readyz`, `gym eval run --no-serve --input <dataset> …`
+   collects rollouts on the port Gym bound, including when the requested port was busy.
 
 The dataset handed to step 2 is **not** your source file. The runner materializes a normalized one
 into the run's work directory, one row per requested task, with `_ng_task_index` stamped explicitly.

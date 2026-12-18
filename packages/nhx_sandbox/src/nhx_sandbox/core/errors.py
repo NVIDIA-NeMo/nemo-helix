@@ -7,6 +7,7 @@ How a runner should treat them:
 
 * ``TransientBackendError``: retry the same call, with backoff. Backends raise it only when the call
   definitely didn't take effect, so a retry never runs a command twice.
+  ``PortRefused`` is one: nothing was listening on a port yet.
 * ``SandboxLost`` and ``ExecInterrupted``: an infrastructure failure. Fail the trial as one and retry
   it in a new sandbox. Don't grade it, because the task never got to finish.
 * ``UnsupportedOperation``: the task doesn't fit this backend. Refuse it and name the reason rather
@@ -40,6 +41,13 @@ class TransientBackendError(SandboxBackendError):
 
     Callers decide whether to retry by this type rather than by matching SDK exception names, which
     differ between backends and SDK releases.
+    """
+
+
+class PortRefused(TransientBackendError):
+    """Nothing is listening on the port ``PortConnector.connect_port`` asked for, so no connection opened.
+
+    Usually the server in the sandbox hasn't started yet. Nothing was sent, so retrying later is safe.
     """
 
 

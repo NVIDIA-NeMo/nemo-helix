@@ -69,6 +69,14 @@ def target(**overrides: Any) -> GymRunnerTarget:
     return GymRunnerTarget(source=source, **fields)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"), [("count_failure_classes_as_zero", ["agent_error"]), ("count_missing_rollouts_as_zero", True)]
+)
+def test_gym_target_rejects_aggregate_only_scoring_options(key, value) -> None:
+    with pytest.raises(ValueError, match=key):
+        target(hydra_params={key: value})
+
+
 def capable_config(**overrides: Any) -> EvaluatorConfig:
     fields: dict[str, Any] = {
         "sandboxed_gym_default": True,
@@ -1633,6 +1641,30 @@ def test_a_plan_with_container_storage_settings_round_trips() -> None:
     plan = docker_plan({"container_storage_size": "64Gi", "container_storage_discard": True})
 
     assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+
+
+def test_the_rollout_protocol_defaults_to_sync_and_stays_out_of_the_plan() -> None:
+    """A worker from before the setting forbids unknown plan keys, so the default must not appear."""
+    plan = capable_plan()
+
+    assert plan.rollout_protocol == "sync"
+    assert "rollout_protocol" not in plan.serialized()
+    assert serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")["sandbox"]["rollout_protocol"] == "sync"
+
+
+def test_an_async_rollout_protocol_reaches_the_jobs_gym_session() -> None:
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    plan = capable_plan(sandbox_rollout_protocol="async")
+
+    assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+    payload = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
+    assert SandboxedGymServeConfig.model_validate(payload).sandbox.rollout_protocol == "async"
+
+
+def test_an_unknown_rollout_protocol_is_a_config_error() -> None:
+    with pytest.raises(ValueError, match="sandbox_rollout_protocol"):
+        EvaluatorConfig.model_validate({"sandbox_rollout_protocol": "fast"})
 
 
 @pytest.mark.parametrize("size", ["30", "512Mi", "40 Gi", "40gb"])
