@@ -248,7 +248,10 @@ def test_health_ready(ready_server):
 
     with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as resp:
         assert resp.status == 200
-        assert json.loads(resp.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+        assert json.loads(resp.read().decode()) == {
+            "status": "ready",
+            "features": [AGENT_BUNDLE_FEATURE, runtime.ASYNC_ROLLOUTS_FEATURE],
+        }
 
 
 def test_rollouts_run_returns_results(ready_server):
@@ -1168,6 +1171,8 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: {"head_server": {"port": 5000}})
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1184,7 +1189,7 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
         },
     )
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     monkeypatch.setattr(runtime, "_install_wheels_v1_dependencies", lambda loaded_package, work_path: None)
     monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path))
@@ -1206,12 +1211,16 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     assert runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY] == f"{tmp_path.resolve()}:/operator/root"
 
 
-def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
+@pytest.mark.parametrize("bound_port", [5000, 16658])
+def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port):
     # Record bootstrap milestones so the assertion verifies ordering rather than only invocation.
     events = []
+    resolved = {}
 
     class FakeRunHelper:
         def start(self, config):
+            assert config["initial_global_config_dict"]["head_server"]["port"] == 5000
+            resolved["head_server"] = {"port": bound_port}
             events.append("gym-started")
 
     class FakeBaseServerConfig:
@@ -1231,6 +1240,8 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: resolved)
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1238,7 +1249,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
 
     monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     package = MagicMock(root="/job/environment")
     monkeypatch.setattr(
@@ -1301,7 +1312,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
         "gym-started",
     ]
     assert head_server_config.host == "127.0.0.1"
-    assert head_server_config.port == 5000
+    assert head_server_config.port == bound_port
     assert rollout_helper == "rollout-helper"
 
 
@@ -1459,7 +1470,7 @@ def test_health_stays_answerable_during_a_rollout(slow_server):
     try:
         time.sleep(0.2)
         with urllib.request.urlopen(f"{base_url}/health", timeout=5) as health:
-            assert json.loads(health.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+            assert json.loads(health.read().decode())["status"] == "ready"
     finally:
         release.set()
         rollout.join(timeout=10)
@@ -1489,7 +1500,7 @@ def test_a_disconnected_caller_cancels_the_batch(slow_server):
     release.set()
     # And the server stays healthy for the next caller rather than wedging on the broken one.
     with urllib.request.urlopen(f"{base_url}/health", timeout=5) as health:
-        assert json.loads(health.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+        assert json.loads(health.read().decode())["status"] == "ready"
 
 
 def test_rollouts_reuse_one_live_event_loop():

@@ -92,7 +92,16 @@ def test_schedule_starts_process_and_stages_environment(
     mock_jobs_client.update_attempt_step_task.assert_called()
 
 
-@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_PRINCIPAL",
+        "NEMO_JOB_SECRETS",
+        NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
+    ],
+)
 def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, name
 ):

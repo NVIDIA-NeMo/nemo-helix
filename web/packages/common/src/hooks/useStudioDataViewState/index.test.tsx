@@ -247,6 +247,44 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(setup({ filters: 'not-json' }).result.current.columnFiltering.state).toEqual([]);
   });
 
+  it('applies defaultColumnFilters without writing them to the URL', () => {
+    const defaultColumnFilters = [{ id: 'started_at', value: { $gte: '2026-01-01' } }];
+    const { result } = setup({}, { defaultColumnFilters });
+
+    expect(urlParams.has('filters')).toBe(false);
+    expect(result.current.columnFiltering.state).toEqual(defaultColumnFilters);
+    expect(result.current.apiFilter.filter).toEqual({ started_at: { $gte: '2026-01-01' } });
+
+    act(() =>
+      result.current.columnFiltering.set((prev) => [...prev, { id: 'status', value: 'ok' }])
+    );
+    expect(decodeColumnFiltersParam(urlParams.get('filters'))).toEqual([
+      ...defaultColumnFilters,
+      { id: 'status', value: 'ok' },
+    ]);
+
+    act(() => result.current.columnFiltering.set(defaultColumnFilters));
+    expect(urlParams.has('filters')).toBe(false);
+  });
+
+  it('keeps cleared defaultColumnFilters off with an empty filters param', () => {
+    const defaultColumnFilters = [{ id: 'started_at', value: { $gte: '2026-01-01' } }];
+    const { result } = setup({}, { defaultColumnFilters });
+
+    act(() => result.current.columnFiltering.set([]));
+    expect(urlParams.get('filters')).toBe('');
+    expect(result.current.columnFiltering.state).toEqual([]);
+
+    act(() => result.current.columnFiltering.set(defaultColumnFilters));
+    act(() => result.current.resetFilters());
+    expect(urlParams.get('filters')).toBe('');
+    expect(result.current.columnFiltering.state).toEqual([]);
+
+    expect(
+      setup({ filters: '' }, { defaultColumnFilters }).result.current.columnFiltering.state
+    ).toEqual([]);
+  });
+
   it('builds apiFilter from filters and search, dropping empty values and applying filterFieldMap', () => {
     const query = {
       s: 'query',

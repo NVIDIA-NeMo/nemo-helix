@@ -8223,7 +8223,7 @@ nemo data-designer personas make-fileset [OPTIONS]
 
 **Options:**
 
-* `--locale <CHOICE>`: Locale fileset to create. [possible values: de_DE, en_GB, en_IN, en_SG, en_US, fr_FR, hi_Deva_IN, hi_Latn_IN, ja_JP, ko_KR, pt_BR]
+* `--locale <CHOICE>`: Locale fileset to create. [possible values: de_DE, en_GB, en_IN, en_SG, en_US, es_SV, fr_FR, hi_Deva_IN, hi_Latn_IN, ja_JP, ko_KR, pt_BR, vi_VN]
 * `--api-key-secret`: Fully qualified NGC API key secret reference (WORKSPACE/NAME).
 * `--api-key-env-var`: Environment variable containing an NGC API key to create at `--api-key-secret`.
 
@@ -9616,8 +9616,12 @@ nemo anonymizer preview [OPTIONS]
 **Function Spec:**
 
 * `--config.detect.gliner-threshold <FLOAT>`: GLiNER detection confidence threshold (0.0-1.0).
-* `--config.detect.validation-max-entities-per-call <INTEGER>`: Maximum number of candidate entities included in a single validator LLM call. When a row has more candidates than this, validation is split into chunks that are dispatched (round-robin) across the validator pool.
+* `--config.detect.validation-max-entities-per-call <INTEGER>`: Target maximum number of candidate entities per validator LLM call. Overlapping alternatives stay in one chunk; a group larger than this target is sent alone with a warning. Chunks are dispatched round-robin across the validator pool.
 * `--config.detect.validation-excerpt-window-chars <INTEGER>`: Number of characters to include before and after a chunk's entity span when building the text excerpt sent to the validator. Bounds the prompt context the validator sees per chunk; it is NOT the LLM's context window limit.
+* `--config.detect.builtin-regexes`: Run built-in regex recognizers for labels in the effective detection scope.
+* `--config.detect.regex-limits.max-matches-per-rule <INTEGER>`: Override `config.detect.regex_limits.max_matches_per_rule` in the spec.
+* `--config.detect.regex-limits.min-timeout-seconds <FLOAT>`: Override `config.detect.regex_limits.min_timeout_seconds` in the spec.
+* `--config.detect.regex-limits.timeout-seconds-per-million-characters <FLOAT>`: Override `config.detect.regex_limits.timeout_seconds_per_million_characters` in the spec.
 * `--config.rewrite.privacy-goal.protect`: What to protect (e.g. direct identifiers, quasi-identifiers).
 * `--config.rewrite.privacy-goal.preserve`: What to preserve (e.g. utility, semantic meaning).
 * `--config.rewrite.instructions`: Additional instructions for the rewrite LLM.
@@ -9648,7 +9652,7 @@ nemo anonymizer preview [OPTIONS]
 
 Function Spec flags are generated from the PreviewRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.entity_label_examples`, `config.detect.excluded_entity_labels`, `config.detect.regex_rules`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 #### nemo anonymizer list-jobs
@@ -9766,8 +9770,12 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 **Job Spec:**
 
 * `--config.detect.gliner-threshold <FLOAT>`: GLiNER detection confidence threshold (0.0-1.0).
-* `--config.detect.validation-max-entities-per-call <INTEGER>`: Maximum number of candidate entities included in a single validator LLM call. When a row has more candidates than this, validation is split into chunks that are dispatched (round-robin) across the validator pool.
+* `--config.detect.validation-max-entities-per-call <INTEGER>`: Target maximum number of candidate entities per validator LLM call. Overlapping alternatives stay in one chunk; a group larger than this target is sent alone with a warning. Chunks are dispatched round-robin across the validator pool.
 * `--config.detect.validation-excerpt-window-chars <INTEGER>`: Number of characters to include before and after a chunk's entity span when building the text excerpt sent to the validator. Bounds the prompt context the validator sees per chunk; it is NOT the LLM's context window limit.
+* `--config.detect.builtin-regexes`: Run built-in regex recognizers for labels in the effective detection scope.
+* `--config.detect.regex-limits.max-matches-per-rule <INTEGER>`: Override `config.detect.regex_limits.max_matches_per_rule` in the spec.
+* `--config.detect.regex-limits.min-timeout-seconds <FLOAT>`: Override `config.detect.regex_limits.min_timeout_seconds` in the spec.
+* `--config.detect.regex-limits.timeout-seconds-per-million-characters <FLOAT>`: Override `config.detect.regex_limits.timeout_seconds_per_million_characters` in the spec.
 * `--config.rewrite.privacy-goal.protect`: What to protect (e.g. direct identifiers, quasi-identifiers).
 * `--config.rewrite.privacy-goal.preserve`: What to preserve (e.g. utility, semantic meaning).
 * `--config.rewrite.instructions`: Additional instructions for the rewrite LLM.
@@ -9796,7 +9804,7 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AnonymizerRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.entity_label_examples`, `config.detect.excluded_entity_labels`, `config.detect.regex_rules`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
