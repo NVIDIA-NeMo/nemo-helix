@@ -36,11 +36,12 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
         if (next === 'spans') {
           params.set(VIEW_SEARCH_PARAM, 'spans');
         }
-        const shared = decodeColumnFiltersParam(prev.get(FILTERS_SEARCH_PARAM)).filter(
-          ({ id }) => id === 'started_at' || id === 'status'
-        );
-        if (shared.length) {
-          params.set(FILTERS_SEARCH_PARAM, encodeColumnFiltersParam(shared));
+        const prevFilters = prev.get(FILTERS_SEARCH_PARAM);
+        if (prevFilters !== null) {
+          const shared = decodeColumnFiltersParam(prevFilters).filter(
+            ({ id }) => id === 'started_at' || id === 'status'
+          );
+          params.set(FILTERS_SEARCH_PARAM, shared.length ? encodeColumnFiltersParam(shared) : '');
         }
         return params;
       },
