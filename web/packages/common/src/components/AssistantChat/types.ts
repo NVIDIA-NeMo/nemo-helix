@@ -8,6 +8,7 @@ import type {
 } from '@assistant-ui/react';
 import type { DescribeChatError } from '@nemo/common/src/components/AssistantChat/describeChatError';
 import type { MessageContentProps } from '@nemo/common/src/components/Chat/MessageContent';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import type { PromptData } from '@nemo/sdk/generated/platform/schema';
 import type { ChatCompletionTool } from 'openai/resources/index.mjs';
 import type { ComponentProps, ReactNode } from 'react';
@@ -72,6 +73,8 @@ export interface AssistantChatProps {
    * Optional prompt data used for system prompt and inference parameter defaults.
    */
   promptData?: PromptData;
+  /** The inference gateway's reasoning setting, sent with every request when set. */
+  reasoning?: ReasoningSetting;
   /**
    * Optional OpenAI-compatible tools for the request.
    */

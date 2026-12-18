@@ -6,6 +6,7 @@ import {
   WorkspaceModelSelect,
   type ModelSelection,
 } from '@nemo/common/src/components/ModelSelectV2';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { hasModelProvider, toInferenceModelName } from '@nemo/common/src/utils/models';
 import { Collapse, Trash } from '@nemo/icons/icons';
@@ -65,6 +66,13 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
       max_tokens: max_completion_tokens ?? saved.max_tokens,
     });
   });
+
+  const modelKey = `${panel.modelURN ?? 'none'}:${panel.adapter ?? ''}`;
+  const [reasoningChoice, setReasoningChoice] = useState<{
+    modelKey: string;
+    setting?: ReasoningSetting;
+  }>({ modelKey });
+  const reasoning = reasoningChoice.modelKey === modelKey ? reasoningChoice.setting : undefined;
 
   const handleModelChange = useCallback(
     (selection: ModelSelection) => {
@@ -171,6 +179,11 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           onInferenceParamsChange={(next) =>
             setInferenceParams((prev) => mergeChatParams(prev, next))
           }
+          paramsReasoning={{
+            controls: modelEntity?.metadata?.reasoning,
+            value: reasoning,
+            onChange: (setting) => setReasoningChoice({ modelKey, setting }),
+          }}
         />
       </Flex>
 
@@ -178,7 +191,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
       <Stack className="min-h-0 flex-1 px-3 pb-1">
         <ModelChat
           // Remount (clears messages + metrics) when the selected model changes.
-          key={`${panel.modelURN ?? 'none'}:${panel.adapter ?? ''}`}
+          key={modelKey}
           model={chatModelName ?? ''}
           workspace={modelWorkspace}
           disabled={!modelName || isLoadingChat || adapterUnresolved || undefined}
@@ -198,6 +211,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
                 : undefined
           }
           promptData={{ ...panel.promptData, inference_params: inferenceParams }}
+          reasoning={reasoning}
           composerMode={composerMode}
           slotComposerEnd={slotComposerEnd}
           composerSeed={composerSeed}

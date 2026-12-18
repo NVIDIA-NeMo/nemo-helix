@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import {
   AGENT_SESSION_ID_HEADER,
   ChatMissingModelError,
@@ -19,6 +20,7 @@ import type { ChatCompletion, ChatCompletionCreateParams } from 'openai/resource
 import { useAuth } from 'react-oidc-context';
 
 export type UseChatCompletionParams = ChatCompletionCreateParams & {
+  reasoning?: ReasoningSetting;
   workspace?: string;
   baseURL?: string;
   accessToken?: string;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { WorkspaceModelSelectProps } from '@nemo/common/src/components/ModelSelectV2';
-import type { InferenceParams, PromptData } from '@nemo/sdk/generated/platform/schema';
+import type { InferenceParams, ModelEntity, PromptData } from '@nemo/sdk/generated/platform/schema';
 import {
   CHAT_INFERENCE_PARAM_FIELDS,
   CHAT_INFERENCE_PARAM_METADATA,
@@ -33,6 +33,12 @@ vi.mock('@nemo/common/src/components/ModelSelectV2', () => ({
     modelSelectSpy(props);
     return <div data-testid="mock-model-select" />;
   },
+}));
+
+const modelEntityMock = vi.hoisted(() => vi.fn<() => ModelEntity | undefined>());
+
+vi.mock('@nemo/common/src/api/models/useModelEntity', () => ({
+  useModelEntity: modelEntityMock,
 }));
 
 const panelState = (id: number, modelURN: string | null, overrides = {}) => ({
@@ -263,5 +269,69 @@ describe('ModelChatPanel — inference params', () => {
     expect(lastChatPropsFor('model-1').promptData).toEqual({
       inference_params: { temperature: 0.7, max_tokens: 512 },
     });
+  });
+});
+
+describe('ModelChatPanel — reasoning', () => {
+  const reasoningControls = { effort_levels: ['low', 'high'] };
+
+  beforeEach(() => {
+    modelChatSpy.mockClear();
+    modelSelectSpy.mockClear();
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { reasoning: reasoningControls },
+    } as ModelEntity);
+  });
+
+  afterEach(() => {
+    modelEntityMock.mockReset();
+  });
+
+  it("offers the selected model's reasoning controls in the params menu", () => {
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsReasoning).toEqual(
+      expect.objectContaining({ controls: reasoningControls, value: undefined })
+    );
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: undefined })
+    );
+  });
+
+  it('sends the picked reasoning setting with the next chat request', () => {
+    renderPanel('nvidia/llama-70b');
+
+    act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
+
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ effort: 'high' });
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { effort: 'high' } })
+    );
+  });
+
+  it('drops the reasoning setting when the panel switches models', () => {
+    const panel = (modelURN: string) => (
+      <TestProviders>
+        <MemoryRouter>
+          <ModelChatPanel
+            panel={panelState(0, modelURN)}
+            fallbackWorkspace="route-workspace"
+            onToggle={vi.fn()}
+            onRemove={vi.fn()}
+            onModelChange={vi.fn()}
+          />
+        </MemoryRouter>
+      </TestProviders>
+    );
+    const { rerender } = render(panel('nvidia/llama-70b'));
+    act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
+
+    rerender(panel('nvidia/other-model'));
+
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'other-model', reasoning: undefined })
+    );
   });
 });
