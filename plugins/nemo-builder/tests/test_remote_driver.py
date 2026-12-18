@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import tarfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -325,3 +326,24 @@ def test_the_role_reaches_the_service(tmp_path: Path) -> None:
     image = _image("a").model_copy(update={"labels": {"role": "helper"}})
     assert _driver(service, rows, images=[image]).run(tmp_path) == 0
     assert [build.labels for build in service.builds] == [{"role": "helper"}]
+
+
+def test_a_copy_is_built_from_a_context_holding_only_from_its_image(tmp_path: Path) -> None:
+    """The context is the real one ``pack_copy`` writes: read while the upload holds it, since it's removed after."""
+    reference = f"docker.io/library/alpine@sha256:{'e' * 64}"
+    dockerfiles: list[bytes] = []
+
+    class ReadingService(FakeService):
+        def upload_context(self, build: RemoteBuild) -> str:
+            with tarfile.open(build.context) as tar:
+                assert tar.getnames() == ["Dockerfile"]
+                handle = tar.extractfile("Dockerfile")
+                assert handle is not None
+                dockerfiles.append(handle.read())
+            return super().upload_context(build)
+
+    service, rows = ReadingService(), FakeRows("a")
+    image = _image("a").model_copy(update={"source": None, "base_image": reference})
+    assert _driver(service, rows, images=[image]).run(tmp_path) == 0
+    assert dockerfiles == [f"FROM {reference}\n".encode()]
+    assert rows.completed == [("a", DIGEST, None)]
