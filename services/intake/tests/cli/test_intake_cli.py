@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
+from nemo_helix_ext.cli.core.context import CLIContext
 from nhx.intake.cli import IntakeCLI
 
 WS = "/apis/intake/v2/workspaces/default"
@@ -1100,6 +1102,238 @@ def test_evaluator_results_get(intake_cli) -> None:
 # ---------------------------------------------------------------------------
 # ingest
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source", ["codex", "claude"])
+def test_ingest_local_history_create(intake_cli, tmp_path, source: str) -> None:
+    now = datetime.now(timezone.utc)
+    timestamp = now.isoformat().replace("+00:00", "Z")
+    old_timestamp = (now - timedelta(days=100)).isoformat()
+    project = "-code-example"
+    actual_project = tmp_path / "project"
+    actual_project.mkdir()
+    linked_project = tmp_path / "project-link"
+    linked_project.symlink_to(actual_project, target_is_directory=True)
+
+    def codex_record(record_type, **payload):
+        return {"type": record_type, "timestamp": timestamp, "payload": payload}
+
+    def claude_record(role, message_id, content, **message):
+        return {
+            "type": role,
+            "timestamp": timestamp,
+            "sessionId": "session",
+            "uuid": message_id,
+            "message": {"content": content, **message},
+        }
+
+    codex_records = [
+        codex_record("session_meta", id="session", cwd=str(linked_project)),
+        codex_record("event_msg", type="task_started", turn_id="turn-1"),
+        codex_record(
+            "response_item",
+            type="message",
+            role="user",
+            content=[{"type": "input_text", "text": "<environment_context>internal</environment_context>"}],
+        ),
+        codex_record(
+            "event_msg",
+            type="item_completed",
+            item={"type": "UserMessage", "content": [{"type": "text", "text": "question"}]},
+        ),
+        codex_record("event_msg", type="user_message", message="question"),
+        codex_record("event_msg", type="user_message", message="please also add tests"),
+        codex_record(
+            "event_msg",
+            type="item_completed",
+            item={
+                "type": "CommandExecution",
+                "id": "call-1",
+                "command": "pwd",
+                "aggregated_output": "/tmp",
+                "status": "completed",
+            },
+        ),
+        codex_record("event_msg", type="task_complete", last_agent_message="answer"),
+        codex_record("event_msg", type="task_started", turn_id="turn-2"),
+        codex_record("event_msg", type="user_message", message="follow-up"),
+        codex_record("event_msg", type="task_complete", last_agent_message="second answer"),
+    ]
+    claude_records = [
+        claude_record("user", "old-turn", "out of retention") | {"timestamp": old_timestamp},
+        claude_record("assistant", "old-reply", "old answer") | {"timestamp": old_timestamp},
+        claude_record("user", "turn-1", "question"),
+        claude_record(
+            "assistant",
+            "tool-request",
+            [{"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": "pwd"}}],
+            id="message-1",
+            stop_reason="tool_use",
+        ),
+        claude_record("user", "tool-result", [{"type": "tool_result", "tool_use_id": "call-1", "content": "/tmp"}]),
+        claude_record(
+            "assistant", "answer-1", [{"type": "text", "text": "answer"}], id="message-2", model="claude-test"
+        ),
+        claude_record(
+            "assistant", "answer-usage", [], id="message-2", stop_reason="end_turn", usage={"output_tokens": 42}
+        ),
+        claude_record("user", "turn-2", "follow-up"),
+        claude_record("assistant", "answer-2", "second answer", id="message-3", stop_reason="end_turn"),
+    ]
+    if source == "codex":
+        path = tmp_path / "2026" / "rollout-session.jsonl"
+        args = ["--project", str(actual_project)]
+        records = codex_records
+    else:
+        path = tmp_path / project / "session.jsonl"
+        args = [f"--project={project}"]
+        records = claude_records
+    path.parent.mkdir()
+    path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    if source == "codex":
+        for index, metadata in enumerate(
+            [{"thread_source": "guardian_review"}, {"source": {"subagent": {"other": "guardian"}}}]
+        ):
+            review = [
+                codex_record("session_meta", id=f"review-{index}", cwd=str(actual_project), **metadata),
+                codex_record("event_msg", type="task_started", turn_id="review-turn"),
+                codex_record("event_msg", type="user_message", message="Assess the parent thread's tool call."),
+                codex_record("event_msg", type="task_complete", last_agent_message="Approved"),
+            ]
+            path.with_name(f"rollout-review-{index}.jsonl").write_text(
+                "\n".join(map(json.dumps, review)) + "\ninvalid excluded JSON", encoding="utf-8"
+            )
+    else:
+        outside = tmp_path / "outside.jsonl"
+        outside.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        path.with_name("linked.jsonl").symlink_to(outside)
+        (tmp_path / "linked-project").symlink_to(path.parent, target_is_directory=True)
+        result, recorder = intake_cli.run(
+            [
+                "ingest",
+                "claude",
+                "create",
+                "--directory",
+                str(tmp_path),
+                "--project=linked-project",
+                "--workspace",
+                "history",
+            ]
+        )
+        assert result.exit_code == 2, result.output
+        assert not recorder.requests
+
+    command = ["ingest", source, "create", "--directory", str(tmp_path), *args]
+    for workspace_args in ([], ["--workspace", "default"]):
+        result, recorder = intake_cli.run(command + workspace_args)
+        assert result.exit_code == 2, result.output
+        assert not recorder.requests
+
+    result, recorder = intake_cli.run(command + ["--workspace", "history"], [httpx.Response(201)])
+    assert result.exit_code == 0, result.output
+    assert len(recorder.requests) == 1
+    assert recorder.last.url.path == "/apis/intake/v2/workspaces/history/ingest/spans"
+    body = json.loads(recorder.last.content)
+    assert body["source"] == source
+    spans = body["spans"]
+    first, second = [span for span in spans if span["kind"] == "AGENT"]
+    assert first["session_id"] == second["session_id"] == f"local-history:{source}:session"
+    assert first["attributes"]["local_history.session_id"] == "session"
+    assert first["trace_id"] != second["trace_id"]
+    assert first["input"] == ("question\n\nplease also add tests" if source == "codex" else "question")
+    assert first["output"] == "answer"
+    assert second["input"] == "follow-up"
+    assert second["output"] == "second answer"
+    (tool,) = [span for span in spans if span["kind"] == "TOOL"]
+    assert tool["parent_span_id"] == first["span_id"]
+    assert tool["output"] == "/tmp"
+    if source == "claude":
+        assert "Skipped 1 turns" in result.stderr
+        replies = [span for span in spans if span["kind"] == "LLM" and span.get("output")]
+        assert len(replies) == 2
+        assert replies[0]["output"] == [{"role": "assistant", "content": "answer"}]
+        assert replies[0]["attributes"]["gen_ai.usage.output_tokens"] == 42
+        assert replies[0]["started_at"] == replies[0]["ended_at"]
+
+
+@pytest.mark.parametrize("source", ["codex", "claude"])
+def test_local_history_code_output_does_not_open_directory(intake_cli, tmp_path, monkeypatch, source: str) -> None:
+    monkeypatch.setattr(CLIContext, "get_output_format", lambda self: "code")
+    project = ["--project=example"] if source == "claude" else []
+    result, recorder = intake_cli.run(
+        ["ingest", source, "create", "--workspace", "history", "--directory", str(tmp_path / "missing"), *project],
+    )
+    assert result.exit_code == 2, result.output
+    assert "do not support" in result.stderr
+    assert not recorder.requests
+
+
+def test_ingest_local_history_reports_sessions_written_before_error(intake_cli, tmp_path) -> None:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    good = tmp_path / "rollout-1.jsonl"
+    metadata = {"type": "session_meta", "payload": {"id": "saved-session"}}
+    prompt = {
+        "type": "response_item",
+        "timestamp": timestamp,
+        "payload": {"type": "message", "role": "user", "content": "hello"},
+    }
+    good.write_text("\n".join(map(json.dumps, [metadata, prompt])), encoding="utf-8")
+    (tmp_path / "rollout-2.jsonl").write_text("invalid JSON", encoding="utf-8")
+    result, recorder = intake_cli.run(
+        ["ingest", "codex", "create", "--workspace", "history", "--directory", str(tmp_path)],
+        [httpx.Response(201)],
+    )
+    assert result.exit_code == 2, result.output
+    assert len(recorder.requests) == 1
+    assert "rollout-2.jsonl" in result.stderr
+    assert "local-history:codex:saved-session" in result.stderr
+
+
+def test_ingest_codex_imports_legacy_tool_pairs_without_duplicating_native_spans(intake_cli, tmp_path) -> None:
+    now = datetime.now(timezone.utc)
+
+    def record(record_type, offset=0, **payload):
+        return {"type": record_type, "timestamp": (now + timedelta(seconds=offset)).isoformat(), "payload": payload}
+
+    records = [
+        record("session_meta", id="session"),
+        record("event_msg", type="task_started", turn_id="turn"),
+        record("event_msg", type="user_message", message="Run both tools"),
+        record(
+            "response_item", 1, type="function_call", name="shell_command", call_id="shell", arguments='{"cmd":"pwd"}'
+        ),
+        record(
+            "response_item",
+            2,
+            type="function_call",
+            name="mcp__repo__search",
+            call_id="search",
+            arguments='{"query":"example"}',
+        ),
+        record("response_item", 3, type="function_call_output", call_id="search", output="Search results"),
+        record(
+            "event_msg",
+            4,
+            type="item_completed",
+            item={"type": "CommandExecution", "id": "native-shell", "command": "pwd", "aggregated_output": "/tmp"},
+        ),
+        record("response_item", 5, type="function_call_output", call_id="shell", output="Duplicate output"),
+        record("event_msg", 6, type="task_complete", last_agent_message="Done"),
+    ]
+    (tmp_path / "rollout-session.jsonl").write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    result, recorder = intake_cli.run(
+        ["ingest", "codex", "create", "--workspace", "history", "--directory", str(tmp_path)],
+        [httpx.Response(201)],
+    )
+    assert result.exit_code == 0, result.output
+    root, native, legacy = json.loads(recorder.last.content)["spans"]
+    assert native["parent_span_id"] == legacy["parent_span_id"] == root["span_id"]
+    assert native["output"] == "/tmp"
+    assert legacy["kind"] == "TOOL"
+    assert legacy["attributes"]["gen_ai.tool.name"] == "mcp__repo__search"
+    assert legacy["input"] == {"query": "example"}
+    assert legacy["output"] == "Search results"
+    assert legacy["started_at"] < legacy["ended_at"]
 
 
 def test_ingest_atif_create_from_flags(intake_cli) -> None:
