@@ -10,6 +10,8 @@ import axios from 'axios';
 export interface ClusterInfo {
   /** The nemo-helix release the platform runs, absent when it runs an unpublished build. */
   releaseVersion?: string;
+  /** Git commit the platform was built from, absent when it doesn't know. */
+  revision?: string;
   /** Docker platform of the platform's nodes, e.g. `linux/amd64`, absent when not reported. */
   architecture?: string;
 }
@@ -22,6 +24,7 @@ export const getClusterInfoUrl = (): string =>
 
 // A version a package index can serve: no `dev` segment or `+local` identifier.
 const PUBLISHED_RELEASE = /^v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?)$/;
+const GIT_COMMIT = /^[0-9a-f]{7,40}$/;
 const DOCKER_PLATFORM = /^[a-z0-9]+\/[a-z0-9]+(?:\/[a-z0-9]+)?$/;
 
 const stringField = (data: unknown, key: string): string | undefined => {
@@ -32,6 +35,7 @@ const stringField = (data: unknown, key: string): string | undefined => {
 
 export const parseClusterInfo = (data: unknown): ClusterInfo => ({
   releaseVersion: PUBLISHED_RELEASE.exec(stringField(data, 'platform_version') ?? '')?.[1],
+  revision: GIT_COMMIT.exec(stringField(data, 'revision') ?? '')?.[0],
   architecture: DOCKER_PLATFORM.exec(stringField(data, 'architecture') ?? '')?.[0],
 });
 
