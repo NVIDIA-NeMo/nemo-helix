@@ -28,6 +28,9 @@ is why it works on a managed service that offers no more than that:
 - **Works with one command at a time.** A managed service may run only one command per sandbox at once, so
   the mailbox never runs two: each round carries every waiting request in, and every finished response out.
 - **No per-sandbox egress needed.** With ``platform_egress``, the host uses the platform's network rules.
+- **Trusts the platform's CA when given one.** With ``trusted_ca_file``, the CA the job trusts for the platform is
+  uploaded and added to the host's CA bundles, so an agent in the sandbox can call the platform's inference gateway
+  over HTTPS even when its certificate chains to a private CA. The sandbox's image never knows that CA.
 
 Not supported yet:
 
@@ -63,6 +66,7 @@ from nhx_sandbox.core.backend import (
 )
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
+from nhx_sandbox.trusted_ca import TRUST_CA_SCRIPT, TrustedCaPaths
 
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.host.mailbox import (
@@ -94,6 +98,8 @@ _DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtim
 _HEALTH_POLL_S = 2.0
 #: How long the command that launches the host may take. It only starts the host in the background.
 _START_TIMEOUT_S = 120.0
+#: How long the command that builds the CA bundles may take. It only concatenates a few files.
+_TRUST_CA_TIMEOUT_S = 60.0
 #: How long the command that stops the host may take before the sandbox is deleted anyway.
 _STOP_TIMEOUT_S = 30.0
 #: How long a readiness timeout may wait for the host's output to include in its message.
@@ -140,6 +146,9 @@ class SandboxBackendGymHostProvider:
             Required on a backend that can't set egress per sandbox.
         python: The image's Python, which runs the mailbox's helper program.
         mailbox_wait_s: How long one mailbox round waits in the sandbox for a response.
+        trusted_ca_file: A CA bundle in the job's own filesystem, the one the job trusts for the platform. The
+            host trusts it too, alongside its image's roots, so it can reach the platform over HTTPS with a private
+            CA. Set by Evals from the job's environment, never by a job author.
     """
 
     name = PROVIDER_NAME
@@ -153,6 +162,7 @@ class SandboxBackendGymHostProvider:
         platform_egress: bool = False,
         python: str = "python3",
         mailbox_wait_s: float = 20.0,
+        trusted_ca_file: str | None = None,
     ) -> None:
         if not state_dir.startswith("/"):
             raise ValueError(f"state_dir must be absolute, got {state_dir!r}")
@@ -165,6 +175,9 @@ class SandboxBackendGymHostProvider:
         self._platform_egress = platform_egress
         self._python = python
         self._mailbox_wait_s = mailbox_wait_s
+        self._trusted_ca_file = Path(trusted_ca_file) if trusted_ca_file else None
+        # Under the state directory, which every backend lets the sandbox's user write; /etc and /tmp may not be.
+        self._trusted_ca = TrustedCaPaths(f"{self._state_dir}/tls")
 
         # Created on first use, on the orchestrator's loop (see _sandbox_backend).
         self._backend: SandboxBackend | None = None
@@ -229,7 +242,8 @@ class SandboxBackendGymHostProvider:
         ref = await backend.create(sandbox_spec)
         try:
             await self._upload_inputs(backend, ref, spec)
-            await self._launch_host(backend, ref, spec)
+            trusted_env = await self._trust_ca(backend, ref)
+            await self._launch_host(backend, ref, spec, trusted_env)
             return self._connect(backend, ref, spec.runtime_http_port)
         except BaseException:
             # Includes cancellation: don't leave a sandbox behind for a host the orchestrator will never get a
@@ -330,7 +344,45 @@ class SandboxBackendGymHostProvider:
 
         await upload_dir(backend, ref, source, mount.mount_path)
 
-    async def _launch_host(self, backend: SandboxBackend, ref: SandboxRef, spec: GymHostSpec) -> None:
+    async def _trust_ca(self, backend: SandboxBackend, ref: SandboxRef) -> dict[str, str]:
+        """Add the job's trusted CA to the sandbox's CA bundles, and return the environment that selects them.
+
+        Nothing happens without ``trusted_ca_file``. The CA is uploaded as a file, since a bundle can be larger than
+        one environment value may be, and the bundles are built from it before the host starts, so the host never
+        runs without them.
+
+        Raises:
+            GymHostBootstrapFailed: The CA file couldn't be read, or the sandbox couldn't build the bundles.
+        """
+        if self._trusted_ca_file is None:
+            return {}
+        try:
+            ca = self._trusted_ca_file.read_bytes()
+        except OSError as exc:
+            raise GymHostBootstrapFailed(
+                f"the CA this job trusts for the platform, {self._trusted_ca_file}, couldn't be read: {exc}"
+            ) from exc
+
+        paths = self._trusted_ca
+        await backend.write_file(ref, paths.ca, ca)
+        result = await backend.exec(
+            ref, ExecRequest(command=TRUST_CA_SCRIPT, env=paths.script_env(), timeout_s=_TRUST_CA_TIMEOUT_S)
+        )
+        if result.exit_code != 0:
+            detail = (result.stderr or result.stdout).strip()[-2000:]
+            raise GymHostBootstrapFailed(f"the platform's CA couldn't be added in sandbox {ref.name}: {detail}")
+        # The script prints the system bundle it built on, or nothing when the image has none.
+        if not result.stdout.strip():
+            LOGGER.warning(
+                "Sandbox %s's image has no CA bundle, so the Gym host trusts only the platform's CA. Install "
+                "ca-certificates in the image so it can reach other HTTPS hosts, such as a model API.",
+                ref.name,
+            )
+        return paths.trusted_env()
+
+    async def _launch_host(
+        self, backend: SandboxBackend, ref: SandboxRef, spec: GymHostSpec, trusted_env: Mapping[str, str]
+    ) -> None:
         """Start the Gym host in the background, with its environment passed as a file.
 
         The environment holds the job's secrets, such as the model API key, and a backend may log a command's
@@ -343,7 +395,7 @@ class SandboxBackendGymHostProvider:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
         """
         env_file = f"{self._state_dir}/host-env.json"
-        env = _host_env(spec, self._state_dir)
+        env = {**_host_env(spec, self._state_dir), **trusted_env}
         payload = {"env": env, "mask": _masked_values(env)}
         await backend.write_file(ref, env_file, json.dumps(payload).encode(), mode=0o600)
 

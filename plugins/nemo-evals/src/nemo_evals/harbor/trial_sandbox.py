@@ -18,56 +18,23 @@ from typing import Any
 
 from nemo_evals.harbor.remote.resources import effective_resources
 from nhx_sandbox.harbor_sessions import sandbox_role
+from nhx_sandbox.trusted_ca import TRUST_CA_SCRIPT, TrustedCaPaths
 
 logger = logging.getLogger(__name__)
 
 # Under /tmp because a non-root image's commands can't write /etc, even when asked to run as root.
 TLS_DIR = "/tmp/nemo-helix-tls"
-GATEWAY_CA = f"{TLS_DIR}/gateway-ca.pem"
-CA_BUNDLE = f"{TLS_DIR}/ca-bundle.pem"
-REQUESTS_CA_BUNDLE = f"{TLS_DIR}/requests-ca-bundle.pem"
-CURL_CA_BUNDLE = f"{TLS_DIR}/curl-ca-bundle.pem"
-NODE_EXTRA_CA_CERTS = f"{TLS_DIR}/node-extra-ca-certs.pem"
-# Each variable keeps what it named already, a file or a directory of certificates, and adds the gateway CA. Requests
-# falls back to CURL_CA_BUNDLE, as it does without REQUESTS_CA_BUNDLE. With no SSL_CERT_FILE the base is the first
-# system bundle: Debian/Ubuntu/Alpine, RHEL/Fedora, SUSE, the OpenSSL default some minimal images keep, and last
-# Python's certifi, the bundle Python uses when SSL_CERT_FILE is unset.
-TRUST_GATEWAY_CA_SCRIPT = """\
-set -e
-first() { for candidate in "$@"; do if [ -s "$candidate" ]; then printf %s "$candidate"; return; fi; done; }
-with_gateway_ca() {
-  {
-    if [ -d "$1" ]; then for cert in "$1"/*; do if [ -f "$cert" ]; then cat "$cert"; echo; fi; done
-    elif [ -n "$1" ]; then cat "$1"; echo; fi
-    cat "$GATEWAY_CA"
-  } > "$2"
-}
-certifi=$(python3 -c 'import certifi; print(certifi.where())' 2>/dev/null || true)
-system=$(first "${SSL_CERT_FILE:-}" /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt \
-/etc/ssl/ca-bundle.pem /etc/ssl/cert.pem "$certifi")
-with_gateway_ca "$system" "$CA_BUNDLE"
-with_gateway_ca "$(first "${REQUESTS_CA_BUNDLE:-}" "${CURL_CA_BUNDLE:-}" "$system")" "$REQUESTS_CA_BUNDLE_OUT"
-with_gateway_ca "$(first "${CURL_CA_BUNDLE:-}" "$system")" "$CURL_CA_BUNDLE_OUT"
-with_gateway_ca "$(first "${NODE_EXTRA_CA_CERTS:-}")" "$NODE_EXTRA_CA_CERTS_OUT"
-chmod 755 "${CA_BUNDLE%/*}"
-chmod 644 "$GATEWAY_CA" "$CA_BUNDLE" "$REQUESTS_CA_BUNDLE_OUT" "$CURL_CA_BUNDLE_OUT" "$NODE_EXTRA_CA_CERTS_OUT"
-printf %s "$system"
-"""
+_TLS = TrustedCaPaths(TLS_DIR)
+GATEWAY_CA = _TLS.ca
+CA_BUNDLE = _TLS.ca_bundle
+REQUESTS_CA_BUNDLE = _TLS.requests_ca_bundle
+CURL_CA_BUNDLE = _TLS.curl_ca_bundle
+NODE_EXTRA_CA_CERTS = _TLS.node_extra_ca_certs
+TRUST_GATEWAY_CA_SCRIPT = TRUST_CA_SCRIPT
 #: The script's environment: where it finds the gateway CA and where it writes each bundle.
-TRUST_GATEWAY_CA_ENV = {
-    "GATEWAY_CA": GATEWAY_CA,
-    "CA_BUNDLE": CA_BUNDLE,
-    "REQUESTS_CA_BUNDLE_OUT": REQUESTS_CA_BUNDLE,
-    "CURL_CA_BUNDLE_OUT": CURL_CA_BUNDLE,
-    "NODE_EXTRA_CA_CERTS_OUT": NODE_EXTRA_CA_CERTS,
-}
+TRUST_GATEWAY_CA_ENV = _TLS.script_env()
 #: The environment every later command gets once the gateway CA is trusted, so each TLS library finds its bundle.
-TRUSTED_CA_ENV = {
-    "SSL_CERT_FILE": CA_BUNDLE,
-    "REQUESTS_CA_BUNDLE": REQUESTS_CA_BUNDLE,
-    "CURL_CA_BUNDLE": CURL_CA_BUNDLE,
-    "NODE_EXTRA_CA_CERTS": NODE_EXTRA_CA_CERTS,
-}
+TRUSTED_CA_ENV = _TLS.trusted_env()
 #: Logged when the image has no CA bundle of its own, so the sandbox can only reach the gateway over HTTPS.
 NO_SYSTEM_CA_BUNDLE = (
     "%s's sandbox image has no CA bundle, so it trusts only the gateway CA. Install ca-certificates in the image so "
