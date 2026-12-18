@@ -21,11 +21,18 @@ import pytest
 pytest.importorskip("openshell")
 
 import grpc
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
+)
 from nemo_helix_plugin.jobs.execution_profiles import OpenShellJobTLSConfig
 from nemo_helix_plugin.jobs.types import AuthContext
 from nemo_helix_plugin.openshell.types import GatewayCredentialConfig, GatewayProviderBinding, ProviderAccessRevoked
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.common.observability.otel import settings as otel_settings
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, CPUExecutionProvider, GPUExecutionProvider
 from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable
 from nhx.core.jobs.controllers.backends.openshell import (
@@ -515,6 +522,30 @@ class TestSchedule:
         assert env["NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"].startswith(
             "http://nemo-helix-api.nemo-helix.svc.cluster.local:8080"
         )
+
+    def test_console_log_profile_configures_distinct_collector_and_files_destinations(
+        self, mock_nemo_client, mock_platform_config, test_step_pending, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(otel_settings, "otel_logs_exporter", "otlp")
+        monkeypatch.setattr(otel_settings, "otel_sdk_disabled", False)
+        monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_endpoint", "https://collector.example:4318/v1/logs")
+        monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_protocol", "http/protobuf")
+        backend = _backend(
+            mock_nemo_client,
+            mock_platform_config,
+            env={NHX_JOB_LOG_SOURCE_ENVVAR: "console"},
+            platform_egress=OpenShellJobEgressConfig(host="platform.example", port=8080),
+        )
+
+        backend.schedule(_no_container_executor(), test_step_pending)
+
+        env = dict(_create_request(backend).spec.environment)
+        assert env[NHX_JOB_LOG_SOURCE_ENVVAR] == ""
+        assert env["OTEL_LOGS_EXPORTER"] == "none"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR] == "https://collector.example:4318/v1/logs"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR] == "http/protobuf"
+        assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR] == ""
+        assert env["NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"].startswith("http://platform.example:8080/apis/files/")
 
     def test_platform_urls_unchanged_without_egress(
         self, mock_nemo_client, mock_platform_config, test_step_pending

@@ -121,6 +121,7 @@ from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
     get_job_runtime_shared_envvars,
+    get_launcher_job_log_export_envvars,
     get_logs_endpoint_from_fileset,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
@@ -975,6 +976,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
         # Thread through shared platform envvars to the job
         # Note: address_override defaults to None, which triggers automatic loopback detection
         env.update(get_job_runtime_shared_envvars(platform_config))
+        env.update(
+            get_launcher_job_log_export_envvars(self._execution_profile_config.env, env, step_spec.environment or ())
+        )
 
         log_config = LogConfig(
             type=LogConfig.types.JSON,

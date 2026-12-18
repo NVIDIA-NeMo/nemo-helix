@@ -6,6 +6,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 )
 
 const secretFetchTimeout = 30 * time.Second
+
+const applicationLogEnv = "NHX_JOB_LAUNCHER_APPLICATION_LOG_ENV"
 
 // secretClient is the client runExec fetches the job's Secrets with; tests replace it.
 var secretClient = func(session *nhxclient.Session, endpoint nhxclient.Endpoint, principal *nhxclient.Principal) nhxclient.SecretClient {
@@ -255,12 +258,52 @@ func workloadEnvFromParent() []string {
 	filtered := make([]string, 0, len(env))
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
-		if strings.HasPrefix(key, "NHX_JOB_LAUNCHER_") {
+		if key == jobLogSourceEnv || strings.HasPrefix(key, "NHX_JOB_LAUNCHER_") {
 			continue
 		}
 		filtered = append(filtered, item)
 	}
 	return filtered
+}
+
+// applyApplicationLogDefaults leaves workload-owned exporter settings intact,
+// including credentials supplied by the image or fetched as Secrets.
+func applyApplicationLogDefaults(env []string) []string {
+	configuration := os.Getenv(applicationLogEnv)
+	if configuration == "" {
+		return env
+	}
+	for _, item := range env {
+		key, _, _ := strings.Cut(item, "=")
+		switch key {
+		case "OTEL_LOGS_EXPORTER",
+			"OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER":
+			return env
+		}
+		if strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") &&
+			!strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_METRICS_") &&
+			!strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_TRACES_") {
+			return env
+		}
+	}
+
+	var defaults map[string]string
+	if err := json.Unmarshal([]byte(configuration), &defaults); err != nil || defaults["OTEL_LOGS_EXPORTER"] != "otlp" {
+		logger.Print("Could not read task application log defaults")
+		return env
+	}
+	for _, key := range []string{
+		"OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "OTEL_EXPORTER_OTLP_LOGS_INSECURE",
+	} {
+		if value, ok := defaults[key]; ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
 }
 
 // runExecWithStdin sets up OTEL and runs the specified command with stdin
@@ -342,6 +385,8 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 		}
 	}
 
+	cmd.Env = applyApplicationLogDefaults(cmd.Env)
+
 	// Set up process group so we can forward signals to the subprocess and its children
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
@@ -383,25 +428,36 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 		stopTaskIO = taskIO.startPolling(cmd.Process.Pid)
 	}
 
+	consoleLogger, closeConsoleLogs := setupConsoleLogs(ctx)
+	defer closeConsoleLogs()
+
 	// WaitGroup to ensure all output is processed before returning
 	var wg sync.WaitGroup
 
 	// Function to tail output
-	tailOutput := func(reader io.Reader, level slog.Level) {
+	tailOutput := func(reader io.Reader, level slog.Level, stream string) {
 		defer wg.Done()
+		var streamLogger *slog.Logger
+		if consoleLogger != nil {
+			streamLogger = consoleLogger.With("log.iostream", stream)
+		}
 		// Keep reading until EOF. A bufio.Scanner stops at its 64KB token limit,
 		// and then the child blocks writing to a pipe nobody drains. Progress bars
 		// redraw with \r and no \n, so they hit that limit.
 		forEachLogLine(reader, func(line string) {
-			fmt.Println(line)                                           // Print to console without any extra formatting, so it can be captured by stdout logging collectors
-			slog.Log(context.Background(), logLevel(line, level), line) // Submit structured log to OTEL pipeline within the platform
+			fmt.Println(line) // Print to console without any extra formatting, so it can be captured by stdout logging collectors
+			lineLevel := logLevel(line, level)
+			slog.Log(context.Background(), lineLevel, line)
+			if streamLogger != nil {
+				streamLogger.Log(context.Background(), lineLevel, line)
+			}
 		})
 	}
 
 	// Stream stdout and stderr concurrently
 	wg.Add(2)
-	go tailOutput(stdout, slog.LevelInfo)
-	go tailOutput(stderr, slog.LevelError)
+	go tailOutput(stdout, slog.LevelInfo, "stdout")
+	go tailOutput(stderr, slog.LevelError, "stderr")
 
 	// Log that we are launching to application
 	logger.Printf("Running main process: %s %v\n", cmdName, cmdArgs)

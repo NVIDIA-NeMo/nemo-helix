@@ -408,6 +408,7 @@ runs:
             - 'services/core/jobs/**'
             - 'packages/nemo_helix_plugin/**'
             - 'packages/nhx_common/src/nhx/common/jobs/**'
+            - 'packages/nhx_common/src/nhx/common/observability/otel.py'
             - 'packages/nhx_testing/src/nhx/testing/**'
           nightly-taskset-runs-report:
             - '.github/scripts/nightly_taskset_runs_report.py'

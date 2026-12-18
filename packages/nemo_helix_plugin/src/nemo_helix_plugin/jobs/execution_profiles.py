@@ -24,6 +24,7 @@ from nemo_helix_plugin.config import NHX_CONFIG_WARNINGS_DISABLED_ENV_VAR
 from nemo_helix_plugin.jobs.constants import (
     CONFIG_TASK_STORAGE_PATH_ENVVAR,
     EPHEMERAL_TASK_STORAGE_PATH_ENVVAR,
+    JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
     NEMO_JOB_ARTIFACT_BASE_PATH_ENVVAR,
     NEMO_JOB_ATTEMPT_ID_ENVVAR,
     NEMO_JOB_FILESET_ENVVAR,
@@ -33,7 +34,9 @@ from nemo_helix_plugin.jobs.constants import (
     NEMO_JOB_STEP_ENVVAR,
     NEMO_JOB_TASK_ENVVAR,
     NEMO_JOB_WORKSPACE_ENVVAR,
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
     TASK_CONFIG_ENVVAR,
 )
@@ -71,7 +74,9 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset(
         WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
         # Platform launcher logs
         JOB_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
         NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        *JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
         # OTEL (telemetry)
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "OTEL_LOGS_EXPORTER",
@@ -130,6 +135,15 @@ class JobExecutionProfileConfig(BaseModel):
         if conflicting:
             raise ValueError(
                 f"Profile environment keys must not conflict with platform-reserved names: {sorted(conflicting)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_log_source(self) -> JobExecutionProfileConfig:
+        log_source = self.env.get(NHX_JOB_LOG_SOURCE_ENVVAR)
+        if log_source is not None and log_source != "console":
+            raise ValueError(
+                f"{NHX_JOB_LOG_SOURCE_ENVVAR} must be 'console' when set. Omit it to inherit deployment logging."
             )
         return self
 

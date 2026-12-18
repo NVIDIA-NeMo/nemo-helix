@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, ProbeResult
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LOG_SOURCE_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import (
     OpenShellJobExecutionProfile,
     OpenShellJobExecutionProfileConfig,
@@ -425,6 +426,15 @@ def test_job_execution_profile_config_accepts_non_reserved_env_vars():
     """JobExecutionProfileConfig accepts non-reserved env vars (e.g. HOME)."""
     config = JobExecutionProfileConfig(env={"HOME": "/tmp"})
     assert config.env == {"HOME": "/tmp"}
+
+
+@pytest.mark.parametrize("config_cls", [DockerJobExecutionProfileConfig, SubprocessJobExecutionProfileConfig])
+@pytest.mark.parametrize("log_source", ["application", ""], ids=["removed-alias", "empty-value"])
+def test_job_execution_profiles_reject_non_console_log_sources(
+    config_cls: type[DockerJobExecutionProfileConfig] | type[SubprocessJobExecutionProfileConfig], log_source: str
+) -> None:
+    with pytest.raises(ValidationError, match=rf"{NHX_JOB_LOG_SOURCE_ENVVAR} must be 'console' when set"):
+        config_cls(env={NHX_JOB_LOG_SOURCE_ENVVAR: log_source})
 
 
 def test_default_profiles_include_subprocess_for_docker_runtime():

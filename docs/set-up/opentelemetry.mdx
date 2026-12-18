@@ -75,10 +75,9 @@ export OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector.example.com:4318/v
 export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/protobuf
 ```
 
-Replace the example endpoint with one reachable from the emitting process.
 The collector needs an OTLP receiver for the selected protocol and a logs
-pipeline. For the API and controllers, you can also set these variables under
-`telemetry` in your Helm values. Managed job pods use their own environment.
+pipeline. Set these variables under the shared `telemetry` map in your Helm
+values to configure the API and controllers.
 
 `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION` defaults to `true` when unset. Set it to
 `false` to skip installing the OpenTelemetry logging handler.
@@ -92,7 +91,8 @@ Log-specific `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` and
 Supported protocols are `grpc` (the default) and `http/protobuf`. For HTTP, Helix
 appends `/v1/logs` to the general endpoint. Include the full logs path when
 setting a log-specific endpoint. Standard OTLP exporter settings for headers,
-timeouts, TLS, and insecure transport also apply.
+timeouts, and TLS also apply.
+[OTLP exporter configuration](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
 
 Direct records retain severity, exception details, available trace/span IDs,
 service/workspace/job context, and extra structured fields. Source-file metadata
@@ -135,6 +135,77 @@ api:
 
 After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
 the expected namespace and pod name.
+
+## Job task logs
+
+Helix Task logs use Files independently of direct OTLP log export. In Helm values,
+execution profiles are configured under `platformConfig.jobs.executors`.
+
+### Inherit the deployment settings
+
+Managed Python tasks, including NeMo Evals and other plugin tasks, inherit the
+deployment's log exporter, endpoint, protocol, and gRPC TLS setting. Leave
+`NHX_JOB_LOG_SOURCE` unset.
+
+When deployment log export is off, managed tasks inherit
+`OTEL_LOGS_EXPORTER=none`. When it is on, tasks that set their own OTLP log
+environment variables keep their exporter configuration and credentials. Those
+variables can come from the task image, execution profile, or Job step.
+
+Use a literal collector endpoint that tasks can reach. The URL must be free
+of user information, query strings, and fragments. An invalid endpoint disables
+inherited direct log export. Helix Task logs remain available.
+
+Launcher-based execution profiles need a launcher build that supports
+application log inheritance. Update any pinned launcher or task image that
+supplies an older launcher.
+
+### Opt out of direct log export
+
+Set `OTEL_LOGS_EXPORTER=none` in the Job step's environment to turn off direct
+OTLP log export from the application and launcher for that step.
+
+```yaml
+environment:
+  - name: OTEL_LOGS_EXPORTER
+    value: "none"
+```
+
+### Custom task image logs
+
+Use console export when a custom task image needs to send raw stdout and
+stderr to the OpenTelemetry Collector. The Jobs launcher captures output from
+shell commands, `print()`, and subprocesses without an SDK in the task image.
+
+On a Kubernetes, Volcano, Docker, or OpenShell execution profile, set
+`NHX_JOB_LOG_SOURCE=console` in `config.env`. Use a launcher build that supports
+console export. If the profile pins a launcher image or an OpenShell task image
+bundles the launcher, update that image before enabling console export.
+
+```yaml
+config:
+  env:
+    NHX_JOB_LOG_SOURCE: "console"
+```
+
+The launcher uses the deployment's OTLP logs endpoint and protocol when
+`OTEL_LOGS_EXPORTER=otlp` and the SDK is enabled. The tasks must be able to reach
+a receiver that accepts direct launcher connections. For OpenShell, choose an
+execution profile with direct collector access. Workloads with explicit OTLP log
+settings in the profile or Job step use those settings, including their own
+headers. Otherwise, the launcher exports stdout and stderr in place of inherited
+application log export.
+
+Filter these records by `service.name=nhx-jobs-launcher-console` and use
+`log.iostream` to distinguish stdout from stderr. Records carry the workspace,
+Job, attempt, step, and task identifiers. Kubernetes tasks also carry the Pod
+UID for collector enrichment. [OpenTelemetry log stream attributes](https://opentelemetry.io/docs/specs/semconv/registry/attributes/log/)
+
+Console export sends the text written by the task, so configure the task to
+omit sensitive values from stdout and stderr. If your collector also scrapes
+the same console streams, exclude duplicate records before enabling this mode.
+Use application log export for structured fields and trace correlation, and
+keep a collection path for output from sidecars and init containers.
 
 ## GenAI workload telemetry
 
