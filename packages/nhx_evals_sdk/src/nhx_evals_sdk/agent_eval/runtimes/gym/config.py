@@ -150,14 +150,13 @@ def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     if config.resources_server is not None:
         selection.extend(["--resources-server", config.resources_server])
     if config.resources_server is not None and config.bind_resources_server:
-        # Composable (Pattern-A) agents leave resources_server.name unbound ('???'); bind it to the
-        # env we're running. Assumes the agent config's top-level key equals the agent name (the
+        # Some templates start with a null reference, so bind both type and name.
+        # Assumes the agent config's top-level key equals the agent name (the
         # simple_agent convention) *and* that the resources-server is registered under the
         # environment's own name — not universally true, so self-contained or differently-named
         # servers set bind_resources_server=False and bind themselves via hydra_params.
-        selection.append(
-            f"+{config.agent}.responses_api_agents.{config.agent}.resources_server.name={config.resources_server}"
-        )
+        ref = f"+{config.agent}.responses_api_agents.{config.agent}.resources_server"
+        selection.extend([f"{ref}.type=resources_servers", f"{ref}.name={config.resources_server}"])
     selection.extend(_flatten_overrides(config.hydra_params))
     # Gym is a Hydra app, so each invocation writes a timestamped run directory — by default
     # `outputs/<date>/<time>/` under the *current* directory. Since the subprocesses inherit this

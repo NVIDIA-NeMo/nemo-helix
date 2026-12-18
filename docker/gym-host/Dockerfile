@@ -96,6 +96,7 @@ RUN set -eu; \
       "++legacy_agent_environment_server.environment_servers.legacy_agent.agent_server.name=simple_agent"; \
     prefetch "+config_paths=[responses_api_agents/codex_agent/configs/codex_agent.yaml,responses_api_models/openai_model/configs/openai_model.yaml,environment_servers/single_agent_turn_legacy/configs/single_agent_turn_legacy.yaml,resources_servers/mcqa/configs/mcqa.yaml]" \
       "++openai_api_key=unused" \
+      "++codex_agent.responses_api_agents.codex_agent.resources_server.type=resources_servers" \
       "++codex_agent.responses_api_agents.codex_agent.resources_server.name=mcqa" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.agent_server.name=codex_agent" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.resources_server.name=mcqa"; \
@@ -168,6 +169,7 @@ ENV PATH="/opt/gym-host-venv/bin:$PATH" \
 # Check the final environments after dependency removal, in both published variants.
 # The runtime imports Gym lazily, so importing gym_host_runtime alone misses API drift.
 RUN --network=none python -I - <<'PY'
+import ray
 from nemo_gym.cli.env import RunHelper
 from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
 from nemo_gym.rollout_collection import RolloutCollectionHelper

@@ -176,7 +176,7 @@ describe('IntakeTracesTable', () => {
     );
   });
 
-  it('seeds a clearable 30-day started_at filter into trace list requests', async () => {
+  it('applies a clearable 30-day started_at filter to trace list requests without putting it in the URL', async () => {
     const user = userEvent.setup();
     const startedAtParams: Array<string | null> = [];
     server.use(
@@ -186,12 +186,18 @@ describe('IntakeTracesTable', () => {
       })
     );
 
-    renderRoute(<IntakeTracesTable workspace="default" />, {
-      history: '/workspaces/default/intake/traces',
-    });
+    renderRoute(
+      <>
+        <IntakeTracesTable workspace="default" />
+        <LocationDisplay />
+      </>,
+      { history: '/workspaces/default/intake/traces' }
+    );
 
     await screen.findByText('Answer customer policy question');
-    await waitFor(() => expect(startedAtParams.filter(Boolean).length).toBeGreaterThan(0));
+    expect(startedAtParams.length).toBeGreaterThan(0);
+    expect(startedAtParams.every(Boolean)).toBe(true);
+    expect(screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent).not.toContain('filters');
 
     const seededGte = new Date(startedAtParams.filter(Boolean).at(-1) as string);
     const daysAgo = (Date.now() - seededGte.getTime()) / 86_400_000;

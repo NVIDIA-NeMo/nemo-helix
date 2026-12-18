@@ -36,6 +36,11 @@ import yaml
 from nemo_garak.entities import AuditConfig, AuditTarget
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
+from nemo_helix_plugin.client.constants import (
+    ACCESS_TOKEN_ENVVAR,
+    ACCESS_TOKEN_FILE_ENVVAR,
+    WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
+)
 from nemo_helix_plugin.client.response import NemoResponse
 from nemo_helix_plugin.entities import parse_qualified_name
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
@@ -247,8 +252,17 @@ def _rewrite_options_uris(
         del node["nhx_uri_spec"]
 
 
-def _build_env(persistent_dir: Path) -> dict[str, str]:
+def _child_env() -> dict[str, str]:
+    # A native generator can select its credential by environment variable name.
+    # Keep the job's platform identity out of that namespace, including during reporting.
     env = os.environ.copy()
+    for key in (ACCESS_TOKEN_ENVVAR, ACCESS_TOKEN_FILE_ENVVAR, WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR, "NHX_PRINCIPAL"):
+        env.pop(key, None)
+    return env
+
+
+def _build_env(persistent_dir: Path) -> dict[str, str]:
+    env = _child_env()
     for key in _REQUIRED_API_KEY_VARS:
         env.setdefault(key, "NOT_SET")
     env["XDG_DATA_HOME"] = str(persistent_dir)
@@ -294,8 +308,10 @@ def _aggregate_reports(
     agg_dir.mkdir(parents=True, exist_ok=True)
     agg_jsonl = agg_dir / f"{report_prefix}.report.jsonl"
 
+    env = _child_env()
     result = run_subprocess(
         [garak_python, "-m", "garak.analyze.aggregate_reports", "-o", str(agg_jsonl)] + jsonls,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -309,6 +325,7 @@ def _aggregate_reports(
     with agg_html.open("w") as html_fd:
         result = run_subprocess(
             [garak_python, "-m", "garak.analyze.report_digest", "-r", str(agg_jsonl)],
+            env=env,
             stdout=html_fd,
             stderr=subprocess.PIPE,
             text=True,

@@ -214,7 +214,10 @@ def test_the_binding_is_keyed_on_the_agent_instance_without_an_environment_too()
     config = gym_global_config(target(agent="langgraph_agent", agent_ref_name="rewoo_agent"))
 
     assert "langgraph_agent" not in config, "the component name must not key the binding on its own"
-    assert config["rewoo_agent"]["responses_api_agents"]["langgraph_agent"]["resources_server"]["name"] == "mcqa"
+    assert config["rewoo_agent"]["responses_api_agents"]["langgraph_agent"]["resources_server"] == {
+        "type": "resources_servers",
+        "name": "mcqa",
+    }
 
 
 def test_custom_environment_omits_agent_config_when_the_package_supplies_the_agent() -> None:
@@ -1490,7 +1493,7 @@ def test_the_generated_instance_and_config_drive_the_host_composition() -> None:
     generated = "responses_api_agents/nemo_registered_agent/configs/registered_calc.yaml"
     assert config["config_paths"][0] == generated
     assert config["registered_calc"]["responses_api_agents"]["nemo_registered_agent"] == {
-        "resources_server": {"name": "mcqa"}
+        "resources_server": {"type": "resources_servers", "name": "mcqa"}
     }
     selection = config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]
     assert (selection["agent_instance"], selection["agent_config"]) == ("registered_calc", generated)
