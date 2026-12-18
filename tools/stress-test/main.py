@@ -28,7 +28,6 @@ from config import (
     sweep_files,
 )
 from controller import (
-    TERMINAL,
     clean_jobs,
     clean_results,
     execute_steps,
@@ -361,7 +360,7 @@ def clean_results_command(
                 prefix = run_job_prefix(sweep.run_key)
                 active = any(is_active(job) for job in cluster.jobs(prefix))
                 if has_gym and not active:
-                    active = any(job.status not in TERMINAL for job in cluster.gym_jobs(prefix))
+                    active = any(is_active(job) for job in cluster.gym_jobs(prefix))
                 if active:
                     raise ContextError(f"run {sweep.run_key} still has active jobs in {space}. Use clean-jobs first")
                 clusters.append(cluster)

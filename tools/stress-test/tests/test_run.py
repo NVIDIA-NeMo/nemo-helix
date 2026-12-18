@@ -468,6 +468,19 @@ def test_unconfirmed_or_unknown_deletion_status_blocks_the_marker(
     assert not marker_path(tmp_path, step.id).is_file()
 
 
+def test_unfinalized_draining_job_blocks_the_marker(tmp_path: Path) -> None:
+    step = _exit("exit-01", 1)
+    name = "stress-exit-01-1"
+    cluster = FakeCluster()
+    cluster.jobs_state[name] = "deletion_pending"
+    write_json(
+        record_path(tmp_path, step.id, name),
+        {"job_name": name, "submit": "accepted", "status_history": ["completed"], "terminal": False},
+    )
+    assert _run(tmp_path, _sweep(step), cluster, None, budget=10) == 1
+    assert not marker_path(tmp_path, step.id).is_file()
+
+
 def test_unrecorded_draining_job_blocks_the_marker(tmp_path: Path) -> None:
     class Stray(FakeCluster):
         def create_job(

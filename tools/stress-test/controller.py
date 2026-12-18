@@ -269,8 +269,12 @@ def execute_step(
         and (step.kind != "barrier" or release_file.is_file() or cohort_path(run_dir, step.id).is_file())
     ):
         return _finish_step(run_dir, step, owners, clock)
-    if existing and _step_jobs(reconcile, prefix, clock):
-        return False
+    if existing:
+        remaining = _step_jobs(reconcile, prefix, clock)
+        if remaining:
+            summary = ", ".join(f"{name}={job.status}" for name, (_, job, _) in remaining.items())
+            log.error("%s: cannot replace step while %d job(s) are still listed (%s)", step.id, len(remaining), summary)
+            return False
     _wipe_all(run_dir, step.id, list(reconcile.values()))
     measurement = {
         **step.measurement(),
@@ -457,8 +461,12 @@ def _step_jobs(
 
 
 def _drained(payload: dict[str, object], job: JobView) -> bool:
-    """A job the platform is deleting after this run already saw it terminal."""
-    return job.status == DELETION_PENDING_STATUS and any(status in TERMINAL for status in _history(payload))
+    """A job the platform is deleting after this run already finalized it as terminal."""
+    return (
+        job.status == DELETION_PENDING_STATUS
+        and payload.get("terminal") is True
+        and any(status in TERMINAL for status in _history(payload))
+    )
 
 
 def _has_blocking_jobs(
