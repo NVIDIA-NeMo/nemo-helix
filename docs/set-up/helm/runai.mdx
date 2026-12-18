@@ -27,7 +27,9 @@ platformConfig:
 
 `cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
 also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
-requires a Run:ai token from callers, which the gateway does not send yet.
+makes Run:ai require a token: the executor mints one with its service account, renews it in the secret
+`runai-token-<name>` in the deployment's workspace, and the model provider sends it as its API key.
+Direct callers of the external URL bring their own Run:ai token.
 
 Limits: one container, no init containers, sidecars or LoRA adapters (set `security_context.run_as_user` on
 models to skip the weights-permissions init container). Deleting a deployment while vLLM is still starting

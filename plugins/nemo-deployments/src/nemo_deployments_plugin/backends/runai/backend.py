@@ -18,7 +18,12 @@ from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError, RunaiClient
 from nemo_deployments_plugin.backends.runai.compiler import RunaiConfigError, compile_inference_spec
 from nemo_deployments_plugin.backends.runai.config import RunaiExecutorConfig
-from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
+from nemo_deployments_plugin.secrets import (
+    SecretResolutionError,
+    delete_secret,
+    resolve_deployment_secret_env,
+    write_secret,
+)
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
@@ -32,17 +37,27 @@ def runai_workload_name(workspace: str, name: str) -> str:
     return k8s_safe_name(f"dep-{workspace}-{name}", max_length=50, hash_input=lb.deployment_key(workspace, name))
 
 
-def knative_endpoints(ksvc: m.KnativeService, *, external: bool) -> list[Endpoint]:
+# A token is rewritten into its secret once less than this is left, well before consumers see it expire.
+TOKEN_MIN_TTL_SECONDS = 600
+
+
+def runai_token_secret_name(workspace: str, name: str) -> str:
+    """Platform secret holding the Run:ai token that callers of an `authenticatedUsers` deployment must send."""
+    return k8s_safe_name(f"runai-token-{name}", max_length=63, hash_input=lb.deployment_key(workspace, name))
+
+
+def knative_endpoints(ksvc: m.KnativeService, *, external: bool, auth_secret: str | None) -> list[Endpoint]:
     """Endpoints as reported by Knative: the cluster-local address first, then the external URL when requested."""
     local, url = ksvc.local_url, ksvc.external_url
-    endpoints = [Endpoint(name="http", url=local, protocol="http")] if local else []
+    endpoints = [Endpoint(name="http", url=local, protocol="http", auth_secret=auth_secret)] if local else []
     if external and url and url != local:
-        endpoints.append(Endpoint(name="external", url=url, protocol="https" if url.startswith("https:") else "http"))
+        protocol = "https" if url.startswith("https:") else "http"
+        endpoints.append(Endpoint(name="external", url=url, protocol=protocol, auth_secret=auth_secret))
     return endpoints
 
 
 def status_from_workload(
-    workload: m.Workload | None, name: str, endpoints: list[Endpoint], *, external: bool
+    workload: m.Workload | None, name: str, endpoints: list[Endpoint], *, external: bool, token_required: bool
 ) -> BackendStatusUpdate:
     if workload is None:
         return missing_deployment_status(deployment_name=name)
@@ -55,8 +70,9 @@ def status_from_workload(
         status = "FAILED"
     detail = next((c.message for c in workload.conditions if c.status != "True" and c.message), "")
     message = f"Run:ai workload {name} is {workload.phase}" + (f": {detail}" if detail else "")
-    if status == "READY" and len(endpoints) < 1 + external:  # Not routable until Knative reports its address(es).
-        status, message = "STARTING", f"Run:ai workload {name} is Running; waiting for its Knative endpoint"
+    # Not usable until Knative reports its address(es) and, if callers need one, the token secret exists.
+    if status == "READY" and (len(endpoints) < 1 + external or (token_required and not endpoints[0].auth_secret)):
+        status, message = "STARTING", f"Run:ai workload {name} is Running; waiting for its endpoint and token"
     return BackendStatusUpdate(status=status, status_message=message, endpoints=endpoints if status == "READY" else [])
 
 
@@ -67,6 +83,7 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         self._runai_client: RunaiClient | None = None
         self._project: m.Project | None = None
         self._runai_lock = asyncio.Lock()
+        self._written_tokens: dict[str, str] = {}  # token secret name -> last token written
 
     def shutdown(self) -> None:
         if client := getattr(self, "_runai_client", None):
@@ -111,6 +128,21 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                     f"Run:ai workload '{workload_name}' exists but is not managed by {workspace}/{name}"
                 )
         return runai, project_id, workload
+
+    async def _sync_token_secret(self, runai: RunaiClient, workspace: str, name: str) -> str | None:
+        """Keep the platform secret behind an `authenticatedUsers` deployment's provider holding a live token.
+
+        Returns the secret name, or None if it has never been written. A failed refresh keeps the last one.
+        """
+        secret_name = runai_token_secret_name(workspace, name)
+        try:
+            token = await runai.token(TOKEN_MIN_TTL_SECONDS)
+            if self._written_tokens.get(secret_name) != token:
+                await write_secret(self._nemo_client, workspace, secret_name, token, f"Run:ai token for {name}")
+                self._written_tokens[secret_name] = token
+        except Exception:
+            logger.warning("Could not refresh Run:ai token secret %s/%s", workspace, secret_name, exc_info=True)
+        return secret_name if secret_name in self._written_tokens else None
 
     def _knative(self, operation: str, namespace: str, *args: str, **kwargs: str) -> Any:
         api, timeout = (
@@ -214,7 +246,11 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             namespace = await self._runai_namespace(workspace, name)
             if namespace is None:
                 return await super().read_status(workspace=workspace, name=name)
-            _, _, workload = await self._find(workspace, name, namespace)
+            runai, _, workload = await self._find(workspace, name, namespace)
+            token_required = self._runai_config.authorization_type == "authenticatedUsers"
+            auth_secret = None
+            if workload and workload.phase == "Running" and token_required:
+                auth_secret = await self._sync_token_secret(runai, workspace, name)
             ksvc = m.KnativeService()
             if workload:
                 try:
@@ -225,8 +261,10 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             return BackendStatusUpdate(status="FAILED", status_message=str(exc))
         except Exception as exc:  # Transient (API, network, entity store): keep polling rather than going terminal.
             return BackendStatusUpdate(status="UNKNOWN", status_message=f"Failed to read Run:ai workload: {exc}")
-        endpoints = knative_endpoints(ksvc, external=external)
-        return status_from_workload(workload, workload_name, endpoints, external=external)
+        endpoints = knative_endpoints(ksvc, external=external, auth_secret=auth_secret)
+        return status_from_workload(
+            workload, workload_name, endpoints, external=external, token_required=token_required
+        )
 
     async def delete_deployment(self, workspace: str, name: str) -> BackendStatusUpdate:
         workload_name = runai_workload_name(workspace, name)
@@ -241,6 +279,9 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
             runai, _, workload = await self._find(workspace, name, namespace)
             if workload is not None:
                 await runai.delete_inference(workload.id)
+            secret_name = runai_token_secret_name(workspace, name)
+            await delete_secret(self._nemo_client, workspace, secret_name)
+            self._written_tokens.pop(secret_name, None)
             await asyncio.to_thread(
                 k8s_compiler.delete_secret_best_effort,
                 self._clients.core_v1,
