@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException, status
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client, get_submission_authorizer
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.jobs.api_factory import (
@@ -460,10 +461,50 @@ def test_generated_route_with_no_scoped_delegation_uses_caller_and_strips_attrib
     assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields
 
 
-def test_delegated_job_can_carry_both_a_grant_and_trusted_lifecycle_attribution() -> None:
+@pytest.mark.parametrize(
+    ("provider", "route_options"),
+    [
+        pytest.param(None, {"generated_route": True, "submission_runner": _widget_runner}, id="no-grant-hook"),
+        pytest.param(
+            lambda *_: None,
+            {"submission_metadata": lambda _: JobSubmissionMetadata(job_type="widget", runner="gym")},
+            id="grant-hook-returned-none",
+        ),
+    ],
+)
+def test_already_delegated_grantless_job_uses_the_original_caller(
+    provider: ServiceAttributesProvider | None, route_options: dict[str, Any]
+) -> None:
+    submission = _post(
+        provider,
+        caller=AuthContext(principal_id="service:upstream", principal_on_behalf_of="user-principal"),
+        custom_fields={
+            JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "runner": "harbor", "use_submitter_quota": True},
+            "team": "example",
+        },
+        **route_options,
+    )
+
+    submission.jobs.create_job.assert_awaited_once()
+    assert submission.sender is submission.caller_client
+    assert submission.service_clients == []
+    assert submission.sent.service_attributes is None
+    assert JOB_SUBMISSION_METADATA_KEY not in submission.sent.custom_fields
+    assert submission.sent.custom_fields["team"] == "example"
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        _caller(),
+        AuthContext(principal_id="service:upstream", principal_on_behalf_of="user-principal"),
+    ],
+    ids=["user", "already-delegated"],
+)
+def test_delegated_job_can_carry_both_a_grant_and_trusted_lifecycle_attribution(caller: object) -> None:
     submission = _post(
         _grant,
-        caller=_caller(),
+        caller=caller,
         submission_metadata=lambda _: JobSubmissionMetadata(job_type="widget", runner="gym"),
         custom_fields={JOB_SUBMISSION_METADATA_KEY: {"job_type": "spoofed", "runner": "harbor"}},
     )

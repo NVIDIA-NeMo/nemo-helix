@@ -285,6 +285,41 @@ async def test_eval_submitters_keep_separate_quotas_for_attributed_and_grant_bea
 
 
 @pytest.mark.asyncio
+async def test_grantless_retrieval_jobs_use_the_original_delegating_services_quota(
+    mock_dispatcher: JobDispatcher,
+    mock_jobs_client: MagicMock,
+    sample_platform_job_request: CreateHelixJobRequest,
+) -> None:
+    for name, actor in (("first", "service:caller-a"), ("second", "service:caller-a"), ("third", "service:caller-b")):
+        request = sample_platform_job_request.model_copy(update={"name": name, "source": "nemo-evals.retrieve-eval"})
+        await submit(mock_dispatcher, request, Principal(id=actor, on_behalf_of="alice@example.com"))
+
+    steps, _ = await mock_dispatcher.list_steps(
+        filter=HelixJobStepsListFilter(),
+        sort=HelixJobSortField.CREATED_AT_ASC,
+        limit=10,
+        offset=0,
+        workspace=DEFAULT_WORKSPACE,
+    )
+    by_job = {step.job: HelixJobStepWithContext.model_validate_json(step.model_dump_json()) for step in steps}
+    mock_jobs_client.list_steps.return_value = paginated_response([])
+    workspaces = MagicMock()
+    workspaces.get_workspace.return_value.data.return_value.limits = None
+    admission = ConcurrencyAdmission(
+        mock_jobs_client,
+        workspaces,
+        executor_limits={},
+        max_active_jobs_per_workspace=10,
+        max_active_jobs_per_user=1,
+    )
+    admission.begin_pass()
+
+    assert admission.check(by_job["first"]).admitted
+    assert not admission.check(by_job["second"]).admitted
+    assert admission.check(by_job["third"]).admitted
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("principal", "auth_enabled", "plugin"),
     [

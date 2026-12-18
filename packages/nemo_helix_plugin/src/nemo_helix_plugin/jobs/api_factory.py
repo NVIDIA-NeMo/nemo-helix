@@ -1238,7 +1238,8 @@ def job_route_factory(
             which is the job's ``source``.
         submission_metadata: Derives lifecycle attribution from the canonical spec. The route submits
             attribution through the delegated service client after checking the original caller's scopes.
-            Requires an acting service and a caller-scoped authorizer.
+            Already-delegated callers creating Jobs without grants keep their original client and quota,
+            with lifecycle attribution omitted. Requires an acting service and a caller-scoped authorizer.
 
     Example with separate input/output types:
         ```python
@@ -1670,10 +1671,12 @@ def job_route_factory(
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
 
-            # Attribution-only submissions need the same caller checks before deferred writes.
+            # A second delegation for telemetry would replace the original service's quota bucket.
+            # Check scopes before deferred writes when a grantless Job will delegate a direct caller.
             if service_attributes is None and submission_metadata is not None and authorize is not None:
-                caller = _caller_to_create_for()
-                if caller is not None:
+                request_caller = _caller_to_create_for()
+                if request_caller is not None and request_caller.principal_on_behalf_of is None:
+                    caller = request_caller
                     await _authorize_job_operations(
                         authorize, platform_spec, workspace, request.output_location, allowed
                     )
@@ -1709,7 +1712,12 @@ def job_route_factory(
                 )
 
             attribution: JobSubmissionMetadata | None = None
-            if caller is not None and authorize is not None and submission_metadata is not None:
+            if (
+                caller is not None
+                and authorize is not None
+                and submission_metadata is not None
+                and (attributes is not None or caller.principal_on_behalf_of is None)
+            ):
                 try:
                     attribution = submission_metadata(cast(BaseModel, job_spec))
                 except Exception:
@@ -1747,14 +1755,8 @@ def job_route_factory(
             custom_fields = stamp_job_telemetry_plugins(request.custom_fields, service_name)
             custom_fields.pop(JOB_SUBMISSION_METADATA_KEY, None)
             if attribution is not None:
-                # Delegation for attribution alone keeps the original submitter’s quota.
-                attribution = attribution.model_copy(
-                    update={
-                        "use_submitter_quota": (
-                            attributes is None and caller is not None and caller.principal_on_behalf_of is None
-                        )
-                    }
-                )
+                # Attribution-only delegation preserves the quota of a direct caller.
+                attribution = attribution.model_copy(update={"use_submitter_quota": attributes is None})
                 custom_fields = attribution.add_to_custom_fields(custom_fields)
             if custom_fields:
                 create_fields["custom_fields"] = custom_fields
