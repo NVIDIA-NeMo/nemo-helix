@@ -176,6 +176,7 @@ describe('AddToGroupModal', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'Alpha benchmarks' })).not.toBeInTheDocument();
   });
+
   it('leaves create mode when an existing group is chosen after "Create new experiment"', async () => {
     const user = userEvent.setup();
     renderModal();
