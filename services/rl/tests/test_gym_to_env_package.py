@@ -308,7 +308,11 @@ def test_locked_server_dirs_cover_every_server_the_job_starts(tmp_path: Path) ->
     (gym / "resources_servers/math_with_judge/uv.lock").write_text("", encoding="utf-8")
     custom.mkdir(parents=True)
     agent, policy = tmp_path / "agent.yaml", tmp_path / "policy.yaml"
-    agent.write_text("a:\n  responses_api_agents:\n    simple_agent:\n      entrypoint: app.py\n", encoding="utf-8")
+    agent.write_text(
+        "a:\n  responses_api_agents:\n    simple_agent:\n      entrypoint: app.py\n"
+        "env:\n  environment_servers:\n    single_agent_turn_legacy:\n      entrypoint: app.py\n",
+        encoding="utf-8",
+    )
     policy.write_text("p:\n  responses_api_models:\n    vllm_model:\n      entrypoint: app.py\n", encoding="utf-8")
 
     in_tree = MODULE.locked_server_dirs(gym, custom, Path("resources_servers/math_with_judge"), [agent, policy])
@@ -318,6 +322,7 @@ def test_locked_server_dirs_cover_every_server_the_job_starts(tmp_path: Path) ->
     assert in_tree == [
         gym / "resources_servers/math_with_judge",
         gym / "responses_api_agents/simple_agent",
+        gym / "environment_servers/single_agent_turn_legacy",
         gym / "responses_api_models/vllm_model",
         gym / "environment_servers/legacy_agent",
     ]

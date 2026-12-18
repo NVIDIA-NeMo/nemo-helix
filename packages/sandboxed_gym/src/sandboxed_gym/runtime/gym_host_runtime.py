@@ -53,6 +53,7 @@ from sandboxed_gym.environment_package import (
     CUSTOM_RESOURCES_SERVER_SUBDIR,
     ENVIRONMENT_MANIFEST_FILENAME,
     SERVER_INSTALL_MARKERS,
+    SERVER_LOCKS_MARKER,
     SERVER_WHEELS_SUBDIR,
     WHEELS_V1_SUBDIR,
     AdapterWheelsV1Package,
@@ -721,6 +722,30 @@ def _import_path() -> list[str]:
     return sys.path
 
 
+def _server_find_links(package: WheelsV1Package | AdapterWheelsV1Package) -> list[Path]:
+    wheels, pool = package.wheelhouse_path, package.server_wheelhouse_path
+    if pool is None:
+        return [wheels]
+    marker = pool / SERVER_LOCKS_MARKER
+    if marker.is_file():
+        excluded = {
+            line.removeprefix("exclude-wheel ")
+            for line in marker.read_text().splitlines()
+            if line.startswith("exclude-wheel ")
+        }
+        if excluded:
+            # uv prefers a built wheel to the sdist of the same version, even when
+            # only the sdist hash matches. Keep the host's wheelhouse intact and expose
+            # the other wheels through a sandbox-local view to server subprocesses.
+            view = tempfile.TemporaryDirectory(prefix="gym-server-wheels-")
+            atexit.register(view.cleanup)
+            for wheel in package.wheel_files:
+                if wheel.name not in excluded:
+                    (Path(view.name) / wheel.name).symlink_to(wheel)
+            wheels = Path(view.name)
+    return [wheels, pool]
+
+
 def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_path: str) -> None:
     """Install a wheels-v1 environment's vendored dependencies, with no package-index access.
 
@@ -782,7 +807,7 @@ def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_pat
 
     # Server venvs Gym builds next resolve from this wheelhouse only.
     server_wheelhouse = package.server_wheelhouse_path
-    os.environ[UV_FIND_LINKS_ENV_KEY] = ",".join([wheels_dir, *([str(server_wheelhouse)] if server_wheelhouse else [])])
+    os.environ[UV_FIND_LINKS_ENV_KEY] = ",".join(map(str, _server_find_links(package)))
     if server_wheelhouse is not None and not any(os.environ.get(key) for key in UV_INDEX_ENV_KEYS):
         # Naming an index makes Gym install each locked server through ``--find-links`` (see above).
         os.environ[UV_DEFAULT_INDEX_ENV_KEY] = DEFAULT_PACKAGE_INDEX_URL

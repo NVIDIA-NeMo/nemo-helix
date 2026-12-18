@@ -100,6 +100,35 @@ def test_vendoring_downloads_only_what_wheels_lacks(tmp_path: Path, monkeypatch:
     assert not (out / "server-wheels").exists()
 
 
+@pytest.mark.parametrize("has_built_wheel", [True, False])
+def test_source_only_lock_always_vendors_the_original_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_built_wheel: bool
+) -> None:
+    server = _server(tmp_path, "policy_model")
+    digest = "sha256:" + "ab" * 32
+    (server / "uv.lock").write_text(
+        f'[[package]]\nname="antlr4-python3-runtime"\nversion="4.9.3"\nsdist={{hash="{digest}"}}\n'
+    )
+    wheel = "antlr4_python3_runtime-4.9.3-py3-none-any.whl"
+    wheels = tmp_path / "wheels"
+    if has_built_wheel:
+        _touch(wheels, wheel)
+    monkeypatch.setattr(server_locks, "export_locked_pins", lambda *args: {"antlr4-python3-runtime": "4.9.3"})
+
+    def download(cmd, **kwargs):
+        assert "--require-hashes" in cmd and "--no-binary=:all:" in cmd
+        assert Path(cmd[-1]).read_text().strip() == f"antlr4-python3-runtime==4.9.3 --hash={digest}"
+        _touch(Path(cmd[cmd.index("--dest") + 1]), "antlr4-python3-runtime-4.9.3.tar.gz")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(server_locks, "run", download)
+    pool = vendor_server_wheels(tmp_path / "pkg", wheels, [server], "x86_64")
+    assert pool is not None
+    assert (pool / "antlr4-python3-runtime-4.9.3.tar.gz").is_file()
+    assert (f"exclude-wheel {wheel}" in (pool / SERVER_LOCKS_MARKER).read_text().splitlines()) == has_built_wheel
+    assert (wheels / wheel).is_file() == has_built_wheel
+
+
 def test_failures_are_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server(tmp_path, "simple_agent")
     monkeypatch.setattr(server_locks, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 2, "", "lock is stale"))
