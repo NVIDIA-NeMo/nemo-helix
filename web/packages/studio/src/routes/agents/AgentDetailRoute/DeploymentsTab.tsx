@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
-import { Stack } from '@nvidia/foundations-react-core';
+import { Banner, Stack, Text } from '@nvidia/foundations-react-core';
 import type { AgentSpecSource } from '@studio/api/agents/useAgentSpecFileset';
 import { DetailPanel } from '@studio/components/DetailPanel';
 import type { PendingImageBuild } from '@studio/routes/agents/AgentDetailRoute/BuildThenDeploy';
@@ -28,6 +28,9 @@ interface DeploymentsTabProps {
   workspace: string;
   /** An image being built for a deployment that does not exist yet. */
   pendingBuild?: PendingImageBuild;
+  /** Why the last image build could not start. */
+  buildError?: string;
+  onDismissBuildError?: () => void;
 }
 
 /** Deployments list with per-deployment actions. */
@@ -45,8 +48,15 @@ export const DeploymentsTab: FC<DeploymentsTabProps> = ({
   specSource,
   workspace,
   pendingBuild,
+  buildError,
+  onDismissBuildError,
 }) => (
   <Stack gap="5" className="w-full">
+    {buildError ? (
+      <Banner kind="inline" status="error" onClose={onDismissBuildError}>
+        <Text className="whitespace-pre-line">{buildError}</Text>
+      </Banner>
+    ) : null}
     <DetailPanel title="Deployments" flush>
       {pendingBuild ? <PendingImageBuildRow workspace={workspace} build={pendingBuild} /> : null}
       {!isDeploymentsLoading && deployments.length === 0 ? (
