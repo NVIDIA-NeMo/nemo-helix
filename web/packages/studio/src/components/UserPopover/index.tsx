@@ -16,6 +16,7 @@ import {
   Text,
 } from '@nvidia/foundations-react-core';
 import { ReportTraceModal } from '@studio/components/ReportTraceModal';
+import { useHelixVersionLabel } from '@studio/components/UserPopover/useHelixVersionLabel';
 import { TELEMETRY_ENABLED } from '@studio/constants/environment';
 import { useAuthProfile } from '@studio/providers/auth/useAuthProfile';
 import { useAuthSignOut } from '@studio/providers/auth/useWebSession';
@@ -25,8 +26,9 @@ export const UserPopover = () => {
   const [openModal, setOpenModal] = useState<'trace' | undefined>(undefined);
   const profile = useAuthProfile();
   const signOut = useAuthSignOut();
+  const versionLabel = useHelixVersionLabel();
 
-  if (!profile && !TELEMETRY_ENABLED) {
+  if (!profile && !TELEMETRY_ENABLED && !versionLabel) {
     return null;
   }
 
@@ -66,6 +68,16 @@ export const UserPopover = () => {
               </DropdownItem>
             </>
           )}
+          {versionLabel ? (
+            <>
+              {profile || TELEMETRY_ENABLED ? <Divider /> : null}
+              <DropdownHeading>
+                <Text kind="body/regular/xs" className="text-center w-full text-secondary">
+                  {versionLabel}
+                </Text>
+              </DropdownHeading>
+            </>
+          ) : null}
         </DropdownContent>
       </DropdownRoot>
       {openModal === 'trace' && (

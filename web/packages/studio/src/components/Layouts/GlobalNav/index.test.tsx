@@ -28,10 +28,6 @@ vi.mock('@studio/components/Layouts/GlobalNav/components/DocumentationLink', () 
   DocumentationLink: () => <div data-testid="documentation-link" />,
 }));
 
-vi.mock('@studio/components/Layouts/GlobalNav/components/HelixVersion', () => ({
-  HelixVersion: () => <div data-testid="helix-version" />,
-}));
-
 vi.mock('@studio/components/WelcomeTour', () => ({
   WelcomeTour: () => <div data-testid="welcome-tour" />,
 }));
@@ -223,13 +219,11 @@ describe('GlobalNav', () => {
       await user.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
 
       expect(screen.queryByText('NeMo Studio')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('helix-version')).not.toBeInTheDocument();
 
       await user.click(await screen.findByRole('button', { name: 'Expand sidebar' }));
 
       expect(await screen.findByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument();
       expect(screen.getByText('NeMo Studio')).toBeInTheDocument();
-      expect(screen.getByTestId('helix-version')).toBeInTheDocument();
     });
   });
 

@@ -9,7 +9,6 @@ import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
 import { TOGGLE_SIDEBAR_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { DocumentationLink } from '@studio/components/Layouts/GlobalNav/components/DocumentationLink';
-import { HelixVersion } from '@studio/components/Layouts/GlobalNav/components/HelixVersion';
 import { ThemeSwitch } from '@studio/components/Layouts/GlobalNav/components/ThemeSwitch';
 import { UserPopover } from '@studio/components/UserPopover';
 import { COMMAND_PALETTE_ENABLED, FLAG_OVERRIDES_ENABLED } from '@studio/constants/environment';
@@ -127,17 +126,12 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
         }
       />
       {sideNav && (
-        <Stack
-          className={`h-full max-h-[calc(100vh-var(--nv-app-bar-height))] [grid-area:sidebar] ${sidebarBackground} ${isAssistantChatRoute ? '[&_.nv-vertical-nav-root]:bg-transparent!' : ''}`}
+        <div
+          className={`h-full max-h-[calc(100vh-var(--nv-app-bar-height))] overflow-y-auto [grid-area:sidebar] ${isAssistantChatRoute ? `${sidebarBackground} [&_.nv-vertical-nav-root]:bg-transparent!` : ''}`}
           data-tour="sidebar"
         >
-          <div className="min-h-0 flex-1 overflow-y-auto">{sideNav(!expanded)}</div>
-          {expanded ? (
-            <div className="border-r border-base">
-              <HelixVersion />
-            </div>
-          ) : null}
-        </Stack>
+          {sideNav(!expanded)}
+        </div>
       )}
     </>
   );
