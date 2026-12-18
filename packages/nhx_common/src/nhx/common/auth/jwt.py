@@ -195,10 +195,15 @@ class JWTValidator:
         return self._jwks_client
 
     async def validate_login_id_token(
-        self, token: str, *, client_id: str, nonce: str
+        self, token: str, *, client_id: str, nonce: str, issuer: str | None = None
     ) -> token_claims.TokenClaims | None:
         """Validate an ID token against the broker's one-time authorization request."""
-        claims = await self._verified_client_id_token(token, client_id=client_id, issuers=(self.config.oidc.issuer,))
+        claims = await self._verified_client_id_token(
+            token,
+            client_id=client_id,
+            issuers=(issuer or self.config.oidc.issuer,),
+            other_audiences=self.config.oidc.id_token_audiences(client_id, issuer) if issuer is not None else None,
+        )
         if claims is None:
             return None
         token_nonce = claims.get("nonce")
@@ -206,40 +211,84 @@ class JWTValidator:
             return None
         return self._claims_extractor.extract(claims)
 
-    async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
-        """Validate a signed ID token for the direct public client or a client listed in additional_audiences."""
+    async def validate_direct_id_token(
+        self, token: str, *, client_id: str, issuer: str | None = None
+    ) -> token_claims.TokenClaims | None:
+        """Validate a signed ID token issued to the selected OIDC client."""
         oidc = self.config.oidc
-        login_client = self._direct_id_token_client(token, client_id)
-        if login_client is None:
-            return None
-        accepted = frozenset(
-            audience for audience in (client_id, oidc.audience, *oidc.additional_audiences) if audience
-        )
         claims = await self._verified_client_id_token(
             token,
-            client_id=login_client,
-            issuers=(oidc.issuer, *oidc.additional_issuers),
-            other_audiences=accepted,
+            client_id=client_id,
+            issuers=(issuer,) if issuer is not None else oidc.trusted_issuers,
+            other_audiences=oidc.id_token_audiences(client_id, issuer),
         )
-        # Delegated scopes identify an access grant even when the provider uses a generic JWT type.
         if claims is None or "scope" in claims or "scp" in claims:
             return None
         return self._claims_extractor.extract(claims)
 
-    def _direct_id_token_client(self, token: str, public_client_id: str) -> str | None:
-        """Return the accepted client an ID token was issued to: its azp, or the client its aud names."""
-        clients = [public_client_id, *self.config.oidc.additional_audiences]
+    @staticmethod
+    def token_client_id(claims: JsonObject) -> str | None:
+        """Return the client ID when all present client claims agree."""
+        client_ids = [claims[name] for name in ("azp", "client_id", "appid") if name in claims]
+        if not client_ids:
+            return None
+        client_id = client_ids[0]
+        return client_id if isinstance(client_id, str) and all(value == client_id for value in client_ids) else None
+
+    def has_configured_client_claim(self, claims: JsonObject) -> bool:
+        """Check whether any client identity claim names a configured list entry."""
+        listed_ids = {client.client_id for client in self.config.oidc.clients}
+        return any(
+            isinstance(value, str) and value in listed_ids
+            for value in (claims.get("azp"), claims.get("client_id"), claims.get("appid"))
+        )
+
+    @staticmethod
+    def unverified_issuer(token: str) -> str | None:
+        """Read the candidate issuer for profile selection."""
         try:
-            unverified = decode(token, options={"verify_signature": False})
+            value = decode(token, options={"verify_signature": False}).get("iss")
         except jwt.PyJWTError:
             return None
-        for name in ("azp", "client_id", "appid"):
-            if name in unverified:
-                party = unverified[name]
-                return party if isinstance(party, str) and party in clients else None
-        audience = unverified.get("aud")
-        audiences = audience if isinstance(audience, list) else [audience]
-        return next((client for client in clients if client in audiences), None)
+        return value if isinstance(value, str) else None
+
+    def select_token_client(self, token: str) -> tuple[str, str] | None:
+        """Select one candidate profile using issuer and client binding claims."""
+        try:
+            claims = decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            return None
+        issuer = claims.get("iss")
+        if not isinstance(issuer, str):
+            return None
+        if any(name in claims for name in ("azp", "client_id", "appid")):
+            client_id = self.token_client_id(claims)
+            return (issuer, client_id) if client_id is not None else None
+        aud = claims.get("aud")
+        audiences = aud if isinstance(aud, list) else [aud]
+        oidc = self.config.oidc
+        client_ids = {client.client_id for client in oidc.client_profiles if issuer in oidc.client_issuers(client)}
+        matching = client_ids.intersection(value for value in audiences if isinstance(value, str))
+        return (issuer, next(iter(matching))) if len(matching) == 1 else None
+
+    def matches_configured_access_client(self, claims: token_claims.TokenClaims, client_id: str, issuer: str) -> bool:
+        """Check the API audience and access grant on verified provider claims."""
+        raw = claims.raw_claims
+        if (
+            raw.get("iss") != issuer
+            or self.token_client_id(raw) != client_id
+            or raw.get("token_use") == "id"
+            or raw.get("typ") == "ID"
+        ):
+            return False
+        if not self._introspected_audience_matches(raw.get("aud"), self.config.oidc.audience or ""):
+            return False
+        return (
+            claims.verified_access_token_header
+            or raw.get("token_use") == "access"
+            or raw.get("typ") == "Bearer"
+            or (bool(claims.scopes) and "nonce" not in raw)
+        )
 
     async def _verified_client_id_token(
         self,
@@ -293,12 +342,15 @@ class JWTValidator:
             self._introspected_audience_matches(unverified.get("aud"), client_id) for client_id in client_ids
         )
 
-    async def validate_token(self, token: str, *, allow_introspection: bool = True) -> token_claims.TokenClaims | None:
+    async def validate_token(
+        self, token: str, *, allow_introspection: bool = True, require_signature: bool = False
+    ) -> token_claims.TokenClaims | None:
         """Validate a JWT token and extract claims.
 
         Args:
             token: The JWT token string to validate.
             allow_introspection: Allow fallback to provider introspection when JWT validation fails.
+            require_signature: Refuse unsigned development tokens.
 
         Returns:
             TokenClaims if valid, None if invalid or validation fails.
@@ -324,7 +376,7 @@ class JWTValidator:
                 return None
 
             if token_alg == "none":
-                if not self.config.allow_unsigned_jwt:
+                if require_signature or not self.config.allow_unsigned_jwt:
                     logger.warning("Unsigned JWT rejected: auth.allow_unsigned_jwt is disabled")
                     raise UnsignedJWTRejectedError(
                         "Unsigned JWTs are not accepted. Set auth.allow_unsigned_jwt=true for local development."

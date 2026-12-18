@@ -11,6 +11,7 @@ import respx
 from cryptography.hazmat.primitives.asymmetric import rsa
 from nhx.common.auth.access_keys import ACCESS_KEY_TOKEN_TYPE, ACCESS_KEY_TOKEN_TYPE_CLAIM
 from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.models import AuthContext, Principal
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from nhx.common.config import AuthConfig
@@ -19,7 +20,9 @@ from nhx.common.config.base import (
     OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
+    OIDCPublicClientProfile,
     OIDCServerSessionsConfig,
+    OIDCTokenSource,
 )
 
 
@@ -448,20 +451,41 @@ async def test_direct_id_mode_rejects_a_signed_scoped_access_jwt(scope_claim: st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("additional_audiences", [["evalhub-cli", "s:evalhub"], ["s:evalhub", "evalhub-cli"]])
-async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audiences(
-    additional_audiences: list[str],
-) -> None:
-    # Another client of the same provider, such as a service that signs users in itself and
-    # calls Helix for them, is listed with every aud value its ID tokens carry.
-    public = OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token")
+@pytest.mark.parametrize("public_source", ["id_token", "access_token"])
+async def test_named_id_token_client_coexists_with_public_client_shorthand(public_source: OIDCTokenSource) -> None:
+    public = OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source=public_source)
     additional_issuer = "https://sso.example.com/alternate"
     config = AuthConfig(
         oidc=OIDCConfig(
             enabled=True,
             issuer="https://sso.example.com",
             audience="s:helix",
-            additional_audiences=additional_audiences,
+            additional_audiences=["external-cli"],
+            clients=[
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="reporting-cli",
+                    bearer_token_source="id_token",
+                    id="reporting",
+                    audiences=["s:reporting"],
+                    issuers=["https://sso.example.com"],
+                ),
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="reporting-cli",
+                    bearer_token_source="id_token",
+                    id="reporting-alternate",
+                    audiences=["s:reporting-alternate"],
+                    issuers=[additional_issuer],
+                ),
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="other-cli",
+                    bearer_token_source="id_token",
+                    audiences=["s:other"],
+                ),
+                OIDCPublicClientProfile(type="public", client_id="integration-cli", id="integration"),
+            ],
             additional_issuers=[additional_issuer],
             jwks_uri="https://sso.example.com/jwks",
             public_client=public,
@@ -476,33 +500,45 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
         return jwt.encode({**base, **claims}, signing_key, algorithm="RS256", headers={"kid": "signing-key"})
 
     helix = id_token(aud=["helix-cli", "s:helix"], azp="helix-cli")
-    evalhub = id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli")
+    reporting = id_token(aud=["reporting-cli", "s:reporting"], azp="reporting-cli")
     refused = {
         "unlisted issuer": id_token(iss="https://sso.example.com/unlisted", aud="helix-cli"),
-        "unlisted client": id_token(aud=["other-cli", "s:other"], azp="other-cli"),
-        "unlisted extra audience": id_token(aud=["evalhub-cli", "s:evalhub", "s:other"], azp="evalhub-cli"),
-        "azp names another client": id_token(aud=["evalhub-cli", "s:evalhub"], azp="other-cli"),
-        "azp names a client not in aud": id_token(aud=["evalhub-cli"], azp="helix-cli"),
-        "carries a grant": id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli", scope="openid"),
+        "client only in additional audiences": id_token(aud="external-cli", azp="external-cli", token_use="id"),
+        "cross-issuer service": id_token(
+            iss=additional_issuer, aud=["reporting-cli", "s:reporting"], azp="reporting-cli"
+        ),
+        "cross-client service": id_token(aud=["reporting-cli", "s:other"], azp="reporting-cli"),
+        "ambiguous client": id_token(aud=["reporting-cli", "other-cli"]),
+        "access client with wrong audience": id_token(aud="external-cli", azp="integration-cli", scp="platform:read"),
+        "unlisted extra audience": id_token(aud=["reporting-cli", "s:reporting", "s:other"], azp="reporting-cli"),
+        "azp names another client": id_token(aud=["reporting-cli", "s:reporting"], azp="other-cli"),
+        "azp names a client not in aud": id_token(aud=["reporting-cli"], azp="helix-cli"),
+        "carries a grant": id_token(aud=["reporting-cli", "s:reporting"], azp="reporting-cli", scope="openid"),
         "client claims disagree": id_token(
-            aud=["evalhub-cli", "s:evalhub"], client_id="evalhub-cli", appid="s:evalhub"
+            aud=["reporting-cli", "s:reporting"], client_id="reporting-cli", appid="s:reporting"
         ),
     }
 
     with respx.mock:
         respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
         validator = JWTValidator(config)
-        for token in (
-            helix,
-            evalhub,
-            id_token(iss=additional_issuer, aud="helix-cli"),
-            id_token(iss=additional_issuer, aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli"),
-            id_token(aud=["evalhub-cli", "s:evalhub"], client_id="evalhub-cli"),
-            id_token(aud=["evalhub-cli", "s:evalhub"], appid="evalhub-cli"),
+        for token, profile_id in (
+            (reporting, "reporting"),
+            (
+                id_token(iss=additional_issuer, aud=["reporting-cli", "s:reporting-alternate"], azp="reporting-cli"),
+                "reporting-alternate",
+            ),
+            (id_token(aud=["reporting-cli", "s:reporting"], client_id="reporting-cli"), "reporting"),
+            (id_token(aud=["reporting-cli", "s:reporting"], appid="reporting-cli"), "reporting"),
         ):
             resolved = await resolve_bearer_token(config, token, jwt_validator=validator)
             assert resolved is not None
             assert resolved.claims.subject == "alice"
+            principal = Principal.from_headers(resolved.principal_headers())
+            assert principal is not None
+            context = AuthContext.from_principal(principal)
+            assert context.client_profile_id == profile_id
+            assert context.to_principal().client_profile_id == profile_id
         for reason, token in refused.items():
             assert await resolve_bearer_token(config, token, jwt_validator=validator) is None, reason
 
@@ -514,9 +550,18 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
             await validator.validate_login_id_token(additional_login, client_id="helix-cli", nonce=login_nonce) is None
         )
 
-        config.oidc.additional_audiences = []
-        assert await resolve_bearer_token(config, evalhub, jwt_validator=validator) is None
-        assert await resolve_bearer_token(config, helix, jwt_validator=validator) is not None
+        named_access = id_token(aud="s:helix", azp="integration-cli", scp="platform:read")
+        resolved = await resolve_bearer_token(config, named_access, jwt_validator=validator)
+        assert resolved is not None and resolved.require_api_scope
+        assert resolved.principal.client_profile_id == "integration"
+
+        public_token = helix if public_source == "id_token" else id_token(aud="s:helix", scp="platform:read")
+        resolved = await resolve_bearer_token(config, public_token, jwt_validator=validator)
+        assert resolved is not None
+        assert resolved.require_api_scope == (public_source == "access_token")
+        assert resolved.principal.client_profile_id is None
+        config.oidc.clients = []
+        assert await resolve_bearer_token(config, reporting, jwt_validator=validator) is None
 
 
 @pytest.mark.parametrize(

@@ -7,13 +7,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import HTTPException
+from nemo_helix_plugin.client.oidc import parse_nhx_config, select_advertised_client
 from nemo_helix_plugin.config import Runtime
 from nhx.common.auth.discovery import AuthDiscoveryResponse, PublicOidcAdvertisedClient
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     OIDCConfidentialClientConfig,
+    OIDCConfidentialClientProfile,
     OIDCConfig,
     OIDCPublicClientConfig,
+    OIDCPublicClientProfile,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
     TokenSigningConfig,
@@ -23,6 +27,7 @@ from nhx.core.auth.api.v2.discovery.endpoints import (
     _fetch_idp_discovery,
     get_auth_discovery,
 )
+from nhx.core.auth.oidc_broker.routes import _bound_broker_client, _broker_client, _broker_client_metadata
 
 
 @pytest.fixture(autouse=True)
@@ -99,6 +104,7 @@ async def test_discovery_advertises_self_contained_public_and_confidential_clien
     assert clients["public"] == {
         "name": "public",
         "client_id": "test-public",
+        "issuer": "https://sso.example.com",
         "client_authentication": "public",
         "default": True,
         "server_side_sessions": False,
@@ -117,6 +123,7 @@ async def test_discovery_advertises_self_contained_public_and_confidential_clien
     assert clients["confidential"] == {
         "name": "confidential",
         "client_id": "test-confidential",
+        "issuer": "https://sso.example.com",
         "client_authentication": "client_secret_basic",
         "default": False,
         "default_scopes": "openid email offline_access",
@@ -187,6 +194,9 @@ async def test_single_interactive_profile_is_default(
 
     assert result.oidc is not None
     assert [(client.name, client.default) for client in result.oidc.clients] == [(expected_name, True)]
+    if confidential is not None:
+        selected = _broker_client("public", client_id=confidential.client_id, issuer=result.oidc.issuer)
+        assert selected.client_alias == "confidential"
 
 
 @pytest.mark.asyncio
@@ -350,3 +360,57 @@ class TestIdpDiscoveryCache:
             mock_client.get.side_effect = httpx.HTTPError("Connection refused")
 
             assert await _fetch_idp_discovery("https://sso.example.com", 300) == discovery_doc
+
+
+@pytest.mark.asyncio
+async def test_all_oidc_clients_are_discovered_by_issuer_and_client_id() -> None:
+    primary = "https://sso.example.com"
+    alternate = f"{primary}/alternate"
+    _set_config(
+        OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            issuer=primary,
+            additional_issuers=[alternate],
+            public_client=_public_client(),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="SESSION_KEY"),
+            clients=[
+                OIDCConfidentialClientProfile.model_validate(
+                    {
+                        **_confidential_client().model_dump(),
+                        "client_id": "studio+web",
+                        "type": "confidential",
+                        "issuers": [issuer],
+                    }
+                )
+                for issuer in (primary, alternate)
+            ]
+            + [
+                OIDCPublicClientProfile(type="public", client_id="public", bearer_token_source="id_token"),
+            ],
+        )
+    )
+    with patch(
+        "nhx.core.auth.api.v2.discovery.endpoints._fetch_idp_discovery", new_callable=AsyncMock, return_value={}
+    ):
+        response = await get_auth_discovery()
+    assert response.oidc is not None
+    assert "client_profiles" not in response.oidc.model_dump()
+    profiles = {(client.issuer, client.client_id): client for client in response.oidc.clients}
+    assert profiles[(primary, "test-public")].default
+    assert profiles[(primary, "public")].bearer_token_source == "id_token"
+    sdk_config = parse_nhx_config(response.model_dump(mode="json"))
+    assert select_advertised_client(sdk_config, client_id="studio+web", issuer=alternate).issuer == alternate
+
+    studio = profiles[(primary, "studio+web")]
+    assert studio.broker_token_endpoint == (
+        "https://127.0.0.1:18082/apis/auth/v2/token?client_id=studio%2Bweb&issuer=https%3A%2F%2Fsso.example.com"
+    )
+    assert "NHX_OIDC_CLIENT_SECRET" not in response.model_dump_json()
+    with pytest.raises(HTTPException, match="matches multiple issuers"):
+        _broker_client("confidential", client_id=studio.client_id)
+    broker_profile = _broker_client("confidential", client_id=studio.client_id, issuer=alternate)
+    assert broker_profile.issuer == alternate
+    assert broker_profile.client_id == studio.client_id
+    assert broker_profile.client_secret_env_var == "NHX_OIDC_CLIENT_SECRET"
+    assert _bound_broker_client(_broker_client_metadata(broker_profile)) == broker_profile

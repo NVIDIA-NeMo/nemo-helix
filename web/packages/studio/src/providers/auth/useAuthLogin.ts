@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { OidcServerSessionProfile } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
 import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import {
   AUTH_AUTHORITY,
@@ -49,12 +50,15 @@ const getServerSessionLoginUrl = (
   serverSessionClient: string,
   pathname: string,
   search: string,
-  hash: string
+  hash: string,
+  profile?: OidcServerSessionProfile
 ): string => {
-  const params = new URLSearchParams({
-    client: serverSessionClient,
-    return_to: getServerSessionReturnTo(pathname, search, hash),
-  });
+  const params = new URLSearchParams(
+    profile
+      ? { client_id: profile.clientId, issuer: profile.issuer }
+      : { client: serverSessionClient }
+  );
+  params.set('return_to', getServerSessionReturnTo(pathname, search, hash));
   return `${PLATFORM_BASE_URL}/apis/auth/v2/login?${params.toString()}`;
 };
 
@@ -146,11 +150,12 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
           serverSessionClient,
           location.pathname,
           location.search,
-          location.hash
+          location.hash,
+          webSession.serverSessionProfile
         )
       );
     },
-    [location.hash, location.pathname, location.search]
+    [location.hash, location.pathname, location.search, webSession.serverSessionProfile]
   );
 
   const signIn = useCallback(() => {

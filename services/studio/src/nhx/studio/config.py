@@ -8,10 +8,15 @@ import os
 from fnmatch import fnmatchcase
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nhx.common.config import AuthConfig, Configuration, create_service_config_class
-from nhx.common.config.base import OIDCConfidentialClientConfig, OIDCPublicClientConfig, OIDCTokenSource
+from nhx.common.config.base import (
+    OIDCClientProfile,
+    OIDCConfidentialClientConfig,
+    OIDCPublicClientConfig,
+    OIDCTokenSource,
+)
 from nhx.studio.env_mappings import ENV_MAPPINGS
 from pydantic import BaseModel, Field
 
@@ -76,7 +81,7 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
     )
     oidc_client_id: str | None = Field(
         default=None,
-        description="OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.",
+        description="Override Studio’s login client. Defaults to the client advertised as the discovery default.",
     )
     telemetry_enabled: bool = Field(
         default=False,
@@ -156,15 +161,58 @@ class StudioConfig(create_service_config_class("studio")):  # type: ignore[misc]
         return {m.key: settings[m.key] for m in ENV_MAPPINGS if m.browser and m.key in settings}
 
     @cached_property
-    def oidc_client(self) -> OIDCPublicClientConfig | OIDCConfidentialClientConfig | None:
-        oidc = Configuration.global_settings_to_service_config(self.global_settings, AuthConfig).oidc
-        if self.oidc_client_id is None:
-            return oidc.public_client or oidc.confidential_client
+    def auth_config(self) -> AuthConfig:
+        return Configuration.global_settings_to_service_config(self.global_settings, AuthConfig)
 
-        for client in (oidc.public_client, oidc.confidential_client):
-            if client is not None and client.client_id == self.oidc_client_id:
-                return client
-        raise ValueError("studio.oidc_client_id must match a configured OIDC client ID")
+    @cached_property
+    def oidc_login(self) -> tuple[str, OIDCClientProfile] | None:
+        clients = self.auth_config.oidc.login_clients
+        override = self.oidc_client_id or os.environ.get("VITE_AUTH_CLIENT_ID")
+        if not override:
+            selected = next(iter(clients.items()), None)
+        else:
+            issuer_override = os.environ.get("VITE_AUTH_AUTHORITY")
+            matches = [
+                (pair, client)
+                for pair, client in clients.items()
+                if pair[1] == override and (not issuer_override or pair[0] == issuer_override)
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    "studio.oidc_client_id must match one configured OIDC client. "
+                    "Set VITE_AUTH_AUTHORITY if the client ID is used by more than one issuer."
+                )
+            selected = matches[0]
+        if selected is None:
+            return None
+        (issuer, _), client = selected
+        return issuer, client
+
+    @property
+    def oidc_client(self) -> OIDCClientProfile | None:
+        return self.oidc_login[1] if self.oidc_login is not None else None
+
+    @property
+    def oidc_authority(self) -> str:
+        return self.oidc_login[0] if self.oidc_login is not None else self.auth_config.oidc.issuer
+
+    @property
+    def oidc_auth_mode(self) -> Literal["disabled", "direct", "public", "confidential"] | None:
+        if not self.auth_config.enabled:
+            return "disabled" if "auth" in self.global_settings else None
+        client = self.oidc_client if self.auth_config.oidc.enabled else None
+        if isinstance(client, OIDCConfidentialClientConfig):
+            return "confidential"
+        if isinstance(client, OIDCPublicClientConfig) and client.server_side_sessions:
+            return "public"
+        return "direct"
+
+    @property
+    def oidc_scopes(self) -> str | None:
+        client = self.oidc_client
+        if client is not None and "default_scopes" in client.model_fields_set:
+            return client.default_scopes
+        return None
 
     @property
     def oidc_bearer_token_source(self) -> OIDCTokenSource:

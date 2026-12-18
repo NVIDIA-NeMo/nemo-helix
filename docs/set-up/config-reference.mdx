@@ -103,6 +103,8 @@ auth:
     confidential_client:
     server_sessions:
     workload:
+    # Additional public or confidential OIDC profiles, identified by issuer and client_id. Each profile uses bearer_token_source to select access_token or id_token. Set id to identify the profile in future authorization rules.
+    clients: []
     # Override JWKS URI for token validation (defaults to discovery).
     jwks_uri:
     # Fall back to RFC 7662 token introspection when a bearer token is not a JWT (some IdPs issue opaque access tokens). Requires introspection_endpoint to be set or discoverable, and typically introspection_client_secret_env_var pointing at a secret-backed environment variable. | default: False
@@ -119,7 +121,7 @@ auth:
     userinfo_endpoint:
     # Expected token audience. Required when OIDC is enabled; tokens must include this value in their 'aud' claim.
     audience:
-    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. For direct ID-token authentication (public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.
+    # Extra access-token audiences accepted alongside audience. Some providers use an OAuth client ID as the aud claim. An access token can match the configured audience or any of these values.
     additional_audiences: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
@@ -1039,7 +1041,7 @@ studio:
   static_files_path:
   # Base URL of the platform. This is used by the Studio UI to make API calls. | default: ''
   platform_base_url: ''
-  # OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.
+  # Override Studio’s login client. Defaults to the client advertised as the discovery default.
   oidc_client_id:
   # Enable Studio UI browser telemetry export. | default: False
   telemetry_enabled: false

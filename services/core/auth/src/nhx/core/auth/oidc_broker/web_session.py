@@ -33,7 +33,7 @@ def require_web_session_write_origin(request: Request, config: AuthConfig) -> No
         raise HTTPException(status_code=403, detail="Untrusted Studio origin")
 
 
-def principal_from_record(record: AccountCredentialRecord) -> Principal | None:
+def principal_from_record(record: AccountCredentialRecord, *, client_profile_id: str | None = None) -> Principal | None:
     principal_id = record.public_metadata.get("principal_id")
     email = record.public_metadata.get("email")
     groups = record.public_metadata.get("groups")
@@ -52,6 +52,7 @@ def principal_from_record(record: AccountCredentialRecord) -> Principal | None:
         return None
     return Principal(
         id=principal_id,
+        client_profile_id=client_profile_id,
         email=email,
         groups=groups,
         account_id=record.subject_account_id,
