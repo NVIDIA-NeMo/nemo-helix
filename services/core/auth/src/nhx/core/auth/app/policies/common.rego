@@ -323,6 +323,20 @@ identity_permissions_satisfied(principals, workspace, permissions, actor_side) i
 	every permission in permissions { is_string(permission) }
 	some principal in principals
 	has_identity_permissions(principal, workspace, permissions, actor_side)
+} else if {
+	count(principals) > 0
+	is_array(permissions)
+	not restricted_actor_grant_set(actor_side)
+	every permission in permissions {
+		is_string(permission)
+		some principal in principals
+		has_identity_permission(principal, workspace, permission, actor_side)
+	}
+}
+
+restricted_actor_grant_set(actor_side) if {
+	actor_side
+	data.authz.restricted_service_roles[extract_principal_id]
 }
 
 actor_permissions_satisfied(workspace, permissions) if {
