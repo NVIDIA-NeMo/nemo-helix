@@ -1,68 +1,46 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in smoke. Check a claimed Kubernetes run or submit one model-free diagnostic."""
+"""Opt-in, model-free SDK acceptance or read-only verification of a driver Job."""
 
-import hashlib
-import json
 import os
-import time
+import sys
 from pathlib import Path
 
 import pytest
-from nemo_helix_plugin.jobs.client import JobsClient
 
-from e2e.deepswe import WORKSPACE, Run, approved_refs, discover, golden_request, manual_timing, submit_once
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/nemo-evals/examples"))
+from deepswe_gym.execution import WORKSPACE, manual_timing, run_golden  # noqa: E402
 
-BUDGET = manual_timing(0, 0, 600)
 pytestmark = [
     pytest.mark.feature("deepswe-gym"),
     pytest.mark.platform("kubernetes"),
     pytest.mark.external_network,
-    pytest.mark.timeout(BUDGET.pytest_timeout_s),
+    pytest.mark.timeout(manual_timing(0, 0, 600).pytest_timeout_s),
 ]
 
 
-def test_smoke_golden(client, request):
-    """No automatic workspace, publication, credentials or inference."""
-    from deepswe_gym.reconcile import bundle_scores
-
+def test_smoke_golden(client, request, tmp_path, record_property):
+    """Keep writes explicit. Never publish inputs or acquire a Kubernetes claim."""
     if request.config.getoption("--workspace") != WORKSPACE:
         pytest.fail("Use --workspace deepswe-e2e")
-    client = client.with_workspace(WORKSPACE)
-    raw = Path(os.environ["DEEPSWE_APPROVAL"]).read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    assert sha == os.environ["DEEPSWE_APPROVAL_SHA256"]
-    record = json.loads(raw)
-    assert len(record["rows"]) == record["concurrency"] == 3
-    tasks, mapping = discover(record["rows"], [m["task_id"] for m in record["mapping"]])
-    assert mapping == record["mapping"]
-    run_id = os.environ["DEEPSWE_RUN_ID"]
-    refs = approved_refs(client, "deepswe-tasks-" + sha[:16], tasks)
-    job_request = golden_request(
-        WORKSPACE, os.environ["DEEPSWE_PROFILE"], run_id, "deepswe-env-" + sha[:16], refs, record["digest"], 3
-    )
-    now = int(time.time())
-    run = Run.from_client(client, run_id, manual_timing(now, now, now))
-    jobs = JobsClient.from_client(client)
-    if os.environ.get("DEEPSWE_DIAGNOSTIC") == "1":
-        try:
-            parent = run.resolve(lambda timeout: submit_once(client, WORKSPACE, job_request, timeout=timeout))
-            parent = run.wait(parent)
-        except BaseException:
-            if run.job_id:
-                run.until = run.times.driver_deadline_at
-                run.cancel(jobs)
-            raise
-    else:
-        # Acceptance must have been submitted in the dedicated Kubernetes Job.
-        report = json.loads(Path(os.environ["DEEPSWE_REPORT"]).read_text())
-        assert report["workspace"] == WORKSPACE and report["run_id"] == run_id and report["verdict"] == "complete"
-        assert report["expected"] == report["conclusive"] == report["solved"] == 3
-        run.job_id = report["job_id"]
-        run.attempt_id = report["attempt_id"]
-        parent = run.resolve()
-    assert parent.status == "completed"
-    assert parent.spec["target"]["model_type"] == "none"
-    ids = [t.id for t in tasks]
-    assert bundle_scores(jobs.with_options(timeout=run.remaining()), parent.id, ids) == dict.fromkeys(ids, 1)
+    report = os.environ.get("DEEPSWE_REPORT")
+    submit = os.environ.get("DEEPSWE_DIAGNOSTIC") == "1"
+    if submit == bool(report):
+        pytest.fail("Choose exactly one of DEEPSWE_DIAGNOSTIC=1 or DEEPSWE_REPORT")
+    try:
+        result = run_golden(
+            client.with_workspace(WORKSPACE),
+            Path(os.environ["DEEPSWE_APPROVAL"]),
+            os.environ["DEEPSWE_APPROVAL_SHA256"],
+            os.environ["DEEPSWE_RUN_ID"],
+            os.environ["DEEPSWE_PROFILE"],
+            tmp_path,
+            report=Path(report) if report else None,
+        )
+    except Exception as error:
+        # HTTP exceptions and assertion locals may include private workspace data.
+        pytest.fail(f"Golden verification failed ({type(error).__name__})", pytrace=False)
+    for key in ("job_id", "attempt_id", "checkpoint_count", "conclusive", "solved"):
+        record_property(key, result[key])
+    assert result["checkpoint_count"] == result["conclusive"] == result["solved"] == 3
