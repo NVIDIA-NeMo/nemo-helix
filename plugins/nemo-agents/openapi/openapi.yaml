@@ -6653,6 +6653,10 @@ components:
           description: Filter to sessions for this deployment ID.
           title: Deployment Id
           type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/SessionStatus'
+          description: Filter to sessions in this lifecycle status.
       title: SessionFilter
       type: object
     SessionStatus:
