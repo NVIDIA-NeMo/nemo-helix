@@ -24,6 +24,8 @@ from nemo_helix_plugin.client.tls import httpx_tls_config_from_env
 MAX_SUBJECT_TOKEN_BYTES = 64 * 1024
 # A token this close to expiry is not served after a failed refresh.
 _EXPIRY_MARGIN_SECONDS = 30
+# Refresh shares the driver's 15-second deadline with the subsequent Secrets request.
+_REFRESH_TIMEOUT_SECONDS = 5
 _REFRESH_RETRY_SECONDS = 5
 
 
@@ -105,15 +107,23 @@ class ServiceAccountTokenProvider:
 
     async def get_access_token_async(self) -> str:
         async with self._lock:
-            if self._token is None or self.clock() >= self._refresh_at:
+            now = self.clock()
+            if self._token is None:
+                await self._exchange()
+            elif now >= self._refresh_at:
                 try:
-                    await self._exchange()
-                except ServiceAccountExchangeError:
+                    async with asyncio.timeout(_REFRESH_TIMEOUT_SECONDS):
+                        await self._exchange()
+                except (ServiceAccountExchangeError, TimeoutError) as exc:
                     now = self.clock()
-                    if self._token is None or now >= self._usable_until:
+                    # Share the retry delay even when the cached token is no longer usable.
+                    self._refresh_at = now + _REFRESH_RETRY_SECONDS
+                    if now >= self._usable_until:
+                        if isinstance(exc, TimeoutError):
+                            raise ServiceAccountExchangeError("Helix service token refresh timed out.") from None
                         raise
-                    # Let callers waiting on the lock reuse the token instead of retrying in turn.
-                    self._refresh_at = min(now + _REFRESH_RETRY_SECONDS, self._usable_until)
+            elif now >= self._usable_until:
+                raise ServiceAccountExchangeError("Helix service token refresh is waiting to retry.")
             assert self._token is not None
             return self._token
 

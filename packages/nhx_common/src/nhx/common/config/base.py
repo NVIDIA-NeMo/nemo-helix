@@ -223,7 +223,7 @@ class OIDCWorkloadConfig(_NestedAuthConfig):
         description=(
             "Map Kubernetes service account usernames (system:serviceaccount:<namespace>:<name>) to the Helix "
             "service names they act as. A projected service-account token verified against the Kubernetes OIDC "
-            "issuer and its live pod exchanges for a service:<name> access token, with no workload delegation. "
+            "issuer, live pod and live ServiceAccount exchanges for a service:<name> access token without delegation. "
             "Mapped names are allowed service principals; names that Helix services, built-in controllers, "
             "plugin services or inference middleware use are refused."
         ),

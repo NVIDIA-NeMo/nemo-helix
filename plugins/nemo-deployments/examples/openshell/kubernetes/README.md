@@ -7,9 +7,12 @@ The driver exchanges the gateway pod's rotating Kubernetes token for `service:op
 
 Use this example with:
 
-- Kubernetes 1.33+ (native sidecars) and a default storage class that supports SQLite locking and preserves private permissions.
+- Kubernetes 1.33+ (native sidecars), a CNI that enforces NetworkPolicy and a default storage class that supports SQLite locking and preserves private permissions.
+- The [Agent Sandbox CRDs and controller](https://github.com/ai-openshell/openshell/tree/v0.1.12/deploy/helm/openshell#prerequisites) installed before the gateway.
 - A dedicated, single-replica [OpenShell 0.1.12 gateway](https://github.com/ai-openshell/openshell/tree/v0.1.12/deploy/helm/openshell). The example uses `openshell` for the release, namespace and gateway service account.
-- Helix in `nemo-helix` in the same cluster with [workload exchange](../../../../../docs/auth/deployment/configuration.mdx#oidc-workload-identity-exchange), `auth.enabled`, `auth.oidc.enabled` and an OIDC issuer configured.
+- Helix in `nemo-helix` in the same cluster with [workload exchange](../../../../../docs/auth/deployment/configuration.mdx#oidc-workload-identity-exchange), `auth.enabled` and `auth.oidc.enabled`. Set both `auth.oidc.issuer` (needed for discovery) and `auth.oidc.audience`. Use HTTPS for `platform.base_url` and, if set, `platform.advertised_base_url`.
+
+For a fresh Helix installation, the chart defaults to `existingSecret: ngc-api`. Provide that Secret with key `NGC_API_KEY` in `nemo-helix`, or set `existingSecret: ""` to have the chart create it from `ngcAPIKey`.
 
 | File | Where it goes |
 | --- | --- |
@@ -38,7 +41,7 @@ kubectl -n openshell apply -f state.yaml
 **By default, the mapped service gets `ServiceSystem` in every workspace.** Only trusted operators should be able to run pods as this account. Never map the sandbox service account.
 
 1. Merge [helix-values.yaml](helix-values.yaml) into your Helix values. Match `system:serviceaccount:<namespace>:<serviceAccountName>` to the gateway pod. Keep the existing client ID and append the volume and mount to any existing lists.
-2. Grant the **Helix API** service account `get` on pods in `openshell` using the [Role and RoleBinding example](../../../../../docs/auth/deployment/deployment-secrets.mdx#kubernetes-workload-pod-access). Helix checks the live pod UID and service account on every exchange.
+2. Grant the **Helix API** service account `get` on `pods` and `serviceaccounts/openshell` in the gateway namespace. If the gateway runs outside the Helix release and build namespaces, [apply the Role and RoleBinding and verify both grants](../../../../../docs/auth/deployment/deployment-secrets.mdx#kubernetes-workload-pod-access). Helix checks both UIDs on every exchange.
 3. Roll out Helix. Check discovery at your Helix URL. Expect `true`, the client ID and a token endpoint:
 
 ```sh
@@ -58,6 +61,8 @@ Edit [driver-sidecar.yaml](driver-sidecar.yaml) before rendering:
 | `nemo-helix-workload` | The discovery `workload_client_id`, not `workload_audience`. |
 | `1000` | The gateway's Unix UID for both containers. Ensure the group can read the Secret and write the volume roots. |
 
+For a private CA, mount its public bundle from a ConfigMap read-only in `credential-driver`. Set the container's `NHX_CLIENT_SSL_CERT_FILE` to the mounted path, for example `/etc/helix-ca/ca.crt`. Configure trust separately for Helix clients such as the controller and seed job in `nemo-helix`. Python 3.13 requires `keyCertSign` in the CA certificate's key usage.
+
 Preview the merged StatefulSet without deploying anything. Include your usual OpenShell values before `-f gateway-values.yaml`. The preflight override is for offline rendering only.
 
 ```sh
@@ -67,14 +72,21 @@ helm template openshell ./openshell-0.1.12.tgz -n openshell -f gateway-values.ya
   kubectl patch --local -f - --type=strategic --patch-file driver-sidecar.yaml -o yaml
 ```
 
-Deploy the chart values and patch together on every install and upgrade. Without the patch, the gateway waits for a socket that no process creates. For a Kustomize post-renderer, place the patch beside `kustomization.yaml` and add:
+Deploy the chart values and patch together on every install and upgrade. Without the patch, the gateway waits for a socket that no process creates. For a Kustomize post-renderer, put the edited patch and this `kustomization.yaml` in a private temporary directory. Save Helm's input there as `resources.yaml`, emit `kubectl kustomize` output and remove the directory:
 
 ```yaml
+resources:
+  - resources.yaml
 patches:
   - path: driver-sidecar.yaml
 ```
 
-If the release name differs, match the rendered StatefulSet name in the patch.
+Set `POST_RENDERER` to the installed `postrenderer/v1` plugin name on Helm 4 (check `helm plugin list`), or the renderer executable path on Helm 3. If the release name differs, match the rendered StatefulSet name in the patch.
+
+```sh
+helm upgrade --install openshell ./openshell-0.1.12.tgz -n openshell \
+  -f gateway-values.yaml --post-renderer "${POST_RENDERER:?Set the patch renderer}" --wait --timeout 8m
+```
 
 ## 4. Verify the driver and connect the controller
 
@@ -85,9 +97,9 @@ kubectl -n openshell logs openshell-0 -c credential-driver
 kubectl -n openshell rollout status statefulset/openshell --timeout=3m
 ```
 
-Expect service account `openshell`, a completed initializer and a ready driver and gateway. The driver's startup probe waits for the service token exchange, private workspace check and socket to succeed before Kubernetes starts the gateway.
+Expect service account `openshell`, a completed initializer and a ready driver and gateway. Both logs can be empty on success. The driver's startup probe waits for the service token exchange, private workspace check and socket to succeed before Kubernetes starts the gateway.
 
-Install the [delegated access profile](../../../../nemo-agents/docs/provider-fulfillments.md#delegated-helix-access). Its `gateway_credentials` example matches the key mount and gateway ID here.
+Check [controller-to-gateway authentication](../../../../../docs/set-up/helm/openshell.mdx#prerequisites) separately. The projected token authenticates the driver to Helix, not the controller to OpenShell. Install the [delegated access profile](../../../../nemo-agents/docs/provider-fulfillments.md#delegated-helix-access). Its `gateway_credentials` example matches the key mount and gateway ID here.
 
 - Deployments: add `gateway_credentials` to the OpenShell executor's `config` in `platformConfig.deployments.executors`. Preserve other executors. The `openshell.gatewayEndpoint` shortcut does not set credentials.
 - Jobs: add the same block to the OpenShell execution profile's `config`.
@@ -97,12 +109,14 @@ Install the [delegated access profile](../../../../nemo-agents/docs/provider-ful
 | Symptom | Check |
 | --- | --- |
 | Initializer cannot read `registration.key` | Check the Secret key name, `subPath`, group permissions and controller copy. Never print key or token contents. |
-| Exchange disabled or refused | Check discovery, the projected audience, the exact mapping and API pod-read permission. A delegated token cannot authenticate the driver. |
+| Exchange disabled or refused | Check discovery, the projected audience, the exact mapping and both API read permissions in step 2. A delegated token cannot authenticate the driver. |
 | Driver fails after rescheduling | Check PVC ownership and permissions. The `private` directory must stay `0700` and files private. Avoid storage that recursively grants group access on remount. |
 | Gateway cannot reach the driver | Compare the rendered `socket_path` with `--socket-path`, the mounts and the UIDs. Check [workspace and TLS errors](../credential-driver.md#troubleshooting) first. |
 
 ## Token refresh
 
-The driver rereads the projection on the first request after half the Helix token lifetime. After a failed refresh it retries on demand after at most five seconds. It stops serving the cached token 30 seconds before expiry or a quarter of its lifetime before expiry, whichever interval is shorter. Calls then report `UNAVAILABLE` until exchange succeeds.
+The driver rereads the projection on the first request after half the Helix token lifetime. Each refresh has a five-second timeout to leave time for the Secrets request. After a failure, the driver waits five seconds before another request can trigger a retry.
+
+During the wait, the driver uses the cached token only until its safety cutoff: 30 seconds before expiry or a quarter of its lifetime before expiry, whichever interval is shorter. From that point, calls return `UNAVAILABLE` until an exchange succeeds.
 
 Restart the driver after changing the mapped service name to recheck access to the private workspace. Removing a mapping stops new service tokens after rollout, but [does not revoke existing tokens](../../../../../docs/auth/deployment/configuration.mdx#kubernetes-service-accounts-for-platform-components).

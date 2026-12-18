@@ -19,13 +19,21 @@ Every mode needs the same `registration.key` on the driver and the Helix control
 
 ## Start with Docker Compose
 
-Use this OpenShell 0.1.12 example only for local development. The gateway accepts unauthenticated users even when Helix requires authentication.
+Use this OpenShell 0.1.12 example only for local development. The gateway accepts unauthenticated users and has access to the host Docker socket, even when Helix requires authentication.
+
+### If Helix authentication is enabled
+
+- Configure [workload exchange and signing](../../../../docs/auth/deployment/configuration.mdx#oidc-workload-identity-exchange). Add `openshell-credential-driver` (without `service:`) to `auth.allowed_service_principals`. Otherwise a valid token can authenticate but get HTTP 403 when the driver opens its workspace.
+- Have the Helix operator issue a direct token with the server-side [issuance helper](../../../../packages/nhx_common/src/nhx/common/auth/workload_tokens.py): `await issue_service_workload_access_token_async(get_auth_config(), service_name="openshell-credential-driver")`. Keep the signing key on Helix. Protect the token: by default, the service gets `ServiceSystem` in every workspace.
+- The driver does not renew a static token. [Restage a replacement](#rotation-and-recovery) before `auth.oidc.workload.token_ttl_seconds` elapses (default 300 seconds from issuance). A healthy socket does not detect an expired token.
+
+### Start the stack
 
 1. Follow only the JWT key generation step in [docker-compose.yml](docker-compose.yml). Check that `/var/lib/openshell` and port `17670` are free. A different project name does not isolate them.
 2. Create a directory outside the checkout with mode `0700`. Use regular files, not symlinks, with mode `0600` and a maximum size of 64 KiB each:
    - `registration.key`: at least 32 random bytes. For a new installation, use `openssl rand -out registration.key 32` with `umask 077`. Preserve the key across restarts.
-   - `helix.token`: a direct internal `service:` workload access token issued by Helix. User tokens and Helix `service-account:` tokens won't work. Omit this file only if Helix auth is disabled.
-3. From this directory, set the image, absolute path and HTTPS URL reachable from the container. Match the ID to the controller's `gateway_credentials.gateway_id`, not the gateway JWT ID.
+   - `helix.token`: the token above. User tokens and Helix `service-account:` tokens won't work. Omit this file only if Helix auth is disabled.
+3. From this directory, set the image, absolute path and HTTPS URL reachable from the container. Match `NEMO_DRIVER_GATEWAY_ID` to the controller's `gateway_credentials.gateway_id`. The separate gateway JWT ID happens to use the same `docker-dev` default.
 
 ```sh
 export NEMO_HELIX_IMAGE=ghcr.io/nvidia-nemo/nemo-helix/nhx-api:YOUR_TAG
@@ -38,7 +46,16 @@ export COMPOSE_FILE=docker-compose.yml:docker-compose.credentials.yml
 # export COMPOSE_FILE="$COMPOSE_FILE:docker-compose.credentials-noauth.yml"
 ```
 
-Use `host.docker.internal` for Helix on the Docker host. The certificate must cover the hostname. For a private CA, see [Troubleshooting](#troubleshooting) before starting.
+Use `host.docker.internal` for Helix on the Docker host. The certificate must cover the hostname. For a private CA, save this as `docker-compose.ca.yml`, replace the host path and run `export COMPOSE_FILE="$COMPOSE_FILE:docker-compose.ca.yml"` before starting:
+
+```yaml
+services:
+  credential-driver:
+    volumes:
+      - /absolute/path/to/ca.crt:/etc/helix-ca/ca.crt:ro
+    environment:
+      NHX_CLIENT_SSL_CERT_FILE: /etc/helix-ca/ca.crt
+```
 
 Keep these exports for all Compose commands, including rotation and shutdown. Start the gateway only after the driver passes its health check:
 
@@ -49,7 +66,18 @@ docker compose ps -a
 docker compose logs --tail=50 credential-driver gateway
 ```
 
-Expect `credential-init` to exit with code 0, `credential-driver` to be healthy and `gateway` to run without socket errors. Stop with `docker compose down` without `-v` to keep the state volumes.
+Expect `credential-init` to exit with code 0, `credential-driver` to be healthy and `gateway` to run without socket errors. The driver can be silent on success. Stop with `docker compose down` without `-v` to keep the state volumes.
+
+### Check the gateway and driver together
+
+With the matching 0.1.12 CLI, run a disposable sandbox on this gateway. Pass the [local policy](local-sandbox-policy.yaml) explicitly: an incompatible policy in the default image can leave the sandbox in `Provisioning` with `ConfigurationInvalid`.
+
+```sh
+openshell --gateway-endpoint http://127.0.0.1:17670 sandbox create \
+  --policy local-sandbox-policy.yaml --no-keep -- /bin/echo sandbox-ready
+```
+
+Expect `sandbox-ready`. This exercises the gateway's SSH credential, not [provider injection](#verify-before-enabling-workloads).
 
 ## Connect the Helix controller
 

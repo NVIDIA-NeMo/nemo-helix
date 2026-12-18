@@ -13,6 +13,7 @@ from urllib.parse import parse_qs
 import httpx
 import jwt
 import pytest
+from nemo_deployments_plugin.backends.openshell.credential_driver import service_account
 from nemo_deployments_plugin.backends.openshell.credential_driver.service_account import (
     ServiceAccountExchangeError,
     ServiceAccountTokenProvider,
@@ -21,6 +22,8 @@ from nemo_deployments_plugin.backends.openshell.credential_driver.sidecar import
     CredentialInitializationError,
     prepare_credentials,
 )
+from nemo_helix_plugin.client.auth import AsyncClientTokenProviderAdapter
+from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
 KEY = b"test-only-registration-key-32-bytes"
 HELIX_URL = "https://helix.internal:8080"
@@ -188,7 +191,51 @@ async def test_driver_uses_cached_token_only_until_the_safety_margin_on_read_err
     assert len(helix.exchanges()) == 1
 
 
-async def test_concurrent_callers_share_a_failed_refresh_until_retry_or_expiry_margin(tmp_path: Path) -> None:
+async def test_stalled_refresh_leaves_time_for_the_secret_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    helix, clock = FakeHelix(), Clock()
+    provider = _provider(_projected_token(tmp_path, "sa-token"), helix, clock)
+    first = await provider.get_access_token_async()
+    clock.now += 150
+    started = asyncio.Event()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/apis/auth/token":
+            started.set()
+            return await asyncio.Future[httpx.Response]()
+        assert request.url.path.endswith("/secrets/test-secret/access")
+        assert request.headers["Authorization"] == f"Bearer {first}"
+        return httpx.Response(200, json={"id": "id", "workspace": "team", "name": "test-secret", "value": "ok"})
+
+    def http_client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+    provider.http_client_factory = http_client
+    assert service_account._REFRESH_TIMEOUT_SECONDS < 15  # The driver's deadline includes the Secrets request.
+    async with asyncio.timeout(2):
+        # Caller cancellation is not a failed refresh and must not delay a retry.
+        caller = asyncio.create_task(provider.get_access_token_async())
+        await started.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+        started.clear()
+        monkeypatch.setattr(service_account, "_REFRESH_TIMEOUT_SECONDS", 0.1)
+        async with AsyncSecretsClient(
+            base_url=HELIX_URL,
+            auth=AsyncClientTokenProviderAdapter(provider),
+            http_client=http_client(),
+            owns_http_client=True,
+        ) as secrets_client:
+            response = await secrets_client.access_secret(workspace="team", name="test-secret")
+            assert response.data().value == "ok"
+        assert started.is_set()
+        clock.now += 120  # The cached token has reached the safety margin.
+        with pytest.raises(ServiceAccountExchangeError, match="timed out"):
+            await provider.get_access_token_async()
+
+
+async def test_concurrent_callers_share_a_failed_refresh_across_the_expiry_margin(tmp_path: Path) -> None:
     helix, clock = FakeHelix(), Clock()
     provider = _provider(_projected_token(tmp_path, "sa-token"), helix, clock)
     first = await provider.get_access_token_async()
@@ -205,9 +252,16 @@ async def test_concurrent_callers_share_a_failed_refresh_until_retry_or_expiry_m
 
     clock.now += 114  # A failed retry one second before the safety margin cannot extend it.
     assert await provider.get_access_token_async() == first
+    assert len(helix.exchanges()) == 4
     clock.now += 1
-    with pytest.raises(ServiceAccountExchangeError, match="HTTP 503"):
+    with pytest.raises(ServiceAccountExchangeError):
         await provider.get_access_token_async()
+    assert len(helix.exchanges()) == 4  # The cutoff does not shorten the retry delay.
+
+    clock.now += 4
+    results = await asyncio.gather(*(provider.get_access_token_async() for _ in range(8)), return_exceptions=True)
+    assert all(isinstance(result, ServiceAccountExchangeError) for result in results)
+    assert len(helix.exchanges()) == 5  # One failed retry, even without a usable token.
 
 
 async def test_driver_keeps_its_valid_token_through_a_failed_refresh_and_fails_once_it_lapses(
@@ -228,6 +282,10 @@ async def test_driver_keeps_its_valid_token_through_a_failed_refresh_and_fails_o
         await provider.get_access_token_async()
 
     helix.status = 200
+    clock.now += 4
+    with pytest.raises(ServiceAccountExchangeError):
+        await provider.get_access_token_async()
+    clock.now += 1
     assert await provider.get_access_token_async() != first
 
 

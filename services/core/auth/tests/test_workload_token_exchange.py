@@ -2401,6 +2401,7 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     second_status: int,
 ) -> None:
     requests, responses = kubernetes_api
+    _map_driver_service_account(exchange_config)  # Unrelated mappings must not require reads of job accounts.
     asyncio.run(exchange_service.initialize_kubernetes_subject_issuer(exchange_config))
     pod_path = f"/api/v1/namespaces/{namespace}/pods/job-pod"
     responses[pod_path] = responses["/api/v1/namespaces/nemo-runs/pods/job-pod"]
@@ -2434,6 +2435,39 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     ]
 
 
+@pytest.mark.parametrize(
+    "account_response",
+    [
+        pytest.param((404, {}), id="deleted"),
+        pytest.param((403, {}), id="no-read-permission"),
+        pytest.param((200, {"metadata": {"uid": "new-uid"}}), id="recreated"),
+        pytest.param(
+            (200, {"metadata": {"uid": "original-uid", "deletionTimestamp": "2026-12-15T00:00:00Z"}}), id="deleting"
+        ),
+    ],
+)
+def test_mapped_service_rechecks_account_uid_while_pod_is_unchanged(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    kubernetes_api: tuple[list[str], KubernetesResponses],
+    account_response: tuple[int, dict[str, Any]],
+) -> None:
+    _, responses = kubernetes_api
+    claims = _kubernetes_claims()
+    _workload(exchange_config).kubernetes_service_accounts = {claims["sub"]: "test-driver"}
+    account_path = "/api/v1/namespaces/nemo-runs/serviceaccounts/job-runner"
+    responses[account_path] = (200, {"metadata": {"uid": "original-uid"}})
+    claims["kubernetes.io"]["serviceaccount"]["uid"] = "original-uid"
+    form = _exchange_form(_signed_kubernetes_token(exchange_config, exchange_service, claims))
+    assert client.post("/token", data=form).status_code == 200
+
+    responses[account_path] = account_response
+    denied = client.post("/token", data=form)
+    assert denied.status_code == 400
+    assert denied.json()["error"] == "invalid_request"
+
+
 def test_mapped_kubernetes_service_account_verifies_jwks_and_live_pod_without_delegation(
     client: TestClient,
     exchange_config: AuthConfig,
@@ -2444,6 +2478,8 @@ def test_mapped_kubernetes_service_account_verifies_jwks_and_live_pod_without_de
     requests, responses = kubernetes_api
     _map_driver_service_account(exchange_config)
     pod_path = "/api/v1/namespaces/aire-dev/pods/openshell-0"
+    account_path = "/api/v1/namespaces/aire-dev/serviceaccounts/openshell"
+    responses[account_path] = (200, {"metadata": {"uid": "gateway-account-uid"}})
     responses[pod_path] = (
         200,
         {
@@ -2456,7 +2492,7 @@ def test_mapped_kubernetes_service_account_verifies_jwks_and_live_pod_without_de
         "kubernetes.io": {
             "namespace": "aire-dev",
             "pod": {"uid": "gateway-pod-uid", "name": "openshell-0"},
-            "serviceaccount": {"name": "openshell"},
+            "serviceaccount": {"name": "openshell", "uid": "gateway-account-uid"},
         },
     }
     token = _signed_kubernetes_token(exchange_config, exchange_service, subject_claims)
@@ -2483,6 +2519,7 @@ def test_mapped_kubernetes_service_account_verifies_jwks_and_live_pod_without_de
         "https://kubernetes.default.svc/.well-known/openid-configuration",
         "https://kubernetes.default.svc/openid/v1/jwks",
         f"https://kubernetes.default.svc{pod_path}",
+        f"https://kubernetes.default.svc{account_path}",
         f"https://kubernetes.default.svc{pod_path}",
     ]
 

@@ -140,7 +140,7 @@ On normal service routes, requests still go through the PDP. Unless explicit
 policy narrows access, `service:*` principals get `ServiceSystem` in every workspace.
 
 Helix creates service principals internally. Operators can also
-[map a Kubernetes service account](/documentation/access-control/deployment/configuration#kubernetes-service-accounts-for-platform-components)
+[map a Kubernetes service account](/documentation/access-control/deployment#kubernetes-service-accounts-for-platform-components)
 to a service name for a trusted component outside the Helix pods. A pod using that
 account can obtain the service's permissions without a user's delegation. Restrict
 who can launch pods with the account.

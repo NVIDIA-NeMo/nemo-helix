@@ -204,6 +204,15 @@ def test_oidc_workload_accepts_mapping_without_platform_runner(monkeypatch: pyte
     assert OIDCWorkloadConfig(client_id="nemo-workload").kubernetes_service_accounts == {}
 
 
+def test_kubernetes_service_accounts_can_share_a_service_identity() -> None:
+    accounts = {
+        "system:serviceaccount:blue:gateway": "openshell-credential-driver",
+        "system:serviceaccount:green:gateway": "openshell-credential-driver",
+    }
+    config = OIDCWorkloadConfig(client_id="nemo-workload", kubernetes_service_accounts=accounts)
+    assert config.kubernetes_service_accounts == accounts
+
+
 @pytest.mark.parametrize(
     "service_name", ["jobs", "auth", "model-metadata", "platform-seed", "plugin-service", "plugin-middleware"]
 )

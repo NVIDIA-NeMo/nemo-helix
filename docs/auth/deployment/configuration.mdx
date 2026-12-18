@@ -424,21 +424,21 @@ auth:
 | Setting | Requirement |
 | --- | --- |
 | Mapping key | Exact `system:serviceaccount:<namespace>:<name>`. Helix rejects the namespace's `default` account. |
-| Mapping value | Unique name without `service:`. Helix reserves built-in service and controller names, plus locally discovered plugin services and inference middleware. No `auth.allowed_service_principals` entry is needed. |
+| Mapping value | Service name without `service:`. Accounts mapped to the same name share the same identity and grants. Use distinct names to separate permissions. |
+| Reserved names | Helix rejects built-in service and controller names, plus locally discovered plugin services and inference middleware. No `auth.allowed_service_principals` entry is needed for mapped names. |
 | Projected token audience | Set it to `auth.oidc.workload.client_id`, not the audience of the token Helix issues. |
-| Helix API ServiceAccount | Grant [`get` on pods](/documentation/access-control/deployment/deployment-secrets#kubernetes-workload-pod-access) in the component's namespace. |
+| Helix API ServiceAccount | Grant [`get` on pods and the mapped ServiceAccount](/documentation/access-control/deployment/deployment-secrets#kubernetes-workload-pod-access) in the component's namespace. |
 
-At exchange, Helix verifies the Kubernetes signature and checks the service account
-and UID against the live pod. An exact match yields a direct service token for
+On each exchange, Helix verifies the Kubernetes signature and checks both the pod
+UID and the mapped ServiceAccount UID against Kubernetes. A match yields a direct service token for
 `auth.oidc.workload.token_ttl_seconds` without a workload delegation. Other accounts
 follow the normal exchange rules. Tokens verified through `subject_jwks_uri` never
 use this mapping, even with an identical subject.
 
-To stop issuance, remove the mapping from **all** Helix auth instances. Deleting
-a pod stops exchanges for that pod, not its replacement. Deleting only the
-ServiceAccount can leave a live pod's unexpired projection usable because Helix
-checks the pod, not the ServiceAccount object. Already issued Helix tokens remain
-valid until expiry.
+**To stop issuance, remove the mapping from all Helix auth instances.** Deleting
+the pod or ServiceAccount blocks exchanges with its old projection. The mapping
+is by name, so a replacement with the same name can still use a new projection.
+Already issued Helix tokens remain valid until expiry.
 
 ## Example Configurations
 
