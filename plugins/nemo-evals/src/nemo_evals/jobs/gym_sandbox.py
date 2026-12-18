@@ -20,10 +20,13 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
+import logging
 import math
 import os
 import posixpath
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -79,6 +82,12 @@ _PROVIDERS_WITHOUT_PVC = frozenset({DOCKER_PROVIDER, SANDBOX_BACKEND_PROVIDER})
 ENVIRONMENT_MOUNT_NAME = "environment"
 _MAX_ROLLOUT_POSTS_IN_FLIGHT = 8
 _HOST_DEADLINE_GRACE_S = 30.0
+#: Written into the job's result bundle when the plan asks for sandbox evidence.
+SANDBOX_EVIDENCE_FILENAME = "sandbox_evidence.json"
+#: How long the server may wait for the host pod to be gone and collected in full after the session shuts down.
+SANDBOX_EVIDENCE_WAIT_S = 120.0
+
+logger = logging.getLogger(__name__)
 
 
 class CollectionTimeoutError(TimeoutError):
@@ -274,6 +283,7 @@ class SandboxPlan(BaseModel):
     container_storage_discard: bool = False
     job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
     rollout_protocol: Literal["sync", "async"] = "sync"
+    sandbox_evidence: bool = False
 
     def serialized(self) -> str:
         """The plan as JSON for the job step, without the newer settings that are at their defaults."""
@@ -284,6 +294,7 @@ class SandboxPlan(BaseModel):
                 ("container_storage_discard", not self.container_storage_discard),
                 ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
                 ("rollout_protocol", self.rollout_protocol == "sync"),
+                ("sandbox_evidence", not self.sandbox_evidence),
             )
             if is_default
         }
@@ -372,6 +383,7 @@ def resolve_sandbox_plan(
         container_storage_discard=docker is not None and docker.container_storage_discard,
         job_mount_root=config.sandbox_job_mount_root,
         rollout_protocol=config.sandbox_rollout_protocol,
+        sandbox_evidence=config.sandbox_evidence and config.sandbox_host_provider == OPENSANDBOX_PROVIDER,
     )
 
 
@@ -804,6 +816,7 @@ class SessionBackedGymRunner:
             host_provider_options=serve.sandbox.host_provider_options,
         )
         orchestrator = SandboxedGymOrchestrator()
+        started_at = time.time()
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
         session = await asyncio.to_thread(orchestrator.start, serve)
         try:
@@ -829,6 +842,39 @@ class SessionBackedGymRunner:
             return await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+            if self._plan.sandbox_evidence and config is not None and config.work_dir is not None:
+                await save_sandbox_evidence(
+                    Path(config.work_dir) / SANDBOX_EVIDENCE_FILENAME,
+                    job_uid=serve.job_id,
+                    since=started_at,
+                    protocol=(serve.sandbox.host_provider_options.get("connection") or {}).get("protocol", "https"),
+                )
+
+
+async def save_sandbox_evidence(path: Path, *, job_uid: str, since: float, protocol: str) -> None:
+    """Write what the OpenSandbox server's node collectors kept of this job's host pods to ``path``.
+
+    Asks the server to wait until the pods are gone and collected in full. Never raises: the evaluation's results
+    don't depend on it, so a failed fetch is written to ``path`` instead, for the reader to report.
+    """
+    import httpx
+
+    domain = os.environ.get("OPEN_SANDBOX_DOMAIN") or os.environ.get("OPENSANDBOX_DOMAIN")
+    api_key = os.environ.get("OPEN_SANDBOX_API_KEY") or os.environ.get("OPENSANDBOX_API_KEY")
+    try:
+        if not domain:
+            raise RuntimeError("OPEN_SANDBOX_DOMAIN is not set in the job")
+        async with httpx.AsyncClient(timeout=SANDBOX_EVIDENCE_WAIT_S + 120) as client:
+            response = await client.get(
+                f"{protocol}://{domain}/v1/nemo-ext/jobs/{job_uid}/sandbox-evidence",
+                params={"since": since, "wait_s": SANDBOX_EVIDENCE_WAIT_S},
+                headers={"OPEN-SANDBOX-API-KEY": api_key} if api_key else {},
+            )
+            response.raise_for_status()
+            path.write_bytes(response.content)
+    except Exception as exc:
+        logger.warning("Could not save the sandbox evidence of job %s: %s", job_uid, exc)
+        path.write_text(json.dumps({"job_id": job_uid, "since": since, "complete": False, "error": str(exc)}))
 
 
 async def collect_reporting(

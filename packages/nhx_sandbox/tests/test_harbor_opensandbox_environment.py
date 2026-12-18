@@ -66,6 +66,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Server:
                 server.endpoint_route(request)
                 or server.sandbox_route(request)
                 or server.events_route(request)
+                or server.audit_route(request)
                 or httpx.Response(404)
             )
         )
@@ -972,6 +973,20 @@ async def test_stop_records_nothing_for_a_sandbox_that_is_still_running(tmp_path
     await environment.stop(delete=True)
 
     assert _terminations(tmp_path) == []
+    assert server.live() == set()
+
+
+async def test_stop_copies_the_audit_records_into_the_trial_before_it_kills_the_sandbox(
+    tmp_path: Path, server: Server
+) -> None:
+    environment = _environment(tmp_path, server, NetworkMode.NO_NETWORK)
+    await environment.start(force_build=False)
+    sandbox = _sandbox(environment)
+    server.audit_content = '{"seq": 0, "record": {"kind": "start"}, "mac": "ab"}\n'
+
+    await environment.stop(delete=True)
+
+    assert (tmp_path / TRIAL / f"sandbox-audit-{sandbox.id}.jsonl").read_text() == server.audit_content
     assert server.live() == set()
 
 
