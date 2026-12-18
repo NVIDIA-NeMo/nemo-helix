@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import call, create_autospec
 
 import pytest
 import yaml
@@ -25,12 +26,13 @@ from nemo_evals.api.schemas import (
 )
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, AgentEvalTaskInput, FabricRunnerTarget
 from nemo_evals.jobs.evaluate import EvaluateInputSpec
-from nemo_evals.sdk.job_resources import AgentEvaluatorJobResource, EvaluatorJobResource
+from nemo_evals.sdk import AgentEvaluatorJobResource, Evaluator
 from nemo_evals.sdk.metric_resources import EvaluatorMetricsResource
 from nemo_evals.sdk.task_resources import EvaluatorTasksResource
 from nemo_evals.sdk.taskset_resources import EvaluatorTasksetsResource
 from nemo_evals.shared.metric_bundles.bundles import MetricBundle, bundle_metric, unbundle_metric
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
+from nemo_helix_plugin.client.client import NemoClient
 from nhx_evals_sdk import ExactMatchMetric, LLMJudgeMetric, Model
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.persistence import read_trials
@@ -179,11 +181,26 @@ def test_skill_python_examples_import_and_build_agent_spec() -> None:
     harness = spec.target.config["harness"]
     assert isinstance(harness, dict)
     assert harness["adapter_id"] == "nvidia.fabric.codex"
-    assert spec.target.model is None
+    assert spec.target.model == "<provider>/<model>"
 
-    reference = (_repo_root() / "skills/nemo-evals-plugin/references/agent-evaluation.md").read_text(encoding="utf-8")
-    assert "CodexRunnerTarget" not in reference
-    assert 'labels={"benchmark": "geography-smoke"}' in reference
+
+def test_inline_codex_guide_submits_the_configured_model() -> None:
+    reference = _repo_root() / "skills/nemo-evals-plugin/references/agent-evaluation.md"
+    markdown = reference.read_text(encoding="utf-8")
+    assert "CodexRunnerTarget" not in markdown
+    source = _fenced_block_containing(markdown, language="python", needle="evaluator.submit(spec=spec)")
+    evaluator = create_autospec(Evaluator, instance=True)
+    exec(
+        compile(source.replace("<provider>/<model>", "provider/model"), str(reference), "exec"),
+        {"evaluator": evaluator},
+    )
+
+    evaluator.submit.assert_called_once()
+    spec = evaluator.submit.call_args.kwargs["spec"]
+    assert isinstance(spec, AgentEvalInputSpec)
+    assert isinstance(spec.target, FabricRunnerTarget)
+    assert spec.target.model == "provider/model"
+    assert spec.labels == {"benchmark": "geography-smoke"}
 
 
 def test_skill_documents_sparse_agent_eval_output_contract() -> None:
@@ -284,7 +301,7 @@ def test_readme_fabric_submission_uses_an_edited_copy() -> None:
     readme = (_repo_root() / "plugins/nemo-evals/README.md").read_text(encoding="utf-8")
     section = readme.split("#### Durable job", 1)[1].split("### SDK Execution", 1)[0]
 
-    assert "replace `target.model` in the copy with a real" in section
+    assert "`target.source.model`" in section
     assert "cp skills/nemo-evals-plugin/assets/specs/fabric_agent_eval.json" in section
     assert "--spec-file fabric_agent_eval.local.json" in section
 
@@ -592,30 +609,43 @@ def test_skill_evals_do_not_contradict_the_skill_guidance() -> None:
     assert "without assuming a repository root or manually activating `.venv`" in skill
 
 
-def test_skill_documents_the_taskset_submit_path_and_its_job_handle() -> None:
-    """The two ``submit`` shapes return unrelated handles, and the skill must not blur them.
+@pytest.mark.parametrize("path", ["plugins/nemo-evals/README.md", "skills/nemo-evals-plugin/SKILL.md"])
+def test_agent_submission_examples_use_the_cli_spec_and_wait_before_reading(
+    path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    markdown = (_repo_root() / path).read_text(encoding="utf-8")
+    source = _fenced_block_containing(markdown, language="python", needle="evaluator.submit(spec=spec)")
+    assert "--spec-file fabric_agent_eval.local.json" in markdown
+    asset = _repo_root() / "skills/nemo-evals-plugin/assets/specs/fabric_agent_eval.json"
+    payload = json.loads(asset.read_text())
+    payload["target"]["source"]["model"] = "provider/model"
+    monkeypatch.chdir(tmp_path)
+    Path("fabric_agent_eval.local.json").write_text(json.dumps(payload))
 
-    A taskset submission yields ``AgentEvaluatorJobResource``, which deliberately has no
-    ``get_result``/``download_artifacts`` -- an agent evaluation publishes agent-eval results and a
-    summary rather than row scores. Every other job example in the skill ends in ``get_result()``,
-    so the difference is asserted here: if the resource ever grows those methods, the troubleshooting
-    row promising an ``AttributeError`` becomes wrong and should be revisited.
-    """
-    assert not hasattr(AgentEvaluatorJobResource, "get_result")
-    assert not hasattr(AgentEvaluatorJobResource, "download_artifacts")
-    for method in ("name", "job", "get_job_status", "check_if_complete", "wait_until_done"):
-        assert hasattr(AgentEvaluatorJobResource, method), method
-    assert hasattr(EvaluatorJobResource, "get_result"), "the row handle should still carry get_result"
+    job = create_autospec(AgentEvaluatorJobResource, instance=True)
+    job.download_artifacts.return_value = tmp_path
+    submit = create_autospec(Evaluator.submit, return_value=job)
+    monkeypatch.setattr(Evaluator, "submit", submit)
+    monkeypatch.setattr(NemoClient, "from_config", lambda: NemoClient(base_url="https://nhx.test", workspace="team"))
 
+    exec(compile(source, path, "exec"), {})
+
+    submit.assert_called_once()
+    assert submit.call_args.kwargs == {"spec": AgentEvalInputSpec.model_validate(payload)}
+    assert job.method_calls == [
+        call.wait_until_done(),
+        call.download_artifacts("evaluation-artifacts"),
+        call.get_result(),
+    ]
+
+
+def test_skill_shows_stored_taskset_submission_and_agent_results() -> None:
     root = _repo_root() / "skills/nemo-evals-plugin"
-    skill = (root / "SKILL.md").read_text(encoding="utf-8")
     agent_eval = (root / "references/agent-evaluation.md").read_text(encoding="utf-8")
-    troubleshooting = (root / "references/troubleshooting.md").read_text(encoding="utf-8")
-
-    assert "evaluator.submit(tasks=..., target=<runner>)" in skill
     assert 'job = evaluator.submit(tasks=TasksetRef("my-suite"), target=runner)' in agent_eval
-    assert "no `get_result()` or" in agent_eval
-    assert "`AttributeError` on `get_result()` or `download_artifacts()` after `submit(tasks=...)`" in troubleshooting
+    assert 'evaluator.submit(tasks=TasksetRef("my-suite#v1"), trials=trials)' in agent_eval
+    assert "AgentEvalSummary" in agent_eval
+    assert "no `get_result()`" not in agent_eval
 
 
 def test_agent_evaluation_reference_reflects_stored_task_reference_support() -> None:

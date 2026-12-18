@@ -11,9 +11,11 @@ import logging
 import tarfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from inspect import isawaitable, iscoroutine
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import TypeAlias, TypeVar
 
@@ -25,6 +27,7 @@ from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
 from nemo_helix_plugin.jobs.api_factory import BaseJob
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
 from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
+from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
 from nhx_evals_sdk.execution.job_poll import async_poll_until_terminal
 from nhx_evals_sdk.values.results import AggregatedMetricResult, AggregateFieldName, EvaluationResult, RowScore
 from pydantic import BaseModel
@@ -35,6 +38,8 @@ EvaluatorJob: TypeAlias = BaseJob[EvaluateSpec]
 #: `EvaluatorJob` here would fail validation on every field of the spec that came back.
 AgentEvaluatorJob: TypeAlias = BaseJob[AgentEvalOutputSpec]
 
+_AGENT_SUMMARY = "summary"
+_AGENT_BUNDLE = "agent-eval-results"
 _TERMINAL_FAILURE_STATUSES = frozenset({"error", "cancelled", "failed"})
 _TERMINAL_SUCCESS_STATUS = "completed"
 _TERMINAL_STATUSES = _TERMINAL_FAILURE_STATUSES | frozenset({_TERMINAL_SUCCESS_STATUS})
@@ -118,6 +123,26 @@ def _extract_artifacts_tarball(payload: bytes, output_path: Path) -> Path:
     """
     with tarfile.open(fileobj=BytesIO(payload), mode="r:*") as tar:
         safe_extract_tar(tar, output_path, error_cls=ValueError)
+    return output_path
+
+
+def _extract_agent_artifacts(payload: bytes, output_path: Path) -> Path:
+    """Stage the bundle, then claim the job directory exclusively before publishing it."""
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(f"Artifact directory {output_path} already exists. Choose a different download path.")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_path.parent) as scratch:
+        unpacked = _extract_artifacts_tarball(payload, Path(scratch) / "unpacked")
+        bundle = unpacked / _AGENT_BUNDLE
+        if not bundle.is_dir() or list(unpacked.iterdir()) != [bundle]:
+            raise ValueError(f"Expected a single {_AGENT_BUNDLE} directory in the agent archive.")
+        output_path.mkdir()
+        try:
+            bundle.rename(output_path / _AGENT_BUNDLE)
+        except OSError:
+            with suppress(OSError):
+                output_path.rmdir()  # Only remove our reservation if still empty.
+            raise
     return output_path
 
 
@@ -231,29 +256,10 @@ def _poll_until_terminal(
 
 
 class AgentEvaluatorJobResource:
-    """High-level SDK handle for a submitted agent-evaluation job.
+    """A durable agent evaluation submitted or reconnected through :class:`Evaluator`.
 
-    Deliberately *not* a subclass of, or base for, :class:`EvaluatorJobResource`. The polling half
-    of the two is identical today, but the result half is not: a row evaluation publishes
-    ``aggregate-scores`` and ``row-scores`` artifacts, while an agent evaluation publishes
-    ``agent-eval-results`` and ``summary`` and produces trials rather than rows. Sharing a base to
-    save the polling duplication would put :meth:`EvaluatorJobResource.get_result` on this class,
-    where it would fetch row-score routes an agent job never writes — a method whose type says
-    "results" and whose behaviour is a 404. The duplication is the cheaper mistake while the two
-    shapes are still settling.
-
-    **No ``get_result`` yet.** Reading the trial bundle back means downloading and parsing this
-    job's artifacts, which nothing does today, and the name ``AgentEvalResult`` is already taken by
-    two different types — the persisted API record and the SDK's trials-and-scores bundle. That
-    distinction deserves its own change rather than being settled as a side effect of submission.
-    Until then, the persisted record is queryable::
-
-        evaluator.agent_eval_results.list(job_id=job.name)
-
-    **No ``download_artifacts`` either**, for the same reason: the row job publishes an ``artifacts``
-    result and this one does not — it saves ``agent-eval-results`` and ``summary``. Offering the
-    row job's downloader here would 404. What remains is status and polling, which the platform
-    serves per job regardless of what produced it.
+    Call ``wait_until_done()`` before fetching the summary with ``get_result()`` or
+    downloading the bundle of tasks, trials, scores and evidence with ``download_artifacts()``.
     """
 
     def __init__(
@@ -325,6 +331,23 @@ class AgentEvaluatorJobResource:
             on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
+
+    def _read_result(self, name: str) -> bytes:
+        if self._job.id is None:
+            self.get_job_status()
+        response = self._client.download_agent_eval_job_result(
+            workspace=self._workspace, job=self._job.id or self.name, name=name
+        )
+        return response.read()
+
+    def get_result(self) -> AgentEvalSummary:
+        """Read the optional standalone summary. If missing, check the bundle for ``summary.json``."""
+        return AgentEvalSummary.model_validate_json(self._read_result(_AGENT_SUMMARY))
+
+    def download_artifacts(self, path: Path | str | None = None) -> Path:
+        """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
+        payload = self._read_result(_AGENT_BUNDLE)
+        return _extract_agent_artifacts(payload, _artifact_output_path(path, self.name))
 
 
 class EvaluatorJobResource:
@@ -440,16 +463,7 @@ class EvaluatorJobResource:
 
 
 class AsyncAgentEvaluatorJobResource:
-    """Async high-level SDK handle for a submitted agent-evaluation job.
-
-    The async counterpart of :class:`AgentEvaluatorJobResource`, with the same surface: status and
-    polling only. An agent evaluation publishes ``agent-eval-results`` and ``summary`` rather than
-    the row job's ``aggregate-scores`` and ``artifacts``, so ``get_result`` and
-    ``download_artifacts`` are omitted — on this job they would 404. Read the persisted record
-    instead::
-
-        await evaluator.agent_eval_results.list(job_id=job.name)
-    """
+    """Async counterpart of :class:`AgentEvaluatorJobResource`."""
 
     def __init__(
         self,
@@ -523,6 +537,23 @@ class AsyncAgentEvaluatorJobResource:
             on_progress=on_progress,
         )
         _raise_for_terminal_status(status)
+
+    async def _read_result(self, name: str) -> bytes:
+        if self._job.id is None:
+            await self.get_job_status()
+        response = await self._client.download_agent_eval_job_result(
+            workspace=self._workspace, job=self._job.id or self.name, name=name
+        )
+        return await response.read()
+
+    async def get_result(self) -> AgentEvalSummary:
+        """Read the optional standalone summary. If missing, check the bundle for ``summary.json``."""
+        return AgentEvalSummary.model_validate_json(await self._read_result(_AGENT_SUMMARY))
+
+    async def download_artifacts(self, path: Path | str | None = None) -> Path:
+        """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
+        payload = await self._read_result(_AGENT_BUNDLE)
+        return await asyncio.to_thread(_extract_agent_artifacts, payload, _artifact_output_path(path, self.name))
 
 
 class AsyncEvaluatorJobResource:

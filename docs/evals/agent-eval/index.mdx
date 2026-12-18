@@ -19,10 +19,10 @@ got there*. Each task carries its own metrics, so a single suite can grade heter
 **Local interfaces and durable platform interfaces are available.**
 - Use `await AgentEvaluator().run(tasks=..., target=...)` for local task-driven SDK runs
 that do not require running nemo-helix.
-- Use the Evals plugin's `uv run nemo evals agent-evaluate` job for durable runs with inline
-tasks or stored tasksets. For a `GymAgentTaskRunner` that you have already validated locally,
-`evaluator.submit(tasks=TasksetRef(...), target=runner)` provides a high-level submission
-path; build other runner targets in an agent-evaluate spec.
+- For durable jobs, submit an `AgentEvalInputSpec` with
+[`evaluator.submit(spec=spec)`](/documentation/evaluate-models/sdk-resources#submit-an-agent-evaluation)
+or use `nemo evals agent-evaluate --spec-file agent-eval.json`. For a stored taskset, the
+`tasks=TasksetRef(...)` shortcut accepts a live Gym or Harbor runner or precomputed trials.
 
 </Note>
 
