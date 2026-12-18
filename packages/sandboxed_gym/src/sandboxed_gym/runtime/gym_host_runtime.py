@@ -544,14 +544,13 @@ def _free_port_in_range(low: int, high: int) -> int:
     raise RuntimeError(f"no free port in range [{low}, {high}]")
 
 
-def _allocate_head_server_port(global_config: dict[str, Any]) -> int:
+def _allocate_head_server_port(global_config: dict[str, Any]) -> None:
     from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME
 
     low = int(global_config.get("port_range_low", DEFAULT_GYM_PORT_RANGE_LOW))
     high = int(global_config.get("port_range_high", DEFAULT_GYM_PORT_RANGE_HIGH))
     port = _free_port_in_range(low, high)
     global_config[HEAD_SERVER_KEY_NAME] = {"host": "0.0.0.0", "port": port}
-    return port
 
 
 def model_call_capture_dir(work_path: str) -> str:
@@ -1271,11 +1270,11 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
 
     # Import after the package is wired in: Gym reads extra search roots at import time.
     from nemo_gym.cli.env import RunHelper
-    from nemo_gym.global_config import GlobalConfigDictParserConfig
-    from nemo_gym.server_utils import BaseServerConfig
+    from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
+    from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME, BaseServerConfig
     from omegaconf import DictConfig
 
-    head_port = _allocate_head_server_port(global_config)
+    _allocate_head_server_port(global_config)
 
     run_helper = RunHelper()
     run_helper.start(
@@ -1285,6 +1284,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
             skip_load_from_dotenv=True,
         )
     )
+    # Gym may choose another port if the requested one is taken before bind.
+    head_port = get_global_config_dict()[HEAD_SERVER_KEY_NAME]["port"]
     head_server_config = BaseServerConfig(host="127.0.0.1", port=head_port)
     rollout_helper = _create_rollout_helper()
     return run_helper, head_server_config, rollout_helper
