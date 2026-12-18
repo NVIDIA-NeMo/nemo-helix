@@ -13,6 +13,13 @@ format in the config still works. If you specify both formats, they must match.
 For files shared with the native NAT CLI, set the format on the request so the
 workflow YAML stays unchanged.
 
+For mixed versions or rollbacks, keep `config_format: nemo-agents-spec-v1` in
+Fabric YAML and API configs. Older CLIs and services can register an untagged
+nonempty config as NAT. The older CLI also skips the Fabric file upload.
+Check the tag before redeploying. If `nemo agents get <name>` shows NAT for a
+Fabric definition, upgrading alone won't change the stored format. Re-register
+the tagged definition with its files and verify readiness before switching traffic.
+
 Existing NAT agents remain readable and deployable. There is no automatic
 conversion or scheduled removal. Helix reads a stored agent's explicit format
 first, then the tag inside its config. Persisted records predating both tags

@@ -38,13 +38,16 @@ so quality regressions are caught before promotion.
    a small dataset.
 3. **Run the analysis steps below**, emit suggestions, and persist them.
 4. **Present suggestions** to the user and let them pick which to apply.
-5. **After applying any change**, re-run evaluation and compare to the baseline.
-   Surface deltas (per-evaluator average score, wallclock, token cost) and
-   confirm before promoting traffic.
-6. **Apply via the create-sibling-and-deploy pattern.** Agents v2 has no PATCH
-   on `/agents/<name>`, so model swaps and config edits go through:
-   create a sibling agent → deploy it → run an eval against the sibling →
-   delete old deployments so traffic flows to the new version.
+5. **Compare the change to the baseline.** For model swaps and config edits,
+   create and deploy a sibling agent. Repeat the evaluation and report changes
+   in per-evaluator scores, wall time, and token cost.
+6. **Verify the deployment before promotion.** AgentEval runs the registered
+   Fabric definition independently of the deployment. Run
+   `nemo agents deployments wait <deployment>`, then
+   `nemo agents invoke --agent-deployment <deployment> --input "<baseline prompt>"`
+   against that same sibling deployment. Stop if either check fails or the
+   response differs from the expected behavior. Get user confirmation before
+   switching traffic or retiring the old deployment.
 
 ## Analysis steps
 
@@ -363,8 +366,8 @@ nemo garak audit --spec '{"config": "default/<config>", "target": "default/<targ
 - Merge + upload suggestions JSONL
   (`nemo files upload <path> nemo-agent-optimizer --remote-path optimizer_suggestions.jsonl`).
 - Summarize key suggestions for the user. Let them pick which to apply.
-- After each applied change, re-run evaluation and surface the delta vs.
-  baseline before promoting.
+- After each change, compare against the baseline and verify the deployed
+  sibling before asking to promote traffic (steps 5–6).
 
 ## Related skills
 
