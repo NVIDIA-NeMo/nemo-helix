@@ -69,6 +69,9 @@ export const getAssistantHistorySessionsQueryKey = (workspace: string) =>
 
 export const ASSISTANT_SKILLS_QUERY_KEY = ['assistant', 'skills'] as const;
 
+export const getAssistantStatusQueryKey = (workspace: string) =>
+  ['assistant', 'status', workspace] as const;
+
 export const getAssistantSessionHistoryQueryKey = (sessionId: string) =>
   ['assistant', 'history', 'session', sessionId] as const;
 
@@ -333,6 +336,25 @@ export const listAssistantHistorySessions = async (
   return body
     .map(parseHistorySession)
     .filter((session): session is AssistantHistorySession => session !== undefined);
+};
+
+/**
+ * Whether the deployed NeMo Assistant has a running deployment in `workspace`. The Studio
+ * service answers this with the same agent name and platform URL the chat uses, and reports
+ * `false` (not an error) when it cannot find out.
+ */
+export const getAssistantStatus = async (workspace: string): Promise<boolean> => {
+  const params = new URLSearchParams({ workspace });
+  const response = await assistantFetch(assistantApiUrl(`/status?${params.toString()}`));
+
+  if (!response.ok) {
+    throw new Error(
+      await getResponseErrorMessage(response, 'Failed to check NeMo Assistant availability')
+    );
+  }
+
+  const body = (await response.json()) as unknown;
+  return isRecord(body) && body.available === true;
 };
 
 export const listAssistantSkills = async (): Promise<AssistantSkill[]> => {
