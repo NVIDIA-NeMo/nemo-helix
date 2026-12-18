@@ -264,7 +264,7 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         config = without_platform_auth(config)
         workload_name = runai_workload_name(workspace, name)
         try:
-            secret_env = await resolve_deployment_secret_env(self._nemo_client, config)
+            secret_env = await resolve_deployment_secret_env(self._nemo_client, config, auth_context=auth_context)
             namespace = self._namespace(backend_config)
             if (
                 namespace != self._runai_config.effective_namespace

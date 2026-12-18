@@ -27,6 +27,20 @@ names in the same workspace (bare name or `workspace/name`). The controller load
 terminal prerequisite deployments from the entity store when they are not in the
 active non-terminal list.
 
+## Secret-backed environment variables
+
+With authentication enabled, supported executors read referenced Secrets on
+behalf of the Deployment creator. Each fresh read from Helix Secrets checks
+that creator's access. A denied read stops launch, even when the controller has
+an NGC key in its environment.
+
+Kubernetes can start a replacement Pod using the existing Kubernetes Secret
+referenced by `envFrom`. Docker can restart a container with its existing
+environment. Both can reuse values without a fresh read from Helix Secrets, so
+a Pod replacement or container restart cannot verify that access was revoked.
+
+OpenSandbox launches require platform authentication to be disabled.
+
 ## Docker executors
 
 Workload identity grants keep the audience assigned when they are created. After

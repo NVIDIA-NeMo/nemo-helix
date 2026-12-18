@@ -450,7 +450,7 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                     },
                     env_names={var.name for container in config.containers for var in container.env},
                 )
-            config = await resolve_deployment_config_secrets(self._nemo_client, config)
+            config = await resolve_deployment_config_secrets(self._nemo_client, config, auth_context=auth_context)
         except NemoEntityNotFoundError:
             return BackendStatusUpdate(
                 status="FAILED",
