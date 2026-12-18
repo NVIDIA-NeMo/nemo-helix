@@ -21,13 +21,34 @@ What the provider needs from a backend: creating and deleting sandboxes, running
 reading files, uploading a directory, and finding sandboxes by label. It doesn't need anything else, which
 is why it works on a managed service that offers no more than that:
 
-- **No route into the sandbox.** Requests reach the host through a mailbox of files (``mailbox.py``), which
-  the orchestrator sees as a server on the job's loopback.
+- **No route into the sandbox.** The orchestrator always calls a server on the job's own loopback, which
+  carries each request to the host in one of two ways (see below).
 - **No volumes.** The job's staged environment and dataset are copied in at create, from the job's storage
   under ``root_dir``. Nothing is read back: results come back in the rollout responses.
 - **Works with one command at a time.** A managed service may run only one command per sandbox at once, so
-  the mailbox never runs two: each round carries every waiting request in, and every finished response out.
+  the provider never runs two.
 - **No per-sandbox egress needed.** With ``platform_egress``, the host uses the platform's network rules.
+
+How requests reach the host
+---------------------------
+Either way, a small helper program (``mailbox_guest.py``) is uploaded into the sandbox and run with the
+backend's ordinary commands to start the host, stop it, and read its status and output.
+
+- **Port connections**, when the backend sets ``capabilities.port_connections`` and implements
+  ``PortConnector``, such as a managed sandbox runtime whose profile allows ports. The loopback server is a
+  :class:`~sandboxed_gym.host.port_forwarder.PortForwarder`: each connection to it opens one port connection
+  to the host's port and copies bytes both ways. Requests and responses stream as they would on a direct
+  connection, heartbeats included, so they add no transit time, and no command runs per request. Readiness
+  checks go through it too: a refused port means the host is still setting up.
+- **The mailbox**, on any other backend: requests and responses travel as files (``mailbox.py``), carried
+  in rounds of commands, which the loopback server (``LoopbackShim``) waits on. Each request can wait up to a
+  round to go in and another to come back, which callers add to their timeouts (``transit_s``).
+
+A port connection that drops mid-request leaves the request's outcome unknown, and the stream drops whenever
+the backend's connection does, such as when a managed runtime restarts. So port connections require
+``sandbox.rollout_protocol: async``: the orchestrator then submits each batch under its own id and polls for
+the results, and a dropped connection costs a retry rather than the batch. A host on ``sync``, which holds
+one connection open per batch for as long as the rollouts take, is refused before its sandbox is created.
 
 Not supported yet:
 
@@ -42,19 +63,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import json
 import logging
 import shlex
+import urllib.error
+import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from nhx_sandbox.backends.registry import create_backend
 from nhx_sandbox.core.archive import upload_dir
 from nhx_sandbox.core.backend import (
     ExecRequest,
     PlatformEgress,
+    PortConnector,
     Resources,
     SandboxBackend,
     SandboxRef,
@@ -79,8 +104,10 @@ from sandboxed_gym.host.models import (
     GymHostHandle,
     GymHostSpec,
     GymHostVolumeMount,
+    _RefuseRedirects,
     render_host_error,
 )
+from sandboxed_gym.host.port_forwarder import PortForwarder
 from sandboxed_gym.quantity import quantity_bytes
 from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env, secret_values
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
@@ -90,8 +117,14 @@ LOGGER = logging.getLogger(__name__)
 PROVIDER_NAME = "sandbox-backend"
 #: The Gym host's own command, as the OpenSandbox provider starts it.
 _DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtime.gym_host_runtime")
-#: Pause between readiness checks. Each check is itself a mailbox round of several seconds.
+#: Pause between readiness checks. Through the mailbox, each check is itself a round of several seconds.
 _HEALTH_POLL_S = 2.0
+#: How long one readiness check through port connections may wait for the host's answer.
+_HEALTH_REQUEST_S = 30.0
+#: The most of a ``/health`` response that is read. The body comes from the sandbox, so it is bounded. The largest
+#: real one is a failed setup's error with the end of the host's output, about 40 KB and a few times that once
+#: escaped, so this leaves room.
+_MAX_HEALTH_BODY_BYTES = 1024 * 1024
 #: How long the command that launches the host may take. It only starts the host in the background.
 _START_TIMEOUT_S = 120.0
 #: How long the command that stops the host may take before the sandbox is deleted anyway.
@@ -114,11 +147,25 @@ _NO_EPISODES_ENV = {
 
 @dataclass
 class _Host:
-    """A running host: its sandbox, the mailbox that carries requests to it, and the loopback server in front."""
+    """A running host: its sandbox, its mailbox, and the loopback server in front of it.
+
+    Exactly one of ``shim`` and ``forwarder`` is set, by how requests reach the host. The mailbox is there
+    either way, because it also reads whether the host is still running and what it printed.
+    """
 
     ref: SandboxRef
     mailbox: SandboxMailbox
-    shim: LoopbackShim
+    shim: LoopbackShim | None = None
+    forwarder: PortForwarder | None = None
+
+    @property
+    def url(self) -> str:
+        """The base URL of the loopback server the orchestrator calls."""
+        if self.forwarder is not None:
+            return self.forwarder.url
+        if self.shim is not None:
+            return self.shim.url
+        raise RuntimeError("the host has no loopback server")
 
 
 class SandboxBackendGymHostProvider:
@@ -200,13 +247,17 @@ class SandboxBackendGymHostProvider:
             raise
 
         self._hosts[host.ref.id] = host
-        LOGGER.info("Gym host %s started in sandbox %s; served on %s", spec.job_id, host.ref.name, host.shim.url)
+        route = "port connections" if host.forwarder is not None else "the mailbox"
+        LOGGER.info(
+            "Gym host %s started in sandbox %s; served on %s through %s", spec.job_id, host.ref.name, host.url, route
+        )
         return GymHostHandle(
             host_id=host.ref.id,
-            health_url=f"{host.shim.url}/health",
-            rollout_url=f"{host.shim.url}/rollouts/run",
+            health_url=f"{host.url}/health",
+            rollout_url=f"{host.url}/rollouts/run",
             provider=self,
-            transit_s=self._transit_s,
+            # Port connections stream like a direct connection, so only the mailbox adds transit time.
+            transit_s=0.0 if host.forwarder is not None else self._transit_s,
         )
 
     async def _start(self, backend: SandboxBackend, spec: GymHostSpec) -> _Host:
@@ -216,12 +267,17 @@ class SandboxBackendGymHostProvider:
             UnsupportedOperation: The backend can't run this host. Nothing was created.
         """
         sandbox_spec = self._sandbox_spec(spec)
+        through_ports = _port_connector(backend) is not None
 
         # Ask first, so an unsupported host fails before anything is created or billed.
         needs = WorkloadNeeds(
-            lifetime_s=float(spec.ttl_s) if spec.ttl_s else None, longest_command_s=self._longest_command_s
+            lifetime_s=float(spec.ttl_s) if spec.ttl_s else None,
+            longest_command_s=self._longest_command_s(through_ports=through_ports),
         )
-        if reasons := await backend.check(sandbox_spec, needs):
+        reasons = await backend.check(sandbox_spec, needs)
+        if through_ports and spec.rollout_protocol != "async":
+            reasons = [*reasons, _SYNC_OVER_PORTS]
+        if reasons:
             raise UnsupportedOperation(
                 f"the Gym host can't run on the {self._backend_name} backend: {'; '.join(reasons)}"
             )
@@ -230,7 +286,7 @@ class SandboxBackendGymHostProvider:
         try:
             await self._upload_inputs(backend, ref, spec)
             await self._launch_host(backend, ref, spec)
-            return self._connect(backend, ref, spec.runtime_http_port)
+            return await self._connect(backend, ref, spec.runtime_http_port)
         except BaseException:
             # Includes cancellation: don't leave a sandbox behind for a host the orchestrator will never get a
             # handle to.
@@ -367,11 +423,12 @@ class SandboxBackendGymHostProvider:
             detail = (result.stderr or result.stdout).strip()[-2000:]
             raise GymHostBootstrapFailed(f"the Gym host in sandbox {ref.name} didn't start: {detail}")
 
-    def _connect(self, backend: SandboxBackend, ref: SandboxRef, port: int) -> _Host:
+    async def _connect(self, backend: SandboxBackend, ref: SandboxRef, port: int) -> _Host:
         """Open the mailbox to a started host, and the loopback server the orchestrator will call instead of it.
 
-        The loopback server runs on its own thread but hands each request to this event loop, which owns the
-        backend's client.
+        The loopback server forwards through port connections when the backend has them, and through the
+        mailbox otherwise. Either way the backend's client is used only on this event loop, which owns it: the
+        forwarder runs on it, and the mailbox's server runs on its own thread but hands each request to it.
         """
         mailbox = SandboxMailbox(
             backend,
@@ -382,6 +439,10 @@ class SandboxBackendGymHostProvider:
             python=self._python,
             wait_s=self._mailbox_wait_s,
         )
+        if (connector := _port_connector(backend)) is not None:
+            forwarder = PortForwarder(connector, ref, port)
+            await forwarder.start()
+            return _Host(ref=ref, mailbox=mailbox, forwarder=forwarder)
         return _Host(ref=ref, mailbox=mailbox, shim=LoopbackShim(mailbox, asyncio.get_running_loop()))
 
     # --- Readiness ---------------------------------------------------------------------------------------------
@@ -396,6 +457,8 @@ class SandboxBackendGymHostProvider:
         Raises:
             GymHostBootstrapFailed: The host exited or reported a failed setup.
             TimeoutError: The host wasn't ready within ``timeout_s``. The message ends with the host's output.
+            UnsupportedOperation: The backend advertises port connections, but this sandbox can't take them,
+                such as one whose profile doesn't allow ports.
         """
         host = self._require(handle)
         loop = asyncio.get_running_loop()
@@ -435,7 +498,10 @@ class SandboxBackendGymHostProvider:
         Raises:
             GymHostBootstrapFailed: The host will never be ready: it exited, or it reported a failed setup.
             TimeoutError: ``timeout_s`` passed without an answer.
+            UnsupportedOperation: The backend can't open port connections to this sandbox after all.
         """
+        if host.forwarder is not None:
+            return await self._not_ready_through_port(host, host.forwarder, timeout_s)
         try:
             response = await asyncio.wait_for(host.mailbox.request("GET", "/health"), timeout=timeout_s)
         except HostExited as exc:
@@ -445,14 +511,49 @@ class SandboxBackendGymHostProvider:
             # The host sets up Gym before it opens its port, so this is the usual answer for the first minutes.
             # A mailbox failure is retried too: the readiness timeout bounds how long that can go on.
             return str(exc)
+        return _health_reason(host.ref, response)
 
-        status, body = _health(response)
-        if status == "ready":
-            return None
-        if status == "failed":
-            error = render_host_error(body.get("error"))
-            raise GymHostBootstrapFailed(f"the Gym host in sandbox {host.ref.name} failed to start: {error}")
-        return f"HTTP {response.status} {body!r}"
+    async def _not_ready_through_port(self, host: _Host, forwarder: PortForwarder, timeout_s: float) -> str | None:
+        """``_not_ready_reason`` for a host reached through port connections.
+
+        The request goes through the forwarder, exactly as the orchestrator's will. When it gets no answer,
+        usually because nothing listens on the port yet, the mailbox asks whether the host is still running,
+        since a host that died never opens its port either.
+        """
+        url = f"{forwarder.url}/health"
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        try:
+            # A blocking client on a thread, as the orchestrator's is; the forwarder serves it on this loop.
+            # Its socket timeout limits each wait, not the whole response, so a sandbox sending a byte at a time
+            # would hold the wait past its deadline. The deadline ends the wait here instead. The thread keeps
+            # reading until the forwarder is closed, which readiness's caller does when it gives up on the host.
+            # Running out lands in the handler below, where the status read has no time left and ends the wait.
+            response = await asyncio.wait_for(
+                asyncio.to_thread(_get, url, min(timeout_s, _HEALTH_REQUEST_S)), timeout=timeout_s
+            )
+        except (OSError, http.client.HTTPException) as exc:
+            # The forwarder only drops the connection, so the reason it couldn't open one is kept there.
+            # Readiness is the only caller while the host boots, so the most recent failure is this one's.
+            cause = forwarder.last_error
+            if isinstance(cause, UnsupportedOperation):
+                # Retrying won't help: this sandbox can't take port connections at all.
+                raise cause from None
+
+            # One status command, to tell a host that's still setting up from one that died. Bounded by the time
+            # left, as the mailbox route bounds its request: a slow command would otherwise run past the deadline.
+            # Running out raises TimeoutError, which ends the wait with the usual message.
+            try:
+                exited = await asyncio.wait_for(host.mailbox.host_exit(), timeout=max(0.0, deadline - loop.time()))
+            except MailboxError as status_error:
+                return f"{cause or exc}; {status_error}"
+
+            if exited is not None:
+                message = f"the Gym host in sandbox {host.ref.name} exited"
+                raise GymHostBootstrapFailed(_with_tail(message, exited.log_tail)) from None
+            return str(cause or exc)
+
+        return _health_reason(host.ref, response)
 
     # --- Teardown ----------------------------------------------------------------------------------------------
 
@@ -473,9 +574,12 @@ class SandboxBackendGymHostProvider:
                 # Fails any request still waiting.
                 await host.mailbox.aclose()
             finally:
-                # Then stops the loopback server's thread, even if the mailbox's shutdown failed: nothing else
-                # would close its socket once the host is untracked.
-                await asyncio.to_thread(host.shim.close)
+                # Then stops the loopback server, even if the mailbox's shutdown failed: nothing else would close
+                # its socket once the host is untracked.
+                if host.forwarder is not None:
+                    await host.forwarder.aclose()
+                if host.shim is not None:
+                    await asyncio.to_thread(host.shim.close)
         finally:
             # Even if closing those failed: this host is no longer tracked, so nothing else would delete it soon.
             backend = await self._sandbox_backend()
@@ -546,14 +650,15 @@ class SandboxBackendGymHostProvider:
         if backend is not None:
             await backend.aclose()
 
-    @property
-    def _longest_command_s(self) -> float:
+    def _longest_command_s(self, *, through_ports: bool) -> float:
         """The longest timeout any command this provider runs asks for: the launch, a mailbox round, or the stop.
 
         A backend refuses a command whose timeout is past its ceiling, even one that would finish quickly, so
-        the preflight checks this before anything is created.
+        the preflight checks this before anything is created. With port connections, the mailbox runs only
+        status rounds, which don't wait in the sandbox, so its configured wait doesn't count.
         """
-        return max(_START_TIMEOUT_S, self._mailbox_wait_s + _ROUND_OVERHEAD_S, _STOP_TIMEOUT_S)
+        round_wait_s = 0.0 if through_ports else self._mailbox_wait_s
+        return max(_START_TIMEOUT_S, round_wait_s + _ROUND_OVERHEAD_S, _STOP_TIMEOUT_S)
 
     @property
     def _transit_s(self) -> float:
@@ -611,6 +716,79 @@ def _masked_values(env: Mapping[str, str]) -> list[str]:
     if secret_values(job_env):
         masked.append(env[JOB_ENV_ENV_KEY])
     return masked
+
+
+#: Why a port-connection host refuses the sync protocol. A port connection drops whenever the backend's own
+#: connection does, and a sync batch holds one request open for its whole run, so one drop would lose it.
+_SYNC_OVER_PORTS = (
+    "this backend reaches the host through port connections, which need sandbox.rollout_protocol set to async "
+    "(a dropped connection then costs a retry instead of the whole batch)"
+)
+
+
+def _port_connector(backend: SandboxBackend) -> PortConnector | None:
+    """The backend as a ``PortConnector`` if the host should be reached through port connections, else None.
+
+    Both the capability flag and the method are required: the flag is the backend's promise, and the method
+    is what the forwarder calls. The preflight and the connect step ask the same question, so they agree.
+    """
+    if backend.capabilities.port_connections and isinstance(backend, PortConnector):
+        return backend
+    return None
+
+
+def _get(url: str, timeout_s: float) -> MailboxResponse:
+    """GET ``url`` on the job's loopback, returning any HTTP status as a response rather than raising it.
+
+    Proxies from the environment are ignored: the URL is this process's own forwarder. A redirect is refused,
+    as ``open_host`` refuses it, and comes back as its 3xx response: the host runs untrusted code, and following
+    it would send this trusted process's request wherever the sandbox chose, and take that answer as ready.
+
+    Raises:
+        OSError: No answer, such as a connection the forwarder dropped because nothing listens yet.
+        http.client.HTTPException: The connection closed before a whole response arrived, or the body is larger
+            than ``_MAX_HEALTH_BODY_BYTES``.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects)
+    try:
+        with opener.open(url, timeout=timeout_s) as response:
+            return MailboxResponse(
+                status=response.status, headers=list(response.headers.items()), body=_read_health_body(response)
+            )
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return MailboxResponse(status=exc.code, headers=list(exc.headers.items()), body=_read_health_body(exc))
+
+
+def _read_health_body(response: IO[bytes]) -> bytes:
+    """The response's body, refusing one larger than ``_MAX_HEALTH_BODY_BYTES`` or shorter than its Content-Length.
+
+    One byte past the limit is read, so a body of exactly the limit is told apart from a larger one. A sized read
+    returns a short body without raising when the connection closes early, so what is left is checked here.
+    """
+    body = response.read(_MAX_HEALTH_BODY_BYTES + 1)
+    if len(body) > _MAX_HEALTH_BODY_BYTES:
+        raise http.client.HTTPException(f"the /health response is larger than {_MAX_HEALTH_BODY_BYTES} bytes")
+    # What's left of Content-Length; None without one, as for a chunked body.
+    missing = getattr(response, "length", None)
+    if missing:
+        raise http.client.IncompleteRead(body, missing)
+    return body
+
+
+def _health_reason(ref: SandboxRef, response: MailboxResponse) -> str | None:
+    """What a ``/health`` response says: None if the host is ready, or a short reason if it isn't yet.
+
+    Raises:
+        GymHostBootstrapFailed: The host reported that its setup failed.
+    """
+    status, body = _health(response)
+    if status == "ready":
+        return None
+    if status == "failed":
+        error = render_host_error(body.get("error"))
+        raise GymHostBootstrapFailed(f"the Gym host in sandbox {ref.name} failed to start: {error}")
+    return f"HTTP {response.status} {body!r}"
 
 
 def _health(response: MailboxResponse) -> tuple[str | None, dict[str, Any]]:

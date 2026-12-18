@@ -74,8 +74,7 @@ PY
 RUN /opt/gym-host-venv/bin/python -c \
     'from importlib.metadata import version; from pathlib import Path; Path("/opt/gym-host-overrides.txt").write_text("".join(f"{name}=={version(name)}\n" for name in ("urllib3", "fsspec", "datasets", "aiohttp")))'
 
-# Gym now provisions managed components from their own locks. Keep
-# UV_OVERRIDE for legacy components using uv pip install.
+# Gym provisions managed components from their own locks.
 # Build the per-server venvs now rather than on first run. Gym creates one venv per agent, model and
 # resources server the config selects, which is ~3 GB and several minutes -- paid once here instead
 # of on every container start.
@@ -165,6 +164,9 @@ ENV PATH="/opt/gym-host-venv/bin:$PATH" \
     UV_OVERRIDE=/opt/gym-host-overrides.txt \
     UV_CACHE_DIR=/home/ubuntu/.cache/uv \
     NHX_RUNTIME_HTTP_PORT=8080
+# Gym passes explicit --overrides for Ray, which supersedes UV_OVERRIDE.
+# Have the host append the same pins to Gym's resolved parent constraints.
+ENV NHX_GYM_HOST_OVERRIDES=${UV_OVERRIDE}
 
 # Check the final environments after dependency removal, in both published variants.
 # The runtime imports Gym lazily, so importing gym_host_runtime alone misses API drift.
