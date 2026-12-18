@@ -4,7 +4,6 @@
 """Kubernetes entry point for a claimed DeepSWE run or read-only submission recovery."""
 
 import argparse
-import hashlib
 import json
 import logging
 import os
@@ -17,39 +16,20 @@ from kubernetes import client as kube
 from kubernetes import config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError
-from nemo_helix_plugin.client.types import RetryPolicy
-from nemo_helix_plugin.files.client import FilesClient
-from nemo_helix_plugin.files.types import CreateFilesetRequest, FilesetPurpose
 from nemo_helix_plugin.jobs.client import JobsClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/nemo-evals/examples"))
 from deepswe_gym.claims import Claims, validate_owner  # noqa:E402
-from deepswe_gym.deepswe import discover  # noqa:E402
 from deepswe_gym.driver import (  # noqa:E402
     WORKSPACE,
     NotSubmitted,
     Run,
     SubmissionUnknown,
-    Timing,
     TransitionError,
     anchored_clock,
 )
+from deepswe_gym.execution import approved_request, load_approval, manual_timing, start_evaluation  # noqa: E402
 from deepswe_gym.reconcile import atomic_report, check_cleanup, reconcile  # noqa:E402
-from deepswe_gym.submit import approved_refs, golden_request, submit_once  # noqa:E402
-
-
-def manual_timing(slot, started, now):
-    return Timing.create(
-        slot_at=slot,
-        started_at=started,
-        claim_time=now,
-        startup_s=1800,
-        clock_skew_s=30,
-        termination_grace_s=30,
-        preclaim_s=600,
-        driver_termination_allowance_s=300,
-        recovery_s=3600,
-    )
 
 
 def owner_timing(env, batch, slot, now):
@@ -77,14 +57,11 @@ def execute(
     *,
     live=False,
     check_budget=None,
-    prepare_request=None,
+    approval_sha=None,
     weekly=False,
 ):
     """Keep the single submitter and recovery on the same observation path."""
     jobs = JobsClient.from_client(client)
-
-    def submit(timeout):
-        return submit_once(client, WORKSPACE, request, timeout=timeout)
 
     fields = {
         "deployment": os.environ["DRIVER_NAMESPACE"],
@@ -95,16 +72,7 @@ def execute(
     }
     failed = False
     try:
-        if request is not None:
-            if prepare_request is not None:
-                prepare_request(request)
-            FilesClient.from_client(client).with_options(
-                timeout=run.remaining(), retry=RetryPolicy(max_retries=0)
-            ).create_fileset(
-                workspace=WORKSPACE,
-                body=CreateFilesetRequest(name=request.output_location, purpose=FilesetPurpose.GENERIC),
-            ).data()
-        parent = run.resolve(submit if request is not None else None)
+        parent = start_evaluation(client, run, tasks, request, approval_sha)
         fields.update(job_id=run.job_id, attempt_id=run.attempt_id, submission="observed")
         atomic_report(report, fields)
         parent = run.wait(parent, check_budget=check_budget)
@@ -244,14 +212,8 @@ def run_job(args):
     config.load_incluster_config()
     batch = kube.BatchV1Api()
     claims = Claims(kube.CoreV1Api(), env["DRIVER_NAMESPACE"], clock)
-    raw = Path(env["DEEPSWE_APPROVAL"]).read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    if sha != env["DEEPSWE_APPROVAL_SHA256"]:
-        raise ValueError("Unapproved input")
-    approval = json.loads(raw)
-    tasks, mapping = discover(approval["rows"], tuple(x["task_id"] for x in approval["mapping"]))
-    if mapping != approval["mapping"]:
-        raise ValueError("Unexpected task mapping")
+    sha = env["DEEPSWE_APPROVAL_SHA256"]
+    approval, tasks = load_approval(Path(env["DEEPSWE_APPROVAL"]), sha)
     request = None
     if args.report_only:
         lease, timing = claims.recover(args.run_id, batch)
@@ -268,28 +230,13 @@ def run_job(args):
             live=False,
             report=str(report),
         )
-        request = golden_request(
-            WORKSPACE,
-            env["DEEPSWE_PROFILE"],
-            args.run_id,
-            "deepswe-env-" + sha[:16],
-            "deepswe-tasks-" + sha[:16],
-            approval["digest"],
-            approval["concurrency"],
-            start_not_after=timing.start_not_after,
-            output_location="output-" + args.run_id,
-        )
+        request = approved_request(approval, sha, env["DEEPSWE_PROFILE"], args.run_id, timing)
 
     def stop(*_):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
     with NemoClient(base_url=env["NHX_BASE_URL"], auth=env["NHX_ACCESS_TOKEN"], workspace=WORKSPACE) as client:
-
-        def prepare_request(submission):
-            refs = approved_refs(client, "deepswe-tasks-" + sha[:16], tasks)
-            submission.spec["tasks"] = [r.root for r in refs]
-
         identity = dict(workspace=WORKSPACE, deployment=env["DRIVER_NAMESPACE"], run_id=args.run_id)
         run = Run.from_client(
             client,
@@ -299,7 +246,7 @@ def run_job(args):
             observe_until=timing.report_by if args.report_only else None,
             **(original_identity(report, identity) if args.report_only else {}),
         )
-        result = execute(client, run, tasks, request, report, live=args.report_only, prepare_request=prepare_request)
+        result = execute(client, run, tasks, request, report, live=args.report_only, approval_sha=sha)
         claims.finish(lease)
         return result
 

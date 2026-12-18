@@ -589,13 +589,17 @@ def test_conditional_finish_on_known_no_work_only(reason):
 
 
 def test_preparation_failure_never_posts_or_waits_for_a_job(monkeypatch, tmp_path):
+    from deepswe_gym import execution
+
     from e2e import deepswe as wrapper
 
     run = Mock(run_id="run", job_id=None, submitted=False)
     monkeypatch.setattr(wrapper, "JobsClient", Mock())
     monkeypatch.setenv("DRIVER_NAMESPACE", "fixture")
     prepare = Mock(side_effect=ValueError("sentinel"))
-    result = wrapper.execute(Mock(), run, [], Mock(), tmp_path / "r", prepare_request=prepare)
+    monkeypatch.setattr(execution, "approved_refs", prepare)
+    result = wrapper.execute(Mock(), run, [], Mock(), tmp_path / "r", approval_sha="a" * 64)
+    prepare.assert_called_once()
     assert result["cause"] == "invalid_evidence" and result["verdict"] == "failed"
     assert result["submission"] == "not_submitted"
     run.resolve.assert_not_called()
