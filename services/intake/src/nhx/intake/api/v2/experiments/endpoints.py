@@ -678,7 +678,7 @@ async def update_evaluation(
     responses={
         400: {"description": "A referenced Experiment does not exist, or experiment_ids is empty"},
         404: {"description": "Evaluation not found"},
-        409: {"description": "Attempt to remove a baseline Evaluation from its Experiment"},
+        409: {"description": "Evaluation ID or version mismatch, or attempt to remove a baseline membership"},
     },
 )
 async def patch_evaluation(
@@ -697,6 +697,12 @@ async def patch_evaluation(
     """
     existing = await _get_or_404(entity_client, Evaluation, workspace=workspace, name=name, label="Evaluation")
     _reject_if_deleted(existing, workspace=workspace, name=name, label="Evaluation")
+    # update() writes by immutable ID and checks the version read here, including across a concurrent delete.
+    if body.expected_id is not None and existing.id != body.expected_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Evaluation '{workspace}/{name}' no longer has the expected ID.",
+        )
 
     fields_set = body.model_fields_set
     desired_group_ids = existing.experiment_ids
@@ -725,6 +731,8 @@ async def patch_evaluation(
     if "metadata" in fields_set:
         # Entity metadata is a non-null dict; a client clearing it (explicit null) resets to empty.
         existing.metadata = body.metadata or {}
+    elif body.metadata_updates is not None:
+        existing.metadata.update(body.metadata_updates)
     if "description" in fields_set:
         existing.description = body.description
     if "status" in fields_set:
