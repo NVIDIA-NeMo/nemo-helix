@@ -213,6 +213,10 @@ class OIDCWorkloadConfig(_NestedAuthConfig):
     subject_jwks_uri: str | None = None
     subject_issuers: list[str] = Field(default_factory=list)
     subject_jwks_cache_ttl_seconds: int = Field(default=3600, ge=0)
+    kubernetes_subject_jwks_uri: str | None = Field(
+        default=None,
+        description="Optional HTTPS key-set URL beneath the discovered Kubernetes issuer; fetched without cluster credentials. Defaults to the Kubernetes API key set.",
+    )
 
     @model_validator(mode="before")
     @classmethod

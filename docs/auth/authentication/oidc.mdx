@@ -321,7 +321,29 @@ translate them at runtime.
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
 
 On Kubernetes, workload exchange uses issuer discovery and a namespaced pod
-lookup when `auth.oidc.workload` is configured.
+lookup when `auth.oidc.workload` is configured. By default, Auth reads the signing keys from
+`/openid/v1/jwks` on the Kubernetes API server using its service account. If the cluster
+publishes its keys under the issuer instead, add the key URL to your existing workload profile:
+
+```yaml
+auth:
+  oidc:
+    workload:
+      # Discovered Kubernetes issuer: https://issuer.example/clusters/team
+      kubernetes_subject_jwks_uri: https://issuer.example/clusters/team/keys
+```
+
+The key URL must have the same HTTPS host and port as the discovered issuer. Its path must
+extend the issuer path with nonempty segments made of letters, digits, `.`, `_`, `~`, or `-`.
+A final slash is allowed; encoded paths, queries, and fragments are not. Auth fetches and
+refreshes the keys directly, using HTTPX’s default CA bundle, without following redirects,
+using environment proxy or CA overrides, or sending a service account token. Discovery and
+pod lookups still use the local Kubernetes API and its mounted CA.
+
+**Rollout:** Upgrade every process that reads the shared platform configuration, including
+the Helm API and core controller, before adding `kubernetes_subject_jwks_uri`. Older readers
+reject the unknown field at startup, even if it is set to `null`. Before rolling back to an
+older image, remove the field and verify the local API key endpoint works again.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,

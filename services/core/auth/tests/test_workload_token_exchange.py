@@ -2224,6 +2224,38 @@ def _signed_kubernetes_token(
     )
 
 
+@pytest.mark.parametrize(
+    "override",
+    [
+        "https://keys.example/team/keys",
+        "https://issuer.example:8443/team/keys",
+        "https://issuer.example/team-two/keys",
+        pytest.param("https://issuer.example/team/", id="issuer-root-not-a-descendant"),
+        "http://issuer.example/team/keys",
+        pytest.param("ftp://issuer.example/team/keys", id="non-http-scheme"),
+        pytest.param("https://issuer.example/team/keys;v=1", id="invalid-path-character"),
+        "https://user@issuer.example/team/keys",
+        "https://issuer.example/team/keys?set=other",
+        "https://issuer.example/team/%2e%2e/other/keys",
+    ],
+)
+def test_kubernetes_key_override_is_confined_before_fetch(
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    kubernetes_api: tuple[list[str], KubernetesResponses],
+    override: str,
+) -> None:
+    requests, responses = kubernetes_api
+    responses["/.well-known/openid-configuration"][1]["issuer"] = "https://issuer.example/team"
+    _workload(exchange_config).kubernetes_subject_jwks_uri = override
+    with pytest.raises(exchange.jwt.InvalidTokenError, match="beneath the discovered issuer"):
+        asyncio.run(exchange_service.initialize_kubernetes_subject_issuer(exchange_config))
+    assert requests == ["https://kubernetes.default.svc/.well-known/openid-configuration"]
+
+
+@pytest.mark.parametrize(
+    "issuer_keys", [None, "keys", "keys/"], ids=["cluster-keys", "issuer-keys", "issuer-keys-slash"]
+)
 @pytest.mark.parametrize(("namespace", "second_status"), [("nemo-runs", 404), ("builds", 403)])
 def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchange(
     client: TestClient,
@@ -2233,8 +2265,36 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     kubernetes_api: tuple[list[str], KubernetesResponses],
     namespace: str,
     second_status: int,
+    issuer_keys: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests, responses = kubernetes_api
+    issuer = responses["/.well-known/openid-configuration"][1]["issuer"]
+    if issuer_keys:
+        issuer = "https://issuer.example/clusters/team"
+        responses["/.well-known/openid-configuration"][1]["issuer"] = issuer
+        keys_uri = f"{issuer}/{issuer_keys}"
+        _workload(exchange_config).kubernetes_subject_jwks_uri = keys_uri
+        _, keys = responses.pop("/openid/v1/jwks")
+        responses["/openid/v1/jwks"] = (403, {})
+        cluster_client = exchange.AsyncClient
+
+        def serve_keys(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == keys_uri
+            assert "Authorization" not in request.headers
+            requests.append(keys_uri)
+            return httpx.Response(200, json=keys)
+
+        def route_client(**kwargs: Any) -> httpx.AsyncClient:
+            if "verify" in kwargs:
+                return cluster_client(**kwargs)
+            assert kwargs.get("trust_env") is False
+            assert kwargs.get("follow_redirects") is False
+            return httpx.AsyncClient(transport=httpx.MockTransport(serve_keys), **kwargs)
+
+        monkeypatch.setattr(exchange, "AsyncClient", route_client)
+    else:
+        keys_uri = "https://kubernetes.default.svc/openid/v1/jwks"
     asyncio.run(exchange_service.initialize_kubernetes_subject_issuer(exchange_config))
     pod_path = f"/api/v1/namespaces/{namespace}/pods/job-pod"
     responses[pod_path] = responses["/api/v1/namespaces/nemo-runs/pods/job-pod"]
@@ -2247,7 +2307,15 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     subject_claims = _kubernetes_claims()
     subject_claims["sub"] = subject
     subject_claims["kubernetes.io"]["namespace"] = namespace
-    token = _signed_kubernetes_token(exchange_config, exchange_service, subject_claims)
+    token = _signed_subject_token(
+        exchange_config, exchange_service, issuer=issuer, audience="nemo-helix-workload", extra_claims=subject_claims
+    )
+
+    if issuer_keys:
+        wrong_audience = _signed_subject_token(
+            exchange_config, exchange_service, issuer=issuer, audience="other", extra_claims=subject_claims
+        )
+        assert client.post("/token", data=_exchange_form(wrong_audience)).status_code == 400
 
     first = client.post("/token", data=_exchange_form(token))
     assert first.status_code == 200
@@ -2262,7 +2330,7 @@ def test_kubernetes_exchange_preserves_creator_and_rechecks_pod_on_every_exchang
     assert entity_client.get_calls == [delegation.name]
     assert requests == [
         "https://kubernetes.default.svc/.well-known/openid-configuration",
-        "https://kubernetes.default.svc/openid/v1/jwks",
+        keys_uri,
         f"https://kubernetes.default.svc{pod_path}",
         f"https://kubernetes.default.svc{pod_path}",
     ]
