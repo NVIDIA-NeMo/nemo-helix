@@ -22,6 +22,11 @@ import {
 import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/WorkCodeSnippet';
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
+import {
+  TerminalTranscript,
+  type TerminalTranscriptLine,
+  toTerminalLines,
+} from '@nemo/common/src/components/TerminalTranscript';
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
 import { DocumentNew, Pencil } from '@nemo/icons/icons';
 import { Stack, Text } from '@nvidia/foundations-react-core';
@@ -97,6 +102,16 @@ const getStepIcon = (toolName: string, fileChange: FileChangeSummary | undefined
   }
   return fileChange.action === 'Wrote' ? DocumentNew : Pencil;
 };
+
+/** Lays out a shell call as a transcript: the command, then its output or error lines. */
+const getCommandLines = (
+  command: string,
+  resultText: string | undefined,
+  isError: boolean | undefined
+): readonly TerminalTranscriptLine[] => [
+  { kind: 'command', text: command },
+  ...(resultText === undefined ? [] : toTerminalLines(resultText, isError ? 'danger' : 'output')),
+];
 
 export const ToolCallStep = ({
   args,
@@ -178,11 +193,16 @@ export const ToolCallStep = ({
       ) : (
         <Stack gap="density-md">
           {command ? (
-            <WorkCodeSnippet label="Command" language="bash" value={command} />
+            <TerminalTranscript
+              aria-label="Terminal"
+              copyLabel="Copy command"
+              copyText={command}
+              lines={getCommandLines(command, resultPayload?.text, isError)}
+            />
           ) : (
             <WorkCodeSnippet label="Arguments" language={payload.language} value={payload.text} />
           )}
-          {resultPayload ? (
+          {resultPayload && !command ? (
             <WorkCodeSnippet
               label={isError ? 'Error' : 'Result'}
               labelClassName={isError ? 'text-feedback-danger' : undefined}

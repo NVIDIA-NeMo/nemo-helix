@@ -2,17 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import {
+  TerminalTranscript,
+  toTerminalLines,
+} from '@nemo/common/src/components/TerminalTranscript';
 import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
-import {
-  Badge,
-  Banner,
-  CodeSnippet,
-  Flex,
-  Skeleton,
-  Stack,
-  Text,
-} from '@nvidia/foundations-react-core';
+import { Badge, Banner, Flex, Skeleton, Stack, Text } from '@nvidia/foundations-react-core';
 import type {
   DeclaredMcpServer,
   KnownMcpServerState,
@@ -116,7 +112,13 @@ const ServerSection: FC<{ server: McpServerStatus }> = ({ server }) => {
             </Text>
           ) : null}
           {server.stderr ? (
-            <CodeSnippet value={server.stderr} language="text" copyButton="inline" rows={8} />
+            <TerminalTranscript
+              aria-label={`${server.name} stderr`}
+              maxHeightClassName="max-h-52"
+              copyLabel="Copy stderr"
+              copyText={server.stderr}
+              lines={toTerminalLines(server.stderr, 'output')}
+            />
           ) : null}
           {server.tools.length > 0 ? (
             <Stack role="list" aria-label={`${server.name} tools`}>
