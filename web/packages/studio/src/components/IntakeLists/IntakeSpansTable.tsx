@@ -20,8 +20,6 @@ import { IntakeTelemetryStatusBadge } from '@studio/components/IntakeDetail/Inta
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
-  type StartedAtFilterEntry,
-  useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
 import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakePayloadPreviewCell } from '@studio/components/IntakeLists/IntakePayloadPreviewCell';
@@ -117,25 +115,7 @@ export interface IntakeSpansTableProps {
   onRowClick?: ((span: SpanTableRow) => void) | null;
 }
 
-export const IntakeSpansTable: FC<IntakeSpansTableProps> = (props) => {
-  // Seed the default started_at filter into the URL before the table mounts,
-  // so the dataview state initializes from it directly — one render, one
-  // request, no unfiltered first fetch. Scoped embeds (fixedFilter) are
-  // already bounded and skip the seed.
-  const [defaultStartedAtFilter] = useState(() =>
-    props.fixedFilter ? null : makeDefaultStartedAtFilter()
-  );
-  const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
-
-  if (!filtersSeeded) {
-    return null;
-  }
-  return <SeededIntakeSpansTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
-};
-
-const SeededIntakeSpansTable: FC<
-  IntakeSpansTableProps & { defaultStartedAtFilter: StartedAtFilterEntry | null }
-> = ({
+export const IntakeSpansTable: FC<IntakeSpansTableProps> = ({
   workspace: workspaceProp,
   slotEndPortalTargetId,
   fixedFilter,
@@ -146,8 +126,11 @@ const SeededIntakeSpansTable: FC<
   showHierarchy = false,
   agentName,
   onRowClick,
-  defaultStartedAtFilter,
 }) => {
+  // Scoped embeds (fixedFilter) are already bounded, so they get no default window.
+  const [defaultStartedAtFilter] = useState(() =>
+    fixedFilter ? null : makeDefaultStartedAtFilter()
+  );
   const openRow = useRowNavigation();
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
@@ -171,9 +154,10 @@ const SeededIntakeSpansTable: FC<
   const dataViewState = useStudioDataViewState({
     defaultSort,
     defaultPageSize,
+    defaultColumnFilters: defaultStartedAtFilter ? [defaultStartedAtFilter] : undefined,
   });
 
-  // The seeded started_at default doesn't count as user filtering: an empty
+  // The started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
   const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) =>

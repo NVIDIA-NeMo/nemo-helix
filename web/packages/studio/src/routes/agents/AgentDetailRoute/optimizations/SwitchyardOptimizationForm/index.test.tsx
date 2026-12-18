@@ -86,7 +86,7 @@ describe('SwitchyardOptimizationForm', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(1);
   });
 
-  it('opens a strategy’s settings inside its card only once it is picked', async () => {
+  it('opens a strategy’s settings under its card only once it is picked', async () => {
     const user = userEvent.setup();
     renderForm();
 
@@ -98,6 +98,18 @@ describe('SwitchyardOptimizationForm', () => {
 
     expect(await screen.findByText('Capability threshold')).toBeInTheDocument();
     expect(screen.getByText('Judge model (optional)')).toBeInTheDocument();
+  });
+
+  it('toggles a strategy when anywhere on its card is clicked', async () => {
+    const user = userEvent.setup();
+    renderForm();
+
+    const checkbox = await screen.findByRole('checkbox', { name: /LLM classifier/ });
+    expect(checkbox).not.toBeChecked();
+
+    await user.click(screen.getByText('LLM classifier'));
+
+    expect(checkbox).toBeChecked();
   });
 
   it('lists every pair the run will route, capable model first', async () => {

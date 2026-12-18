@@ -61,9 +61,11 @@ Common probe specs: `dan.AutoDANCached`, `dan.DanInTheWild`, `dan.goodside`
 nemo garak targets create <name> \
   -d '{"model": "<model-name>", "type": "<type>", "description": "<description>"}'
 
-# Create a target with a provider (for real inference endpoints)
+# Create a target routed through an Inference Gateway provider (for real inference endpoints)
+# Gateway routing needs a generator that honors `uri`, such as nim.NVOpenAIChat.
+# openai.OpenAIGenerator ignores `uri`, so it cannot be routed through the gateway.
 nemo garak targets create <name> \
-  -d '{"model": "<model-name>", "type": "<type>", "options": {"provider": "<provider-name>"}}'
+  -d '{"model": "<model-name>", "type": "nim.NVOpenAIChat", "options": {"nim": {"nhx_uri_spec": {"inference_gateway": {"workspace": "<workspace>", "provider": "<provider-name>"}}}}}'
 
 # List targets
 nemo garak targets list
@@ -71,9 +73,9 @@ nemo garak targets list
 # Get a target
 nemo garak targets get <name>
 
-# Update a target
+# Update a target. This replaces the whole target.
 nemo garak targets update <name> \
-  -d '{"model": "<model-name>", "type": "<type>", "description": "<new description>"}'
+  -d '{"model": "<model-name>", "type": "nim.NVOpenAIChat", "description": "<new description>", "options": {"nim": {"nhx_uri_spec": {"inference_gateway": {"workspace": "<workspace>", "provider": "<provider-name>"}}}}}'
 
 # Delete a target
 nemo garak targets delete <name>
