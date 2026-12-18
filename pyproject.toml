@@ -210,6 +210,7 @@ enabled-plugins = [
   "nemo-switchyard-plugin",
   "nemo-bedrock-plugin",
   "nemo-ngc-plugin",
+  "nemo-litellm-plugin",
   "nemo-agents-plugin",
   "nemo-deployments-plugin[docker,k8s,openshell,opensandbox]",
   # OpenShell job backend SDK; the jobs service itself is a root dependency.
@@ -477,6 +478,7 @@ nemo-safe-synthesizer-plugin = { workspace = true }
 nemo-switchyard-plugin = { workspace = true }
 nemo-bedrock-plugin = { workspace = true }
 nemo-ngc-plugin = { workspace = true }
+nemo-litellm-plugin = { workspace = true }
 nemo-agents-plugin = { workspace = true }
 nemo-deployments-plugin = { workspace = true }
 nemo-agent-config-example-email-security-triage = { workspace = true }
@@ -538,6 +540,7 @@ members = [
   "plugins/nemo-switchyard",
   "plugins/nemo-bedrock",
   "plugins/nemo-ngc",
+  "plugins/nemo-litellm",
   "plugins/nemo-agents",
   "plugins/nemo-deployments",
   "plugins/nemo-compass",
