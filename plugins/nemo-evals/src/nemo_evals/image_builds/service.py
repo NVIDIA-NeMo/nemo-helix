@@ -194,10 +194,18 @@ class ImageBuildService:
     Revisions with the same contents share builds: their images are the same.
     """
 
-    def __init__(self, entity_client: EntityClient, jobs: ImageBuildJobs, authorize_builds: AuthorizeBuilds) -> None:
+    def __init__(
+        self,
+        entity_client: EntityClient,
+        jobs: ImageBuildJobs,
+        authorize_builds: AuthorizeBuilds,
+        *,
+        job_profile: str = "default",
+    ) -> None:
         self.entity_client = entity_client
         self.jobs = jobs
         self.authorize_builds = authorize_builds
+        self.job_profile = job_profile
 
     async def request_build(
         self, workspace: str, name: str, revision: str, request: ImageBuildRequest
@@ -407,7 +415,9 @@ class ImageBuildService:
             workspace=workspace, task=task, revision_digest=build.revision_digest, attempt=build.attempt
         )
         try:
-            job_id = await self.jobs.create(task_image_build_job_request(spec, name=build.job, record_id=build.id))
+            job_id = await self.jobs.create(
+                task_image_build_job_request(spec, name=build.job, record_id=build.id, profile=self.job_profile)
+            )
         except ConflictError:
             # A concurrent request may have completed the trusted binding.
             current = await self.entity_client.get(

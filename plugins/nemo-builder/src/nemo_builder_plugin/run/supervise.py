@@ -19,7 +19,15 @@ from kubernetes import config as k8s_config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.watch import Watch
 from nemo_builder_plugin.run.utils import job_identity, read_step_config
-from nemo_builder_plugin.steps import SandboxGroup, SandboxSpec, SuperviseStepConfig, WorkLayout
+from nemo_builder_plugin.steps import (
+    CACHE_ENTRY_PREFIX,
+    CacheLayout,
+    SandboxCache,
+    SandboxGroup,
+    SandboxSpec,
+    SuperviseStepConfig,
+    WorkLayout,
+)
 from nemo_helix_plugin.jobs.constants import job_storage_subpath
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from urllib3.exceptions import HTTPError
@@ -35,7 +43,16 @@ KANIKO_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
 
 RESULT_MARKER = "NHX_IMAGE_RESULT"
 
+#: Where the workspace's build cache is in the sandbox: its verified layers and base images read-only, and this
+#: sandbox's own staging directory, which kaniko writes the layers it makes to.
+CACHE_ROOT = PurePosixPath("/nhx-cache")
+#: The container that runs the Dockerfiles, whose log holds each image's result.
+BUILD_CONTAINER = "build"
+#: How long the warmer may spend on one Dockerfile's base images before the build goes on without them.
+_WARM_TIMEOUT_SECONDS = 10 * 60
+
 KANIKO_EXECUTOR = "/kaniko/executor"
+KANIKO_WARMER = "/kaniko/warmer"
 
 _POD_TIMEOUT_SECONDS = 60 * 60
 
@@ -67,6 +84,26 @@ _NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 _RUNTIME_ROOT_FILES = ("/product_uuid", "/product_name")
 
 
+def _cache_args(cache: SandboxCache, index: int) -> list[str]:
+    """kaniko's cache flags for the group's ``index``-th image.
+
+    It reads the verified layers, then the layers this sandbox's earlier images staged, which no promotion has
+    verified yet but which this sandbox made itself. It stages its own layers apart, for a later sandbox to verify.
+    """
+    view = CacheLayout(CACHE_ROOT)
+    staging = view.incoming
+    return [
+        "--cache=true",
+        # COPY and ADD too: kaniko caches only RUN by default, and a step after a COPY keys on it.
+        "--cache-copy-layers=true",
+        f"--cache-ttl={cache.ttl_hours}h",
+        f"--cache-dir={view.bases}",
+        f"--cache-from=oci:{view.layers / CACHE_ENTRY_PREFIX}",
+        *(f"--cache-from=oci:{staging / str(earlier) / CACHE_ENTRY_PREFIX}" for earlier in range(index)),
+        f"--cache-to=oci:{staging / str(index) / CACHE_ENTRY_PREFIX}",
+    ]
+
+
 def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
     """The shell the sandbox runs: one kaniko invocation per image, in turn, with ``--cleanup`` between them.
 
@@ -82,7 +119,7 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
         '  if [ -e "$path" ]; then runtime_ignores="$runtime_ignores --ignore-path=$path"; fi',
         "done",
     ]
-    for image in group.images:
+    for index, image in enumerate(group.images):
         layout = view.output(image.image)
         # Empty the output first, or a failed build would leave an earlier attempt's layout for
         # `push` to publish. It is a mount point, so only its contents can go.
@@ -94,7 +131,8 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
             f"--dockerfile={image.dockerfile}",
             f"--custom-platform={image.platform}",
             "--no-push",
-            "--no-push-cache",
+            # Without a cache, kaniko would otherwise push its layers to one beside the destination.
+            *(_cache_args(sandbox.cache, index) if sandbox.cache else ["--no-push-cache"]),
             f"--oci-layout-path={layout}",
             # Not `--reproducible`, even with the fork's preserve-base-layers flag: it took more than 16Gi on a 2.4 GiB
             # base that builds in about 1.3Gi without it. So a rebuild's new layers can differ in their timestamps.
@@ -109,14 +147,47 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
     return "\n".join(lines)
 
 
-def _volume_mounts(group: SandboxGroup, job_sub_path: str) -> list[k8s.V1VolumeMount]:
-    """The group's own context and mounts, read-only, and an output directory for each of its images.
+def _warm_script(group: SandboxGroup) -> str:
+    """The shell the warmer runs: each Dockerfile's base images into the cache, before any Dockerfile runs.
 
-    kaniko leaves every mount point out of its snapshots, so a mount's files reach a ``RUN`` but never the image.
-
-    Never the whole output directory, where a later group's ``RUN`` could rewrite an earlier group's layout.
+    A base it can't fetch is left for kaniko to pull, so it never fails the sandbox.
     """
-    volume, view = WorkLayout(PurePosixPath(job_sub_path)), WorkLayout(SANDBOX_ROOT)
+    view, bases = WorkLayout(SANDBOX_ROOT), CacheLayout(CACHE_ROOT).bases
+    lines = ["set -u"]
+    for image in group.images:
+        dockerfile = PurePosixPath(image.dockerfile)
+        path = dockerfile if dockerfile.is_absolute() else view.context(group.source) / dockerfile
+        args = [
+            "timeout",
+            str(_WARM_TIMEOUT_SECONDS),
+            KANIKO_WARMER,
+            f"--cache-dir={bases}",
+            f"--dockerfile={path}",
+            f"--customPlatform={image.platform}",
+            "--verbosity=info",
+        ]
+        lines.append(
+            " ".join(shlex.quote(a) for a in args) + f" || echo {shlex.quote(f'{image.image}: base images not cached')}"
+        )
+    lines.append("exit 0")
+    return "\n".join(lines)
+
+
+def _promote_command(cache: SandboxCache, sandbox_name: str) -> list[str]:
+    command = [
+        "nhx-build",
+        "cache-promote",
+        f"--root={CACHE_ROOT}",
+        f"--ttl-hours={cache.ttl_hours}",
+        f"--sandbox={sandbox_name}",
+    ]
+    if cache.max_bytes is not None:
+        command.append(f"--max-bytes={cache.max_bytes}")
+    return command
+
+
+def _context_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1VolumeMount]:
+    view = WorkLayout(SANDBOX_ROOT)
     return [
         k8s.V1VolumeMount(
             name="work",
@@ -130,6 +201,73 @@ def _volume_mounts(group: SandboxGroup, job_sub_path: str) -> list[k8s.V1VolumeM
             )
             for mount in group.mounts
         ),
+    ]
+
+
+def _cache_mounts(cache: SandboxCache, sandbox_name: str) -> list[k8s.V1VolumeMount]:
+    """The build's view of the cache: what's verified, read-only, so no Dockerfile can change it; its staging, not."""
+    volume, view = CacheLayout(PurePosixPath(cache.root)), CacheLayout(CACHE_ROOT)
+    return [
+        k8s.V1VolumeMount(name="work", sub_path=str(volume.layers), mount_path=str(view.layers), read_only=True),
+        k8s.V1VolumeMount(name="work", sub_path=str(volume.bases), mount_path=str(view.bases), read_only=True),
+        k8s.V1VolumeMount(name="work", sub_path=str(volume.staging(sandbox_name)), mount_path=str(view.incoming)),
+    ]
+
+
+def _init_containers(
+    group: SandboxGroup, sandbox: SandboxSpec, cache: SandboxCache, job_sub_path: str, sandbox_name: str
+) -> list[k8s.V1Container]:
+    """Before any Dockerfile runs: verify the layers earlier builds staged into the cache, then cache the bases.
+
+    These two are the cache's only writers, and run no caller code. Each exits 0 whatever happens to it.
+    """
+    volume, view = CacheLayout(PurePosixPath(cache.root)), CacheLayout(CACHE_ROOT)
+    resources = k8s.V1ResourceRequirements(requests=_resources(sandbox), limits=_resources(sandbox))
+    return [
+        k8s.V1Container(
+            name="cache-promote",
+            image=cache.promoter_image,
+            command=_promote_command(cache, sandbox_name),
+            # Root, as kaniko is, owns what the builds staged; the two capabilities reach a directory a `RUN` locked.
+            security_context=_security_context(["DAC_OVERRIDE", "FOWNER"]),
+            volume_mounts=[k8s.V1VolumeMount(name="work", sub_path=cache.root, mount_path=str(CACHE_ROOT))],
+            resources=resources,
+        ),
+        k8s.V1Container(
+            name="cache-warm",
+            image=sandbox.image,
+            command=["/busybox/sh", "-c", _warm_script(group)],
+            security_context=_security_context(KANIKO_CAPABILITIES),
+            volume_mounts=[
+                *_context_mounts(group, WorkLayout(PurePosixPath(job_sub_path))),
+                k8s.V1VolumeMount(name="work", sub_path=str(volume.bases), mount_path=str(view.bases)),
+            ],
+            resources=resources,
+        ),
+    ]
+
+
+def _security_context(capabilities: list[str]) -> k8s.V1SecurityContext:
+    return k8s.V1SecurityContext(
+        # kaniko needs root to unpack layers whose files belong to many uids.
+        run_as_user=0,
+        allow_privilege_escalation=False,
+        # Not `Unconfined`, which the namespace's `baseline` standard refuses.
+        seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault"),
+        capabilities=k8s.V1Capabilities(drop=["ALL"], add=capabilities),
+    )
+
+
+def _volume_mounts(group: SandboxGroup, job_sub_path: str) -> list[k8s.V1VolumeMount]:
+    """The group's own context and mounts, read-only, and an output directory for each of its images.
+
+    kaniko leaves every mount point out of its snapshots, so a mount's files reach a ``RUN`` but never the image.
+
+    Never the whole output directory, where a later group's ``RUN`` could rewrite an earlier group's layout.
+    """
+    volume, view = WorkLayout(PurePosixPath(job_sub_path)), WorkLayout(SANDBOX_ROOT)
+    return [
+        *_context_mounts(group, volume),
         *(
             k8s.V1VolumeMount(
                 name="work", sub_path=str(volume.output(image.image)), mount_path=str(view.output(image.image))
@@ -181,20 +319,19 @@ def _pod_manifest(
             # Public resolvers, not cluster DNS, so a NetworkPolicy can block every cluster address.
             dns_policy="None",
             dns_config=k8s.V1PodDNSConfig(nameservers=list(sandbox.dns_nameservers)),
+            init_containers=_init_containers(group, sandbox, sandbox.cache, job_sub_path, name)
+            if sandbox.cache
+            else None,
             containers=[
                 k8s.V1Container(
-                    name="build",
+                    name=BUILD_CONTAINER,
                     image=sandbox.image,
                     command=["/busybox/sh", "-c", _build_script(group, sandbox)],
-                    security_context=k8s.V1SecurityContext(
-                        # kaniko needs root to unpack layers whose files belong to many uids.
-                        run_as_user=0,
-                        allow_privilege_escalation=False,
-                        # Not `Unconfined`, which the namespace's `baseline` standard refuses.
-                        seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault"),
-                        capabilities=k8s.V1Capabilities(drop=["ALL"], add=KANIKO_CAPABILITIES),
-                    ),
-                    volume_mounts=_volume_mounts(group, job_sub_path),
+                    security_context=_security_context(KANIKO_CAPABILITIES),
+                    volume_mounts=[
+                        *_volume_mounts(group, job_sub_path),
+                        *(_cache_mounts(sandbox.cache, name) if sandbox.cache else []),
+                    ],
                     # Bounded, so one Dockerfile can't take the node, and requested in full, so the node has room for it.
                     resources=k8s.V1ResourceRequirements(requests=_resources(sandbox), limits=_resources(sandbox)),
                 )
@@ -259,7 +396,16 @@ def _retryable(exc: ApiException) -> bool:
 def _terminations(pod: k8s.V1Pod) -> str:
     """How each ended container ended, such as ``: sandbox OOMKilled (exit 137)``; read here because the sandbox
     is deleted as soon as it ends."""
-    statuses = (pod.status.container_statuses if pod.status else None) or []
+    status = pod.status or k8s.V1PodStatus()
+    # An init container that ended badly, first: it is why the build never ran. One that ended well says nothing.
+    statuses = [
+        *(
+            s
+            for s in status.init_container_statuses or []
+            if s.state and s.state.terminated and s.state.terminated.exit_code
+        ),
+        *(status.container_statuses or []),
+    ]
     ended = [
         f"{s.name} {s.state.terminated.reason} (exit {s.state.terminated.exit_code})"
         for s in statuses
@@ -268,10 +414,26 @@ def _terminations(pod: k8s.V1Pod) -> str:
     return f": {', '.join(ended)}" if ended else ""
 
 
-def _read_pod_log(api: k8s.CoreV1Api, *, name: str, namespace: str) -> str:
-    """The sandbox's log, decoded here: with ``_preload_content`` on, the client can return the repr of its bytes."""
-    response = api.read_namespaced_pod_log(name=name, namespace=namespace, _preload_content=False)
+def _read_pod_log(api: k8s.CoreV1Api, *, name: str, namespace: str, container: str = BUILD_CONTAINER) -> str:
+    """A container's log, decoded here: with ``_preload_content`` on, the client can return the repr of its bytes.
+
+    Named, since a sandbox with init containers has more than one.
+    """
+    response = api.read_namespaced_pod_log(name=name, namespace=namespace, container=container, _preload_content=False)
     return response.data.decode("utf-8", errors="replace")
+
+
+def _log_init_containers(api: k8s.CoreV1Api, *, name: str, manifest: k8s.V1Pod, namespace: str) -> None:
+    """Log what the cache's init containers did. Theirs is no image's result, so a log that can't be read is skipped."""
+    for container in manifest.spec.init_containers or []:
+        try:
+            log = _read_pod_log(api, name=name, namespace=namespace, container=container.name)
+        except Exception as exc:
+            logger.warning("sandbox %s: no log from %s (%s)", sanitize_for_log(name), container.name, exc)
+            continue
+        logger.info("sandbox %s %s log:", sanitize_for_log(name), container.name)
+        for line in log.splitlines():
+            logger.info("  %s", sanitize_for_log(line))
 
 
 def _delete_pod(api: k8s.CoreV1Api, *, name: str, namespace: str) -> None:
@@ -312,6 +474,7 @@ def _run_sandbox(api: k8s.CoreV1Api, *, name: str, manifest: k8s.V1Pod, namespac
     _create_pod(api, name=name, manifest=manifest, namespace=namespace)
     try:
         phase = _await_pod(api, name=name, namespace=namespace)
+        _log_init_containers(api, name=name, manifest=manifest, namespace=namespace)
         return phase, _read_pod_log(api, name=name, namespace=namespace)
     finally:
         _delete_pod(api, name=name, namespace=namespace)

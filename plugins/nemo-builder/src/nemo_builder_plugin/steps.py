@@ -8,6 +8,7 @@ No config carries a credential: ``push`` gets the workspace's, from the platform
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -108,6 +109,57 @@ class FetchStepConfig(BaseModel):
         return self
 
 
+#: kaniko names each cache entry ``<prefix>:<cache key>``, a directory beside the path ``--cache-to`` gives.
+CACHE_ENTRY_PREFIX = "k"
+
+
+def workspace_cache_root(workspace: str) -> PurePosixPath:
+    """The workspace's cache directory, relative to the work volume's root, apart from every job's directory.
+
+    Hashed, since a workspace name may hold characters, such as ``..``, that a path must not.
+    """
+    return PurePosixPath("builder-cache") / f"ws-{hashlib.sha256(workspace.encode()).hexdigest()[:20]}"
+
+
+@dataclass(frozen=True, slots=True)
+class CacheLayout:
+    """Where everything lives in one workspace's cache directory."""
+
+    root: PurePosixPath
+
+    @property
+    def layers(self) -> PurePosixPath:
+        """The verified layer cache: one OCI layout per entry, at ``layers/k:<cache key>``."""
+        return self.root / "layers"
+
+    @property
+    def bases(self) -> PurePosixPath:
+        """Base images, as kaniko's warmer writes them."""
+        return self.root / "bases"
+
+    @property
+    def incoming(self) -> PurePosixPath:
+        """Layers builds made, each sandbox's apart, until a promotion verifies them into ``layers``."""
+        return self.root / "incoming"
+
+    def staging(self, sandbox: str) -> PurePosixPath:
+        return self.incoming / _relative(sandbox)
+
+
+class SandboxCache(BaseModel):
+    """The workspace's build cache, which ``supervise`` mounts into each sandbox."""
+
+    root: str = Field(description="The workspace's cache directory, relative to the work volume's root.")
+    promoter_image: str = Field(description="The image whose `nhx-build cache-promote` fills the layer cache.")
+    ttl_hours: int = Field(gt=0)
+    max_bytes: int | None = Field(default=None, gt=0)
+
+    @field_validator("root")
+    @classmethod
+    def _root_is_relative(cls, value: str) -> str:
+        return str(_relative(value))
+
+
 class SandboxSpec(BaseModel):
     """How ``supervise`` builds the sandbox pod. All of it comes from operator config."""
 
@@ -121,6 +173,8 @@ class SandboxSpec(BaseModel):
     image_pull_secrets: list[str] = Field(default_factory=list)
     #: Unset in a spec from before it existed: neither requested nor limited.
     ephemeral_storage: str | None = None
+    #: Unset in a spec from before it existed, or with the cache turned off: every step builds in full.
+    cache: SandboxCache | None = None
 
 
 class SandboxMount(BaseModel):

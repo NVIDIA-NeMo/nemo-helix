@@ -152,6 +152,17 @@ def test_request_starts_a_build_and_its_job(client, store_task, jobs) -> None:
     assert request.spec == {"workspace": "default", "task": "sort-task", "revision_digest": digest, "attempt": 1}
 
 
+async def test_the_builds_job_runs_on_the_configured_profile(entity_store, store_task, jobs, authorizer) -> None:
+    """The deployment's profile, whose `max_active_jobs` queues a large taskset's builds."""
+    digest = await store_task()
+
+    service = ImageBuildService(entity_store, jobs, authorizer, job_profile="task-image-build")
+    build = await service.request_build("default", "sort-task", digest, ImageBuildRequest())
+
+    assert build is not None
+    assert jobs.created[build.job].platform_spec.steps[0].executor.profile == "task-image-build"
+
+
 def test_the_builds_job_is_granted_its_record(client, store_task, jobs, entity_store) -> None:
     """The grant names the record's immutable ID: a task deleted and stored again restarts at attempt 1."""
     digest = _store(store_task)

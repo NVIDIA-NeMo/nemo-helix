@@ -16,10 +16,12 @@ from nemo_builder_plugin.steps import (
     FetchStepConfig,
     PushImage,
     PushStepConfig,
+    SandboxCache,
     SandboxGroup,
     SandboxImage,
     SandboxSpec,
     SuperviseStepConfig,
+    workspace_cache_root,
 )
 from nemo_helix_plugin.jobs.constants import (
     DEFAULT_JOB_STORAGE_PATH,
@@ -122,9 +124,23 @@ def _build_step(
                 memory=config.sandbox.memory,
                 image_pull_secrets=image_pull_secrets,
                 ephemeral_storage=config.sandbox.ephemeral_storage,
+                cache=_cache(plan, config, step_image=step_image),
             ),
             groups=groups,
         ).model_dump(),
+    )
+
+
+def _cache(plan: BuildPlan, config: BuilderConfig, *, step_image: str) -> SandboxCache | None:
+    """The submitting workspace's own cache: no other workspace's build reads what this one's put there."""
+    cache = config.sandbox.cache
+    if not cache.enabled:
+        return None
+    return SandboxCache(
+        root=str(workspace_cache_root(plan.workspace)),
+        promoter_image=step_image,
+        ttl_hours=cache.ttl_hours,
+        max_bytes=cache.max_bytes,
     )
 
 

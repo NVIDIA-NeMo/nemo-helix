@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import cast
@@ -23,10 +24,12 @@ from nemo_builder_plugin.run.supervise import (
     _exit_code,
     _pod_manifest,
     _results_from_log,
+    _warm_script,
     sandbox_pod_name,
 )
 from nemo_builder_plugin.steps import (
     ContextSource,
+    SandboxCache,
     SandboxGroup,
     SandboxImage,
     SandboxMount,
@@ -621,3 +624,152 @@ class TestExitCode:
 
     def test_a_single_image_set_that_failed_fails_the_step(self) -> None:
         assert _exit_code(failures=1, total=1) == 1
+
+
+CACHE = SandboxCache(root="builder-cache/ws-0123", promoter_image="nhx-builder-tasks:test", ttl_hours=336)
+
+
+def _cached_pod(group: SandboxGroup | None = None, **cache: object) -> k8s.V1Pod:
+    return _pod_manifest(
+        name="nhx-sbx-abc-g0",
+        namespace="nhx-builds",
+        group=group or _group(),
+        sandbox=_sandbox(cache=CACHE.model_copy(update=cache)),
+        pvc="nhx-build-work",
+        job_sub_path="jobs/default/abc",
+    )
+
+
+def _mounts(container: k8s.V1Container) -> dict[str, tuple[str, bool]]:
+    return {m.mount_path: (m.sub_path, bool(m.read_only)) for m in container.volume_mounts}
+
+
+class TestTheCacheFlags:
+    def test_without_a_cache_kaniko_neither_reads_nor_writes_one(self) -> None:
+        script = _build_script(_group(2), _sandbox())
+        assert script.count("--no-push-cache") == 2
+        assert "--cache" not in script.replace("--no-push-cache", "")
+
+    def test_each_image_reads_the_verified_layers_and_stages_its_own(self) -> None:
+        script = _build_script(_group(1), _sandbox(cache=CACHE))
+        for flag in (
+            "--cache=true",
+            "--cache-copy-layers=true",
+            "--cache-ttl=336h",
+            "--cache-dir=/nhx-cache/bases",
+            "--cache-from=oci:/nhx-cache/layers/k",
+            "--cache-to=oci:/nhx-cache/incoming/0/k",
+        ):
+            assert f" {flag} " in script
+        assert "--no-push-cache" not in script
+
+    def test_a_later_image_also_reads_what_the_sandboxs_earlier_images_staged(self) -> None:
+        line = _build_script(_group(3), _sandbox(cache=CACHE)).splitlines()
+        third = next(entry for entry in line if "--cache-to=oci:/nhx-cache/incoming/2/k" in entry)
+        assert "--cache-from=oci:/nhx-cache/incoming/0/k" in third
+        assert "--cache-from=oci:/nhx-cache/incoming/1/k" in third
+        assert "incoming/2/k " not in third.replace("--cache-to=oci:/nhx-cache/incoming/2/k", "")
+
+
+class TestTheCacheMounts:
+    def test_no_dockerfile_can_change_the_cache_only_its_own_staging(self) -> None:
+        mounts = _mounts(_cached_pod().spec.containers[0])
+        assert mounts["/nhx-cache/layers"] == ("builder-cache/ws-0123/layers", True)
+        assert mounts["/nhx-cache/bases"] == ("builder-cache/ws-0123/bases", True)
+        assert mounts["/nhx-cache/incoming"] == ("builder-cache/ws-0123/incoming/nhx-sbx-abc-g0", False)
+
+    def test_without_a_cache_nothing_of_it_is_mounted_and_nothing_runs_first(self) -> None:
+        pod = _pod()
+        assert pod.spec.init_containers is None
+        assert not [path for path in _mounts(pod.spec.containers[0]) if path.startswith("/nhx-cache")]
+
+
+class TestTheCachesWriters:
+    def test_promotion_then_warming_run_before_any_dockerfile(self) -> None:
+        init = _cached_pod().spec.init_containers
+        assert [c.name for c in init] == ["cache-promote", "cache-warm"]
+
+    def test_the_promotion_runs_the_step_image_over_the_whole_cache(self, tmp_path: Path) -> None:
+        promote_pod = _cached_pod(max_bytes=5000)
+        promote = promote_pod.spec.init_containers[0]
+        assert promote.image == "nhx-builder-tasks:test"
+        assert promote.command == [
+            "nhx-build",
+            "cache-promote",
+            "--root=/nhx-cache",
+            "--ttl-hours=336",
+            f"--sandbox={promote_pod.metadata.name}",
+            "--max-bytes=5000",
+        ]
+        assert _mounts(promote) == {"/nhx-cache": ("builder-cache/ws-0123", False)}
+
+    def test_the_warmer_writes_only_the_bases_and_reads_the_contexts(self) -> None:
+        group = SandboxGroup(
+            source=ContextSource(fileset="ws/fs-a"),
+            mounts=[SandboxMount(source=ContextSource(fileset="ws/fs-b"), target="/opt/shared")],
+            images=[SandboxImage(image="demo-1-0", platform="linux/arm64", dockerfile="/opt/shared/Dockerfile")],
+        )
+        warm = _cached_pod(group).spec.init_containers[1]
+        assert warm.image == "nhx-kaniko:test"
+        writable = [path for path, (_, read_only) in _mounts(warm).items() if not read_only]
+        assert writable == ["/nhx-cache/bases"]
+        assert "/opt/shared" in _mounts(warm)
+        assert "--dockerfile=/opt/shared/Dockerfile --customPlatform=linux/arm64" in warm.command[2]
+
+    def test_the_cache_writers_fit_inside_the_sandboxs_own_resources(self) -> None:
+        pod = _cached_pod()
+        build = pod.spec.containers[0].resources
+        for container in pod.spec.init_containers:
+            assert (container.resources.requests, container.resources.limits) == (build.requests, build.limits)
+            assert container.security_context.allow_privilege_escalation is False
+            assert container.security_context.capabilities.drop == ["ALL"]
+
+    def test_a_base_the_warmer_cannot_fetch_never_fails_the_sandbox(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        # A `timeout` of the test's own, which only drops its first argument: macOS has none.
+        (bin_dir / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        warmer = tmp_path / "warmer"
+        warmer.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{tmp_path / 'calls'}'\nexit 1\n")
+        for tool in (bin_dir / "timeout", warmer):
+            tool.chmod(0o755)
+        monkeypatch.setattr(supervise, "KANIKO_WARMER", str(warmer))
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+        result = subprocess.run(["sh", "-c", _warm_script(_group(2))], capture_output=True, text=True, check=False)
+        assert result.returncode == 0
+        assert len((tmp_path / "calls").read_text().splitlines()) == 2
+        assert "demo-1-1: base images not cached" in result.stdout
+
+
+class TestTheCachesLogs:
+    def test_the_build_log_is_read_from_the_build_container_by_name(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class Api:
+            def read_namespaced_pod_log(self, **kwargs: object) -> object:
+                calls.append(kwargs)
+                return type("Response", (), {"data": b"log"})()
+
+        assert supervise._read_pod_log(cast(k8s.CoreV1Api, Api()), name="p", namespace="n") == "log"
+        assert calls[0]["container"] == "build"
+
+    def test_an_init_container_that_failed_is_named_in_why_the_sandbox_ended(self) -> None:
+        def status(name: str, code: int) -> k8s.V1ContainerStatus:
+            return k8s.V1ContainerStatus(
+                name=name,
+                image="i",
+                image_id="",
+                ready=False,
+                restart_count=0,
+                state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=code, reason="Error")),
+            )
+
+        pod = k8s.V1Pod(
+            status=k8s.V1PodStatus(
+                phase="Failed", init_container_statuses=[status("cache-promote", 0), status("cache-warm", 137)]
+            )
+        )
+        assert supervise._terminations(pod) == ": cache-warm Error (exit 137)"

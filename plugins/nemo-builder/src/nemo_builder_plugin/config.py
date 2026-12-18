@@ -52,6 +52,32 @@ def _secret_ref(value: str | None) -> str | None:
     return value
 
 
+class SandboxCacheConfig(BaseModel):
+    """Each workspace's build cache, on the work volume: the layers its builds made and the base images they pulled.
+
+    A build reads it, and its cached layers stand in for the ``RUN``, ``COPY`` and ``ADD`` steps whose inputs match.
+    Only the sandbox's own trusted containers write it: a build stages the layers it made, and a later sandbox,
+    before any Dockerfile runs, verifies them and adds the ones the cache doesn't hold yet.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Read and fill the cache. False builds every step in full.")
+    ttl_hours: int = Field(
+        default=336,
+        gt=0,
+        description="How long a cached layer is used for after it was built, and kept for: two weeks by default.",
+    )
+    max_bytes: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "The most cached layers one workspace keeps, in bytes; past it, the oldest go first. Null keeps them for "
+            "`ttl_hours` whatever their size. Base images aren't counted."
+        ),
+    )
+
+
 class SandboxConfig(BaseModel):
     """The pods a build's Dockerfiles run in.
 
@@ -82,6 +108,7 @@ class SandboxConfig(BaseModel):
             "Resolvers the sandbox uses instead of cluster DNS, so a network policy can block every cluster address."
         ),
     )
+    cache: SandboxCacheConfig = Field(default_factory=SandboxCacheConfig)
 
 
 class RemoteConfig(BaseModel):

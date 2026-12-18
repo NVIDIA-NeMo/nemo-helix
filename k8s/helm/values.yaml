@@ -116,6 +116,24 @@ evals:
         cpu: "8"
         memory: 8Gi
         ephemeral-storage: 16Gi
+  # -- A `cpu/task-image-build` Jobs profile for the task-builder Jobs that build a taskset's images, one per task. It
+  # copies `platformConfig.jobs.executor_defaults.kubernetes_job`, replaces its resources and sets `max_active_jobs`,
+  # so Jobs queues a large taskset's builds rather than starting them all at once, and the scheduler counts the
+  # memory of those it starts. A `cpu/task-image-build` entry in `platformConfig.jobs.executors` replaces it.
+  taskImageBuildProfile:
+    # -- Render the profile and set `evals.task_image_build_executor_profile` to it.
+    enabled: true
+    # -- Most task-builder Jobs running at once. Builder's own `builder.maxConcurrentBuilds` bounds the image builds
+    # these start; a few more than that keeps Builder busy while the rest wait their turn.
+    maxActiveJobs: 4
+    # -- The profile's container resources. A task builder mostly waits on Builder; it uses about 110Mi doing so.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
 
 # -- Connection settings for an already-installed OpenSandbox server.
 # Used when sandboxClusterCapable is true. Copy the API-key Secret into the Helm
@@ -1170,6 +1188,9 @@ baseHelixConfig: |
     allow_insecure_cloudpickle_metrics: {{ .Values.evals.allowInsecureCloudpickleMetrics }}
     {{- if (.Values.evals.gymProfile | default dict).enabled }}
     gym_job_executor_profile: gym
+    {{- end }}
+    {{- if (.Values.evals.taskImageBuildProfile | default dict).enabled }}
+    task_image_build_executor_profile: task-image-build
     {{- end }}
     {{- if and .Values.sandboxClusterCapable .Values.builder.enabled }}
     # Harbor taskset runs: enables running harbor dataset evaluation in k8s.
