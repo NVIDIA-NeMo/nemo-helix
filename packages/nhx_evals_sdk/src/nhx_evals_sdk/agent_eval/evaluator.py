@@ -30,6 +30,7 @@ from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalTaskScore,
     TRIAL_STATUS_DETAIL,
 )
+from nhx_evals_sdk.agent_eval.reward_keys import GYM_COUNT_AS_ZERO_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask, as_base_task, _base_task_fields
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTarget,
@@ -75,6 +76,7 @@ from nhx_evals_sdk.execution.scoring import find_token_budget_error, ignored_bud
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
 from nhx_evals_sdk.inference import InferenceFn, TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithPreflight, validate_metric_result
+from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.values import (
     Agent,
@@ -295,7 +297,10 @@ class AgentEvaluator:
         async def guarded_score(task: AgentEvalTask, trial: AgentEvalTrial, metric: Metric) -> AgentEvalTaskScore:
             async with semaphore:
                 row_index = task_index_by_id[task.id]
-                if trial.status == AgentEvalTrialStatus.FAILED:
+                # Gym can explicitly score a failure as zero. Other metrics still have no candidate to grade.
+                if trial.status == AgentEvalTrialStatus.FAILED and not (
+                    isinstance(metric, GymRewardMetric) and trial.metadata.get(GYM_COUNT_AS_ZERO_KEY) is True
+                ):
                     return _failed_metric_score(
                         run_id=run_id,
                         task=task,

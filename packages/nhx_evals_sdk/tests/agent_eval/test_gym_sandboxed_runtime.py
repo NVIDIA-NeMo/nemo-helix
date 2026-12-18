@@ -441,6 +441,36 @@ async def test_a_gym_failure_record_is_a_failed_trial_not_a_zero_score(tasks, tm
     assert failed.evidence.require("rollout_failures").ref == str(tmp_path / "gym_run" / "rollouts_failures.jsonl")
 
 
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_marked_failure_preserves_diagnostics_and_only_scores_in_gym(tasks, tmp_path, monkeypatch, scoring):
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.metrics.string_check import StringCheckMetric
+
+    failure = {
+        "reward": 0.0,
+        "mask_sample": True,
+        "_ng_failure_class": "model_timeout",
+        "_ng_failure_counts_as_zero": True,
+        "error": "timed out",
+    }
+    _host_answering(monkeypatch, {0: failure, 1: {"reward": 1.0, "response": "answer"}})
+    runner = SandboxedGymAgentTaskRunner(config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, scoring=scoring))
+    trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
+    failed = next(trial for trial in trials if trial.task_id == tasks[0].id)
+    assert failed.status == AgentEvalTrialStatus.FAILED
+    assert failed.error == TrialError(type="model_timeout", message="timed out")
+    assert failed.metadata["reward"] is None
+    assert failed.metadata[GYM_FAILURE_RECORD]["_ng_failure_counts_as_zero"] is True
+    check = StringCheckMetric(operation="equals", left_template="a", right_template="a")
+    tasks[0] = tasks[0].model_copy(update={"metrics": [*tasks[0].metrics, check]})
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    scores = [score for score in result.scores if score.trial_id == failed.id]
+    assert len(scores) == 2
+    assert [(s.metric_type, o.value) for s in scores for o in s.outputs] == (
+        [("gym_reward", 0.0)] if scoring == "gym" else []
+    )
+
+
 async def test_a_routed_run_failure_is_a_failed_trial_that_names_its_cause(tasks, tmp_path, monkeypatch) -> None:
     """What Gym 0.7 builds for a failed agent `/run` once the host routes failures: no reward, no response.
 

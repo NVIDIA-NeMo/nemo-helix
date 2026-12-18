@@ -1052,6 +1052,46 @@ async def test_retried_rollout_gets_ids_distinct_from_its_first_attempt(tmp_path
     assert len({root.span_id for root in roots}) == 2
 
 
+async def test_explicit_gym_zero_only_counts_the_latest_unsuccessful_attempt(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text(
+        json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 1, "reward": 1.0})
+        + "\n"
+        + json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 1, "reward": 0.0})
+        + "\n"
+    )
+    marked = {"_ng_failure_class": "model_timeout", "_ng_failure_counts_as_zero": True}
+    failures = [
+        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, **marked},  # successful retry
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 1, **marked},  # counts once
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, NG_ATTEMPT_INDEX: 0, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 1, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 1, NG_ATTEMPT_INDEX: 1, "error": "unavailable"},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 2, "_ng_failure_counts_as_zero": "true"},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 3, **marked},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 3, NG_ATTEMPT_INDEX: 1, "_ng_omitted_rollout": True},
+        {
+            NG_TASK_INDEX: 1,
+            NG_ROLLOUT_INDEX: 0,
+            NG_ATTEMPT_INDEX: 2,
+            "_ng_omitted_rollout": True,
+            "_ng_dispatch_drained": True,
+        },
+    ]
+    (tmp_path / "rollouts_failures.jsonl").write_text("".join(json.dumps(row) + "\n" for row in failures))
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
+    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.0] + [None] * len(failures)
+    result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+    scored = {score.trial_id: score.outputs[0].value for score in result.scores if score.outputs}
+    assert scored == {trials[0].id: 1.0, trials[1].id: 0.0, trials[3].id: 0.0}
+    aggregate = next(score for score in result.summary.scores.scores if score.name == "gym_reward.reward")
+    assert aggregate.count == 3
+    assert aggregate.mean == pytest.approx(1 / 3)
+
+
 def test_retry_in_rollouts_does_not_collide_with_its_failed_attempt(tmp_path: Path) -> None:
     # The two loops share an id space: Gym writes the abandoned attempt to the failures sidecar and
     # the retry to rollouts, both under the same task and rollout indices.
@@ -1476,7 +1516,7 @@ def test_selection_without_resources_server(tmp_path: Path) -> None:
     config = GymRuntimeConfig(agent="self_scoring", agent_config="self_scoring.yaml")
     args = selection_args(config, tmp_path)
     assert "--resources-server" not in args
-    assert not any("resources_server.name=" in arg for arg in args)
+    assert not any(".resources_server." in arg for arg in args)
 
 
 def test_legacy_empty_resources_server_is_equivalent_to_omission(tmp_path: Path) -> None:
@@ -1491,6 +1531,7 @@ def test_legacy_empty_resources_server_is_equivalent_to_omission(tmp_path: Path)
 def test_selection_binds_the_resources_server_by_default(tmp_path: Path) -> None:
     selection = selection_args(_config(), tmp_path)
     assert "--resources-server" in selection and "mcqa" in selection
+    assert "+simple_agent.responses_api_agents.simple_agent.resources_server.type=resources_servers" in selection
     assert "+simple_agent.responses_api_agents.simple_agent.resources_server.name=mcqa" in selection
 
 

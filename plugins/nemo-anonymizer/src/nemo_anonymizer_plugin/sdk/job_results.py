@@ -9,11 +9,22 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 from anonymizer.engine.rewrite.rewrite_generation import restore_empty_skipped_span_label_counts
 from nemo_anonymizer_plugin.sdk.display import DisplayRecordMixin, set_original_text_column
 from nemo_anonymizer_plugin.sdk.errors import AnonymizerClientError
 
 JSON_COLUMNS_METADATA_KEY = "json_encoded_columns"
+
+
+def _read_arrow_backed_parquet(path: Path) -> pd.DataFrame:
+    # pyarrow 24's to_pandas(types_mapper=ArrowDtype) corrupts deeply nested structs such as
+    # the trace's _augmentation_detection_result, so wrap each column instead.
+    table = pq.read_table(path)
+    return pd.DataFrame(
+        {name: pd.arrays.ArrowExtensionArray(table.column(name)) for name in table.column_names},
+        columns=table.column_names,
+    )
 
 
 class AnonymizerJobResults(DisplayRecordMixin):
@@ -34,13 +45,13 @@ class AnonymizerJobResults(DisplayRecordMixin):
         path = self._artifacts_dir / "dataset.parquet"
         if not path.exists():
             raise AnonymizerClientError(f"Dataset artifact not found: {path}")
-        return self._decode_json_columns(pd.read_parquet(path, dtype_backend="pyarrow"), "dataset")
+        return self._decode_json_columns(_read_arrow_backed_parquet(path), "dataset")
 
     def load_trace(self) -> pd.DataFrame:
         path = self._artifacts_dir / "trace.parquet"
         if not path.exists():
             raise AnonymizerClientError(f"Trace artifact not found: {path}")
-        trace = self._decode_json_columns(pd.read_parquet(path, dtype_backend="pyarrow"), "trace")
+        trace = self._decode_json_columns(_read_arrow_backed_parquet(path), "trace")
         # The run task JSON-encodes the nested ``skipped_span_label_counts`` mapping so
         # an all-empty one stays writable as Parquet. Decode it with the upstream helper
         # so callers always see the dict that ``ReplacementApplication`` documents.
