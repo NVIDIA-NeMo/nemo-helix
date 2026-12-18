@@ -261,6 +261,7 @@ class TestLoadHelixSkills:
             ("false", 0, "INVOKE_ERROR"),
             ('{"choices": "invalid"}', 0, "INVOKE_ERROR"),
             ('{"choices": [{"message": {"content": "hi"', 0, "INVOKE_ERROR"),
+            ('[{"error": "boom"}', 0, "INVOKE_ERROR"),
             ('{"status": "succeeded", "response": "ok"}\n{"status": "failed", "response": "x"}', 0, "INVOKE_ERROR"),
             ("", 0, "EMPTY_RESPONSE"),
             (" \n", 0, "EMPTY_RESPONSE"),

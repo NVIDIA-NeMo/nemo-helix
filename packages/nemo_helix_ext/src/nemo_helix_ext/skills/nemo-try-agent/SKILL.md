@@ -124,7 +124,7 @@ elif ! command -v jq >/dev/null 2>&1; then
   echo "VERIFY_UNAVAILABLE (install jq)"
 elif printf '%s' "$RESP" | jq empty 2>/dev/null; then
   printf '%s' "$RESP" | jq -nr "$CHECK" || echo "INVOKE_ERROR"
-elif [[ $RESP =~ ^[[:space:]]*\{ ]]; then
+elif [[ $RESP =~ ^[[:space:]]*(\{|\[[[:space:]]*(\{|\[|\")) ]]; then
   echo "INVOKE_ERROR"
 else
   echo "OK"
