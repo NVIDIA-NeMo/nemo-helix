@@ -116,19 +116,27 @@ def _reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) 
     if not isinstance(target, dict):
         return target
     kind = target.get("kind", default_kind)
-    if isinstance(kind, str) and kind in _FLAT_RUNNER_FIELDS:
+    if kind is None:
+        # Each target defaults its kind. Without it, agent and model objects can be valid
+        # endpoint targets, while the old Gym component and Fabric model slug are strings.
+        fields = set.union(*_FLAT_RUNNER_FIELDS.values()).intersection(target)
+        for name in ("agent", "model"):
+            if not isinstance(target.get(name), str):
+                fields.discard(name)
+    elif isinstance(kind, str) and kind in _FLAT_RUNNER_FIELDS:
         fields = _FLAT_RUNNER_FIELDS[kind].intersection(target)
-        if fields:
-            message = (
-                f"Remove top-level {', '.join(sorted(fields))} from the {kind} target. "
-                "Select the agent under `target.source`."
-            )
-            # hide_input_in_errors only affects str(exc). FastAPI sends errors() to the CLI,
-            # so keep the whole target (including configs and environment values) out of the error.
-            raise ValidationError.from_exception_data(
-                "Runner target",
-                [{"type": "value_error", "loc": ("source",), "input": None, "ctx": {"error": ValueError(message)}}],
-            )
+    else:
+        return target
+    if fields:
+        message = (
+            f"Remove top-level {', '.join(sorted(fields))} from the target. Select the agent under `target.source`."
+        )
+        # hide_input_in_errors only affects str(exc). FastAPI sends errors() to the CLI,
+        # so keep the whole target (including configs and environment values) out of the error.
+        raise ValidationError.from_exception_data(
+            "Runner target",
+            [{"type": "value_error", "loc": ("source",), "input": None, "ctx": {"error": ValueError(message)}}],
+        )
     return target
 
 

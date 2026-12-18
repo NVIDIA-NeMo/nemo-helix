@@ -93,8 +93,13 @@ HARBOR_BUILTIN_AGENT_VALUES = {
     ],
 )
 @pytest.mark.parametrize("mixed", [False, True], ids=["flat", "mixed"])
-def test_flat_runner_fields_point_submitters_to_source(kind: str, flat: dict, source: dict, mixed: bool) -> None:
-    target = {"kind": kind, **flat}
+@pytest.mark.parametrize("explicit_kind", [True, False], ids=["explicit-kind", "default-kind"])
+def test_flat_runner_fields_point_submitters_to_source(
+    kind: str, flat: dict, source: dict, mixed: bool, explicit_kind: bool
+) -> None:
+    target = dict(flat)
+    if explicit_kind:
+        target["kind"] = kind
     if mixed:
         target["source"] = source
     with pytest.raises(ValidationError) as exc:
@@ -103,6 +108,18 @@ def test_flat_runner_fields_point_submitters_to_source(kind: str, flat: dict, so
     assert error["loc"] == ("target", "source")
     assert "target.source" in error["msg"]
     assert error["input"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "endpoint"),
+    [
+        ("model", {"name": "example", "url": "https://example.com"}),
+        ("agent", {"format": "nemo_agent_toolkit", "name": "example", "url": "https://example.com"}),
+    ],
+)
+def test_endpoint_targets_can_still_omit_kind(kind: str, endpoint: dict) -> None:
+    spec = AgentEvalInputSpec.model_validate({"tasks": "suite", "target": {kind: endpoint}})
+    assert spec.target is not None and spec.target.kind == kind
 
 
 class _OfflinePath(Path):
