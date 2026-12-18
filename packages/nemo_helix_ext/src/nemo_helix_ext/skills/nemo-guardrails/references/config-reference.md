@@ -86,6 +86,36 @@ rail name in `error.param`. With `stream_first: true`, content may already have
 been forwarded before the block. See [Detecting Blocked Responses](../SKILL.md#detecting-blocked-responses)
 for handling JSON input blocks as well as SSE output blocks.
 
+### Streaming HTTP request
+
+Use a streaming-capable HTTP client for the VirtualModel from Step 4. The
+`nemo inference gateway model post` command decodes its response as JSON and
+cannot display SSE, even if its request body includes `"stream": true`.
+
+```bash
+curl --no-buffer --include --silent --show-error \
+  "${NHX_BASE_URL:-http://localhost:8080}/apis/inference-gateway/v2/workspaces/default/model/vm-guarded-full/-/v1/chat/completions" \
+  --header 'Content-Type: application/json' \
+  --data-raw '{
+    "model":"default/<backend-model>",
+    "messages":[{"role":"user","content":"Hello"}],
+    "max_tokens":256,
+    "stream":true
+  }'
+```
+
+Replace the backend placeholder with the same ModelEntity used in Step 4. Set
+`NHX_BASE_URL` for your deployment, adjust the workspace and VirtualModel in the
+URL as needed, and supply its normal authorization headers when required. Curl
+does not inherit the CLI's connection or authentication settings.
+
+`--no-buffer` displays arriving events; `--include` exposes the response headers.
+Inspect `Content-Type`: allowed requests stream SSE, while an input-rail block
+returns plain JSON with `choices[0].finish_reason: "content_filter"`. A streaming
+output-rail block ends with an SSE error carrying `error.code: "content_blocked"`.
+Do not treat partial content or HTTP `200` alone as success; handle the complete
+response as described in [Detecting Blocked Responses](../SKILL.md#detecting-blocked-responses).
+
 ### Field reference
 
 **models[]** (optional — only for task LLMs)

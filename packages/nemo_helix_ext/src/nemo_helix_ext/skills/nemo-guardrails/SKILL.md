@@ -274,10 +274,9 @@ Content-safety flows call the task LLM from `models[type=content_safety]`;
 self-check flows, when used, call the main LLM. The VirtualModel name comes
 from the URL path.
 
-For streaming, add `"stream": true` to the body. Stored configs enable output-rail
-streaming with `chunk_size=200`. Set `stream_first: false` to check chunks before
-forwarding. See `references/config-reference.md` for defaults and constraints,
-and blocked-response handling below.
+For streaming, use the [curl example](references/config-reference.md#streaming-http-request).
+The CLI command above decodes JSON and cannot consume SSE; adding `"stream": true`
+to it fails response validation.
 
 ---
 
@@ -327,7 +326,8 @@ Full shape, content-safety task-LLM config, self-check rails, streaming output r
   than matching the text. An input rail can return this plain JSON response even
   when the request contains `"stream": true`; inspect the response content type
   before parsing it as SSE.
-- **Path B (streaming output rails)**: a block terminates the SSE output with an
+- **Path B (streaming output rails, using the [curl example](references/config-reference.md#streaming-http-request))**:
+  a block terminates the SSE output with an
   error object containing `error.type: "guardrails_violation"` and
   `error.code: "content_blocked"`.
 
