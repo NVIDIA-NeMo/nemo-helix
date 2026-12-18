@@ -351,6 +351,7 @@ async def _require_listed_workspaces_access(
     accessible_workspaces = None
     for listed in dict.fromkeys(workspaces):
         await require_control_entity_access(auth_client, listed, entity_type, "list")
+        # Every call returns the caller's full accessible set, not just this workspace.
         accessible_workspaces = await require_workspace_access(
             repository,
             listed,

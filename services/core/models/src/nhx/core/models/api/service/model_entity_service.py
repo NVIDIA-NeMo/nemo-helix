@@ -126,10 +126,6 @@ def _expand_bare_provider_names(operation: FilterOperation, workspace: str) -> F
     )
 
 
-def _expand_bare_names(operation: FilterOperation | None, workspace: str) -> FilterOperation | None:
-    return expand_bare_provider_names(expand_bare_fileset_equality(operation, workspace), workspace)
-
-
 def _expand_bare_names_per_workspace(
     operation: FilterOperation | None, workspaces: list[str]
 ) -> FilterOperation | None:
@@ -598,7 +594,9 @@ class ModelEntityService:
             result = await self.entity_client.list(
                 Model,
                 workspace=workspace,
-                filter_operation=_expand_bare_names(parsed_filter.operation, workspace),
+                filter_operation=expand_bare_provider_names(
+                    expand_bare_fileset_equality(parsed_filter.operation, workspace), workspace
+                ),
                 sort=sort,
                 page=page,
                 page_size=page_size,
