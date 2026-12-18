@@ -8,9 +8,13 @@ entry-point mechanism that third-party plugins use, so these tests exercise the
 public ``load_skills()`` API rather than any "built-in" branch.
 """
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from nemo_helix_ext.cli.commands.skills.base import Skill
 from nemo_helix_ext.cli.commands.skills.registry import _load_skills_cached, load_skills
 
@@ -218,6 +222,39 @@ class TestLoadHelixSkills:
         skill = load_skills()["nemo-model-selection"]
         assert skill.source_dir is not None
         assert (skill.source_dir / "references" / "benchmark_cache.json").is_file()
+
+    @pytest.mark.skipif(shutil.which("jq") is None, reason="try-agent verification requires jq")
+    @pytest.mark.parametrize(
+        ("resp", "rc", "verdict"),
+        [
+            ('{"choices": [{"message": {"content": "Reset it in the portal."}}]}', 0, "OK"),
+            ('{"status": "succeeded", "response": "Hello", "error": null}', 0, "OK"),
+            ("The answer is 42.", 0, "OK"),
+            ('"  \\n"', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": ""}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": "  \\n"}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": null}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "succeeded", "response": ""}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "succeeded", "output": {}}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "failed", "response": "partial", "error": null}', 0, "INVOKE_ERROR"),
+            ('{"status": "succeeded", "response": "ok", "error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
+            ('{"error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
+            ("", 0, "EMPTY_RESPONSE"),
+            (" \n", 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": "answer"}}]}', 1, "INVOKE_FAILED (exit 1)"),
+        ],
+    )
+    def test_try_agent_verification_rejects_empty_answers_and_errors(self, resp: str, rc: int, verdict: str):
+        content = load_skills()["nemo-try-agent"].content
+        script = content.split("## Verification", maxsplit=1)[1].split("```bash\n", maxsplit=1)[1].split("```")[0]
+        result = subprocess.run(
+            ["bash", "-c", script],
+            env={**os.environ, "RESP": resp, "RC": str(rc)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.strip() == verdict
 
     def test_returns_new_dict_each_call(self):
         """Verify callers can't corrupt the cached data."""
