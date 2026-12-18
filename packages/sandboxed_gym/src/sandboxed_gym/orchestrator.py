@@ -635,8 +635,14 @@ class SandboxedGymSession:
         # Held across retries and their backoff: a failed attempt may still be running on the host, such as an
         # async batch whose submit answer was lost, so freeing its slot could put more chunks in flight than
         # rollout_max_in_flight allows.
-        async with semaphore:
-            results = await self._attempt_chunk(label, chunk, request_id)
+        try:
+            async with semaphore:
+                results = await self._attempt_chunk(label, chunk, request_id)
+        except InvalidRolloutEvidence:
+            if checkpoint is not None:
+                # An empty result for a dispatched row is a durable validation failure.
+                await checkpoint(chunk, [])
+            raise
         # Checkpointing replaces collector evidence with the SDK scoring projection.
         # Decide on the original evidence and refill only after a successful save.
         refill = self.cfg.sandbox.rollout_admission_window_s is not None and _can_refill(results)
@@ -667,11 +673,6 @@ class SandboxedGymSession:
                     results = await asyncio.to_thread(self._post_chunk_async, chunk, request_id)
                 else:
                     results = await asyncio.to_thread(self._post_chunk, chunk)
-            except InvalidRolloutEvidence:
-                if checkpoint is not None:
-                    # An empty result for a dispatched row is a durable validation failure.
-                    await checkpoint(chunk, [])
-                raise
             except RolloutTransportError as exc:
                 if not exc.retryable or attempt == self._max_attempts:
                     if self._rollout_protocol == "async" and (exc.retryable or attempt > 1):

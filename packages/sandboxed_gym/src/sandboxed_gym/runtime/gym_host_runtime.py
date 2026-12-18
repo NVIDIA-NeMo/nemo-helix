@@ -1730,6 +1730,8 @@ class AsyncRollouts:
         else:
             try:
                 results = entry.future.result()
+            except InvalidRolloutEvidence:
+                body = _error_bytes("invalid_rollout_evidence", "Collector rejected the rollout identity")
             except Exception as exc:
                 # The batch itself failed: return the failure as its result, as /rollouts/run does in its body.
                 detail = "".join(traceback.format_exception(exc, limit=_TRACEBACK_FRAMES))
