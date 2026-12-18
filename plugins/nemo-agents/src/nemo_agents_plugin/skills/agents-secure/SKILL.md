@@ -102,6 +102,9 @@ The script emits a single JSON object on stdout:
 }
 ```
 
+Detected values are masked in `masked_preview` and `context`, so telemetry
+content is not copied into the report.
+
 False-positive guards are baked in (±80-char context check that drops
 SSN-shaped digit runs near `request_id`/`build_id`, phone-shaped runs in
 ISO timestamps or 10-digit Unix epochs, and credit cards that fail Luhn).

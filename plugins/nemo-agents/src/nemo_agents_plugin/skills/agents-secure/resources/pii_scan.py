@@ -42,6 +42,7 @@ prefix-anchored where possible to keep false-positive rate low.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import re
 import sys
@@ -281,6 +282,44 @@ class ScanResult:
         )
 
 
+@dataclass(frozen=True)
+class _MaskedSpans:
+    """Non-overlapping masked replacements for every sensitive match in a text."""
+
+    starts: list[int]
+    ends: list[int]
+    masks: list[str]
+
+    @classmethod
+    def build(cls, candidates: list[tuple[PatternSpec, re.Match[str]]]) -> _MaskedSpans:
+        spans = sorted((m.start(), -m.end(), spec.mask(m.group(0))) for spec, m in candidates)
+        starts: list[int] = []
+        ends: list[int] = []
+        masks: list[str] = []
+        for start, neg_end, mask in spans:
+            if starts and start < ends[-1]:
+                continue
+            starts.append(start)
+            ends.append(-neg_end)
+            masks.append(mask)
+        return cls(starts, ends, masks)
+
+    def window(self, text: str, lo: int, hi: int) -> str:
+        """Return text[lo:hi] on one line with every overlapping span masked in full."""
+        lo, hi = max(0, lo), min(len(text), hi)
+        first = bisect.bisect_right(self.ends, lo)
+        last = bisect.bisect_left(self.starts, hi)
+        if first < last:
+            lo, hi = min(lo, self.starts[first]), max(hi, self.ends[last - 1])
+        parts: list[str] = []
+        pos = lo
+        for i in range(first, last):
+            parts += [text[pos : self.starts[i]], self.masks[i]]
+            pos = self.ends[i]
+        parts.append(text[pos:hi])
+        return "".join(parts).replace("\n", " ")
+
+
 def _iter_files(paths: list[str]) -> Iterator[Path]:
     for raw in paths:
         p = Path(raw)
@@ -314,34 +353,37 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
                 hi = mid - 1
         return lo + 1, offset - line_starts[lo] + 1
 
+    candidates: list[tuple[PatternSpec, re.Match[str]]] = []
     for spec in PATTERNS:
         for match in spec.regex.finditer(text):
             start, end = match.span()
-            ctx_start = max(0, start - CONTEXT_WINDOW)
-            ctx_end = min(len(text), end + CONTEXT_WINDOW)
-            context = text[ctx_start:ctx_end]
+            context = text[max(0, start - CONTEXT_WINDOW) : end + CONTEXT_WINDOW]
             local_match = re.search(re.escape(match.group(0)), context)
             if spec.guard and local_match and not spec.guard(context, local_match):
                 continue
+            candidates.append((spec, match))
 
-            line, column = locate(start)
-            value = match.group(0)
-            key = (spec.name, value, source, line)
-            if key in seen:
-                continue
-            seen.add(key)
+    masked = _MaskedSpans.build(candidates)
+    for spec, match in candidates:
+        start, end = match.span()
+        line, column = locate(start)
+        value = match.group(0)
+        key = (spec.name, value, source, line)
+        if key in seen:
+            continue
+        seen.add(key)
 
-            result.hits.append(
-                {
-                    "type": spec.name,
-                    "masked_preview": spec.mask(value),
-                    "file": source,
-                    "line": line,
-                    "column": column,
-                    "context": context.replace("\n", " ")[: CONTEXT_WINDOW * 2 + len(value)],
-                }
-            )
-            result.counts_by_type[spec.name] = result.counts_by_type.get(spec.name, 0) + 1
+        result.hits.append(
+            {
+                "type": spec.name,
+                "masked_preview": spec.mask(value),
+                "file": source,
+                "line": line,
+                "column": column,
+                "context": masked.window(text, start - CONTEXT_WINDOW, end + CONTEXT_WINDOW),
+            }
+        )
+        result.counts_by_type[spec.name] = result.counts_by_type.get(spec.name, 0) + 1
 
 
 def scan_paths(paths: list[str], stdin_label: str = "<stdin>") -> ScanResult:
