@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
 import pytest
-from nemo_evals.jobs.gym_checkpoints import CheckpointWriter, read_checkpoints
+from nemo_evals.jobs.gym_checkpoints import CheckpointWriter, download_result, read_checkpoints
+from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.schemas import HelixJobResultResponse
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
@@ -305,3 +307,37 @@ def test_malformed_collector_event_cannot_score(event):
     result = {"reward": 1}
     evidence.attach({}, result)
     assert result["_ng_failure_class"] == "unconfirmed_collection"
+
+
+@pytest.mark.parametrize("name", [f"checkpoint-1-{POD}", "agent-eval-results"])
+def test_interrupted_download_restarts_only_the_same_get(name):
+    client = Mock(spec=JobsClient)
+    reader = client.with_options.return_value
+    read = reader.download_job_result.return_value.read
+    lost = NemoTransportError(httpx.ReadError("interrupted"))
+    read.side_effect = [lost, b"complete"]
+    options = dict(workspace="ws", job_id="uid", name=name)
+    assert download_result(client, **options, remaining=Mock(side_effect=[21, 7])) == b"complete"
+    assert [c.kwargs for c in client.with_options.call_args_list] == [{"timeout": 21}, {"timeout": 7}]
+    assert [c.kwargs for c in reader.download_job_result.call_args_list] == [
+        dict(workspace="ws", job="uid", name=name)
+    ] * 2
+
+
+@pytest.mark.parametrize("scenario", ["expired", "second_disconnect", "invalid", "no_deadline"])
+def test_download_never_loops_or_retries_invalid_results(scenario):
+    client = Mock(spec=JobsClient)
+    client.with_options.return_value = client
+    error = ValueError if scenario == "invalid" else NemoTransportError
+    read = client.download_job_result.return_value.read
+    read.side_effect = error(httpx.ReadError("interrupted"))
+    remaining = Mock(side_effect=[10, TimeoutError() if scenario == "expired" else 5])
+    with pytest.raises(TimeoutError if scenario == "expired" else error):
+        download_result(
+            client,
+            workspace="ws",
+            job_id="uid",
+            name="agent-eval-results",
+            remaining=None if scenario == "no_deadline" else remaining,
+        )
+    assert read.call_count == (2 if scenario == "second_disconnect" else 1)

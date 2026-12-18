@@ -367,3 +367,82 @@ def test_usage_requires_capture_identity_and_counts_deliveries_separately():
     refs[0]["payload_ref"]["capture_file"] = "other.capture.jsonl"
     with pytest.raises(ValueError):
         live.usage([row], records)
+
+
+def test_pending_receipt_does_not_hide_verified_usage_or_pass_the_audit():
+    rid = "3" * 32
+    call = dict(
+        model_call_id="call",
+        model_ref={"name": "policy_model"},
+        request={"model": "gpt-6-luna", "reasoning": {"effort": "xhigh"}},
+        model_operations=[{"operation_id": "op", "http_attempts": 2}],
+    )
+    ref = dict(capture_file=rid + ".capture.jsonl", call_index=0, model_call_id="call")
+    row = {
+        "_ng_rollout_id": rid,
+        "_nhx_model_calls": [call],
+        "_nhx_collector_record": {"ng_model_call_capture": dict(rollout_id=rid, calls=[dict(payload_ref=ref)])},
+        "_nhx_startup_probe": {"request_id": "startup", "stage": "startup", "tokens": 9},
+    }
+    pending = dict(request_id=rid + "-12345678", provider="deepswe-live", delivered=None, tokens=None, cost_usd=None)
+    complete = dict(pending, delivered=True, model=p.MODEL, effort="xhigh", tokens=23, cost_usd=0.01)
+    with pytest.raises(live.UnresolvedUsage) as error:
+        live.audit([row], [pending, complete], {rid})
+    assert error.value.evidence == dict(
+        deliveries=1,
+        known_tokens=23,
+        startup_tokens=9,
+        unresolved=1,
+        transport_failures=0,
+        attributed_rollouts=1,
+        cost_usd=None,
+    )
+    for invalid in (dict(pending, tokens=10), dict(pending, provider="other"), dict(pending, effort="low")):
+        with pytest.raises(ValueError, match="Unverified"):
+            live.audit([row], [invalid, complete], {rid})
+    with pytest.raises(ValueError, match="no matching delivery"):
+        live.audit([row], [pending, pending], {rid})
+
+
+def test_failed_model_calls_without_responses_remain_unresolved():
+    """Two 3-attempt failures followed by a successful operation in the same rollout."""
+    rid = "4" * 32
+    refs, calls, records = [], [], []
+    for i, attempts in enumerate((3, 3, 1)):
+        complete = i == 2
+        ref = dict(capture_file=rid + ".capture.jsonl", call_index=i, model_call_id=str(i))
+        refs.append(dict(payload_ref=ref))
+        op = dict(operation_id=str(i), http_attempts=attempts, outcome="completed" if complete else "failed")
+        calls.append(
+            dict(
+                model_call_id=str(i),
+                model_ref={"name": "policy_model"},
+                request={"model": "gpt-6-luna"},
+                response={"model": p.MODEL, "reasoning": {"effort": "xhigh"}} if complete else None,
+                model_operations=[op],
+            )
+        )
+        item: dict[str, object] = dict(
+            request_id=f"{rid}-{i:08x}", provider="deepswe-live", delivered=None, tokens=None, cost_usd=None
+        )
+        if complete:
+            item.update(delivered=True, model=p.MODEL, effort="xhigh", tokens=23)
+        records.extend(item.copy() for _ in range(attempts))
+    row = {
+        "_ng_rollout_id": rid,
+        "_nhx_model_calls": calls,
+        "_nhx_collector_record": {"ng_model_call_capture": dict(rollout_id=rid, calls=refs)},
+        "_nhx_startup_probe": {"request_id": "startup", "stage": "startup", "tokens": 9},
+    }
+    with pytest.raises(live.UnresolvedUsage) as error:
+        live.audit([row], records, {rid})
+    assert error.value.evidence["unresolved"] == 6
+    assert error.value.evidence["known_tokens"] == 23 and error.value.evidence["deliveries"] == 1
+    assert error.value.evidence["cost_usd"] is None
+    # Do not call a missing response verified, reuse one pending group twice or hide a downgrade.
+    for changed in (records[1:], [records[-1] | {"request_id": records[0]["request_id"]}, *records[1:]]):
+        with pytest.raises(ValueError, match="Unattributable"):
+            live.audit([row], changed, {rid})
+    calls[0]["model_operations"][0]["outcome"] = "completed"
+    with pytest.raises(ValueError, match="Unattributable"):
+        live.audit([row], records, {rid})

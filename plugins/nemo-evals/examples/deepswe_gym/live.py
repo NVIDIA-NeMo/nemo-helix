@@ -8,6 +8,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from datetime import UTC, datetime
 
 from nemo_evals.filesets import FilesetRef
@@ -147,7 +148,7 @@ def preflight(client, request, env, budget, timeout):
     return probe(url, env["DEEPSWE_GATEWAY_TOKEN"], MODEL, "preflight")
 
 
-def _operations(row):
+def _operations(row, pending_sizes):
     rid = row.get("_ng_rollout_id")
     capture = (row.get("_nhx_collector_record") or {}).get("ng_model_call_capture", {})
     calls = row.get("_nhx_model_calls", [])
@@ -174,10 +175,17 @@ def _operations(row):
             or request.get("model") != "gpt-6-luna"
             or requested not in (None, "xhigh")
             or effective not in (None, "xhigh")
-            or (requested is None and (response.get("model") != MODEL or effective != "xhigh"))
             or not raw.get("model_operations")
         ):
             raise ValueError("Unattributable or downgraded model call")
+        if requested is None and (response.get("model") != MODEL or effective != "xhigh"):
+            # Keep counters on a failed audit only. Each missing response must have a distinct
+            # all-pending request group in this rollout. No pending group can pass audit().
+            for op in raw["model_operations"]:
+                n = op.get("http_attempts")
+                if response or op.get("outcome") != "failed" or type(n) is not int or pending_sizes[n] <= 0:
+                    raise ValueError("Unattributable or downgraded model call")
+                pending_sizes[n] -= 1
         yield from raw["model_operations"]
 
 
@@ -197,7 +205,10 @@ def usage(rows, deliveries, *, required_rollouts=None):
         rid = row["_ng_rollout_id"]
         calls = evidence.get(rid, {})
         attempts = []
-        for operation in _operations(row):
+        pending_sizes = Counter(
+            len(group) for group in calls.values() if all(item.get("delivered") is None for item in group)
+        )
+        for operation in _operations(row, pending_sizes):
             key = operation["operation_id"]
             if not key or key in seen:
                 raise ValueError("Duplicate model operation")
@@ -218,6 +229,16 @@ def usage(rows, deliveries, *, required_rollouts=None):
         unknown += sum(attempts) - sum(sizes)
         for group in calls.values():
             for item in group:
+                # The relay reserves an attempt before dispatch. An interrupted response is
+                # neither proof of delivery nor evidence that a later retry was the only charge.
+                if (
+                    item.get("provider") == "deepswe-live"
+                    and "delivered" in item
+                    and item["delivered"] is None
+                    and all(item.get(field) is None for field in ("model", "effort", "tokens", "cost_usd"))
+                ):
+                    unknown += 1
+                    continue
                 if (
                     item.get("provider") != "deepswe-live"
                     or item.get("model") != MODEL
@@ -251,6 +272,14 @@ def usage(rows, deliveries, *, required_rollouts=None):
     )
 
 
+class UnresolvedUsage(ValueError):
+    """A failed audit with independently verified counters safe to include in the report."""
+
+    def __init__(self, evidence):
+        super().__init__("Unresolved usage")
+        self.evidence = evidence
+
+
 def audit(rows, records, required_rollouts):
     if not rows:
         raise ValueError("No live checkpoints")
@@ -263,4 +292,7 @@ def audit(rows, records, required_rollouts):
         or any(r.get("_nhx_startup_probe") != startup for r in rows)
     ):
         raise ValueError("Inconsistent host probes")
-    return usage(rows, records, required_rollouts=required_rollouts) | {"startup_tokens": startup["tokens"]}
+    evidence = usage(rows, records, required_rollouts=required_rollouts) | {"startup_tokens": startup["tokens"]}
+    if evidence["unresolved"]:
+        raise UnresolvedUsage(evidence)
+    return evidence

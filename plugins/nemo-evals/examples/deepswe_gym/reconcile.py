@@ -11,7 +11,7 @@ import tarfile
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from nemo_evals.jobs.gym_checkpoints import read_checkpoints
+from nemo_evals.jobs.gym_checkpoints import download_result, read_checkpoints
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.jobs.client import JobsClient
 
@@ -110,11 +110,11 @@ def _scores(trials, scores):
     return values
 
 
-def bundle_scores(jobs, job_id, ids):
+def bundle_scores(jobs, job_id, ids, *, remaining=None):
     """Read just two named members without extracting the rest of a potentially large bundle."""
-    content = jobs.download_job_result(workspace=WORKSPACE, job=job_id, name="agent-eval-results")
+    content = download_result(jobs, workspace=WORKSPACE, job_id=job_id, name="agent-eval-results", remaining=remaining)
     parts = {}
-    with tarfile.open(fileobj=io.BytesIO(content.read()), mode="r:*") as archive:
+    with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as archive:
         for member in archive:
             key = Path(member.name).name
             if key not in ("trials.jsonl", "scores.jsonl"):
@@ -156,7 +156,7 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
     )
     recovered.check_step_pods(records)
     if parent.status == "completed":
-        scores = bundle_scores(jobs.with_options(timeout=run.remaining()), run.job_id, recovered.task_ids)
+        scores = bundle_scores(jobs, run.job_id, recovered.task_ids, remaining=run.remaining)
     else:
         directory.mkdir(parents=True, mode=0o700, exist_ok=True)
         result = asyncio.run(recovered.score(tasks, directory))
@@ -177,7 +177,7 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
         min_partial_coverage=min_partial_coverage,
     )
     if live:
-        from .live import audit
+        from .live import UnresolvedUsage, audit
 
         try:
             source = Path(os.environ.get("DEEPSWE_DELIVERIES", "/budget/deliveries")) / f"{run.run_id}.json"
@@ -187,10 +187,9 @@ def reconcile(client, run, parent, tasks, directory, *, live, weekly=False, fail
                 for i, item in enumerate(result["tasks"])
                 if item["reward"] is not None
             }
-            evidence = audit(list(recovered.rows.values()), records, required)
-            result.update(evidence)
-            if evidence["unresolved"]:
-                result.update(verdict="failed", cause="unresolved_usage")
+            result.update(audit(list(recovered.rows.values()), records, required))
+        except UnresolvedUsage as error:
+            result.update(error.evidence, verdict="failed", cause="unresolved_usage")
         except (ValueError, KeyError, TypeError, AttributeError, OSError):
             result.update(verdict="failed", cause="invalid_model_evidence")
     return result, recovered.teardown
