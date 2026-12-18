@@ -1601,7 +1601,10 @@ def test_unmapped_service_accounts_exchange_as_before_when_a_mapping_exists(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert entity_client.get_calls == [delegation.name]
-    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
     assert claims["act"]["sub"] == "system:serviceaccount:nemo-runs:job-runner"
 
 

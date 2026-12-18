@@ -63,11 +63,14 @@ Edit [driver-sidecar.yaml](driver-sidecar.yaml) before rendering:
 
 For a private CA, mount its public bundle from a ConfigMap read-only in `credential-driver`. Set the container's `NHX_CLIENT_SSL_CERT_FILE` to the mounted path, for example `/etc/helix-ca/ca.crt`. Configure trust separately for Helix clients such as the controller and seed job in `nemo-helix`. Python 3.13 requires `keyCertSign` in the CA certificate's key usage.
 
-Preview the merged StatefulSet without deploying anything. Include your usual OpenShell values before `-f gateway-values.yaml`. The preflight override is for offline rendering only.
+Replace `openshell-values.yaml` in **both commands** with your usual OpenShell values file. Omit `-f openshell-values.yaml` only if you use chart defaults. On upgrade, passing just `gateway-values.yaml` can reset other settings.
+
+Preview the merged StatefulSet. Disable preflight only for this offline preview:
 
 ```sh
 helm pull oci://quay.io/ai-openshell/charts/openshell --version 0.1.12
-helm template openshell ./openshell-0.1.12.tgz -n openshell -f gateway-values.yaml \
+helm template openshell ./openshell-0.1.12.tgz -n openshell \
+  -f openshell-values.yaml -f gateway-values.yaml \
   --set agentSandbox.preflight.enabled=false --show-only templates/statefulset.yaml | \
   kubectl patch --local -f - --type=strategic --patch-file driver-sidecar.yaml -o yaml
 ```
@@ -85,7 +88,8 @@ Set `POST_RENDERER` to the installed `postrenderer/v1` plugin name on Helm 4 (ch
 
 ```sh
 helm upgrade --install openshell ./openshell-0.1.12.tgz -n openshell \
-  -f gateway-values.yaml --post-renderer "${POST_RENDERER:?Set the patch renderer}" --wait --timeout 8m
+  -f openshell-values.yaml -f gateway-values.yaml \
+  --post-renderer "${POST_RENDERER:?Set the patch renderer}" --wait --timeout 8m
 ```
 
 ## 4. Verify the driver and connect the controller
