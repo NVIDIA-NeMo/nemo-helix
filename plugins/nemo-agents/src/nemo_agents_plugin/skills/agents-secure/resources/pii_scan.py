@@ -27,7 +27,7 @@ Output shape:
           "file": "/abs/path/file.jsonl",
           "line": 42,
           "column": 17,
-          "context": "...±80 char window..."
+          "context": "...±80 char window with sensitive values masked..."
         },
         ...
       ]
@@ -90,10 +90,16 @@ def _mask_prefix(value: str, prefix_len: int) -> str:
     return value[:prefix_len] + _mask_middle(value[prefix_len:], keep=2)
 
 
+_PRIVATE_KEY_HEADER_END = "PRIVATE KEY-----"
+_REDACTED_TOKEN = "[REDACTED]"
+
+
 def _mask_key_body(value: str) -> str:
-    """Keep the BEGIN header verbatim and mask the key material after it."""
-    header_len = value.index("PRIVATE KEY-----") + len("PRIVATE KEY-----")
-    return value[:header_len] + "*" * (len(value) - header_len)
+    """Keep the BEGIN header verbatim and replace any key material after it."""
+    header_len = value.index(_PRIVATE_KEY_HEADER_END) + len(_PRIVATE_KEY_HEADER_END)
+    if len(value) == header_len:
+        return value
+    return f"{value[:header_len]} {_REDACTED_TOKEN}"
 
 
 # --------------------------------------------------------------------------- #
@@ -161,6 +167,10 @@ def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
 # Pattern catalog
 # --------------------------------------------------------------------------- #
 
+
+_PEM_NL = r"(?:\r?\n|(?:\\r)?\\n)"
+_PEM_LINE = rf"(?:{_PEM_NL}+[ \t]*(?:(?:Proc-Type|DEK-Info):[^\r\n\\\"]*|(?:[A-Za-z0-9+/=]|\\/)+))"
+_PEM_END = rf"(?:{_PEM_NL}+[ \t]*-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----)"
 
 PATTERNS: tuple[PatternSpec, ...] = (
     # ---- PII -------------------------------------------------------------
@@ -257,9 +267,11 @@ PATTERNS: tuple[PatternSpec, ...] = (
     ),
     PatternSpec(
         name="private_key_block",
-        # The header plus the base64 body (raw or JSON-escaped newlines) that follows it.
+        # The header plus optional PEM metadata headers, base64 body (raw, indented,
+        # or JSON-escaped newlines/slashes), and optional END footer.
         regex=re.compile(
-            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----(?:[A-Za-z0-9+/=\r\n]|\\[nr])*"
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
+            r"(?:[ \t]*(?:[A-Za-z0-9+/=]|\\/)+)?" + _PEM_LINE + r"*" + _PEM_END + r"?"
         ),
         mask=_mask_key_body,
     ),
@@ -298,6 +310,7 @@ class _MaskedSpans:
     starts: list[int]
     ends: list[int]
     masks: list[str]
+    merged: list[bool]
 
     @classmethod
     def build(cls, candidates: list[tuple[PatternSpec, re.Match[str]]]) -> _MaskedSpans:
@@ -305,13 +318,26 @@ class _MaskedSpans:
         starts: list[int] = []
         ends: list[int] = []
         masks: list[str] = []
+        merged: list[bool] = []
         for start, neg_end, mask in spans:
+            end = -neg_end
             if starts and start < ends[-1]:
+                ends[-1] = max(ends[-1], end)
+                masks[-1] = _REDACTED_TOKEN
+                merged[-1] = True
                 continue
             starts.append(start)
-            ends.append(-neg_end)
+            ends.append(end)
             masks.append(mask)
-        return cls(starts, ends, masks)
+            merged.append(False)
+        return cls(starts, ends, masks, merged)
+
+    def preview(self, start: int, fallback: str) -> str:
+        """Return a safe preview; overlapping matches redact fully so no sibling token leaks."""
+        idx = bisect.bisect_right(self.starts, start) - 1
+        if idx >= 0 and self.merged[idx]:
+            return _REDACTED_TOKEN
+        return fallback
 
     def window(self, text: str, lo: int, hi: int) -> str:
         """Return text[lo:hi] on one line; a span cut by the window edge is masked in full."""
@@ -383,7 +409,7 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
         result.hits.append(
             {
                 "type": spec.name,
-                "masked_preview": spec.mask(value),
+                "masked_preview": masked.preview(start, spec.mask(value)),
                 "file": source,
                 "line": line,
                 "column": column,
