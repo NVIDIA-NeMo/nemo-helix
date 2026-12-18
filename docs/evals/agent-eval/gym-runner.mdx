@@ -546,6 +546,7 @@ To pay the cost before the run, pull the images onto every node that can run Gym
          labels:
            app: nhx-gym-tasks-prewarm
        spec:
+         terminationGracePeriodSeconds: 0
          imagePullSecrets:
            - name: nvcrimagepullsecret
          initContainers:
@@ -571,10 +572,11 @@ To pay the cost before the run, pull the images onto every node that can run Gym
    `kubectl -n "$NHX_NAMESPACE" delete ds nhx-gym-tasks-prewarm`. Leave it running instead if the pool
    autoscales: it warms each new node as it joins.
 
-Pre-warming helps only when the cluster reuses the cached copy. Job pods set no `imagePullPolicy`, so a
-non-`latest` tag is reused (`IfNotPresent`), but a `latest` tag is pulled again on every pod (`Always`).
-The kubelet can also garbage-collect an unused image when the node is short on disk, so warm shortly
-before the run.
+Pre-warming works best when the cluster reuses the cached copy without registry checks. Job pods set
+no `imagePullPolicy`, so a pinned non-`latest` tag defaults to `IfNotPresent` (reused locally),
+whereas `latest` defaults to `Always` (kubelet still checks the registry manifest on every pod and
+re-pulls if the digest changed). The kubelet can also garbage-collect an unused image when the node is
+short on disk, so warm shortly before the run.
 
 ## Run from a FileSet
 
