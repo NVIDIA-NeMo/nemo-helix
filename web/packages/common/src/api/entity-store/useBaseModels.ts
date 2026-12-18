@@ -10,6 +10,7 @@ import type {
   ModelEntity,
   ModelEntityFilter,
   ModelEntitysPage,
+  ModelsListModelsParams,
 } from '@nemo/sdk/generated/platform/schema';
 import { ModelEntitySortField } from '@nemo/sdk/generated/platform/schema/ModelEntitySortField';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
@@ -69,10 +70,16 @@ const getBaseModelsCountQueryKey = (workspace: string, filter?: ModelEntityFilte
 const getTotalResults = (page: ModelEntitysPage) =>
   page.pagination?.total_results ?? page.data.length;
 
-const getWithDefaultParams = (workspace: string) =>
-  workspace === DEFAULT_NAMESPACE
-    ? {}
-    : { include_workspaces: DEFAULT_NAMESPACE, unique_by: 'name' as const };
+const listWithDefaultModels = (workspace: string, params: ModelsListModelsParams) => {
+  if (workspace === DEFAULT_NAMESPACE) {
+    return modelsListModels(workspace, params);
+  }
+  return modelsListModels('-', {
+    ...params,
+    workspaces: `${workspace},${DEFAULT_NAMESPACE}`,
+    unique_by: 'name',
+  });
+};
 
 const getNextPageParam = (lastPage: ModelEntitysPage) => {
   if (!lastPage.pagination) {
@@ -103,10 +110,9 @@ export function useBaseModels({
   const query = useInfiniteQuery({
     queryKey: getBaseModelsQueryKey(workspace, filter, sort),
     queryFn: ({ pageParam }) =>
-      modelsListModels(workspace, {
+      listWithDefaultModels(workspace, {
         // Cast reflects the SDK's scalar-only modeling of filter fields; see ModelEntityFilterInput.
         filter: { base_model: false, ...filter } as ModelEntityFilter,
-        ...getWithDefaultParams(workspace),
         page_size: DEFAULT_PAGE_SIZE,
         sort,
         page: pageParam,
@@ -158,9 +164,8 @@ export function useBaseModelsCount({
   const { data } = useQuery({
     queryKey: getBaseModelsCountQueryKey(workspace, filter),
     queryFn: () =>
-      modelsListModels(workspace, {
+      listWithDefaultModels(workspace, {
         filter: { base_model: false, ...filter } as ModelEntityFilter,
-        ...getWithDefaultParams(workspace),
         page_size: 1,
       }),
     select: getTotalResults,

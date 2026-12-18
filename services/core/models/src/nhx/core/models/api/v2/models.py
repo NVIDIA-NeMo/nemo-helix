@@ -26,7 +26,7 @@ from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import HelixJobSpec as HelixJobSpecModel
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
-from nhx.common.api.common import ErrorResponse, Page
+from nhx.common.api.common import ErrorResponse, Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
@@ -185,17 +185,12 @@ async def create_model(
     return created_model
 
 
-async def _require_models_list_in(auth_client: AuthClient, workspaces: set[str]) -> None:
+async def _with_models_list(auth_client: AuthClient, workspaces: list[str]) -> list[str]:
     if auth_client.principal.on_behalf_of:
-        permitted = await auth_client.filter_workspaces(workspaces, actor=[], subject=["models.list"])
+        permitted = await auth_client.filter_workspaces(set(workspaces), actor=[], subject=["models.list"])
     else:
-        permitted = await auth_client.filter_workspaces(workspaces, actor=["models.list"])
-    denied = sorted(workspaces - permitted)
-    if denied:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Not allowed to list models in workspace(s): {', '.join(denied)}",
-        )
+        permitted = await auth_client.filter_workspaces(set(workspaces), actor=["models.list"])
+    return [workspace for workspace in workspaces if workspace in permitted]
 
 
 @router.get(
@@ -228,19 +223,19 @@ async def list_models(
         default=False,
         description="Whether to include full spec details",
     ),
-    include_workspaces: str | None = Query(
+    workspaces: str | None = Query(
         default=None,
         description=(
-            "Comma-separated workspaces to list together with the requested one, in order of precedence after it. "
-            "Returns 403 if any of them is not accessible."
+            f"With workspace '{ALL_WORKSPACES}', list only these comma-separated workspaces, in order of precedence. "
+            "Workspaces without `models.list` are left out."
         ),
-        examples=["default"],
+        examples=["my-workspace,default"],
     ),
     unique_by: Literal["name"] | None = Query(
         default=None,
         description=(
-            "Return one model per name, from the earliest workspace that has a match. "
-            "Requires `include_workspaces`. Filters apply before deduplication."
+            "Return one model per name, from the earliest of `workspaces` that has a match. "
+            "Requires `workspaces`. Filters apply before deduplication."
         ),
     ),
     service: ModelEntityService = Depends(get_model_entity_service),
@@ -263,18 +258,31 @@ async def list_models(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Workspace-restricted keys cannot filter on adapter relationships",
             )
-        included = include_workspaces.split(",") if include_workspaces is not None else None
-        if unique_by is not None and included is None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="unique_by requires include_workspaces")
-        if included is not None and ALL_WORKSPACES in (filter_workspace, *included):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"include_workspaces can't be used with the '{ALL_WORKSPACES}' workspace",
-            )
-        if workspace_only and included is not None and any(other != workspace for other in included):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
-        if included is not None:
-            await _require_models_list_in(auth_client, {filter_workspace, *included} - {workspace})
+        listed = workspaces.split(",") if workspaces is not None else None
+        if unique_by is not None and listed is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="unique_by requires workspaces")
+        if listed is not None:
+            if workspace != ALL_WORKSPACES or filter_workspace != workspace or ALL_WORKSPACES in listed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"workspaces only applies when listing all workspaces ('{ALL_WORKSPACES}'), "
+                        "without filter[workspace]"
+                    ),
+                )
+            listed = await _with_models_list(auth_client, listed)
+            if not listed:
+                return Page(
+                    data=[],
+                    pagination=PaginationData(
+                        page=page_params.page,
+                        page_size=page_params.page_size,
+                        current_page_size=0,
+                        total_pages=0,
+                        total_results=0,
+                    ),
+                    sort=sort,
+                )
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
@@ -284,7 +292,7 @@ async def list_models(
             sort=sort,
             verbose=verbose,
             workspace_only=workspace_only,
-            include_workspaces=included,
+            workspaces=listed,
             unique_by=unique_by,
         )
 

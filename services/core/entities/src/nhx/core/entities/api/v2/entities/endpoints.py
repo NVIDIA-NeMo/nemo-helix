@@ -52,7 +52,7 @@ from nhx.core.entities.api.v2.utils import (
     get_accessible_workspaces,
     require_workspace_access,
 )
-from nhx.core.entities.app.repository import EntityRepositoryInterface, WorkspaceRepositoryInterface
+from nhx.core.entities.app.repository import WorkspaceRepositoryInterface
 from nhx.core.entities.app.repository.exceptions import EntityNotFoundError, EntityVersionConflictError
 from nhx.core.entities.entities import Entity
 from nhx.core.entities.utils.filter import FilterDep
@@ -336,31 +336,6 @@ async def create_entity(
         )
 
 
-async def _require_listed_workspaces_access(
-    repository: EntityRepositoryInterface,
-    workspace_repository: WorkspaceRepositoryInterface,
-    auth_client: AuthClient,
-    entity_type: str,
-    workspaces: list[str],
-) -> set[str] | None:
-    if len(workspaces) > MAX_LISTED_WORKSPACES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"'workspaces' can contain at most {MAX_LISTED_WORKSPACES} workspaces",
-        )
-    accessible_workspaces = None
-    for listed in dict.fromkeys(workspaces):
-        await require_control_entity_access(auth_client, listed, entity_type, "list")
-        # Every call returns the caller's full accessible set, not just this workspace.
-        accessible_workspaces = await require_workspace_access(
-            repository,
-            listed,
-            detail=f"Not allowed to list entities in workspace '{listed}'",
-        )
-        await validate_workspace_not_deleting(workspace_repository, auth_client, listed)
-    return accessible_workspaces
-
-
 @router.get(
     "/v2/workspaces/{workspace}/entities/{entity_type}",
     response_model=EntitiesPage,
@@ -377,7 +352,8 @@ async def _require_listed_workspaces_access(
         - sort: Sort field
         - page, page_size: Pagination
         - filter: Advanced filters (JSON, text, or bracket notation)
-        - workspaces: With workspace="-", list only these comma-separated workspaces. Each must be accessible.
+        - workspaces: With workspace="-", list only these comma-separated workspaces. Ones the caller
+          can't access are left out.
         - unique_by=name: With workspaces, return one entity per name, taken from the earliest
           listed workspace that has a match. Counts and pages cover the deduplicated list.
 
@@ -419,7 +395,7 @@ async def list_entities(
         Query(
             description=(
                 f"With workspace '{ALL_WORKSPACES}', list only these comma-separated workspaces, in order of "
-                f"precedence (at most {MAX_LISTED_WORKSPACES}). Returns 403 if any of them is not accessible."
+                f"precedence (at most {MAX_LISTED_WORKSPACES}). Workspaces the caller can't access are left out."
             ),
             examples=["my-workspace,default"],
         ),
@@ -439,13 +415,12 @@ async def list_entities(
         await require_control_entity_access(auth_client, workspace, entity_type, "list")
     await require_relationship_access(auth_client, filter)
     listed_workspaces = workspaces.split(",") if workspaces is not None else None
-    if workspace == ALL_WORKSPACES and listed_workspaces is not None:
-        accessible_workspaces = await _require_listed_workspaces_access(
-            repository, workspace_repository, auth_client, entity_type, listed_workspaces
+    if listed_workspaces is not None and len(listed_workspaces) > MAX_LISTED_WORKSPACES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"'workspaces' can contain at most {MAX_LISTED_WORKSPACES} workspaces",
         )
-        query_workspace = ALL_WORKSPACES
-        effective_filter = filter
-    elif workspace == ALL_WORKSPACES:
+    if workspace == ALL_WORKSPACES:
         accessible_workspaces = await get_accessible_workspaces(repository)
         accessible_workspaces = await get_control_entity_list_workspaces(
             auth_client, workspace_repository, entity_type, accessible_workspaces

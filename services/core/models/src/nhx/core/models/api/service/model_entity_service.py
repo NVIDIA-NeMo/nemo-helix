@@ -532,7 +532,7 @@ class ModelEntityService:
         verbose: bool = True,
         *,
         workspace_only: bool = False,
-        include_workspaces: list[str] | None = None,
+        workspaces: list[str] | None = None,
         unique_by: Literal["name"] | None = None,
     ) -> Page[ModelEntity]:
         """List model entities with filtering and pagination."""
@@ -549,7 +549,7 @@ class ModelEntityService:
                 "remove it from $or, $not, or nested expressions."
             )
 
-        listed_workspaces = list(dict.fromkeys([workspace, *include_workspaces])) if include_workspaces else None
+        listed_workspaces = list(dict.fromkeys(workspaces)) if workspaces else None
 
         if lora_enabled is not None:
             lora_enabled = str(lora_enabled).lower() in ("true", "1", "yes")

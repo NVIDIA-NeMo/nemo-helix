@@ -54,8 +54,8 @@ describe('useBaseModels', () => {
     await waitFor(() => expect(result.current.models).toHaveLength(2));
     expect(mockListModels).toHaveBeenCalledTimes(1);
     expect(mockListModels).toHaveBeenCalledWith(
-      'ws1',
-      expect.objectContaining({ include_workspaces: 'default', unique_by: 'name' })
+      '-',
+      expect.objectContaining({ workspaces: 'ws1,default', unique_by: 'name' })
     );
   });
 
@@ -67,7 +67,7 @@ describe('useBaseModels', () => {
     await waitFor(() => expect(result.current.models).toHaveLength(1));
     expect(mockListModels).toHaveBeenCalledWith(
       'default',
-      expect.not.objectContaining({ include_workspaces: expect.anything() })
+      expect.not.objectContaining({ workspaces: expect.anything() })
     );
   });
 
@@ -97,9 +97,9 @@ describe('useBaseModelsCount', () => {
 
     await waitFor(() => expect(result.current).toBe(3));
     expect(mockListModels).toHaveBeenCalledTimes(1);
-    expect(mockListModels).toHaveBeenCalledWith('ws1', {
+    expect(mockListModels).toHaveBeenCalledWith('-', {
       filter: { base_model: false, fileset: true },
-      include_workspaces: 'default',
+      workspaces: 'ws1,default',
       unique_by: 'name',
       page_size: 1,
     });
@@ -116,7 +116,7 @@ describe('useBaseModelsCount', () => {
     await waitFor(() => expect(result.current).toBe(2));
     expect(mockListModels).toHaveBeenCalledWith(
       'default',
-      expect.not.objectContaining({ include_workspaces: expect.anything() })
+      expect.not.objectContaining({ workspaces: expect.anything() })
     );
   });
 

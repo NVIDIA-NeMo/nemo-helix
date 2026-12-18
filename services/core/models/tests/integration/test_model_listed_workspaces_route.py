@@ -59,14 +59,14 @@ def _create_lora_config(test_clients: ClientContext, workspace: str, model_name:
     assert response.status_code == 201, response.text
 
 
-def _list(test_clients: ClientContext, workspace: str, params: dict[str, str | int]) -> dict:
-    response = test_clients.test_client.get(_models_path(workspace), params=params)
+def _list(test_clients: ClientContext, params: dict[str, str | int]) -> dict:
+    response = test_clients.test_client.get(_models_path("-"), params=params)
     assert response.status_code == 200, response.text
     return response.json()
 
 
 @pytest.mark.integration
-class TestIncludeWorkspaces:
+class TestListedWorkspaces:
     def test_unique_by_name_lists_each_name_once_with_matching_totals(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         shared = short_unique_name("shared")
@@ -80,9 +80,8 @@ class TestIncludeWorkspaces:
 
         body = _list(
             test_clients,
-            mine,
             {
-                "include_workspaces": DEFAULT_WORKSPACE,
+                "workspaces": f"{mine},{DEFAULT_WORKSPACE}",
                 "unique_by": "name",
                 "filter[name][$in]": ",".join(names),
                 "page_size": 2,
@@ -93,9 +92,8 @@ class TestIncludeWorkspaces:
         assert body["pagination"]["total_pages"] == 2
         rest = _list(
             test_clients,
-            mine,
             {
-                "include_workspaces": DEFAULT_WORKSPACE,
+                "workspaces": f"{mine},{DEFAULT_WORKSPACE}",
                 "unique_by": "name",
                 "filter[name][$in]": ",".join(names),
                 "page": 2,
@@ -111,13 +109,13 @@ class TestIncludeWorkspaces:
         _create_model(test_clients, mine, shared)
         _create_model(test_clients, DEFAULT_WORKSPACE, shared)
 
-        body = _list(test_clients, mine, {"include_workspaces": DEFAULT_WORKSPACE, "filter[name]": shared})
+        body = _list(test_clients, {"workspaces": f"{mine},{DEFAULT_WORKSPACE}", "filter[name]": shared})
 
         assert body["pagination"]["total_results"] == 2
         assert {m["workspace"] for m in body["data"]} == {mine, DEFAULT_WORKSPACE}
 
-    def test_unique_by_requires_include_workspaces(self, test_clients: ClientContext):
-        response = test_clients.test_client.get(_models_path(DEFAULT_WORKSPACE), params={"unique_by": "name"})
+    def test_unique_by_requires_workspaces(self, test_clients: ClientContext):
+        response = test_clients.test_client.get(_models_path("-"), params={"unique_by": "name"})
 
         assert response.status_code == 400, response.text
 
@@ -132,11 +130,11 @@ class TestIncludeWorkspaces:
             test_clients, DEFAULT_WORKSPACE, short_unique_name("crossed"), model_providers=[f"{mine}/{provider}"]
         )
 
-        body = _list(test_clients, mine, {"include_workspaces": DEFAULT_WORKSPACE, "filter[model_providers]": provider})
+        body = _list(test_clients, {"workspaces": f"{mine},{DEFAULT_WORKSPACE}", "filter[model_providers]": provider})
 
         assert sorted(m["name"] for m in body["data"]) == sorted([in_mine, in_default])
 
-    def test_lora_filter_covers_included_workspaces(self, test_clients: ClientContext):
+    def test_lora_filter_covers_listed_workspaces(self, test_clients: ClientContext):
         mine = _create_workspace(test_clients)
         lora = short_unique_name("lora")
         plain = short_unique_name("plain")
@@ -146,9 +144,8 @@ class TestIncludeWorkspaces:
 
         body = _list(
             test_clients,
-            mine,
             {
-                "include_workspaces": DEFAULT_WORKSPACE,
+                "workspaces": f"{mine},{DEFAULT_WORKSPACE}",
                 "filter[lora_enabled]": "true",
                 "filter[name][$in]": f"{lora},{plain}",
             },
@@ -156,9 +153,18 @@ class TestIncludeWorkspaces:
 
         assert [(m["name"], m["workspace"]) for m in body["data"]] == [(lora, DEFAULT_WORKSPACE)]
 
-    @pytest.mark.parametrize(("workspace", "included"), [("-", DEFAULT_WORKSPACE), (DEFAULT_WORKSPACE, "-")])
-    def test_rejects_the_all_workspaces_marker(self, test_clients: ClientContext, workspace: str, included: str):
-        response = test_clients.test_client.get(_models_path(workspace), params={"include_workspaces": included})
+    @pytest.mark.parametrize(
+        ("workspace", "params"),
+        [
+            (DEFAULT_WORKSPACE, {"workspaces": DEFAULT_WORKSPACE}),
+            ("-", {"workspaces": "-"}),
+            ("-", {"workspaces": DEFAULT_WORKSPACE, "filter[workspace]": DEFAULT_WORKSPACE}),
+        ],
+    )
+    def test_workspaces_only_applies_to_the_all_workspaces_route(
+        self, test_clients: ClientContext, workspace: str, params: dict[str, str]
+    ):
+        response = test_clients.test_client.get(_models_path(workspace), params=params)
 
         assert response.status_code == 400, response.text
 
@@ -170,45 +176,34 @@ def auth_clients() -> Generator[ClientContext, None, None]:
 
 
 @pytest.mark.integration
-def test_inaccessible_included_workspace_is_forbidden(auth_clients: ClientContext):
+@pytest.mark.parametrize("other_roles", [[], ["JobRunner"]], ids=["no-access", "no-models-list"])
+def test_listed_workspace_without_models_list_is_left_out(auth_clients: ClientContext, other_roles: list[str]):
     user = unique_email("user")
     own = short_unique_name("wks-own")
     other = short_unique_name("wks-other")
     admin = as_user(auth_clients.client, TEST_ADMIN_EMAIL)
+    admin_headers = Principal(
+        id=TEST_ADMIN_EMAIL, email=TEST_ADMIN_EMAIL, groups=[], authz_aliases=[TEST_ADMIN_EMAIL]
+    ).get_headers()
     workspaces = WorkspacesClient.from_client(admin)
     for workspace in (own, other):
         workspaces.create_workspace(
             query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
             body=CreateWorkspaceRequest(name=workspace),
         ).data()
-    grant_workspace_role(admin, workspace=own, principal=user, roles=["Editor"])
-    headers = Principal(id=user, email=user, groups=[], authz_aliases=[user]).get_headers()
-
-    allowed = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": own}, headers=headers)
-    denied = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": other}, headers=headers)
-
-    assert allowed.status_code == 200, allowed.text
-    assert denied.status_code == 403, denied.text
-    assert other in denied.json()["detail"]
-
-
-@pytest.mark.integration
-def test_included_workspace_without_models_list_is_forbidden(auth_clients: ClientContext):
-    user = unique_email("user")
-    own = short_unique_name("wks-own")
-    other = short_unique_name("wks-other")
-    admin = as_user(auth_clients.client, TEST_ADMIN_EMAIL)
-    workspaces = WorkspacesClient.from_client(admin)
-    for workspace in (own, other):
-        workspaces.create_workspace(
-            query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
-            body=CreateWorkspaceRequest(name=workspace),
-        ).data()
+        created = auth_clients.test_client.post(
+            _models_path(workspace), json={"name": short_unique_name("model")}, headers=admin_headers
+        )
+        assert created.status_code == 201, created.text
     grant_workspace_role(admin, workspace=own, principal=user, roles=["Viewer"])
-    grant_workspace_role(admin, workspace=other, principal=user, roles=["JobRunner"])
+    if other_roles:
+        grant_workspace_role(admin, workspace=other, principal=user, roles=other_roles)
     headers = Principal(id=user, email=user, groups=[], authz_aliases=[user]).get_headers()
 
-    denied = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": other}, headers=headers)
+    both = auth_clients.test_client.get(_models_path("-"), params={"workspaces": f"{own},{other}"}, headers=headers)
+    only_other = auth_clients.test_client.get(_models_path("-"), params={"workspaces": other}, headers=headers)
 
-    assert denied.status_code == 403, denied.text
-    assert other in denied.json()["detail"]
+    assert both.status_code == 200, both.text
+    assert {m["workspace"] for m in both.json()["data"]} == {own}
+    assert only_other.status_code == 200, only_other.text
+    assert only_other.json()["pagination"]["total_results"] == 0

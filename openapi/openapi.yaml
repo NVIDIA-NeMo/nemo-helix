@@ -1577,10 +1577,10 @@ paths:
         \ has\naccess to.\n\nQuery Parameters:\n- sort: Sort field\n- page, page_size:\
         \ Pagination\n- filter: Advanced filters (JSON, text, or bracket notation)\n\
         - workspaces: With workspace=\"-\", list only these comma-separated workspaces.\
-        \ Each must be accessible.\n- unique_by=name: With workspaces, return one\
-        \ entity per name, taken from the earliest\n  listed workspace that has a\
-        \ match. Counts and pages cover the deduplicated list.\n\nExamples:\n```\n\
-        GET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at\n\
+        \ Ones the caller\n  can't access are left out.\n- unique_by=name: With workspaces,\
+        \ return one entity per name, taken from the earliest\n  listed workspace\
+        \ that has a match. Counts and pages cover the deduplicated list.\n\nExamples:\n\
+        ```\nGET /apis/entities/v2/workspaces/default/entities/customization_config?sort=-created_at\n\
         GET /apis/entities/v2/workspaces/-/entities/customization_config  # Cross-workspace\
         \ query\nGET /apis/entities/v2/workspaces/-/entities/model?workspaces=my-ws,default&unique_by=name\n\
         ```"
@@ -1643,14 +1643,15 @@ paths:
         required: false
         schema:
           description: With workspace '-', list only these comma-separated workspaces,
-            in order of precedence (at most 20). Returns 403 if any of them is not
-            accessible.
+            in order of precedence (at most 20). Workspaces the caller can't access
+            are left out.
           examples:
           - my-workspace,default
           title: Workspaces
           type: string
         description: With workspace '-', list only these comma-separated workspaces,
-          in order of precedence (at most 20). Returns 403 if any of them is not accessible.
+          in order of precedence (at most 20). Workspaces the caller can't access
+          are left out.
       - name: unique_by
         in: query
         required: false
@@ -11055,31 +11056,29 @@ paths:
           default: false
           title: Verbose
         description: Whether to include full spec details
-      - name: include_workspaces
+      - name: workspaces
         in: query
         required: false
         schema:
-          description: Comma-separated workspaces to list together with the requested
-            one, in order of precedence after it. Returns 403 if any of them is not
-            accessible.
+          description: With workspace '-', list only these comma-separated workspaces,
+            in order of precedence. Workspaces without `models.list` are left out.
           examples:
-          - default
-          title: Include Workspaces
+          - my-workspace,default
+          title: Workspaces
           type: string
-        description: Comma-separated workspaces to list together with the requested
-          one, in order of precedence after it. Returns 403 if any of them is not
-          accessible.
+        description: With workspace '-', list only these comma-separated workspaces,
+          in order of precedence. Workspaces without `models.list` are left out.
       - name: unique_by
         in: query
         required: false
         schema:
-          description: Return one model per name, from the earliest workspace that
-            has a match. Requires `include_workspaces`. Filters apply before deduplication.
+          description: Return one model per name, from the earliest of `workspaces`
+            that has a match. Requires `workspaces`. Filters apply before deduplication.
           title: Unique By
           const: name
           type: string
-        description: Return one model per name, from the earliest workspace that has
-          a match. Requires `include_workspaces`. Filters apply before deduplication.
+        description: Return one model per name, from the earliest of `workspaces`
+          that has a match. Requires `workspaces`. Filters apply before deduplication.
       - name: page
         in: query
         required: false

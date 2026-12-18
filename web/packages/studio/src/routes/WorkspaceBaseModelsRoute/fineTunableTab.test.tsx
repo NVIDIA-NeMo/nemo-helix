@@ -169,10 +169,10 @@ describe('Model Catalog Fine-tunable tab', () => {
       name: fineTunableModel.name,
     };
     server.use(
-      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/ws1/models`, ({ request }) => {
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/-/models`, ({ request }) => {
         const { searchParams } = new URL(request.url);
         if (
-          searchParams.get('include_workspaces') !== DEFAULT_WORKSPACE ||
+          searchParams.get('workspaces') !== `ws1,${DEFAULT_WORKSPACE}` ||
           searchParams.get('unique_by') !== 'name'
         ) {
           return HttpResponse.json({ detail: 'expected default, unique by name' }, { status: 400 });

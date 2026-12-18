@@ -57,14 +57,15 @@ class TestListWorkspacePrecedence:
 
         assert response.status_code == 400, response.text
 
-    async def test_missing_listed_workspace_is_not_found(self, client: AsyncClient, repos):
-        await _seed(repos, {"mine": []})
+    async def test_missing_listed_workspace_is_left_out(self, client: AsyncClient, repos):
+        await _seed(repos, {"mine": ["model-a"]})
 
         response = await client.get(LIST_ACROSS, params={"workspaces": "mine,missing"})
 
-        assert response.status_code == 404, response.text
+        assert response.status_code == 200, response.text
+        assert [e["name"] for e in response.json()["data"]] == ["model-a"]
 
-    async def test_inaccessible_listed_workspace_is_forbidden(self, client_with_auth: AsyncClient, repos):
+    async def test_inaccessible_listed_workspace_is_left_out(self, client_with_auth: AsyncClient, repos):
         await _seed(repos, {"allowed-workspace": ["model-a"], "denied-workspace": ["model-b"]})
         await repos["entity"].create_entity(
             workspace="allowed-workspace",
@@ -77,8 +78,8 @@ class TestListWorkspacePrecedence:
             LIST_ACROSS, params={"workspaces": "allowed-workspace,denied-workspace", "unique_by": "name"}
         )
 
-        assert response.status_code == 403, response.text
-        assert response.json() == {"detail": "Not allowed to list entities in workspace 'denied-workspace'"}
+        assert response.status_code == 200, response.text
+        assert [(e["workspace"], e["name"]) for e in response.json()["data"]] == [("allowed-workspace", "model-a")]
 
     async def test_accessible_listed_workspaces_are_listed_with_auth(self, client_with_auth: AsyncClient, repos):
         await _seed(repos, {"allowed-workspace": ["model-a"], "denied-workspace": ["model-b"]})
