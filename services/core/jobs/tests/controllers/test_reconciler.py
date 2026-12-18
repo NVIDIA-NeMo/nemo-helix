@@ -136,7 +136,8 @@ def test_job_reconciler_syncs_active_job(
             "page_size": RETENTION_PAGE_SIZE,
         },
     )
-    assert mock_jobs_client.list_steps.call_count == 3
+    # The tick's housekeeping also lists paused steps to retry lost resumes.
+    assert mock_jobs_client.list_steps.call_count == 4
 
     # Test backend should have received one sync call for our test job
     assert len(test_backend.mock.sync_calls) == 1
@@ -1580,3 +1581,18 @@ def test_only_a_step_paused_by_a_preemption_is_resumed(
     reconciler._resume_if_preempted(test_step_pausing, SimpleNamespace(status=status, status_details=details))
 
     assert mock_jobs_client.resume_job.called is resumed
+
+
+def test_housekeeping_resumes_preempted_steps_whose_resume_was_lost(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing
+):
+    preempted = SimpleNamespace(
+        job="job-a", workspace="default", status=HelixJobStatus.PAUSED, status_details={"pause_reason": "preempted"}
+    )
+    by_user = SimpleNamespace(job="job-b", workspace="default", status=HelixJobStatus.PAUSED, status_details={})
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+    reconciler._list_steps_with_status = lambda statuses, on_progress=None: [preempted, by_user]  # type: ignore[method-assign]
+
+    reconciler._resume_preempted_steps()
+
+    mock_jobs_client.resume_job.assert_called_once_with(name="job-a", workspace="default")

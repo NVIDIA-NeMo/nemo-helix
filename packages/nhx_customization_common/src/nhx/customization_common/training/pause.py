@@ -287,7 +287,10 @@ class SigtermPauseGuard:
 
     def _decide(self) -> None:
         # Holds until the step stops pausing; a pause ends with the process exiting.
-        self._hold(self._job_ctx, self._service_name, lambda: False, detect_seconds=self._detect_seconds)
+        try:
+            self._hold(self._job_ctx, self._service_name, lambda: False, detect_seconds=self._detect_seconds)
+        except Exception:  # an unreadable step must not leave SIGTERM held until SIGKILL
+            logger.exception("Could not tell whether the step is pausing")
         logger.warning("The step is not pausing; terminating")
         self._released.set()
         self._broadcast()

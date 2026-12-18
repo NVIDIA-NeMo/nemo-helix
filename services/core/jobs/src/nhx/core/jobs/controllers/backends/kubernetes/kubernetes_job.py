@@ -562,13 +562,15 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             return None
         if job.metadata is None or job.status is None:
             return None
-        if job.status.completion_time is not None or _positive_count(job.status.succeeded) or _leader_completed(job):
+        single_node_done = _job_num_nodes(job) <= 1 and _positive_count(job.status.succeeded)
+        if job.status.completion_time is not None or single_node_done or _leader_completed(job):
             return None
         pods = list_pod_status(self._core_v1, job.metadata.namespace, common_labels_for_step(step))
-        if any(pod.terminating for pod in pods):
-            return "its pods are being deleted"
+        # Pods also stop when a rank crashes (the Job fails and its siblings are deleted), so only an Evict event
+        # from the scheduler marks a preemption.
         if (
-            _positive_count(job.status.failed)
+            any(pod.terminating for pod in pods)
+            or _positive_count(job.status.failed)
             or _failed_condition(job.status) is not None
             or any(p.errors for p in pods)
         ):

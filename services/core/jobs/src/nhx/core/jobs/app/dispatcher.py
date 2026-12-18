@@ -51,6 +51,7 @@ from nhx.core.jobs.app.constants import (
     IMAGE_DIGEST_STEP,
     JOB_TASK_CLEANUP_PENDING_KEY,
     PAUSE_REASON,
+    PREEMPTION_COUNT,
     STORAGE_RECLAIMED_AT,
 )
 from nhx.core.jobs.app.lifecycle import (
@@ -1350,7 +1351,12 @@ class JobDispatcher:
 
             # Stamp against the step as it is now, so a retry after a refetch does not carry
             # a clock stamped for a transition that another writer already made.
-            status_details = with_lifecycle_timestamps(step_to_save, status, requested_details)
+            details = requested_details
+            if status == HelixJobStatus.PAUSING and previous_step_status != HelixJobStatus.ACTIVE and details:
+                # Only a step preempted while active may carry the preemption. A pause the user already
+                # requested must not be resumed automatically by a stale report.
+                details = {k: v for k, v in details.items() if k not in (PAUSE_REASON, PREEMPTION_COUNT)}
+            status_details = with_lifecycle_timestamps(step_to_save, status, details)
             if status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
                 await self._finalize_step_tasks(
                     step_to_save.model_copy(
@@ -2044,6 +2050,7 @@ class JobDispatcher:
                 job_entity, workspace, [HelixJobStatus.PAUSING, HelixJobStatus.PAUSED]
             )
             if already_pausing is not None:
+                await self._forget_pause_reason(job_entity, already_pausing)
                 operations_counter.add(1, attributes={"operation": "pause_job"})
                 return create_platform_job_response(job_entity, attempt)
             raise JobOperationConflictError(f"Cannot pause job '{job_entity.name}': the job is {attempt.status.value}.")
@@ -2060,6 +2067,14 @@ class JobDispatcher:
         _, updated_attempt = await self.update_job_status_from_step(active_or_pending_step, HelixJobStatus.PAUSING)
         operations_counter.add(1, attributes={"operation": "pause_job"})
         return create_platform_job_response(job_entity, updated_attempt)
+
+    async def _forget_pause_reason(self, job: HelixJob, step: HelixJobStep) -> None:
+        """Keep a step the user paused paused: drop the scheduler's reason, which the reconciler resumes on."""
+        async with _get_job_mutation_lock(job.name, job.workspace):
+            current = await self.store.get_by_id(HelixJobStep, step.id)
+            if PAUSE_REASON in current.status_details:
+                current.status_details.pop(PAUSE_REASON)
+                await self.store.update(current)
 
     async def resume_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
         """Resume a paused job (by name or ID)."""

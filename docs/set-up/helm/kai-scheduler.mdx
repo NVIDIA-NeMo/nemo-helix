@@ -186,11 +186,9 @@ scheduling:
     priorityClassName: train     # must exist in the cluster
 ```
 
-Run:ai treats every Kubernetes Job it did not create as **preemptible**, whatever its priority class, so `build` does not protect a platform job or limit it to the project's quota.
+Run:ai treats every Kubernetes Job it did not create as **preemptible**, whatever its priority class. The platform labels steps without `lifecycle.pause_deadline_seconds` `kai.scheduler/preemptibility: non-preemptible` (tested on Run:ai 3.0.30), since a preemption would fail them. Steps that can pause stay preemptible, pause, and resume. To override the label, set it through `job_metadata` and `pod_metadata` in the execution profile.
 
-The platform labels steps without `lifecycle.pause_deadline_seconds` `kai.scheduler/preemptibility: non-preemptible` (tested on Run:ai 3.0.30), since a preemption would fail them. Steps with a pause deadline stay preemptible, pause, and resume. To override, set the label through `job_metadata` and `pod_metadata` in the execution profile.
-
-A project over its quota leaves the step `pending` with `status_details.waiting_for_capacity: true` and Run:ai's reason in `status_details.scheduling_message`. Both clear when pods run. Run:ai honors the pods' termination grace period when it preempts.
+A project over its quota leaves the step `pending` with `status_details.waiting_for_capacity: true` and Run:ai's reason in `status_details.scheduling_message`. Both clear when pods run.
 
 ## Multiple deployments in one cluster
 

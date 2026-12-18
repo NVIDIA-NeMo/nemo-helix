@@ -4730,3 +4730,45 @@ def test_job_response_exposes_recorded_creator(creator):
 
     assert response.created_by == creator
     assert response.model_dump()["created_by"] == creator
+
+
+@pytest.mark.asyncio
+async def test_a_user_pause_is_not_marked_as_a_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    """A stale preemption report arriving after the user's pause, or during it, must not trigger auto-resume."""
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stale = {"pause_reason": "preempted", "preemption_count": 1}
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSING, stale)
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert "pause_reason" not in details and "preemption_count" not in details
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_preempted_step_keeps_it_paused(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details["pause_reason"] == "preempted"
+
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stored = await mock_store.get_by_id(HelixJobStep, step.id)
+    assert stored.status == HelixJobStatus.PAUSING
+    assert "pause_reason" not in stored.status_details

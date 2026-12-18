@@ -260,3 +260,17 @@ def test_a_sigterm_is_held_for_a_pausing_step_and_released_for_a_cancel(monkeypa
     assert released.wait(2)
     handler[0](signal.SIGTERM, None)  # the broadcast arrives and now runs the previous handler
     assert handled == [signal.SIGTERM]
+
+
+def test_a_sigterm_is_released_when_the_hold_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NHX_SIGTERM_MODE", "pause")
+    released = threading.Event()
+
+    def failing_hold(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("no credentials")
+
+    handler = _guard(monkeypatch, signal.SIG_DFL, failing_hold, released.set)
+
+    handler[0](signal.SIGTERM, None)
+
+    assert released.wait(2)

@@ -189,8 +189,8 @@ class JobReconciler(HeartbeatMixin, Controller):
                 finally:
                     self.emit_heartbeat()
 
+        due = self._housekeeping_due()
         with tracer.start_as_current_span("jobs_reconciler/housekeeping"):
-            due = self._housekeeping_due()
             if due or self._unstarted_rerun_scan_in_progress:
                 self._recover_unstarted_reruns()
             if due or self._delegation_cleanup.sweep_in_progress:
@@ -199,6 +199,9 @@ class JobReconciler(HeartbeatMixin, Controller):
 
         with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
             self._enforce_storage_retention()
+
+        if due:
+            self._resume_preempted_steps()
 
     def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
         """Sync steps on a bounded pool. Each task runs in its own copy of the caller's context.
@@ -295,8 +298,18 @@ class JobReconciler(HeartbeatMixin, Controller):
             return
         try:
             self._jobs.resume_job(name=step.job, workspace=step.workspace)
-        except NemoHTTPError as exc:  # 409: the job moved on (cancelled, reclaimed or resumed by the user)
+        except Exception as exc:  # e.g. 409: the job moved on. The housekeeping sweep retries the rest.
             logger.warning("Could not resume a preempted job step: %s", exc, extra={"job": step.job})
+
+    def _resume_preempted_steps(self) -> None:
+        """Retry resumes that failed or were lost, since the reconciler no longer scans paused steps."""
+        try:
+            paused = self._list_steps_with_status([HelixJobStatus.PAUSED.value])
+        except Exception:
+            logger.exception("Could not list paused job steps")
+            return
+        for step in paused:
+            self._resume_if_preempted(step, step)
 
     def _record_step_error(self, error_type: str) -> None:
         self._step_reconciliation_errors.add(1, attributes={"error_type": error_type})
