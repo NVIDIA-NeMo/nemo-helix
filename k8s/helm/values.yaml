@@ -1375,7 +1375,8 @@ telemetry:
   OTEL_EXPORTER_OTLP_METRICS_INSECURE: true
 
 # -- Pod security context settings applied to all services by default.
-# These can be overridden in individual service configurations.
+# These can be overridden in individual service configurations, except `runAsUser` and `runAsGroup`:
+# an explicit global value for either one takes precedence over the per-service default.
 # @default -- This object has the following default values for the pod security context.
 podSecurityContext: {}
 
