@@ -107,6 +107,7 @@ def pack_copy(base_image: str, *, scratch: Path) -> Path:
 
 
 def _pack(files: FilesClient, source: ContextSource, *, workspace: str, work: Path, packed: Path) -> Path:
+    """Fetch ``source`` into ``work`` as the in-cluster build lays it out, then pack its context dir to ``packed``."""
     layout = WorkLayout(PurePosixPath(work))
     fetch_source(files, layout, source, workspace=workspace)
     return _write_tar(_context_dir(layout, source), packed)

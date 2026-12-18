@@ -217,6 +217,7 @@ class RemoteBuildImage(BaseModel):
 
     @model_validator(mode="after")
     def _a_context_or_a_copy(self) -> RemoteBuildImage:
+        """The step packs a context from exactly one of the two, so a row with both or neither can't be built."""
         if (self.source is None) == (self.base_image is None):
             raise ValueError(f"{self.name}: exactly one of source and base_image is set")
         return self
