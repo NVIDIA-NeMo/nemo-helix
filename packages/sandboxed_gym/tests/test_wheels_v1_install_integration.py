@@ -10,13 +10,18 @@ Docker or an external image.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import subprocess
 import sys
+import threading
 import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
 from sandboxed_gym.environment_package import WHEELS_V1_SUBDIR
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 
@@ -42,17 +47,62 @@ def _write_wheels_v1_bundle(environment_dir: Path) -> None:
     )
     wheels_dir = environment_dir / WHEELS_V1_SUBDIR
     wheels_dir.mkdir()
-    with zipfile.ZipFile(wheels_dir / _WHEEL_NAME, "w") as archive:
+    _write_probe_wheel(wheels_dir, "1.0")
+
+
+def _write_probe_wheel(directory: Path, version: str) -> None:
+    with zipfile.ZipFile(directory / f"{_PACKAGE_NAME}-{version}-py3-none-any.whl", "w") as archive:
         archive.writestr(f"{_PACKAGE_NAME}/__init__.py", f"VALUE = {_EXPECTED_VALUE}\n")
         archive.writestr(
-            f"{_PACKAGE_NAME}-1.0.dist-info/METADATA",
-            f"Metadata-Version: 2.1\nName: {_PACKAGE_NAME}\nVersion: 1.0\n",
+            f"{_PACKAGE_NAME}-{version}.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: {_PACKAGE_NAME}\nVersion: {version}\n",
         )
         archive.writestr(
-            f"{_PACKAGE_NAME}-1.0.dist-info/WHEEL",
+            f"{_PACKAGE_NAME}-{version}.dist-info/WHEEL",
             "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        archive.writestr(f"{_PACKAGE_NAME}-1.0.dist-info/RECORD", "")
+        archive.writestr(f"{_PACKAGE_NAME}-{version}.dist-info/RECORD", "")
+
+
+def test_offline_server_install_prefers_bundle_to_cached_registry_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_gym_host_process_state: None
+) -> None:
+    bundle = tmp_path / "environment"
+    _write_wheels_v1_bundle(bundle)
+    pool = bundle / runtime.SERVER_WHEELS_SUBDIR
+    pool.mkdir()
+    wheel = (bundle / WHEELS_V1_SUBDIR / _WHEEL_NAME).rename(pool / _WHEEL_NAME)
+    _write_probe_wheel(bundle / WHEELS_V1_SUBDIR, "2.0")  # the host uses a different version
+    requirement = tmp_path / "requirements.txt"
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    requirement.write_text(f"{_PACKAGE_NAME}==1.0 --hash=sha256:{digest}\n")
+
+    # Serve registry metadata but never the wheel itself. This recreates a partial uv
+    # cache (like the image's) using only loopback, not PyPI or a checked-in cache blob.
+    simple = tmp_path / "registry" / _PACKAGE_NAME.replace("_", "-")
+    simple.mkdir(parents=True)
+    (simple / "index.html").write_text(
+        f'<a href="{_WHEEL_NAME}#sha256={digest}" data-core-metadata="true">{_WHEEL_NAME}</a>'
+    )
+    with zipfile.ZipFile(wheel) as archive:
+        (simple / f"{_WHEEL_NAME}.metadata").write_bytes(archive.read(f"{_PACKAGE_NAME}-1.0.dist-info/METADATA"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
+    install = ["uv", "pip", "install", "--python", sys.executable, "--target", str(tmp_path / "server"), "--no-deps"]
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=simple.parent)) as index:
+        thread = threading.Thread(target=index.serve_forever, daemon=True)
+        thread.start()
+        try:
+            monkeypatch.setenv(runtime.UV_DEFAULT_INDEX_ENV_KEY, f"http://127.0.0.1:{index.server_port}/")
+            subprocess.run([*install, "--dry-run", f"{_PACKAGE_NAME}==1.0"], check=True)
+        finally:
+            index.shutdown()
+            thread.join()
+
+    runtime._install_wheels_v1_dependencies(
+        runtime._load_runtime_environment_package(str(bundle), required=True), str(tmp_path / "work")
+    )
+    subprocess.run([*install, "-r", str(requirement)], check=True)
+    assert (tmp_path / "server" / f"{_PACKAGE_NAME}-1.0.dist-info").is_dir()
 
 
 def test_real_wheel_is_importable_by_host_and_child(tmp_path: Path, isolated_gym_host_process_state: None) -> None:
