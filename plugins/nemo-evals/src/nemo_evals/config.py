@@ -559,6 +559,13 @@ class EvaluatorConfig(NemoConfig):
         "requests, so a dropped connection costs a retry instead of the chunk; it needs a Gym host image that "
         "supports it.",
     )
+    sandbox_evidence: bool = Field(
+        default=False,
+        description="Save what the OpenSandbox server's node evidence collectors kept of a sandboxed Gym job's "
+        "host pods (kernel events and audit records, signed per node) as `sandbox_evidence.json` in the job's "
+        "result bundle. Needs the `opensandbox` host provider and a server with "
+        "`NEMO_EXT_SANDBOX_EVIDENCE_COLLECTORS` set; a fetch that fails is recorded in the file, not raised.",
+    )
     sandbox_runtime_image: str | None = Field(
         default=None,
         description="Optional fully qualified image for the sandboxed Gym host. When unset, the deployment "

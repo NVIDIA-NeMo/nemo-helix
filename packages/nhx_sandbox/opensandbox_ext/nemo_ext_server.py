@@ -28,6 +28,9 @@ manifest:
   * ``POST /v1/nemo-ext/sandboxes/{id}/services/{name}/exec``: runs a command in one service.
   * ``GET /v1/nemo-ext/sandboxes/{id}/audit``: the audit sidecar's signed records so far, for a sandbox
     created while the server set ``SANDBOX_AUDIT_IMAGE_ENV_VAR``.
+  * ``GET /v1/nemo-ext/jobs/{job}/sandbox-evidence``: what the node collectors (sandbox_evidence_collector.py)
+    kept of the job's sandbox pods, signed by each collector, where the server sets
+    ``SANDBOX_EVIDENCE_COLLECTORS_ENV_VAR``.
 
 ``attach_egress_auth_headers`` replaces the stock service's attachment of the egress token to endpoints, which
 only knows port 18080, so that the token follows the egress policy API when a compose service takes 18080.
@@ -43,9 +46,13 @@ Loaded by ``sitecustomize.py``. Python 3.10, like the server image.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import socket
 import time
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
@@ -121,6 +128,12 @@ SANDBOX_AUDIT_IMAGE_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_IMAGE"
 SANDBOX_AUDIT_KEY_SECRET_ENV_VAR = "NEMO_EXT_SANDBOX_AUDIT_KEY_SECRET"
 # The audit route returns at most this much of the sidecar's log.
 AUDIT_LOG_LIMIT_BYTES = 8 * 1024 * 1024
+# ``host:port`` of the node collectors' headless Service, and the file holding the bearer token they accept. Unset,
+# the sandbox-evidence route answers 404.
+SANDBOX_EVIDENCE_COLLECTORS_ENV_VAR = "NEMO_EXT_SANDBOX_EVIDENCE_COLLECTORS"
+SANDBOX_EVIDENCE_TOKEN_FILE_ENV_VAR = "NEMO_EXT_SANDBOX_EVIDENCE_TOKEN_FILE"
+# The longest a caller may ask the sandbox-evidence route to wait for the job's pods to be collected in full.
+SANDBOX_EVIDENCE_MAX_WAIT_S = 300.0
 
 # The label a server with tenants puts on a tenant's sandboxes and their pods. Spelled out here because
 # ``SANDBOX_TENANT_LABEL`` doesn't exist in servers without tenants, and importing it would stop them.
@@ -582,6 +595,68 @@ async def audit_log(sandbox_id: str) -> str:
     provider = _require_provider()
     namespace, tenant = _caller_scope(provider)
     return await asyncio.get_running_loop().run_in_executor(_pool, provider.audit_log, sandbox_id, namespace, tenant)
+
+
+@router.get("/jobs/{job_id}/sandbox-evidence")
+async def sandbox_evidence(job_id: str, since: float = 0, wait_s: float = 0) -> dict[str, Any]:
+    """Every node collector's signed evidence for ``job_id``'s pods created at or after ``since`` (epoch seconds).
+
+    Waits up to ``wait_s`` (at most ``SANDBOX_EVIDENCE_MAX_WAIT_S``) for every pod to be collected in full, that is
+    gone and its last records read. ``complete`` says whether that happened. A collector that can't be reached is
+    listed with its error, so a reader can tell missing evidence from no evidence.
+    """
+    provider = _require_provider()
+    namespace, tenant = _caller_scope(provider)
+    target = os.environ.get(SANDBOX_EVIDENCE_COLLECTORS_ENV_VAR)
+    if not target:
+        raise _error(404, "NOT_FOUND", "this server has no sandbox evidence collectors")
+    loop = asyncio.get_running_loop()
+    deadline = time.monotonic() + min(max(wait_s, 0.0), SANDBOX_EVIDENCE_MAX_WAIT_S)
+    while True:
+        result = await loop.run_in_executor(_pool, collect_sandbox_evidence, target, job_id, since, namespace, tenant)
+        if result["complete"] or time.monotonic() >= deadline:
+            return result
+        await asyncio.sleep(2)
+
+
+def collect_sandbox_evidence(
+    target: str, job_id: str, since: float, namespace: str, tenant: str | None
+) -> dict[str, Any]:
+    """Ask every collector behind ``target`` (``host:port``) for ``job_id``'s evidence.
+
+    Collectors answer for their own namespace; one that serves another namespace, or holds a pod labeled for another
+    tenant, is reported as refused rather than returned, since its evidence is signed whole.
+    """
+    host, _, port = target.rpartition(":")
+    token_file = os.environ.get(SANDBOX_EVIDENCE_TOKEN_FILE_ENV_VAR)
+    token = Path(token_file).read_text().strip() if token_file else ""
+    try:
+        addresses = sorted({info[4][0] for info in socket.getaddrinfo(host, int(port), proto=socket.IPPROTO_TCP)})
+    except OSError as exc:
+        return {"job_id": job_id, "complete": False, "collectors": [], "error": f"resolving {host}: {exc}"}
+    collectors: list[dict[str, Any]] = []
+    path = f"/v1/jobs/{urllib.parse.quote(job_id, safe='')}/evidence?{urllib.parse.urlencode({'since': since})}"
+    for address in addresses:
+        url = f"http://{f'[{address}]' if ':' in address else address}:{port}{path}"
+        try:
+            request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                body = json.load(response)
+        except Exception as exc:
+            collectors.append({"address": address, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        evidence = body.get("evidence") or {}
+        other_tenant = tenant is not None and any(
+            (pod.get("pod", {}).get("labels") or {}).get(TENANT_LABEL, tenant) != tenant
+            for pod in evidence.get("pods", [])
+        )
+        if evidence.get("namespace") != namespace or other_tenant:
+            collectors.append({"address": address, "node": evidence.get("node"), "error": "refused: another scope"})
+            continue
+        collectors.append({"address": address, "node": evidence.get("node"), **body})
+    pods = [pod for c in collectors for pod in (c.get("evidence") or {}).get("pods", [])]
+    complete = all("error" not in c for c in collectors) and bool(pods) and all(pod["complete"] for pod in pods)
+    return {"job_id": job_id, "since": since, "complete": complete, "collectors": collectors}
 
 
 @cache
