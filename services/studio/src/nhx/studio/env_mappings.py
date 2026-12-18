@@ -61,14 +61,15 @@ ENV_MAPPINGS: list[EnvMapping] = [
     ),
     EnvMapping(key="VITE_APP_ENV", config_path="studio.app_env", default="production"),
     EnvMapping(key="VITE_PLATFORM_RUNTIME", config_path="platform.runtime", default="docker"),
-    EnvMapping(key="VITE_AUTH_AUTHORITY", config_path="auth.oidc.issuer"),
+    EnvMapping(key="VITE_AUTH_AUTHORITY", field_path="oidc_authority"),
+    EnvMapping(key="VITE_AUTH_MODE", field_path="oidc_auth_mode"),
     EnvMapping(key="VITE_AUTH_CLIENT_ID", field_path="oidc_client.client_id"),
     EnvMapping(
         key="VITE_AUTH_BEARER_TOKEN_SOURCE",
         field_path="oidc_bearer_token_source",
     ),
-    EnvMapping(key="VITE_AUTH_SCOPES", config_path="auth.oidc.public_client.default_scopes"),
-    EnvMapping(key="VITE_AUTH_SCOPE_PREFIX", config_path="auth.oidc.public_client.scope_prefix"),
+    EnvMapping(key="VITE_AUTH_SCOPES", field_path="oidc_scopes"),
+    EnvMapping(key="VITE_AUTH_SCOPE_PREFIX", field_path="oidc_client.scope_prefix"),
     EnvMapping(key="VITE_DATA_STORE_MICROSERVICE_URL", config_path="studio.data_store_url", browser=False),
     EnvMapping(key="VITE_DEFAULT_MODEL", config_path="studio.default_model"),
     EnvMapping(

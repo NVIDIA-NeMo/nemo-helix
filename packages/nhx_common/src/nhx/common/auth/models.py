@@ -10,12 +10,13 @@ import logging
 import os
 import re
 from typing import Dict, List, Literal, Optional, Self
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from nemo_helix_plugin.auth import ServiceAttributes
 from pydantic import BaseModel, Field, ValidationError
 
 from .exceptions import InvalidPrincipalHeader
+from .headers import CLIENT_PROFILE_ID_HEADER
 from .principal_identifier import (
     MAX_PRINCIPAL_ID_LENGTH as MAX_PRINCIPAL_ID_LENGTH,
 )
@@ -155,6 +156,7 @@ class Principal(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers that may appear on authorization bindings",
     )
+    client_profile_id: str | None = Field(default=None, description="Authenticated OIDC client profile ID")
     on_behalf_of: Optional[str] = Field(
         None,
         description="If acting on behalf of another principal, their principal ID",
@@ -221,6 +223,7 @@ class Principal(BaseModel):
         """The acting user's principal: on_behalf_of principal if delegated, otherwise the principal's own principal."""
         return Principal(
             id=self.effective_id,
+            client_profile_id=None if self.on_behalf_of else self.client_profile_id,
             groups=self.effective_groups,
             email=self.effective_email,
             account_id=self.effective_account_id,
@@ -321,6 +324,7 @@ class Principal(BaseModel):
 
         return cls(
             id=principal_id,
+            client_profile_id=unquote(headers.get(CLIENT_PROFILE_ID_HEADER.lower(), "")) or None,
             account_id=account_id,
             email=email,
             groups=groups,
@@ -339,6 +343,9 @@ class Principal(BaseModel):
             Dictionary of headers to forward the principal context
         """
         headers = {"X-NHX-Principal-Id": self.id}
+
+        if self.client_profile_id is not None:
+            headers[CLIENT_PROFILE_ID_HEADER] = quote(self.client_profile_id, safe="")
 
         if self.account_id:
             headers["X-NHX-Actor-Account-Id"] = self.account_id
@@ -491,6 +498,7 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the principal",
     )
+    client_profile_id: str | None = Field(default=None, description="Authenticated OIDC client profile ID")
     principal_on_behalf_of: Optional[str] = Field(
         default=None, description="If acting on behalf of another principal, their principal ID"
     )
@@ -521,6 +529,7 @@ class AuthContext(BaseModel):
         """Create from a runtime Principal."""
         return cls(
             principal_id=principal.id,
+            client_profile_id=principal.client_profile_id,
             principal_account_id=principal.account_id,
             principal_email=principal.email,
             principal_groups=principal.groups,
@@ -536,6 +545,7 @@ class AuthContext(BaseModel):
         """Convert back to a Principal for SDK calls."""
         return Principal(
             id=self.principal_id,
+            client_profile_id=self.client_profile_id,
             account_id=self.principal_account_id,
             email=self.principal_email,
             groups=self.principal_groups,

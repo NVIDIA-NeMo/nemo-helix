@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 from nemo_helix_plugin.client.auth import AsyncClientTokenProvider, AsyncClientTokenProviderAdapter, TokenProvider
+from nemo_helix_plugin.client.oidc import OIDCRefreshProfile
 from pydantic import (
     BaseModel,
     Discriminator,
@@ -77,6 +78,9 @@ class OAuthUser(BaseUser):
         default=None,
         description="NeMo token endpoint used to refresh a server-side OIDC session",
     )
+    oidc_refresh_profile: OIDCRefreshProfile | None = Field(
+        default=None, description="Issuer and client ID that own the direct OIDC refresh token"
+    )
 
     @field_validator("name")
     @classmethod
@@ -110,6 +114,7 @@ class OAuthUser(BaseUser):
             refresh_token=self.refresh_token.get_secret_value() if self.refresh_token else None,
             expires_at=self.expires_at,
             token_broker_url=self.token_broker_url,
+            oidc_refresh_profile=self.oidc_refresh_profile,
             config_exists=context.config_exists,
             config_path=context.config_path,
             explicit_access_token=context.explicit_access_token,
@@ -126,6 +131,7 @@ class OAuthUser(BaseUser):
                 refresh_token=self.refresh_token.get_secret_value() if self.refresh_token else None,
                 expires_at=self.expires_at,
                 token_broker_url=self.token_broker_url,
+                oidc_refresh_profile=self.oidc_refresh_profile,
                 config_exists=context.config_exists,
                 config_path=context.config_path,
                 explicit_access_token=context.explicit_access_token,
@@ -220,6 +226,7 @@ class ConfigParams(TypedDict, total=False):
     refresh_token: str | None
     expires_at: float | None
     token_broker_url: str | None
+    oidc_refresh_profile: OIDCRefreshProfile | None
     workspace: str
     default_model: str
     fast_model: str
@@ -286,6 +293,7 @@ class ConfigFile(BaseModel):
                     refresh_token=SecretStr(refresh_token) if refresh_token else None,
                     expires_at=expires_at,
                     token_broker_url=token_broker_url,
+                    oidc_refresh_profile=params.get("oidc_refresh_profile"),
                 )
             else:
                 user = NoAuthUser(name=user_name)
@@ -299,6 +307,7 @@ class ConfigFile(BaseModel):
                     refresh_token=SecretStr(refresh_token) if refresh_token else None,
                     expires_at=expires_at,
                     token_broker_url=token_broker_url,
+                    oidc_refresh_profile=params.get("oidc_refresh_profile"),
                 )
             else:
                 user = NoAuthUser(name=user_name)
@@ -313,6 +322,7 @@ class ConfigFile(BaseModel):
                 else user.refresh_token,
                 expires_at=expires_at if expires_at_provided else user.expires_at,
                 token_broker_url=token_broker_url if "token_broker_url" in params else user.token_broker_url,
+                oidc_refresh_profile=params.get("oidc_refresh_profile", user.oidc_refresh_profile),
             )
             self.users[idx] = user
 

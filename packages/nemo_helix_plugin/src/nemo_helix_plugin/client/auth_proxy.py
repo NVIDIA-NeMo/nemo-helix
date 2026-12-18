@@ -27,6 +27,7 @@ _PRINCIPAL_ACCOUNT_ID_HEADER = "x-nhx-actor-account-id"
 _PRINCIPAL_EMAIL_HEADER = "x-nhx-principal-email"
 _PRINCIPAL_GROUPS_HEADER = "x-nhx-principal-groups"
 _PRINCIPAL_ALIASES_HEADER = "x-nhx-actor-aliases"
+_CLIENT_PROFILE_ID_HEADER = "x-nhx-client-profile-id"
 _ON_BEHALF_OF_HEADER = "x-nhx-principal-on-behalf-of"
 # Companion metadata for the on-behalf-of principal. The platform derives the
 # delegated user's groups/email from these (Principal.from_headers -> effective_*),
@@ -67,6 +68,7 @@ _STRIP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | frozenset(
         _PRINCIPAL_EMAIL_HEADER,
         _PRINCIPAL_GROUPS_HEADER,
         _PRINCIPAL_ALIASES_HEADER,
+        _CLIENT_PROFILE_ID_HEADER,
         _ON_BEHALF_OF_HEADER,
         _ON_BEHALF_OF_EMAIL_HEADER,
         _ON_BEHALF_OF_GROUPS_HEADER,

@@ -4,6 +4,7 @@
 """Shared NeMo Helix authentication header names."""
 
 AUTHORIZATION_HEADER = "Authorization"
+CLIENT_PROFILE_ID_HEADER = "X-NHX-Client-Profile-Id"
 
 TRUSTED_IDENTITY_HEADERS = frozenset(
     {
@@ -12,6 +13,7 @@ TRUSTED_IDENTITY_HEADERS = frozenset(
         "x-nhx-principal-email",
         "x-nhx-principal-groups",
         "x-nhx-actor-aliases",
+        CLIENT_PROFILE_ID_HEADER.lower(),
         "x-nhx-principal-on-behalf-of",
         "x-nhx-principal-on-behalf-of-email",
         "x-nhx-principal-on-behalf-of-groups",

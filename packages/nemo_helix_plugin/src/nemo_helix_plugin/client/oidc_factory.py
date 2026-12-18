@@ -23,7 +23,9 @@ from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVV
 from nemo_helix_plugin.client.oidc import (
     DEFAULT_REFRESH_MARGIN_SECONDS,
     BearerTokenSource,
+    OIDCRefreshProfile,
     OIDCTokenProvider,
+    StoredOIDCProfileChangedError,
     TokenRefreshKind,
     TokenSet,
     WorkloadTokenExchangeProvider,
@@ -45,6 +47,7 @@ class _ProviderCacheKey:
     context_name: str
     token_endpoint: str
     client_id: str
+    oidc_refresh_profile: OIDCRefreshProfile | None
     refresh_scope: str | None
     bearer_token_source: BearerTokenSource
     refresh_kind: TokenRefreshKind
@@ -54,15 +57,24 @@ class _ProviderCacheKey:
 _TOKEN_PROVIDER_CACHE: dict[_ProviderCacheKey, OIDCTokenProvider] = {}
 
 
-def _make_config_persister(context_name: str, config_path: Path | None = None) -> Callable[[TokenSet], None]:
+def _make_config_persister(
+    context_name: str,
+    config_path: Path,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+) -> Callable[[TokenSet], None]:
     """Create an ``on_tokens_refreshed`` callback that writes new tokens to the config file."""
 
     def persist(tokens: TokenSet) -> None:
         from nemo_helix_plugin.client.config.config import Config
         from nemo_helix_plugin.client.config.models import ConfigParams
 
+        load_tokens = _make_config_token_loader(context_name, config_path, oidc_refresh_profile=oidc_refresh_profile)
+        if load_tokens() is None and oidc_refresh_profile is not None:
+            raise StoredOIDCProfileChangedError("The saved OIDC login is unavailable. Reload the context.")
         params: ConfigParams = {
             "access_token": tokens.access_token,
+            "oidc_refresh_profile": oidc_refresh_profile,
             "expires_at": tokens.expires_at,
         }
         if tokens.refresh_token:
@@ -73,7 +85,12 @@ def _make_config_persister(context_name: str, config_path: Path | None = None) -
     return persist
 
 
-def _make_config_token_loader(context_name: str, config_path: Path) -> Callable[[], TokenSet | None]:
+def _make_config_token_loader(
+    context_name: str,
+    config_path: Path,
+    *,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
+) -> Callable[[], TokenSet | None]:
     """Create a ``load_tokens`` callback that re-reads tokens from the config file."""
 
     def load_tokens() -> TokenSet | None:
@@ -89,7 +106,11 @@ def _make_config_token_loader(context_name: str, config_path: Path) -> Callable[
             return None
 
         if not isinstance(resolved.user, OAuthUser):
+            if oidc_refresh_profile is not None:
+                raise StoredOIDCProfileChangedError("The saved OIDC login is unavailable. Reload the context.")
             return None
+        if resolved.user.oidc_refresh_profile != oidc_refresh_profile:
+            raise StoredOIDCProfileChangedError("The saved OIDC login changed. Reload the context before refreshing.")
 
         return TokenSet.from_access_token(
             resolved.user.token.get_secret_value(),
@@ -161,6 +182,7 @@ def resolve_oidc_provider(
     refresh_token: str | None,
     expires_at: float | None,
     token_broker_url: str | None = None,
+    oidc_refresh_profile: OIDCRefreshProfile | None = None,
     config_exists: bool,
     config_path: Path,
     explicit_access_token: bool = False,
@@ -171,7 +193,9 @@ def resolve_oidc_provider(
     """
     oidc_config = _discover_oidc_client_settings(base_url)
     tokens = TokenSet.from_access_token(access_token, refresh_token, expires_at=expires_at)
-    refresh_settings = resolve_refresh_settings(oidc_config, token_broker_url)
+    refresh_settings = resolve_refresh_settings(
+        oidc_config, token_broker_url, oidc_refresh_profile=oidc_refresh_profile
+    )
 
     # Only share the provider (and enable persistence/locking) when reading
     # from an actual config file.  If the caller passed an explicit
@@ -185,12 +209,13 @@ def resolve_oidc_provider(
             context_name=context_name,
             token_endpoint=refresh_settings.token_endpoint,
             client_id=refresh_settings.client_id,
+            oidc_refresh_profile=oidc_refresh_profile,
             refresh_scope=refresh_settings.refresh_scope,
             bearer_token_source=refresh_settings.bearer_token_source,
             refresh_kind=refresh_settings.refresh_kind,
         )
-        on_refreshed = _make_config_persister(context_name, config_path)
-        load_tokens_cb = _make_config_token_loader(context_name, config_path)
+        on_refreshed = _make_config_persister(context_name, config_path, oidc_refresh_profile=oidc_refresh_profile)
+        load_tokens_cb = _make_config_token_loader(context_name, config_path, oidc_refresh_profile=oidc_refresh_profile)
         refresh_lock = _make_refresh_lock(config_path, context_name)
 
         return _get_or_create_provider(

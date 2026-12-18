@@ -21,13 +21,16 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from nhx.common.auth.headers import CLIENT_PROFILE_ID_HEADER
 from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     AccessKeyConfig,
     OIDCConfidentialClientConfig,
+    OIDCConfidentialClientProfile,
     OIDCConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
@@ -494,14 +497,24 @@ def test_web_session_without_session_version_is_rejected():
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
 @pytest.mark.parametrize("with_external_exchange", [False, True])
+@pytest.mark.parametrize("profile_id", [None, "studio-profile"])
 def test_ext_authz_resolves_web_session_to_principal_headers(
-    tmp_path, method: str, path: str, with_external_exchange: bool
+    tmp_path, method: str, path: str, with_external_exchange: bool, profile_id: str | None
 ):
     config = _web_session_config(tmp_path)
+    assert config.oidc.confidential_client is not None
+    config.oidc.clients = [
+        OIDCConfidentialClientProfile(
+            **config.oidc.confidential_client.model_dump(), type="confidential", id=profile_id
+        )
+    ]
+    config.oidc.confidential_client = None
     config.oidc.public_client = OIDCPublicClientConfig(client_id="public", token_exchange=with_external_exchange)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
-    credential_store.get_active.return_value = _web_session_record()
+    record = _web_session_record()
+    record.public_metadata.update(oidc_client="client_id", oidc_issuer=config.oidc.issuer)
+    credential_store.get_active.return_value = record
 
     with _test_client(config, credential_store=credential_store) as client:
         response = client.request(
@@ -519,6 +532,10 @@ def test_ext_authz_resolves_web_session_to_principal_headers(
     assert response.headers["X-NHX-Principal-Groups"] == "users"
     assert response.headers["X-NHX-Scopes"] == "platform:read"
     assert response.headers["X-NHX-Actor-Aliases"] == "user-1,user@example.com"
+    assert response.headers.get(CLIENT_PROFILE_ID_HEADER) == profile_id
+    principal = Principal.from_headers(dict(response.headers))
+    assert principal is not None
+    assert principal.client_profile_id == profile_id
     credential_store.get_active.assert_awaited_once_with("web_session", "session-handle")
 
 

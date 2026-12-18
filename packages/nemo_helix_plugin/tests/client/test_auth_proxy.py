@@ -47,6 +47,24 @@ def test_upstream_client_verifies_by_default(monkeypatch: pytest.MonkeyPatch) ->
     assert captured["verify"] is True
 
 
+@pytest.mark.parametrize("trusted_profile_id", [None, "verified-profile"])
+@respx.mock
+def test_proxy_only_forwards_trusted_client_profile_id(trusted_profile_id: str | None) -> None:
+    route = respx.get("https://nemo.test/apis/entities/v2/workspaces").mock(return_value=httpx.Response(200))
+    trusted_headers = {"x-nhx-principal-id": "service:agents"}
+    if trusted_profile_id is not None:
+        trusted_headers["x-nhx-client-profile-id"] = trusted_profile_id
+    app = auth_proxy.build_auth_proxy_app(base_url="https://nemo.test", headers=trusted_headers)
+
+    with TestClient(app) as client:
+        response = client.get("/apis/entities/v2/workspaces", headers={"X-NHX-Client-Profile-Id": "caller-profile"})
+
+    assert response.status_code == 200
+    forwarded_headers = route.calls.last.request.headers
+    assert forwarded_headers["x-nhx-principal-id"] == "service:agents"
+    assert forwarded_headers.get("x-nhx-client-profile-id") == trusted_profile_id
+
+
 @pytest.mark.parametrize("transfer_encoded", [False, True])
 @pytest.mark.parametrize("method", ["HEAD", "GET"])
 @respx.mock

@@ -21,6 +21,12 @@ describe('parseOidcBrowserAuthentication', () => {
             {
               name: 'public',
               client_id: 'studio-public',
+              issuer: 'https://alternate.example.test',
+              default_scopes: 'openid platform:read',
+              scope_prefix: 'api://helix',
+              bearer_token_source: 'id_token',
+              authorization_endpoint: 'https://alternate.example.test/authorize',
+              token_endpoint: 'https://alternate.example.test/token',
               client_authentication: 'public',
               default: true,
               server_side_sessions: false,
@@ -34,7 +40,18 @@ describe('parseOidcBrowserAuthentication', () => {
           ],
         },
       })
-    ).toEqual({ authEnabled: true });
+    ).toEqual({
+      authEnabled: true,
+      directProfile: {
+        issuer: 'https://alternate.example.test',
+        clientId: 'studio-public',
+        bearerTokenSource: 'id_token',
+        scopes: 'openid platform:read',
+        scopePrefix: 'api://helix',
+        authorizationEndpoint: 'https://alternate.example.test/authorize',
+        tokenEndpoint: 'https://alternate.example.test/token',
+      },
+    });
   });
 
   it('uses the configured Studio client when it is advertised', () => {
@@ -63,6 +80,34 @@ describe('parseOidcBrowserAuthentication', () => {
         'studio-confidential'
       )
     ).toEqual({ authEnabled: true, serverSessionClient: 'confidential' });
+  });
+
+  it('selects the configured issuer when two profiles share a client ID', () => {
+    const issuer = 'https://idp.example.com';
+    const alternate = `${issuer}/alternate`;
+    const client = {
+      name: 'confidential',
+      client_id: 'studio',
+      client_authentication: 'client_secret_basic',
+    };
+    const discovery = {
+      auth_enabled: true,
+      oidc: {
+        clients: [
+          { ...client, issuer, default: true },
+          { ...client, issuer: alternate },
+        ],
+      },
+    };
+
+    expect(() => parseOidcBrowserAuthentication(discovery, 'studio')).toThrow(
+      'exactly one profile'
+    );
+    expect(parseOidcBrowserAuthentication(discovery, 'studio', alternate)).toEqual({
+      authEnabled: true,
+      serverSessionClient: 'confidential',
+      serverSessionProfile: { issuer: alternate, clientId: 'studio' },
+    });
   });
 
   it('selects a public client that opts into server-side sessions', () => {
@@ -152,6 +197,47 @@ describe('getOidcBrowserAuthentication', () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([
+    ['disabled', { authEnabled: false }],
+    [
+      'direct',
+      {
+        authEnabled: true,
+        directProfile: {
+          issuer: 'https://idp.example.test/alternate',
+          clientId: 'studio',
+          bearerTokenSource: 'access_token',
+        },
+      },
+    ],
+    [
+      'confidential',
+      {
+        authEnabled: true,
+        serverSessionClient: 'confidential',
+        serverSessionProfile: { issuer: 'https://idp.example.test/alternate', clientId: 'studio' },
+      },
+    ],
+  ] as const)('reuses the bundled %s configuration without discovery', async (mode, expected) => {
+    vi.stubEnv('VITE_AUTH_CLIENT_ID', 'build-time-client');
+    vi.stubGlobal('document', {
+      getElementById: vi.fn().mockReturnValue({
+        textContent: JSON.stringify({
+          VITE_AUTH_MODE: mode,
+          VITE_AUTH_AUTHORITY: 'https://idp.example.test/alternate',
+          VITE_AUTH_CLIENT_ID: 'studio',
+        }),
+      }),
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { getOidcBrowserAuthentication } = await importFreshBrowserAuthentication();
+
+    await expect(getOidcBrowserAuthentication()).resolves.toEqual(expected);
+    await expect(getOidcBrowserAuthentication()).resolves.toEqual(expected);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('fetches discovery without credentials', async () => {
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test');
     const fetchMock = vi.fn().mockResolvedValue(
@@ -167,7 +253,53 @@ describe('getOidcBrowserAuthentication', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('https://platform.example.test/apis/auth/discovery', {
       credentials: 'omit',
+      cache: 'no-store',
       signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('caches the discovered profile without preconfigured browser auth settings', async () => {
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test');
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        auth_enabled: true,
+        oidc: {
+          clients: [
+            {
+              name: 'confidential',
+              client_authentication: 'client_secret_basic',
+              client_id: 'studio-default',
+              issuer: 'https://idp.example.test',
+              default: true,
+            },
+          ],
+        },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { getOidcBrowserAuthentication } = await importFreshBrowserAuthentication();
+
+    const request = getOidcBrowserAuthentication();
+    expect(getOidcBrowserAuthentication()).toBe(request);
+    await expect(request).resolves.toEqual({
+      authEnabled: true,
+      serverSessionClient: 'confidential',
+      serverSessionProfile: { issuer: 'https://idp.example.test', clientId: 'studio-default' },
+    });
+    expect(getOidcBrowserAuthentication()).toBe(request);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('retains a legacy explicit direct configuration when discovery reports auth disabled', async () => {
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test');
+    vi.stubEnv('VITE_AUTH_AUTHORITY', 'https://idp.example.test');
+    vi.stubEnv('VITE_AUTH_CLIENT_ID', 'configured-client');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ auth_enabled: false })));
+    const { getOidcBrowserAuthentication } = await importFreshBrowserAuthentication();
+
+    await expect(getOidcBrowserAuthentication()).resolves.toMatchObject({
+      authEnabled: true,
+      directProfile: { issuer: 'https://idp.example.test', clientId: 'configured-client' },
     });
   });
 

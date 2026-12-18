@@ -30,6 +30,11 @@ const usePluginState = () => ({
   agentsInstalled: usePluginInstalled('agents'),
 });
 
+vi.mock('@nemo/sdk/src/utils/oidcBrowserAuthentication', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/sdk/src/utils/oidcBrowserAuthentication')>()),
+  getOidcBrowserAuthentication: async () => ({ authEnabled: false }),
+}));
+
 beforeEach(() => {
   vi.resetAllMocks();
   global.fetch = vi.fn();

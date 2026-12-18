@@ -351,6 +351,13 @@ local process instead of the cluster Service.
 {{- end -}}
 
 {{/*
+Protect the OIDC profile identity header even when an upgrade reuses a custom trusted-header list.
+*/}}
+{{- define "nemo-helix.envoyTrustedHeaders" -}}
+{{- concat (default (list) .Values.envoyProxy.trustedHeaders) (list "x-nhx-client-profile-id") | uniq | toYaml -}}
+{{- end -}}
+
+{{/*
 Validate that Envoy retires idle upstream API connections before Uvicorn closes
 them. This avoids reusing a backend connection that the API already dropped.
 */}}
@@ -555,13 +562,11 @@ Returns a YAML map with keys: mountEnabled, workloadMountEnabled, generateSecret
 {{- if $authEnabled -}}
 {{- $oidc := default (dict) (get $auth "oidc") -}}
 {{- $workload := default (dict) (get $oidc "workload") -}}
-{{- $publicClient := default (dict) (get $oidc "public_client") -}}
-{{- $confidentialClient := default (dict) (get $oidc "confidential_client") -}}
 {{- $accessKeys := default (dict) (get $auth "access_keys") -}}
 {{- $tokenSigningConfig := default (dict) (get $auth "token_signing") -}}
 {{- $workloadEnabled := not (empty $workload) -}}
 {{- $accessKeysEnabled := eq (dig "enabled" false $accessKeys | toString | lower) "true" -}}
-{{- $userTokenSigningEnabled := or (not (empty $confidentialClient)) (eq (dig "server_side_sessions" false $publicClient | toString | lower) "true") (eq (dig "token_exchange" false $publicClient | toString | lower) "true") -}}
+{{- $userTokenSigningEnabled := include "nemo-helix.oidcUserTokenSigningEnabled" $oidc -}}
 {{- $sharedEnvPlatformKey := include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE") -}}
 {{- $sharedEnvWorkloadKey := include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE") -}}
 {{- $apiEnvPlatformKey := include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE") -}}

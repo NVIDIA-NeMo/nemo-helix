@@ -13,7 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 {{- end -}}
 {{- $tlsMountPath = required "nemo-helix.envoyProxy.extraVolumeMounts must include workload-token-tls" $tlsMountPath -}}
 {{- $apiServiceName := include "nhx-api.api-servicename" . -}}
-{{- $spoofHeaders := concat .Values.envoyProxy.trustedHeaders (list "x-nhx-authorized" "x-nhx-scopes") | uniq -}}
+{{- $spoofHeaders := concat (include "nemo-helix.envoyTrustedHeaders" . | fromYamlArray) (list "x-nhx-authorized" "x-nhx-scopes") | uniq -}}
 admin:
   address:
     socket_address:
@@ -327,6 +327,7 @@ static_resources:
                               - exact: x-nhx-principal-email
                               - exact: x-nhx-principal-groups
                               - exact: x-nhx-actor-aliases
+                              - exact: x-nhx-client-profile-id
                               - exact: x-nhx-principal-on-behalf-of
                               - exact: x-nhx-subject-account-id
                               - exact: x-nhx-subject-aliases

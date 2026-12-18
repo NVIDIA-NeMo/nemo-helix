@@ -6,15 +6,12 @@ import {
   getOidcBrowserAuthentication,
   isRetryableOidcBrowserAuthenticationError,
   type OidcBrowserAuthentication,
+  type OidcDirectProfile,
   type OidcServerSessionClient,
+  type OidcServerSessionProfile,
   withOidcServerSessionRequest,
 } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
-import {
-  AUTH_AUTHORITY,
-  AUTH_CLIENT_ID,
-  BASE_URL,
-  PLATFORM_BASE_URL,
-} from '@studio/constants/environment';
+import { BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useAuth } from 'react-oidc-context';
@@ -30,6 +27,8 @@ export interface WebSession {
 interface WebSessionState {
   session: WebSession | undefined;
   serverSessionClient: OidcServerSessionClient | undefined;
+  serverSessionProfile?: OidcServerSessionProfile;
+  directProfile?: OidcDirectProfile;
   isServerSession: boolean;
   isAuthenticated: boolean;
   requiresSignIn: boolean;
@@ -47,7 +46,6 @@ const AUTH_QUERY_RETRY_COUNT = 2;
 const WEB_SESSION_LOGOUT_TIMEOUT_MS = 10_000;
 const UNKNOWN_REFRESH_OUTCOME = 'session_refresh_outcome_unknown';
 const REAUTHENTICATION_REQUIRED = 'reauthentication-required';
-const AUTH_DISABLED: OidcBrowserAuthentication = { authEnabled: false };
 
 const retryAuthDiscovery = (failureCount: number, error: Error): boolean =>
   failureCount < AUTH_QUERY_RETRY_COUNT && isRetryableOidcBrowserAuthenticationError(error);
@@ -131,26 +129,22 @@ const logoutWebSession = async (authentication: OidcBrowserAuthentication): Prom
   }
 };
 
-// Whether this build was served with any OIDC configuration.
-const isBrowserAuthConfigured = (): boolean => Boolean(AUTH_CLIENT_ID || AUTH_AUTHORITY);
-
-const useBrowserAuthentication = () =>
+export const useBrowserAuthentication = () =>
   useQuery({
     queryKey: AUTH_DISCOVERY_QUERY_KEY,
     queryFn: getOidcBrowserAuthentication,
-    enabled: isBrowserAuthConfigured(),
     staleTime: Infinity,
     retry: retryAuthDiscovery,
   });
 
 export const useWebSession = (): WebSessionState => {
   const discoveryQuery = useBrowserAuthentication();
-  const isAuthDisabledByBuildConfig = !isBrowserAuthConfigured();
-  const authentication = isAuthDisabledByBuildConfig ? AUTH_DISABLED : discoveryQuery.data;
+  const authentication = discoveryQuery.data;
   const serverSessionClient = authentication?.serverSessionClient;
+  const serverSessionProfile = authentication?.serverSessionProfile;
   const isServerSession = serverSessionClient !== undefined;
   const sessionQuery = useQuery({
-    queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient],
+    queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient, serverSessionProfile],
     queryFn: () => {
       if (!authentication) {
         throw new Error('OIDC discovery was unavailable');
@@ -168,15 +162,13 @@ export const useWebSession = (): WebSessionState => {
   return {
     session,
     serverSessionClient,
+    serverSessionProfile,
+    directProfile: authentication?.directProfile,
     isServerSession,
     isAuthenticated: session !== undefined,
     requiresSignIn,
-    isLoading:
-      !isAuthDisabledByBuildConfig &&
-      (discoveryQuery.isPending || (isServerSession && sessionQuery.isPending)),
-    isError:
-      !isAuthDisabledByBuildConfig &&
-      (discoveryQuery.isError || (isServerSession && sessionQuery.isError)),
+    isLoading: discoveryQuery.isPending || (isServerSession && sessionQuery.isPending),
+    isError: discoveryQuery.isError || (isServerSession && sessionQuery.isError),
     authEnabled: authentication?.authEnabled ?? false,
   };
 };

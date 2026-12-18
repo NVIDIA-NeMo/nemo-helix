@@ -31,8 +31,6 @@ import { hasAuthParams } from 'react-oidc-context';
 import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({
-  authAuthority: 'https://idp.example.com' as string | undefined,
-  authClientId: 'nemo-helix-user' as string | undefined,
   isRetryableDiscoveryError: vi.fn(),
   removeQueries: vi.fn(),
   toastError: vi.fn(),
@@ -48,12 +46,6 @@ vi.mock('@nemo/common/src/providers/toast/useToast', () => ({
 
 vi.mock('@studio/constants/environment', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/constants/environment')>()),
-  get AUTH_AUTHORITY() {
-    return mocks.authAuthority;
-  },
-  get AUTH_CLIENT_ID() {
-    return mocks.authClientId;
-  },
   BASE_URL: '/studio/',
 }));
 
@@ -98,8 +90,6 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 
 describe('server-side browser sessions', () => {
   beforeEach(() => {
-    mocks.authAuthority = 'https://idp.example.com';
-    mocks.authClientId = 'nemo-helix-user';
     mocks.isRetryableDiscoveryError.mockReset();
     mocks.isRetryableDiscoveryError.mockImplementation(
       (error: unknown) => error instanceof TypeError
@@ -176,6 +166,29 @@ describe('server-side browser sessions', () => {
     expect(
       Number(window.sessionStorage.getItem(AUTH_SERVER_SESSION_LOGIN_ATTEMPT_STORAGE_KEY))
     ).toBeGreaterThan(0);
+  });
+
+  it('passes the discovered issuer and client ID to the broker', async () => {
+    discoveryResult = {
+      data: {
+        ...confidentialAuthentication,
+        serverSessionProfile: {
+          issuer: 'https://idp.example.com/alternate',
+          clientId: 'studio+web',
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
+    sessionResult = { data: undefined, isPending: false, isError: false };
+
+    renderHook(() => useAuthAutoLogin(), { wrapper });
+
+    await waitFor(() =>
+      expect(window.location.assign).toHaveBeenCalledWith(
+        'http://localhost:8080/apis/auth/v2/login?client_id=studio%2Bweb&issuer=https%3A%2F%2Fidp.example.com%2Falternate&return_to=%2Fstudio%2Fworkspaces%2Fexample%3Ftab%3Dmodels%23details'
+      )
+    );
   });
 
   it('shows an auth error instead of repeating a recent server-session login redirect', () => {
@@ -427,9 +440,7 @@ describe('server-side browser sessions', () => {
     expect(window.location.assign).not.toHaveBeenCalled();
   });
 
-  it('runs discovery and the broker login for a confidential-only deployment with no public client id', async () => {
-    // A confidential-only deployment serves the build an issuer but no public client id.
-    mocks.authClientId = undefined;
+  it('runs discovery and starts broker login without preconfigured browser auth settings', async () => {
     discoveryResult = {
       data: confidentialAuthentication,
       isPending: false,
@@ -450,7 +461,7 @@ describe('server-side browser sessions', () => {
     const discoveryQuery = mocks.useQuery.mock.calls.find(
       ([options]) => options.queryKey[1] === 'discovery'
     )?.[0] as { enabled: unknown } | undefined;
-    expect(discoveryQuery?.enabled).toBe(true);
+    expect(discoveryQuery?.enabled).not.toBe(false);
     await waitFor(() =>
       expect(window.location.assign).toHaveBeenCalledWith(
         'http://localhost:8080/apis/auth/v2/login?client=confidential&return_to=%2Fstudio%2Fworkspaces%2Fexample%3Ftab%3Dmodels%23details'
@@ -458,45 +469,41 @@ describe('server-side browser sessions', () => {
     );
   });
 
-  it('skips auth discovery when no browser auth client id or issuer is configured', () => {
-    mocks.authClientId = undefined;
-    mocks.authAuthority = undefined;
-    discoveryResult = { data: undefined, isPending: false, isError: true };
-    sessionResult = { data: undefined, isPending: false, isError: false };
+  it('does not attempt login when discovery reports auth disabled', () => {
+    discoveryResult = { data: { authEnabled: false }, isPending: false, isError: false };
+    mockAuthState.isAuthenticated = false;
 
-    const webSession = renderHook(() => useWebSession()).result;
-    const login = renderHook(() => useAuthAutoLogin(), { wrapper }).result;
+    const { result } = renderHook(() => useAuthAutoLogin(), { wrapper });
 
-    expect(webSession.current).toMatchObject({
-      authEnabled: false,
-      isAuthenticated: false,
-      isLoading: false,
-      isError: false,
-      isServerSession: false,
+    expect(result.current).toMatchObject({
+      canSignIn: false,
+      isAuthPending: false,
+      isAuthError: false,
     });
-    expect(login.current.isAuthPending).toBe(false);
-    expect(login.current.isAuthError).toBe(false);
+    expect(mockSigninRedirect).not.toHaveBeenCalled();
     expect(window.location.assign).not.toHaveBeenCalled();
-
-    const discoveryQuery = mocks.useQuery.mock.calls.find(
-      ([options]) => options.queryKey[1] === 'discovery'
-    )?.[0] as { enabled: unknown } | undefined;
-    expect(discoveryQuery?.enabled).toBe(false);
   });
 
-  it('keeps env-configured direct OIDC login when discovery reports auth disabled', async () => {
+  it('uses the discovered direct profile to start sign-in', async () => {
     mockAuthState.isAuthenticated = false;
-    discoveryResult = { data: { authEnabled: false }, isPending: false, isError: false };
-    sessionResult = { data: undefined, isPending: false, isError: false };
+    discoveryResult = {
+      data: {
+        authEnabled: true,
+        directProfile: {
+          issuer: 'https://alternate.example.test',
+          clientId: 'standalone-studio',
+          bearerTokenSource: 'access_token',
+        },
+      },
+      isPending: false,
+      isError: false,
+    };
 
     renderHook(() => useAuthAutoLogin(), { wrapper });
 
     await waitFor(() =>
       expect(mockSigninRedirect).toHaveBeenCalledWith({
-        state: {
-          path: '/workspaces/example',
-          search: '?tab=models',
-        },
+        state: { path: '/workspaces/example', search: '?tab=models' },
       })
     );
     expect(window.location.assign).not.toHaveBeenCalled();
@@ -648,7 +655,14 @@ describe('direct ID-token sign-in', () => {
     vi.useFakeTimers();
     vi.setSystemTime(now * 1000);
     mocks.useQuery.mockReturnValue({
-      data: { authEnabled: true },
+      data: {
+        authEnabled: true,
+        directProfile: {
+          issuer: 'https://idp.example.com',
+          clientId: 'nemo-helix-user',
+          bearerTokenSource: 'id_token',
+        },
+      },
       isPending: false,
       isError: false,
     });

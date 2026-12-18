@@ -37,7 +37,9 @@ from nemo_helix_plugin.client.oidc import (
     AdvertisedOidcClient,
     BearerTokenSource,
     NHXOIDCConfig,
+    OIDCRefreshProfile,
     OIDCTokenProvider,
+    StoredOIDCProfileChangedError,
     TokenPersistenceError,
     TokenSet,
     WorkloadTokenExchangeError,
@@ -390,6 +392,7 @@ def _public_discovery_config(
             AdvertisedOidcClient(
                 name="public",
                 client_id=client_id,
+                issuer="https://idp.example.com",
                 client_authentication="public",
                 default=True,
                 token_endpoint=token_endpoint,
@@ -440,7 +443,9 @@ class TestOIDCRefreshSettings:
             bearer_token_source="access_token",
         )
 
-        settings = resolve_refresh_settings(config, None)
+        settings = resolve_refresh_settings(
+            config, None, oidc_refresh_profile=OIDCRefreshProfile("https://idp.example.com", "public-client")
+        )
 
         assert settings.token_endpoint == "https://idp.example.com/token"
         assert settings.client_id == "public-client"
@@ -1127,7 +1132,14 @@ class TestFromConfig:
         config_data = {
             "current_context": "test",
             "clusters": [{"name": "test-cluster", "base_url": "http://localhost:9090"}],
-            "users": [{"name": "test-user", "type": "oauth", "token": token}],
+            "users": [
+                {
+                    "name": "test-user",
+                    "type": "oauth",
+                    "token": token,
+                    "oidc_refresh_profile": {"issuer": "https://idp.example.com", "client_id": "cli-client"},
+                }
+            ],
             "contexts": [{"name": "test", "cluster": "test-cluster", "user": "test-user"}],
         }
         config_file = tmp_path / "config.yaml"
@@ -1143,6 +1155,47 @@ class TestFromConfig:
         assert isinstance(client._auth, OIDCTokenProvider)
         assert client._auth.client_id == "cli-client"
         assert client._auth.bearer_token_source == "access_token"
+
+    def test_cached_provider_refuses_refresh_after_saved_profile_changes(self, tmp_path):
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "current_context": "test",
+                    "clusters": [{"name": "test-cluster", "base_url": "http://localhost:9090"}],
+                    "users": [
+                        {
+                            "name": "test-user",
+                            "type": "oauth",
+                            "token": _make_jwt(),
+                            "refresh_token": "original-refresh",
+                            "oidc_refresh_profile": {"issuer": "https://idp.example.com", "client_id": "cli-client"},
+                        }
+                    ],
+                    "contexts": [{"name": "test", "cluster": "test-cluster", "user": "test-user"}],
+                }
+            )
+        )
+
+        with patch("nemo_helix_plugin.client.oidc_factory._discover_oidc_client_settings") as discover:
+            discover.return_value = _public_discovery_config()
+            client = NemoClient.from_config(config_path=config_path)
+
+        Config.write(
+            {
+                "access_token": _make_jwt(),
+                "refresh_token": "new-login-refresh",
+                "oidc_refresh_profile": OIDCRefreshProfile("https://idp.example.com", "other-client"),
+            },
+            context_name="test",
+            config_path=config_path,
+        )
+
+        assert isinstance(client._auth, OIDCTokenProvider)
+        with patch("nemo_helix_plugin.client.oidc.refresh_token_grant") as refresh:
+            with pytest.raises(StoredOIDCProfileChangedError, match="saved OIDC login changed"):
+                client._auth.force_refresh()
+            refresh.assert_not_called()
 
     def test_from_config_restores_opaque_token_expiry(self, tmp_path):
         expires_at = time.time() + 3600

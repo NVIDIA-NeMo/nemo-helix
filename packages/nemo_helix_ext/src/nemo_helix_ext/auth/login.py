@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from typing import Literal
 
-from nemo_helix_plugin.client.oidc import AdvertisedOidcClient, OidcClientName
+from nemo_helix_plugin.client.oidc import AdvertisedOidcClient, OidcClientName, OIDCRefreshProfile
 
 from nemo_helix_ext.auth import device_flow
 from nemo_helix_ext.auth.confidential_login import login_with_oidc_broker
@@ -46,6 +46,7 @@ class OIDCLoginResult:
     user_email: str | None = None
     display_granted_scopes: tuple[str, ...] = ()
     requested_scopes: tuple[RequestedScope, ...] = ()
+    oidc_refresh_profile: OIDCRefreshProfile | None = None
 
 
 def authenticate_with_oidc(
@@ -76,6 +77,7 @@ def authenticate_with_oidc(
     if selected_client.client_authentication == "public":
         return _authenticate_public_client(
             client=selected_client,
+            issuer=selected_client.issuer or oidc_config.issuer,
             no_browser=no_browser,
             scope=scope,
             username=username,
@@ -135,6 +137,7 @@ def _authenticate_brokered_client(
 def _authenticate_public_client(
     *,
     client: AdvertisedOidcClient,
+    issuer: str | None,
     no_browser: bool,
     scope: str | None,
     username: str | None,
@@ -196,6 +199,7 @@ def _authenticate_public_client(
         expires_at=tokens.expires_at,
         token_broker_url=None,
         flow="public",
+        oidc_refresh_profile=OIDCRefreshProfile(issuer, required_client_id) if issuer else None,
         user_email=user_email,
         display_granted_scopes=_display_scopes(granted_scopes.raw, scope_prefix),
         requested_scopes=_scope_display_entries(requested_scopes, scope_prefix),

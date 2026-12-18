@@ -23,7 +23,7 @@ from nemo_helix_ext.auth.helpers import (
     select_advertised_client,
     validate_requested_scopes_granted,
 )
-from nemo_helix_plugin.client.oidc import OidcClientName
+from nemo_helix_plugin.client.oidc import OidcClientName, OIDCRefreshProfile
 from pytest_httpserver import HTTPServer
 
 
@@ -75,6 +75,7 @@ def test_discovery_normalizes_legacy_flat_oidc_response(httpserver: HTTPServer) 
             client_id="cli-client",
             client_authentication="public",
             default=True,
+            issuer="https://stg.login.nvidia.com",
             authorization_endpoint="https://stg.login.nvidia.com/authorize",
             token_endpoint="https://stg.login.nvidia.com/token",
             device_authorization_endpoint="https://stg.login.nvidia.com/device/authorize",
@@ -84,6 +85,9 @@ def test_discovery_normalizes_legacy_flat_oidc_response(httpserver: HTTPServer) 
             default_scopes="openid profile email offline_access roles",
             bearer_token_source="access_token",
         ),
+    )
+    assert select_advertised_client(result, client_id="cli-client", issuer="https://stg.login.nvidia.com") == (
+        select_advertised_client(result)
     )
 
 
@@ -173,6 +177,7 @@ class TestDiscoverNhxConfig:
                     {
                         "name": "confidential",
                         "client_id": "nhx-app",
+                        "issuer": "https://idp.example.com",
                         "client_authentication": "client_secret_basic",
                         "default": False,
                         "authorization_start_endpoint": "https://nemo.example.com/apis/auth/v2/authorize",
@@ -184,6 +189,7 @@ class TestDiscoverNhxConfig:
                     {
                         "name": "public",
                         "client_id": "nhx-public",
+                        "issuer": "https://idp.example.com",
                         "client_authentication": "public",
                         "default": True,
                         "token_endpoint": "https://idp.example.com/api/login/oauth/access_token",
@@ -207,6 +213,7 @@ class TestDiscoverNhxConfig:
                 AdvertisedOidcClient(
                     name="confidential",
                     client_id="nhx-app",
+                    issuer="https://idp.example.com",
                     client_authentication="client_secret_basic",
                     default=False,
                     server_side_sessions=True,
@@ -219,6 +226,7 @@ class TestDiscoverNhxConfig:
                 AdvertisedOidcClient(
                     name="public",
                     client_id="nhx-public",
+                    issuer="https://idp.example.com",
                     client_authentication="public",
                     default=True,
                     token_endpoint="https://idp.example.com/api/login/oauth/access_token",
@@ -309,7 +317,7 @@ class TestDiscoverNhxConfig:
                 }
             )
 
-    def test_rejects_duplicate_advertised_client_names(self) -> None:
+    def test_rejects_duplicate_advertised_issuer_and_client_id(self) -> None:
         client = {
             "name": "public",
             "client_id": "public",
@@ -320,13 +328,42 @@ class TestDiscoverNhxConfig:
             "device_authorization_requires_device_id": False,
             "device_token_request_includes_scope": True,
         }
-        with pytest.raises(ValueError, match="duplicate 'public' clients"):
+        with pytest.raises(ValueError, match="duplicate client_id"):
             parse_nhx_config(
                 {
                     "auth_enabled": True,
                     "oidc": {"issuer": "https://idp.example.com", "clients": [client, client]},
                 }
             )
+
+    def test_selects_one_of_multiple_public_clients_by_issuer_and_id(self) -> None:
+        issuer = "https://idp.example.com"
+        alternate = f"{issuer}/alternate"
+        client = {
+            "name": "public",
+            "client_id": "shared",
+            "issuer": issuer,
+            "client_authentication": "public",
+            "default": True,
+            "default_scopes": "openid",
+            "bearer_token_source": "access_token",
+            "device_authorization_requires_device_id": False,
+            "device_token_request_includes_scope": True,
+        }
+        config = parse_nhx_config(
+            {
+                "auth_enabled": True,
+                "oidc": {
+                    "issuer": issuer,
+                    "clients": [client, {**client, "issuer": alternate, "default": False}],
+                },
+            }
+        )
+
+        assert select_advertised_client(config).issuer == issuer
+        assert select_advertised_client(config, client_id="shared", issuer=alternate).issuer == alternate
+        with pytest.raises(ValueError, match="exactly one OIDC client"):
+            select_advertised_client(config, client_id="shared")
 
     def test_parses_brokered_public_client(self) -> None:
         result = parse_nhx_config(
@@ -520,6 +557,7 @@ def test_refresh_target_uses_broker_for_confidential_login() -> None:
 def test_refresh_target_uses_public_client_for_device_flow() -> None:
     config = NHXOIDCConfig(
         auth_enabled=True,
+        issuer="https://idp.example.com",
         clients=(
             AdvertisedOidcClient(
                 name="public",
@@ -531,7 +569,9 @@ def test_refresh_target_uses_public_client_for_device_flow() -> None:
         ),
     )
 
-    endpoint, client_id = refresh_target(config, None)
+    endpoint, client_id = refresh_target(
+        config, None, oidc_refresh_profile=OIDCRefreshProfile("https://idp.example.com", "public-client")
+    )
 
     assert endpoint == "https://idp.example.com/token"
     assert client_id == "public-client"
@@ -563,6 +603,7 @@ def test_refresh_target_uses_broker_for_public_server_side_session() -> None:
 def test_refresh_target_uses_public_profile_client_id() -> None:
     config = NHXOIDCConfig(
         auth_enabled=True,
+        issuer="https://idp.example.com",
         clients=(
             AdvertisedOidcClient(
                 name="public",
@@ -574,7 +615,9 @@ def test_refresh_target_uses_public_profile_client_id() -> None:
         ),
     )
 
-    endpoint, client_id = refresh_target(config, None)
+    endpoint, client_id = refresh_target(
+        config, None, oidc_refresh_profile=OIDCRefreshProfile("https://idp.example.com", "user-login-client")
+    )
 
     assert endpoint == "https://idp.example.com/token"
     assert client_id == "user-login-client"

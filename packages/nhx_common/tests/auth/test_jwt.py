@@ -376,6 +376,7 @@ class TestJWTValidator:
         assert result.email == "user@example.com"
         assert result.groups == ["admin"]
         assert result.scopes == ["openid", "profile"]
+        assert await validator.validate_token(token, require_signature=True) is None
 
     @pytest.mark.asyncio
     async def test_validate_unsigned_token_future_iat_when_allowed(self):

@@ -3,9 +3,15 @@
 
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { AUTH_BEARER_TOKEN_SOURCE } from '@studio/constants/environment';
+import { createContext, useContext } from 'react';
 import { useAuth } from 'react-oidc-context';
+
+export const OidcBearerTokenSourceContext = createContext<string | undefined>(
+  AUTH_BEARER_TOKEN_SOURCE
+);
 
 export const useOidcBearerToken = (): string | undefined => {
   const { user } = useAuth();
-  return selectOidcBearerToken(user, AUTH_BEARER_TOKEN_SOURCE);
+  const source = useContext(OidcBearerTokenSourceContext);
+  return selectOidcBearerToken(user, source);
 };

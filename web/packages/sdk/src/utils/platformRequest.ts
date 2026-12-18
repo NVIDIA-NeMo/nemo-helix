@@ -7,6 +7,7 @@ import { getStoredOidcBearerToken } from './oidcBearerToken';
 import {
   getOidcBrowserAuthentication,
   isRetryableOidcBrowserAuthenticationError,
+  readConfiguredDirectProfile,
   type OidcBrowserAuthentication,
   STUDIO_SOURCE_HEADER,
   STUDIO_SOURCE_VALUE,
@@ -39,10 +40,6 @@ const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorag
   return typeof localStorage === 'undefined' ? undefined : localStorage;
 };
 
-// Whether this build was served with any OIDC configuration.
-const hasBrowserAuthConfig = (): boolean =>
-  Boolean(readEnv('VITE_AUTH_CLIENT_ID') || readEnv('VITE_AUTH_AUTHORITY'));
-
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -53,9 +50,6 @@ const getBrowserAuthentication = async (
 ): Promise<OidcBrowserAuthentication> => {
   if (authentication) {
     return authentication;
-  }
-  if (!hasBrowserAuthConfig()) {
-    return { authEnabled: false };
   }
 
   let discoveryError: unknown;
@@ -77,17 +71,24 @@ const getBrowserAuthentication = async (
   throw discoveryError ?? new Error('Auth discovery failed');
 };
 
-const getBrowserBearerToken = ({
-  storage,
-  onMalformedStorage,
-}: HelixBrowserAuthOptions): string | undefined =>
-  getStoredOidcBearerToken({
-    authority: readEnv('VITE_AUTH_AUTHORITY'),
-    clientId: readEnv('VITE_AUTH_CLIENT_ID'),
-    configuredSource: readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'),
+const getBrowserBearerToken = (
+  authentication: OidcBrowserAuthentication,
+  { storage, onMalformedStorage }: HelixBrowserAuthOptions
+): string | undefined => {
+  const profile = authentication.authEnabled
+    ? (authentication.directProfile ?? readConfiguredDirectProfile())
+    : undefined;
+  if (!profile) {
+    return undefined;
+  }
+  return getStoredOidcBearerToken({
+    authority: profile.issuer,
+    clientId: profile.clientId,
+    configuredSource: profile.bearerTokenSource,
     storage: getBrowserStorage(storage),
     onMalformedStorage: onMalformedStorage ?? defaultMalformedStorageWarning,
   });
+};
 
 export const withHelixBrowserAuthRequest = async (
   init?: RequestInit,
@@ -103,7 +104,7 @@ export const withHelixBrowserAuthRequest = async (
   }
 
   if (!headers.has('Authorization')) {
-    const bearerToken = getBrowserBearerToken(options);
+    const bearerToken = getBrowserBearerToken(authentication, options);
     if (bearerToken) {
       headers.set('Authorization', `Bearer ${bearerToken}`);
     }
@@ -193,7 +194,7 @@ export const withHelixBrowserAuthAxios = async <TConfig extends AxiosRequestConf
   }
 
   if (!hasAxiosHeader(headers, 'Authorization')) {
-    const bearerToken = getBrowserBearerToken(options);
+    const bearerToken = getBrowserBearerToken(authentication, options);
     if (bearerToken) {
       setAxiosHeader(headers, 'Authorization', `Bearer ${bearerToken}`);
     }

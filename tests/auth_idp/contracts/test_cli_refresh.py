@@ -35,6 +35,8 @@ def _write_cli_config(
     base_url: str,
     access_token: str,
     refresh_token: str,
+    issuer: str,
+    client_id: str,
 ) -> None:
     config = {
         "current_context": CLI_REFRESH_CONTEXT_NAME,
@@ -50,6 +52,7 @@ def _write_cli_config(
                 "type": "oauth",
                 "token": access_token,
                 "refresh_token": refresh_token,
+                "oidc_refresh_profile": {"issuer": issuer, "client_id": client_id},
             }
         ],
         "contexts": [
@@ -93,6 +96,7 @@ def test_cli_api_command_auto_refreshes_expired_device_flow_token(
     public_client = select_advertised_client(oidc, "public")
     assert public_client.device_authorization_endpoint
     assert public_client.token_endpoint
+    assert public_client.issuer
     assert "offline_access" in public_client.default_scopes.split()
 
     tls_config = runtime_tls_config(auth_idp_runtime)
@@ -122,6 +126,8 @@ def test_cli_api_command_auto_refreshes_expired_device_flow_token(
         base_url=auth_idp_runtime.gateway_base_url,
         access_token=expired_access_token,
         refresh_token=refresh_token,
+        issuer=public_client.issuer,
+        client_id=public_client.client_id,
     )
 
     monkeypatch.setenv("NHX_CONFIG_FILE", str(config_path))
@@ -164,3 +170,4 @@ def test_cli_api_command_auto_refreshes_expired_device_flow_token(
     else:
         assert auth_idp_case.provider.name == "zitadel"
     assert saved_user.get("refresh_token")
+    assert saved_user["oidc_refresh_profile"] == {"issuer": public_client.issuer, "client_id": public_client.client_id}

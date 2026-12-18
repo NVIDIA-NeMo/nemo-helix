@@ -53,6 +53,17 @@ class TokenClaims:
     raw_claims: JsonObject
     actor: ActorClaims | None = None
     verified_access_token_header: bool = False
+    client_profile_id: str | None = None
+
+    @property
+    def has_access_token_evidence(self) -> bool:
+        """Check verified token type markers or a scope grant without an ID-token nonce."""
+        return (
+            self.verified_access_token_header
+            or self.raw_claims.get("token_use") == "access"
+            or self.raw_claims.get("typ") == "Bearer"
+            or (bool(self.scopes) and "nonce" not in self.raw_claims)
+        )
 
 
 def groups_from_claim(value: object) -> list[str]:

@@ -417,3 +417,87 @@ def test_auth_profiles_still_load_from_prefixed_environment(monkeypatch: pytest.
 def test_auth_profiles_still_reject_unknown_keys(settings: dict[str, object]) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         AuthConfig.model_validate(settings)
+
+
+def test_oidc_clients_use_discriminated_profiles() -> None:
+    config = OIDCConfig.model_validate(
+        {
+            "enabled": True,
+            "issuer": "https://sso.example.com",
+            "audience": "helix-api",
+            "public_client": {"client_id": "helix-cli"},
+            "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+            "clients": [
+                {
+                    "type": "public",
+                    "client_id": "reporting-cli",
+                    "id": "reporting",
+                    "bearer_token_source": "id_token",
+                },
+                {
+                    "type": "confidential",
+                    "client_id": "studio-web",
+                    "client_secret_env_var": "STUDIO_SECRET",
+                    "login_redirect_uri": "https://helix.example.com/apis/auth/v2/login/callback",
+                },
+            ],
+        }
+    )
+    assert [client.client_id for client in config.client_profiles] == ["helix-cli", "reporting-cli", "studio-web"]
+    assert isinstance(config.clients[0], OIDCPublicClientConfig)
+    assert isinstance(config.clients[1], OIDCConfidentialClientConfig)
+    assert config.clients[0].bearer_token_source == "id_token"
+    assert config.clients[0].id == "reporting"
+    assert config.clients[1].bearer_token_source == "access_token"
+    assert config.clients[1].id is None
+    assert config.brokered_login_enabled
+
+
+@pytest.mark.parametrize(
+    ("profile", "error"),
+    [
+        ({"client_id": "reporting"}, "union_tag_not_found"),
+        ({"type": "public", "client_id": "reporting", "id": ""}, "string_pattern_mismatch"),
+        ({"type": "public", "client_id": "reporting", "id": "  "}, "string_pattern_mismatch"),
+        ({"type": "public", "client_id": "legacy"}, "client pair must be unique"),
+        (
+            {"type": "public", "client_id": "reporting", "client_secret_env_var": "SECRET"},
+            "extra_forbidden",
+        ),
+        ({"type": "confidential", "client_id": "studio"}, "client_secret_env_var"),
+    ],
+)
+def test_invalid_oidc_client_profile(profile: dict[str, str], error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        OIDCConfig.model_validate({"public_client": {"client_id": "legacy"}, "clients": [profile]})
+
+
+def test_listed_oidc_profiles_can_share_an_id_with_distinct_issuers() -> None:
+    primary = "https://sso.example.com"
+    alternate = f"{primary}/alternate"
+    config = OIDCConfig.model_validate(
+        {
+            "enabled": True,
+            "issuer": primary,
+            "additional_issuers": [alternate],
+            "audience": "helix-api",
+            "clients": [
+                {"type": "public", "client_id": "reporting", "issuers": [primary]},
+                {"type": "public", "client_id": "reporting", "issuers": [alternate]},
+                {"type": "public", "client_id": "cli"},
+            ],
+        }
+    )
+    assert set(config.clients_by_issuer) == {
+        (primary, "reporting"),
+        (alternate, "reporting"),
+        (primary, "cli"),
+        (alternate, "cli"),
+    }
+    data = config.model_dump()
+    data["clients"][0]["issuers"] = None
+    with pytest.raises(ValidationError, match="client pair must be unique"):
+        OIDCConfig.model_validate(data)
+    data["clients"][0]["issuers"] = ["https://unknown.example.com"]
+    with pytest.raises(ValidationError, match="issuers must be configured"):
+        OIDCConfig.model_validate(data)

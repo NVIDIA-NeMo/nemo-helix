@@ -74,6 +74,7 @@ class _Principal:
     on_behalf_of_email: str | None = None
     on_behalf_of_account_id: str | None = None
     on_behalf_of_authz_aliases: Sequence[str] = ()
+    client_profile_id: str | None = None
     effective: _Principal | None = field(default=None, repr=False)
 
     @property

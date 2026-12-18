@@ -41,6 +41,7 @@ from nhx.common.config.base import (
     OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
+    OIDCPublicClientProfile,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
     TokenSigningConfig,
@@ -708,18 +709,48 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
     client: TestClient, exchange_config: AuthConfig, oidc_exchange_identity_store: AsyncMock
 ) -> None:
     issuer = "https://provider.example.com"
+    alternate = f"{issuer}/alternate"
     jwks_uri = f"{issuer}/jwks"
     config = AuthConfig(
         enabled=True,
         oidc=OIDCConfig(
             enabled=True,
             issuer=issuer,
+            additional_issuers=[alternate],
             jwks_uri=jwks_uri,
             audience="helix-api",
-            additional_audiences=["evalhub"],
-            public_client=OIDCPublicClientConfig(
-                client_id="public", bearer_token_source="id_token", token_exchange=True
-            ),
+            public_client=OIDCPublicClientConfig(client_id="public", token_exchange=True),
+            clients=[
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="reporting",
+                    bearer_token_source="id_token",
+                    token_exchange=True,
+                    id="reporting-primary",
+                    audiences=["reporting-service"],
+                    issuers=[issuer],
+                ),
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="reporting",
+                    bearer_token_source="id_token",
+                    token_exchange=True,
+                    issuers=[alternate],
+                    audiences=["alternate-service"],
+                ),
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="other",
+                    bearer_token_source="id_token",
+                    token_exchange=True,
+                    audiences=["other-service"],
+                ),
+                OIDCPublicClientProfile(
+                    type="public",
+                    client_id="another-integration",
+                    token_exchange=True,
+                ),
+            ],
         ),
         token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
     )
@@ -728,8 +759,8 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
     now = int(exchange.time.time())
     claims = {
         "iss": issuer,
-        "aud": ["evalhub", "helix-api"],
-        "azp": "evalhub",
+        "aud": ["reporting", "reporting-service"],
+        "azp": "reporting",
         "sub": "alice",
         "iat": now,
         "exp": now + 90,
@@ -737,13 +768,40 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
     }
     header = {"kid": "provider-key"}
     subject = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=header)
-    form = {**_exchange_form(subject, subject_token_type=exchange.ID_TOKEN_TYPE), "client_id": "public"}
+    form = {**_exchange_form(subject, subject_token_type=exchange.ID_TOKEN_TYPE), "client_id": "reporting"}
     with respx.mock:
         respx.get(jwks_uri).respond(200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]})
+        alternate_token = exchange.jwt.encode(
+            {**claims, "iss": alternate, "aud": ["reporting", "alternate-service"]},
+            provider_key,
+            algorithm="RS256",
+            headers=header,
+        )
+        alternate_response = client.post("/token", data={**form, "subject_token": alternate_token})
         response = client.post("/token", data=form)
         scoped_request = client.post("/token", data={**form, "scope": "platform:read"})
         wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.ACCESS_TOKEN_TYPE})
-        for bad_claims in ({"aud": "unknown"}, {"scp": "platform:read"}):
+        access = exchange.jwt.encode(
+            {**claims, "aud": "helix-api", "azp": "another-integration", "scp": "platform:read"},
+            provider_key,
+            algorithm="RS256",
+            headers={**header, "typ": "at+jwt"},
+        )
+        access_form = {
+            **_exchange_form(access, subject_token_type=exchange.ACCESS_TOKEN_TYPE),
+            "client_id": "another-integration",
+        }
+        assert client.post("/token", data=access_form).status_code == 200
+        assert client.post("/token", data={**access_form, "client_id": "public"}).status_code == 400
+        wrong_client = client.post("/token", data={**form, "client_id": "other"})
+        assert wrong_client.status_code == 400
+        for bad_claims in (
+            {"aud": "unknown"},
+            {"aud": ["reporting", "other-service"]},
+            {"scp": "platform:read"},
+            {"iss": alternate},
+            {"iss": "https://unknown.example.com"},
+        ):
             invalid = exchange.jwt.encode({**claims, **bad_claims}, provider_key, algorithm="RS256", headers=header)
             assert client.post("/token", data={**form, "subject_token": invalid}).status_code == 400
 
@@ -756,6 +814,11 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
     assert resolved.principal.id == "alice"
     assert resolved.principal.groups == ["demo-users"]
     assert resolved.principal.account_id == f"account-for-{issuer}-alice"
+    assert resolved.principal.client_profile_id == "reporting-primary"
+    assert alternate_response.status_code == 200, alternate_response.text
+    config.oidc.clients = [profile for profile in config.oidc.clients if profile.issuers != [issuer]]
+    assert asyncio.run(resolve_bearer_token(config, response.json()["access_token"])) is None
+    assert asyncio.run(resolve_bearer_token(config, alternate_response.json()["access_token"])) is not None
     lookup = oidc_exchange_identity_store.resolve_or_materialize.call_args.kwargs
     assert (lookup["issuer"], lookup["subject"], lookup["use_cache"]) == (issuer, "alice", False)
     assert scoped_request.json()["error"] == "invalid_scope"

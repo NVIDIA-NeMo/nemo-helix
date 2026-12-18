@@ -761,6 +761,75 @@ class TestStudioConfigRuntimeConfig:
         assert config.runtime_config["VITE_AUTH_CLIENT_ID"] == expected_id
         assert config.runtime_config["VITE_AUTH_BEARER_TOKEN_SOURCE"] == expected_source
 
+    @pytest.mark.parametrize(
+        ("client_id", "override_issuer", "expected_issuer", "expected_mode"),
+        [
+            (None, None, "https://idp.example.com/alternate", "confidential"),
+            ("studio", "https://idp.example.com", "https://idp.example.com", "direct"),
+            ("studio", None, None, None),
+        ],
+    )
+    def test_browser_runtime_config_resolves_an_issuer_aware_profile(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        client_id: str | None,
+        override_issuer: str | None,
+        expected_issuer: str | None,
+        expected_mode: str | None,
+    ) -> None:
+        from nhx.common.config import Configuration
+
+        primary = "https://idp.example.com"
+        alternate = f"{primary}/alternate"
+        monkeypatch.setattr(
+            Configuration,
+            "get_global_settings_from_env",
+            lambda: {
+                "auth": {
+                    "enabled": True,
+                    "oidc": {
+                        "enabled": True,
+                        "issuer": primary,
+                        "additional_issuers": [alternate],
+                        "audience": "helix",
+                        "clients": [
+                            {
+                                "type": "confidential",
+                                "client_id": "studio",
+                                "issuers": [alternate],
+                                "client_secret_env_var": "OIDC_SECRET",
+                                "login_redirect_uri": "https://helix.example.com/apis/auth/v2/login/callback",
+                            },
+                            {
+                                "type": "public",
+                                "client_id": "studio",
+                                "issuers": [primary],
+                                "default_scopes": "openid platform:read",
+                                "scope_prefix": "api://helix",
+                            },
+                        ],
+                        "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+                    },
+                }
+            },
+        )
+        monkeypatch.setenv("VITE_AUTH_CLIENT_ID", client_id or "")
+        monkeypatch.setenv("VITE_AUTH_AUTHORITY", override_issuer or "")
+        studio = StudioConfig()
+        if expected_issuer is None:
+            with pytest.raises(ValueError, match="must match one configured OIDC client"):
+                studio.browser_runtime_config
+            return
+
+        settings = studio.browser_runtime_config
+        assert settings["VITE_AUTH_CLIENT_ID"] == "studio"
+        assert settings["VITE_AUTH_AUTHORITY"] == expected_issuer
+        assert settings["VITE_AUTH_MODE"] == expected_mode
+        if expected_mode == "direct":
+            assert settings["VITE_AUTH_SCOPES"] == "openid platform:read"
+            assert settings["VITE_AUTH_SCOPE_PREFIX"] == "api://helix"
+        assert "OIDC_SECRET" not in settings.values()
+
     def test_runtime_config_empty_global_setting_falls_back_to_config_field(self, monkeypatch: pytest.MonkeyPatch):
         """Empty global settings do not block an explicit StudioConfig field override."""
         mock_settings = {"studio": {"platform_base_url": ""}}

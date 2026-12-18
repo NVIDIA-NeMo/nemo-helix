@@ -15,7 +15,7 @@ HELM_DIR = Path(__file__).resolve().parents[2] / "k8s" / "helm"
 EXT_AUTHZ_PREFIX = "/apis/auth/ext-authz"
 
 
-def _http_connection_manager() -> dict:
+def _http_connection_manager(*overrides: str) -> dict:
     if shutil.which("helm") is None:
         # A skip would hide a missing fence in CI, so fail there.
         message = "helm is required to render the NeMo Helix chart"
@@ -30,6 +30,7 @@ def _http_connection_manager() -> dict:
             str(HELM_DIR),
             "--set",
             "platformConfig.auth.enabled=true",
+            *overrides,
             "--show-only",
             "templates/proxy/envoy-configmap.yaml",
         ],
@@ -68,6 +69,15 @@ def test_default_envoy_answers_ext_authz_at_the_edge() -> None:
     fence = routes[prefixes.index(EXT_AUTHZ_PREFIX)]
     assert fence["direct_response"] == {"status": 404}
     assert "route" not in fence
+
+
+def test_default_envoy_protects_profile_header_with_existing_trusted_headers() -> None:
+    manager = _http_connection_manager("--set", "envoyProxy.trustedHeaders={x-nhx-principal-id}")
+
+    assert set(manager["route_config"]["internal_only_headers"]) == {
+        "x-nhx-principal-id",
+        "x-nhx-client-profile-id",
+    }
 
 
 def test_default_envoy_still_forwards_other_paths_to_the_api() -> None:

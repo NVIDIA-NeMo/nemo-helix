@@ -17,7 +17,7 @@ SPDX-License-Identifier: Apache-2.0
 {{- $publicGatewayHost := required "nemo-helix.zitadelPublicGateway.host is required" $publicGateway.host -}}
 {{- $publicGatewayPort := required "nemo-helix.zitadelPublicGateway.port is required" $publicGateway.port -}}
 {{- $publicGatewayAuthority := printf "%s:%s" $publicGatewayHost (toString $publicGatewayPort) -}}
-{{- $spoofHeaders := concat .Values.envoyProxy.trustedHeaders (list "x-nhx-authorized" "x-nhx-scopes") | uniq -}}
+{{- $spoofHeaders := concat (include "nemo-helix.envoyTrustedHeaders" . | fromYamlArray) (list "x-nhx-authorized" "x-nhx-scopes") | uniq -}}
 admin:
   address:
     socket_address:
@@ -326,6 +326,7 @@ static_resources:
                             patterns:
                               - exact: authorization
                               - exact: x-nhx-principal-id
+                              - exact: x-nhx-client-profile-id
                               - exact: x-nhx-principal-email
                               - exact: x-nhx-principal-groups
                               - exact: x-nhx-principal-on-behalf-of
