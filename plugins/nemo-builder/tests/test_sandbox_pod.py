@@ -626,7 +626,7 @@ class TestExitCode:
         assert _exit_code(failures=1, total=1) == 1
 
 
-CACHE = SandboxCache(root="builder-cache/ws-0123", promoter_image="nhx-builder-tasks:test", ttl_hours=336)
+CACHE = SandboxCache(bases="builder-cache/ws-0123/bases", pruner_image="nhx-builder-tasks:test", ttl_hours=336)
 
 
 def _cached_pod(group: SandboxGroup | None = None, **cache: object) -> k8s.V1Pod:
@@ -645,38 +645,34 @@ def _mounts(container: k8s.V1Container) -> dict[str, tuple[str, bool]]:
 
 
 class TestTheCacheFlags:
-    def test_without_a_cache_kaniko_neither_reads_nor_writes_one(self) -> None:
+    def test_without_a_cache_kaniko_reads_none(self) -> None:
         script = _build_script(_group(2), _sandbox())
         assert script.count("--no-push-cache") == 2
         assert "--cache" not in script.replace("--no-push-cache", "")
 
-    def test_each_image_reads_the_verified_layers_and_stages_its_own(self) -> None:
+    def test_bases_come_from_the_cache_and_no_layer_is_cached(self) -> None:
         script = _build_script(_group(1), _sandbox(cache=CACHE))
         for flag in (
+            # kaniko reads `--cache-dir` only with the cache on; both layer caches stay off.
             "--cache=true",
-            "--cache-copy-layers=true",
+            "--cache-run-layers=false",
+            "--cache-copy-layers=false",
             "--cache-ttl=336h",
             "--cache-dir=/nhx-cache/bases",
-            "--cache-from=oci:/nhx-cache/layers/k",
-            "--cache-to=oci:/nhx-cache/incoming/0/k",
+            "--no-push-cache",
         ):
             assert f" {flag} " in script
-        assert "--no-push-cache" not in script
-
-    def test_a_later_image_also_reads_what_the_sandboxs_earlier_images_staged(self) -> None:
-        line = _build_script(_group(3), _sandbox(cache=CACHE)).splitlines()
-        third = next(entry for entry in line if "--cache-to=oci:/nhx-cache/incoming/2/k" in entry)
-        assert "--cache-from=oci:/nhx-cache/incoming/0/k" in third
-        assert "--cache-from=oci:/nhx-cache/incoming/1/k" in third
-        assert "incoming/2/k " not in third.replace("--cache-to=oci:/nhx-cache/incoming/2/k", "")
+        assert "--cache-from" not in script
+        assert "--cache-to" not in script
+        assert "--cache-repo" not in script
 
 
 class TestTheCacheMounts:
-    def test_no_dockerfile_can_change_the_cache_only_its_own_staging(self) -> None:
+    def test_no_dockerfile_can_change_the_cache(self) -> None:
         mounts = _mounts(_cached_pod().spec.containers[0])
-        assert mounts["/nhx-cache/layers"] == ("builder-cache/ws-0123/layers", True)
-        assert mounts["/nhx-cache/bases"] == ("builder-cache/ws-0123/bases", True)
-        assert mounts["/nhx-cache/incoming"] == ("builder-cache/ws-0123/incoming/nhx-sbx-abc-g0", False)
+        assert {path: mount for path, mount in mounts.items() if path.startswith("/nhx-cache")} == {
+            "/nhx-cache/bases": ("builder-cache/ws-0123/bases", True)
+        }
 
     def test_without_a_cache_nothing_of_it_is_mounted_and_nothing_runs_first(self) -> None:
         pod = _pod()
@@ -685,23 +681,16 @@ class TestTheCacheMounts:
 
 
 class TestTheCachesWriters:
-    def test_promotion_then_warming_run_before_any_dockerfile(self) -> None:
+    def test_pruning_then_warming_run_before_any_dockerfile(self) -> None:
         init = _cached_pod().spec.init_containers
-        assert [c.name for c in init] == ["cache-promote", "cache-warm"]
+        assert [c.name for c in init] == ["cache-prune", "cache-warm"]
 
-    def test_the_promotion_runs_the_step_image_over_the_whole_cache(self, tmp_path: Path) -> None:
-        promote_pod = _cached_pod(max_bytes=5000)
-        promote = promote_pod.spec.init_containers[0]
-        assert promote.image == "nhx-builder-tasks:test"
-        assert promote.command == [
-            "nhx-build",
-            "cache-promote",
-            "--root=/nhx-cache",
-            "--ttl-hours=336",
-            f"--sandbox={promote_pod.metadata.name}",
-            "--max-bytes=5000",
-        ]
-        assert _mounts(promote) == {"/nhx-cache": ("builder-cache/ws-0123", False)}
+    def test_the_pruner_runs_the_step_image_over_the_bases_alone(self) -> None:
+        prune = _cached_pod().spec.init_containers[0]
+        assert prune.image == "nhx-builder-tasks:test"
+        assert prune.command == ["nhx-build", "cache-prune", "--bases=/nhx-cache/bases", "--ttl-hours=336"]
+        assert _mounts(prune) == {"/nhx-cache/bases": ("builder-cache/ws-0123/bases", False)}
+        assert prune.security_context.capabilities.add == []
 
     def test_the_warmer_writes_only_the_bases_and_reads_the_contexts(self) -> None:
         group = SandboxGroup(
@@ -769,7 +758,7 @@ class TestTheCachesLogs:
 
         pod = k8s.V1Pod(
             status=k8s.V1PodStatus(
-                phase="Failed", init_container_statuses=[status("cache-promote", 0), status("cache-warm", 137)]
+                phase="Failed", init_container_statuses=[status("cache-prune", 0), status("cache-warm", 137)]
             )
         )
         assert supervise._terminations(pod) == ": cache-warm Error (exit 137)"

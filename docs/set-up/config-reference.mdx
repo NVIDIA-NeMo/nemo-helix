@@ -994,12 +994,10 @@ builder:
     - 8.8.8.8
     - 1.1.1.1
     cache:
-      # Read and fill the cache. False builds every step in full. | default: True
+      # Cache base images. False pulls each base image in every build. | default: True
       enabled: true
-      # How long a cached layer is used for after it was built, and kept for: two weeks by default. | default: 336
+      # How long a cached base image is used for after it was fetched: two weeks by default. | default: 336
       ttl_hours: 336
-      # The most cached layers one workspace keeps, in bytes; past it, the oldest go first. Null keeps them for `ttl_hours` whatever their size. Base images aren't counted.
-      max_bytes:
   # The Jobs execution profile, provider `cpu` on `kubernetes_job`, the fetch step runs on. The sandboxes use its work volume (`storage.pvc_name`) and nodes. All three profiles must name one namespace, and the push step's the same work volume. | default: 'build-fetch'
   fetch_profile: build-fetch
   # The one the build step runs on, which starts the sandboxes. | default: 'build-control'

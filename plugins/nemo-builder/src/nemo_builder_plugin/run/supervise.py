@@ -20,8 +20,6 @@ from kubernetes.client.exceptions import ApiException
 from kubernetes.watch import Watch
 from nemo_builder_plugin.run.utils import job_identity, read_step_config
 from nemo_builder_plugin.steps import (
-    CACHE_ENTRY_PREFIX,
-    CacheLayout,
     SandboxCache,
     SandboxGroup,
     SandboxSpec,
@@ -43,9 +41,8 @@ KANIKO_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
 
 RESULT_MARKER = "NHX_IMAGE_RESULT"
 
-#: Where the workspace's build cache is in the sandbox: its verified layers and base images read-only, and this
-#: sandbox's own staging directory, which kaniko writes the layers it makes to.
-CACHE_ROOT = PurePosixPath("/nhx-cache")
+#: Where the workspace's base-image cache is in the sandbox.
+CACHE_BASES = PurePosixPath("/nhx-cache/bases")
 #: The container that runs the Dockerfiles, whose log holds each image's result.
 BUILD_CONTAINER = "build"
 #: How long the warmer may spend on one Dockerfile's base images before the build goes on without them.
@@ -84,23 +81,18 @@ _NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 _RUNTIME_ROOT_FILES = ("/product_uuid", "/product_name")
 
 
-def _cache_args(cache: SandboxCache, index: int) -> list[str]:
-    """kaniko's cache flags for the group's ``index``-th image.
+def _cache_args(cache: SandboxCache) -> list[str]:
+    """kaniko's flags to read base images from the cache, and to cache no layer.
 
-    It reads the verified layers, then the layers this sandbox's earlier images staged, which no promotion has
-    verified yet but which this sandbox made itself. It stages its own layers apart, for a later sandbox to verify.
+    kaniko reads ``--cache-dir`` only with ``--cache=true``, which on its own would cache layers too: a ``RUN`` runs
+    beside kaniko, so a Dockerfile could plant a layer under another step's key (see the README's base-image cache).
     """
-    view = CacheLayout(CACHE_ROOT)
-    staging = view.incoming
     return [
         "--cache=true",
-        # COPY and ADD too: kaniko caches only RUN by default, and a step after a COPY keys on it.
-        "--cache-copy-layers=true",
+        "--cache-run-layers=false",
+        "--cache-copy-layers=false",
         f"--cache-ttl={cache.ttl_hours}h",
-        f"--cache-dir={view.bases}",
-        f"--cache-from=oci:{view.layers / CACHE_ENTRY_PREFIX}",
-        *(f"--cache-from=oci:{staging / str(earlier) / CACHE_ENTRY_PREFIX}" for earlier in range(index)),
-        f"--cache-to=oci:{staging / str(index) / CACHE_ENTRY_PREFIX}",
+        f"--cache-dir={CACHE_BASES}",
     ]
 
 
@@ -119,7 +111,7 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
         '  if [ -e "$path" ]; then runtime_ignores="$runtime_ignores --ignore-path=$path"; fi',
         "done",
     ]
-    for index, image in enumerate(group.images):
+    for image in group.images:
         layout = view.output(image.image)
         # Empty the output first, or a failed build would leave an earlier attempt's layout for
         # `push` to publish. It is a mount point, so only its contents can go.
@@ -131,8 +123,8 @@ def _build_script(group: SandboxGroup, sandbox: SandboxSpec) -> str:
             f"--dockerfile={image.dockerfile}",
             f"--custom-platform={image.platform}",
             "--no-push",
-            # Without a cache, kaniko would otherwise push its layers to one beside the destination.
-            *(_cache_args(sandbox.cache, index) if sandbox.cache else ["--no-push-cache"]),
+            "--no-push-cache",
+            *(_cache_args(sandbox.cache) if sandbox.cache else []),
             f"--oci-layout-path={layout}",
             # Not `--reproducible`, even with the fork's preserve-base-layers flag: it took more than 16Gi on a 2.4 GiB
             # base that builds in about 1.3Gi without it. So a rebuild's new layers can differ in their timestamps.
@@ -152,7 +144,7 @@ def _warm_script(group: SandboxGroup) -> str:
 
     A base it can't fetch is left for kaniko to pull, so it never fails the sandbox.
     """
-    view, bases = WorkLayout(SANDBOX_ROOT), CacheLayout(CACHE_ROOT).bases
+    view = WorkLayout(SANDBOX_ROOT)
     lines = ["set -u"]
     for image in group.images:
         dockerfile = PurePosixPath(image.dockerfile)
@@ -161,7 +153,7 @@ def _warm_script(group: SandboxGroup) -> str:
             "timeout",
             str(_WARM_TIMEOUT_SECONDS),
             KANIKO_WARMER,
-            f"--cache-dir={bases}",
+            f"--cache-dir={CACHE_BASES}",
             f"--dockerfile={path}",
             f"--customPlatform={image.platform}",
             "--verbosity=info",
@@ -173,17 +165,8 @@ def _warm_script(group: SandboxGroup) -> str:
     return "\n".join(lines)
 
 
-def _promote_command(cache: SandboxCache, sandbox_name: str) -> list[str]:
-    command = [
-        "nhx-build",
-        "cache-promote",
-        f"--root={CACHE_ROOT}",
-        f"--ttl-hours={cache.ttl_hours}",
-        f"--sandbox={sandbox_name}",
-    ]
-    if cache.max_bytes is not None:
-        command.append(f"--max-bytes={cache.max_bytes}")
-    return command
+def _prune_command(cache: SandboxCache) -> list[str]:
+    return ["nhx-build", "cache-prune", f"--bases={CACHE_BASES}", f"--ttl-hours={cache.ttl_hours}"]
 
 
 def _context_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1VolumeMount]:
@@ -204,33 +187,26 @@ def _context_mounts(group: SandboxGroup, volume: WorkLayout) -> list[k8s.V1Volum
     ]
 
 
-def _cache_mounts(cache: SandboxCache, sandbox_name: str) -> list[k8s.V1VolumeMount]:
-    """The build's view of the cache: what's verified, read-only, so no Dockerfile can change it; its staging, not."""
-    volume, view = CacheLayout(PurePosixPath(cache.root)), CacheLayout(CACHE_ROOT)
-    return [
-        k8s.V1VolumeMount(name="work", sub_path=str(volume.layers), mount_path=str(view.layers), read_only=True),
-        k8s.V1VolumeMount(name="work", sub_path=str(volume.bases), mount_path=str(view.bases), read_only=True),
-        k8s.V1VolumeMount(name="work", sub_path=str(volume.staging(sandbox_name)), mount_path=str(view.incoming)),
-    ]
+def _bases_mount(cache: SandboxCache, *, read_only: bool) -> k8s.V1VolumeMount:
+    return k8s.V1VolumeMount(name="work", sub_path=cache.bases, mount_path=str(CACHE_BASES), read_only=read_only)
 
 
 def _init_containers(
-    group: SandboxGroup, sandbox: SandboxSpec, cache: SandboxCache, job_sub_path: str, sandbox_name: str
+    group: SandboxGroup, sandbox: SandboxSpec, cache: SandboxCache, job_sub_path: str
 ) -> list[k8s.V1Container]:
-    """Before any Dockerfile runs: verify the layers earlier builds staged into the cache, then cache the bases.
+    """Before any Dockerfile runs: evict expired base images, then fetch this sandbox's into the cache.
 
     These two are the cache's only writers, and run no caller code. Each exits 0 whatever happens to it.
     """
-    volume, view = CacheLayout(PurePosixPath(cache.root)), CacheLayout(CACHE_ROOT)
     resources = k8s.V1ResourceRequirements(requests=_resources(sandbox), limits=_resources(sandbox))
     return [
         k8s.V1Container(
-            name="cache-promote",
-            image=cache.promoter_image,
-            command=_promote_command(cache, sandbox_name),
-            # Root, as kaniko is, owns what the builds staged; the two capabilities reach a directory a `RUN` locked.
-            security_context=_security_context(["DAC_OVERRIDE", "FOWNER"]),
-            volume_mounts=[k8s.V1VolumeMount(name="work", sub_path=cache.root, mount_path=str(CACHE_ROOT))],
+            name="cache-prune",
+            image=cache.pruner_image,
+            command=_prune_command(cache),
+            # Root, as the warmer is, owns the cache.
+            security_context=_security_context([]),
+            volume_mounts=[_bases_mount(cache, read_only=False)],
             resources=resources,
         ),
         k8s.V1Container(
@@ -240,7 +216,7 @@ def _init_containers(
             security_context=_security_context(KANIKO_CAPABILITIES),
             volume_mounts=[
                 *_context_mounts(group, WorkLayout(PurePosixPath(job_sub_path))),
-                k8s.V1VolumeMount(name="work", sub_path=str(volume.bases), mount_path=str(view.bases)),
+                _bases_mount(cache, read_only=False),
             ],
             resources=resources,
         ),
@@ -319,9 +295,7 @@ def _pod_manifest(
             # Public resolvers, not cluster DNS, so a NetworkPolicy can block every cluster address.
             dns_policy="None",
             dns_config=k8s.V1PodDNSConfig(nameservers=list(sandbox.dns_nameservers)),
-            init_containers=_init_containers(group, sandbox, sandbox.cache, job_sub_path, name)
-            if sandbox.cache
-            else None,
+            init_containers=_init_containers(group, sandbox, sandbox.cache, job_sub_path) if sandbox.cache else None,
             containers=[
                 k8s.V1Container(
                     name=BUILD_CONTAINER,
@@ -330,7 +304,7 @@ def _pod_manifest(
                     security_context=_security_context(KANIKO_CAPABILITIES),
                     volume_mounts=[
                         *_volume_mounts(group, job_sub_path),
-                        *(_cache_mounts(sandbox.cache, name) if sandbox.cache else []),
+                        *([_bases_mount(sandbox.cache, read_only=True)] if sandbox.cache else []),
                     ],
                     # Bounded, so one Dockerfile can't take the node, and requested in full, so the node has room for it.
                     resources=k8s.V1ResourceRequirements(requests=_resources(sandbox), limits=_resources(sandbox)),

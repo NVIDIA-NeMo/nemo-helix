@@ -19,7 +19,7 @@ from nemo_builder_plugin.steps import (
     SandboxCache,
     SandboxMount,
     SuperviseStepConfig,
-    workspace_cache_root,
+    workspace_bases_dir,
 )
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
@@ -357,25 +357,25 @@ class TestEachWorkspaceHasItsOwnCache:
         spec = backend.compile(plan.with_destinations(backend.destination))
         return SuperviseStepConfig.model_validate(spec.steps[1].config).sandbox.cache
 
-    def test_the_cache_is_on_by_default_and_promoted_by_the_step_image(self) -> None:
+    def test_the_cache_is_on_by_default_and_pruned_by_the_step_image(self) -> None:
         cache = self._cache(_config())
         assert cache is not None
-        assert cache.root == str(workspace_cache_root(WORKSPACE))
-        assert "/nhx-builder-tasks:" in cache.promoter_image
-        assert (cache.ttl_hours, cache.max_bytes) == (336, None)
+        assert cache.bases == str(workspace_bases_dir(WORKSPACE))
+        assert "/nhx-builder-tasks:" in cache.pruner_image
+        assert cache.ttl_hours == 336
 
     def test_two_workspaces_never_share_a_cache(self) -> None:
         first, second = self._cache(_config(), "team-a"), self._cache(_config(), "team-b")
         assert first is not None and second is not None
-        assert first.root != second.root
+        assert first.bases != second.bases
 
     def test_a_workspace_name_cannot_climb_out_of_the_cache(self) -> None:
-        assert ".." not in workspace_cache_root("../jobs").parts
+        assert ".." not in workspace_bases_dir("../jobs").parts
 
-    def test_the_deployment_sets_its_lifetime_and_size(self) -> None:
-        cache = self._cache(_config(cache={"ttl_hours": 24, "max_bytes": 10**9}))
+    def test_the_ttl_is_the_operators(self) -> None:
+        cache = self._cache(_config(cache={"ttl_hours": 24}))
         assert cache is not None
-        assert (cache.ttl_hours, cache.max_bytes) == (24, 10**9)
+        assert cache.ttl_hours == 24
 
-    def test_turned_off_the_build_reads_and_writes_no_cache(self) -> None:
+    def test_turned_off_every_build_pulls_its_bases(self) -> None:
         assert self._cache(_config(cache={"enabled": False})) is None

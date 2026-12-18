@@ -559,7 +559,7 @@ sequenceDiagram
      capabilities, `RuntimeDefault` seccomp and no privilege escalation
    - public DNS resolvers rather than cluster DNS
    - a deadline the kubelet enforces, so it ends even if `build` is killed first
-   - its workspace's [build cache](#the-build-cache), read-only, and a staging directory of its own
+   - its workspace's [base-image cache](#the-base-image-cache), read-only
 4. **`push`** treats each layout as untrusted, and checks what crane will read of it: an index with
    exactly one image manifest, and the index, the manifest and every blob it names as regular files,
    not symlinks or FIFOs, under real directories. The registry checks each blob against its digest
@@ -571,36 +571,22 @@ sequenceDiagram
 5. **Completing** writes the row `ready` at the digest the push step names, with how the image starts,
    in one write.
 
-### The build cache
+### The base-image cache
 
-Each workspace has a build cache on the work volume, under `builder-cache/`, which its builds share
-and no other workspace's read. It holds two things:
+Each workspace keeps the base images its builds use on the work volume, under `builder-cache/`, by
+manifest digest. No other workspace's builds read them. Every sandbox starts with two init
+containers, which run the builder's own code and kaniko's warmer before any Dockerfile runs:
 
-- **Layers.** kaniko looks up each `RUN`, `COPY` and `ADD` step by a key made from the step and
-  everything before it, the base image's digest included, and takes a cached layer for it instead of
-  running it. A build whose every step is cached doesn't unpack its base image at all. Once one
-  verifier of a taskset has built, a later one that differs only in a data file its `COPY` adds
-  runs only that `COPY` and the steps after it.
-- **Base images.** Before any Dockerfile runs, kaniko's warmer fetches each Dockerfile's base images
-  into the cache, unless it holds them. The build then reads them from there, and asks the
-  registry only which digest each tag names.
+1. `nhx-build cache-prune` deletes each base image fetched more than `ttl_hours` and an hour ago.
+2. The warmer fetches each of the sandbox's Dockerfiles' base images that the cache doesn't hold.
 
-A sandbox mounts the cache read-only, so a Dockerfile can't change what is cached. kaniko writes the
-layers it makes to the sandbox's own staging directory. Every sandbox starts with two init
-containers, which run the builder's own code and kaniko's warmer, before any Dockerfile runs:
+The build mounts the cache read-only, reads each base image from it, and asks the registry only which
+digest each tag names. Neither init container fails the sandbox: a cache that can't be filled makes
+a slower build, not a failed one.
 
-1. `nhx-build cache-promote` adds each entry earlier sandboxes staged to the cache, under its key,
-   if it is a complete OCI layout of regular files whose blobs match their digests and the cache
-   has no entry for that key yet. It refuses an entry over 64 GiB or 1,024 files, deletes a staging
-   directory no sandbox has claimed for two hours, and evicts entries older than `ttl_hours` or past
-   `max_bytes` (see [Configuration](#configuration)).
-2. The warmer fetches the sandbox's base images.
-
-Neither fails the sandbox: a cache that can't be filled makes a slower build, not a failed one.
-
-So a layer reaches the cache only when a later sandbox starts and promotes it. Builds of one taskset
-that run at the same time don't share layers with each other, only with what came before them.
-Within one sandbox, a later image also reads the layers the earlier ones staged.
+No layer a build makes is cached. kaniko runs a Dockerfile's `RUN` steps as root in the same
+container as itself, so a `RUN` could store a layer of its choosing under another step's cache key,
+and every later build that takes that step would use it.
 
 One failed Dockerfile, or one sandbox that can't run, doesn't stop the rest of the set: the other
 images still build, push and complete. The failed image's row fails once the job has ended (see
@@ -610,8 +596,8 @@ images still build, push and complete. The failed image's row fails once the job
 |---|---|---|---|---|
 | `fetch` | `nhx-build-fetch` | a Files client, acting for the submitter | yes | no |
 | `build` (runs `nhx-build supervise`) | `nhx-build-control` | permission to manage pods in the build namespace | no | no |
-| sandbox (kaniko) | no ServiceAccount token | nothing | its own context and its workspace's build cache read-only; one output directory per image, and a cache staging directory | yes |
-| sandbox's init containers | no ServiceAccount token | nothing | its workspace's build cache, and its own context read-only | no |
+| sandbox (kaniko) | no ServiceAccount token | nothing | its own context and its workspace's base-image cache read-only; one output directory per image | yes |
+| sandbox's init containers | no ServiceAccount token | nothing | its workspace's base-image cache, and its own context read-only | no |
 | `push` | `nhx-build-push` | the workspace's registry credential and signing key, unless the deployment turned them off | yes | no |
 
 ## Publishing and signing
@@ -727,8 +713,8 @@ is a top-level namespace in the registry. The steps run the release's `nhx-build
 the sandboxes its `nhx-kaniko`, both from the platform's `image_registry` at its `image_tag`;
 `sandbox.image` names another kaniko image. The other sandbox settings are `cpu`, `memory`, `ephemeral_storage`,
 `dns_nameservers` and `cache`, each described on `SandboxConfig` and `SandboxCacheConfig` in `config.py`. `cache`
-turns the [build cache](#the-build-cache) off, and bounds how long and how much of it each workspace keeps. Where the sandboxes run isn't a builder setting:
-it comes from the
+turns the [base-image cache](#the-base-image-cache) off, and sets how long it uses a base image.
+Where the sandboxes run isn't a builder setting: it comes from the
 [Jobs execution profiles](#jobs-execution-profiles). From the environment, the `sandbox` section is
 one JSON value, `NEMO_BUILDER_SANDBOX`: only its one-word settings can be set on their own.
 
@@ -1054,13 +1040,6 @@ generic (the cause is in the step's log), and `Succeeded.attributes` is logged b
   a node setting, so one Dockerfile can exhaust the build node's.
 - **Images built from one context share a sandbox.** Each one's `RUN` can reach the others' outputs,
   so one image's Dockerfile, or a base image it pulls, can alter another image of the same build.
-- **A Dockerfile can put a layer in its workspace's cache that its steps didn't make.** kaniko
-  computes a layer and its cache key in the same container as the Dockerfile's `RUN`, so a `RUN` can
-  stage a layer of its choosing under a key no build has cached yet. The promotion checks only that
-  an entry is well formed, and never replaces one the cache holds, so the layer reaches later builds
-  in the same workspace that take that step, and no other workspace's. Turn the cache off,
-  `sandbox.cache.enabled: false`, where a workspace's members must not be able to affect each
-  other's images.
 - **Base images must be pullable without credentials.** The sandbox holds none, and nothing bounds
   what a Dockerfile can pull `FROM`.
 

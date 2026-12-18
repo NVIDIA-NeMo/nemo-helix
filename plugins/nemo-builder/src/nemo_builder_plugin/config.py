@@ -53,28 +53,19 @@ def _secret_ref(value: str | None) -> str | None:
 
 
 class SandboxCacheConfig(BaseModel):
-    """Each workspace's build cache, on the work volume: the layers its builds made and the base images they pulled.
+    """Each workspace's cache of base images, on the work volume.
 
-    A build reads it, and its cached layers stand in for the ``RUN``, ``COPY`` and ``ADD`` steps whose inputs match.
-    Only the sandbox's own trusted containers write it: a build stages the layers it made, and a later sandbox,
-    before any Dockerfile runs, verifies them and adds the ones the cache doesn't hold yet.
+    Before any Dockerfile runs, kaniko's warmer fetches each Dockerfile's base images into it, by manifest digest, and
+    the build reads them from there. Builds mount it read-only. No layer a build makes is cached.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = Field(default=True, description="Read and fill the cache. False builds every step in full.")
+    enabled: bool = Field(default=True, description="Cache base images. False pulls each base image in every build.")
     ttl_hours: int = Field(
         default=336,
         gt=0,
-        description="How long a cached layer is used for after it was built, and kept for: two weeks by default.",
-    )
-    max_bytes: int | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "The most cached layers one workspace keeps, in bytes; past it, the oldest go first. Null keeps them for "
-            "`ttl_hours` whatever their size. Base images aren't counted."
-        ),
+        description="How long a cached base image is used for after it was fetched: two weeks by default.",
     )
 
 
