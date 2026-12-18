@@ -44,12 +44,30 @@ Use a new run ID for each authorized run. If the reply is lost, look up the orig
 
 Run `tests/unit/test_deepswe.py` in the NeMo workspace. Run `test_golden.py` with pytest and asyncio auto mode in the pinned Gym environment.
 
+## Verify three golden tasks from pytest
+
+Use the approved golden inputs published above. The submitter needs a scoped Helix identity with access to the restricted `deepswe-golden` profile and private FileSets. Set `NHX_E2E_CLUSTER_URL` to the trusted HTTPS API and provide `NHX_E2E_ACCESS_TOKEN` through the environment. The client needs no Kubernetes credentials, mounted report volume or model access. The evaluator still needs its normal staging storage.
+
+```sh
+export DEEPSWE_APPROVAL="$BUILD/approval.json"
+export DEEPSWE_APPROVAL_SHA256="<independently approved SHA-256>"
+export DEEPSWE_PROFILE=deepswe-golden
+export DEEPSWE_RUN_ID="<fresh DNS-compatible run ID>"
+DEEPSWE_DIAGNOSTIC=1 uv run --frozen pytest e2e/test_deepswe_gym.py \
+  --kubernetes --feature deepswe-gym --run-external-network --workspace deepswe-e2e \
+  -o junit_family=xunit1 --junitxml=golden.xml
+```
+
+The explicit submit switch creates `output-<run-id>` and submits one bounded evaluation with pinned task revisions. After a lost reply, inspect `deepswe-<run-id>` in the original workspace. Do not retry the test automatically. Keep the Job, attempt and output FileSet available for investigation.
+
+Require the original completed attempt, three passing checkpoints matching the SDK bundle, one confirmed verifier per task, no model usage and explicit host and episode closure. Check actual sandbox removal and effective network isolation separately with the deployment owner. Keep the private inputs and raw results out of test logs.
+
 ## Check a claimed golden run
 
-Build `e2e/deepswe.Dockerfile` with the matching worker image digest as `WORKER_IMAGE`. Use a manual Kubernetes Job with a fresh `--run-id`, the intended start time in `--slot-at` and a claim expiry in `--expires-at` (both Unix seconds). The driver verifies the owning Job name, UID and active deadline before claiming the run. Set the Job deadline from `manual_timing(...).driver_active_s` in `e2e/deepswe.py`.
+Build `e2e/deepswe.Dockerfile` with the matching worker image digest as `WORKER_IMAGE`. Use a manual Kubernetes Job with a fresh `--run-id`, the intended start time in `--slot-at` and a claim expiry in `--expires-at` (both Unix seconds). The driver verifies the owning Job name, UID and active deadline before claiming the run. Set the Job deadline from `manual_timing(...).driver_active_s` in `deepswe_gym/execution.py`.
 
 - Set `NHX_WORKSPACE=deepswe-e2e`, `DEEPSWE_PROFILE` and `NHX_BASE_URL`. Use HTTPS for a remote API. For a trusted local tunnel, use its loopback URL. Inject `NHX_ACCESS_TOKEN` from a Secret with access to the selected workspace and profile.
 - Mount the private approval file at `DEEPSWE_APPROVAL`, supply its independent `DEEPSWE_APPROVAL_SHA256` and set `DEEPSWE_REPORTS` to a persistent private directory.
 - Supply `DRIVER_NAMESPACE`, `DRIVER_JOB_NAME` and `DRIVER_JOB_UID` from Job metadata. The golden driver reads the owning Job and creates a namespace ConfigMap to reserve the run ID. Keep that claim if the response is lost.
 
-To check a completed run, point `DEEPSWE_REPORT` at its JSON report, set `DEEPSWE_RUN_ID` and leave `DEEPSWE_DIAGNOSTIC` unset. The opt-in `e2e/test_deepswe_gym.py` check reads the original job and compares its stored results with the report. Setting `DEEPSWE_DIAGNOSTIC=1` submits a separate diagnostic and requires a fresh run ID.
+To check a completed run, point `DEEPSWE_REPORT` at its JSON report, set `DEEPSWE_RUN_ID` and leave `DEEPSWE_DIAGNOSTIC` unset. Run the same pytest command without the submit switch. This verifies the original Job, attempt, checkpoints, scores and closure without creating a FileSet, submitting or cancelling. The two modes are mutually exclusive.
