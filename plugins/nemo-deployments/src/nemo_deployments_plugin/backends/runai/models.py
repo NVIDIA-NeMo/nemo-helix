@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed payloads for the Run:ai REST API."""
+"""Typed payloads: the Run:ai REST API and the Knative Services that Run:ai creates."""
 
 from typing import Any
 
@@ -181,3 +181,13 @@ class Workload(_Model):
 
 class InferenceDetail(_Model):
     labels: list[Label] = Field(default_factory=list, validation_alias=AliasPath("spec", "labels"))
+
+
+class KnativeService(_Model):
+    local_url: str | None = Field(default=None, validation_alias=AliasPath("status", "address", "url"))
+    external_url: str | None = Field(default=None, validation_alias=AliasPath("status", "url"))
+    labels: dict[str, str] = Field(default_factory=dict, validation_alias=AliasPath("metadata", "labels"))
+
+
+class KnativeServiceList(_Model):
+    items: list[KnativeService] = Field(default_factory=list)
