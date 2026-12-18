@@ -1,0 +1,17 @@
+{
+  "skill": "anonymizer",
+  "tests": [
+    {"type": "explicit", "prompt": "Use anonymizer to hash the PII fields.", "expected_skill": "anonymizer"},
+    {"type": "explicit", "prompt": "Start anonymizer on my export.", "expected_skill": "anonymizer"},
+    {"type": "explicit", "prompt": "Run the anonymizer skill on this dataset.", "expected_skill": "anonymizer"},
+    {"type": "implicit", "prompt": "Remove names and phone numbers from an existing CSV.", "expected_skill": "anonymizer"},
+    {"type": "implicit", "prompt": "Hash personally identifiable fields in our customer records.", "expected_skill": "anonymizer"},
+    {"type": "implicit", "prompt": "Detect and annotate PII in a Parquet dataset.", "expected_skill": "anonymizer"},
+    {"type": "contextual", "prompt": "I already have support tickets in Parquet. Replace email addresses but leave the rest of each ticket intact.", "expected_skill": "anonymizer"},
+    {"type": "contextual", "prompt": "Before I share the CSV, flag any sensitive fields in its rows without changing their values.", "expected_skill": "anonymizer"},
+    {"type": "contextual", "prompt": "We cannot release these exact names. Substitute fictional names in the records we already collected.", "expected_skill": "anonymizer"},
+    {"type": "negative-control", "prompt": "Generate a fresh synthetic table from a schema; there are no existing records.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "negative-control", "prompt": "Check whether the platform is healthy.", "expected_skill_not": "anonymizer"},
+    {"type": "negative-control", "prompt": "Suggest a board game for four players.", "expected_skill_not": "anonymizer"}
+  ]
+}

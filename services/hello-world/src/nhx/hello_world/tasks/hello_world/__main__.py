@@ -5,7 +5,9 @@
 
 import sys
 
+from nemo_helix_plugin.tasks.logging_setup import configure_task_logging
 from nhx.hello_world.tasks.hello_world import run
 
 if __name__ == "__main__":
+    configure_task_logging()
     sys.exit(run())

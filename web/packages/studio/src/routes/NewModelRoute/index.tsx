@@ -14,7 +14,6 @@ import { FilesetPicker } from '@nemo/common/src/components/FilesetPicker';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
@@ -45,7 +44,7 @@ import {
   type CreateModelFormOutput,
   createModelFormSchema,
 } from '@studio/routes/NewModelRoute/schema';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
 import { useController, useForm } from 'react-hook-form';
@@ -130,10 +129,12 @@ export const NewModelRoute: FC = () => {
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });
     toast.success(`Model ${values.name} was created.`);
     navigate(
-      getWorkspaceBaseModelsRoute(workspace, {
-        model: values.name,
-        ...(!MODEL_DETAILS_ENABLED && { searchParams: catalogSearchParams }),
-      }),
+      MODEL_DETAILS_ENABLED
+        ? getBaseModelDetailRoute(workspace, values.name)
+        : getWorkspaceBaseModelsRoute(workspace, {
+            model: values.name,
+            searchParams: catalogSearchParams,
+          }),
       { replace: true }
     );
   };
@@ -173,9 +174,14 @@ export const NewModelRoute: FC = () => {
                       >
                         Cancel
                       </Button>
-                      <LoadingButton type="submit" loading={isSubmitting} disabled={isSubmitting}>
+                      <Button
+                        color="brand"
+                        type="submit"
+                        loading={isSubmitting}
+                        disabled={isSubmitting}
+                      >
                         Create Model
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Stack>
                 }

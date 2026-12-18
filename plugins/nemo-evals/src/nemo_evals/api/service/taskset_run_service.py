@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Caller-scoped run acceptance and stored-record reads without execution joins."""
+"""Caller-scoped run acceptance, stored-record reads and optional task telemetry."""
 
 import asyncio
 import logging
@@ -9,6 +9,7 @@ from collections.abc import Callable, Coroutine, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Any
 from urllib.parse import quote
 
@@ -31,7 +32,7 @@ from nemo_evals.api.taskset_run_schemas import (
     to_task,
 )
 from nemo_evals.config import EvaluatorConfig, HarborTaskJobsConfig, platform_config
-from nemo_evals.entities import TasksetEntity, TasksetRevisionEntity
+from nemo_evals.entities import AgentEvalResultEntity, TasksetEntity, TasksetRevisionEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.harbor.remote.preparation import (
     ImagePreparer,
@@ -58,13 +59,15 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_source,
     target_agent_identity,
 )
+from nemo_evals.jobs.attempt_tasks import snapshot_bytes
 from nemo_evals.jobs.gateway_models import open_book_notice, platform_gateway_url_override, require_closed_book_route
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_evals.taskset_runs.entities import MemberPhase
+from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunEntity
 from nemo_evals.taskset_runs.identifiers import derive_run_id
+from nemo_evals.taskset_runs.model_usage import TaskModelUsage, load_model_usage
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
@@ -86,6 +89,7 @@ from nemo_helix_plugin.config import NemoHelixConfig
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
+from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
@@ -341,6 +345,7 @@ class TasksetRunService:
         phase: MemberPhase | None,
         page: int,
         page_size: int,
+        include_model_usage: bool = False,
     ) -> Page[TasksetRunTask] | None:
         """Project one member page only after verifying its workspace-scoped parent.
 
@@ -348,6 +353,7 @@ class TasksetRunService:
             workspace: Workspace containing the run and its children.
             run_id: Public run name whose persisted entity ID scopes the members.
             phase: Optional member phase filter; None includes every phase.
+            include_model_usage: Read the merged bundle's saved model usage as the caller.
             page: One-based page number.
             page_size: Maximum records on the requested page.
 
@@ -360,8 +366,11 @@ class TasksetRunService:
         if run is None:
             return None
         result = await self._store.list_members(run, phase=phase, page=page, page_size=page_size)
+        tasks = [to_task(member) for member in result.data]
+        if include_model_usage:
+            await self._add_model_usage(run, tasks)
         return Page(
-            data=[to_task(member) for member in result.data],
+            data=tasks,
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,
@@ -443,7 +452,33 @@ class TasksetRunService:
         wait = timedelta(seconds=harbor.agent_layer_wait_seconds)
         return PlannedAgentLayers(key=agent_layer_key(agent), wait_until=self._clock() + wait)
 
-    async def get_task(self, workspace: str, run_id: str, task_index: int) -> TasksetRunTaskDetail | None:
+    async def _add_model_usage(self, run: TasksetRunEntity, tasks: list[TasksetRunTask]) -> None:
+        accepted = [task for task in tasks if task.phase == MemberPhase.SUCCEEDED and task.bundle_ref]
+        if not accepted or run.result_state != ResultState.READY:
+            return
+        try:
+            # One record and one snapshot read per page, independent of its number of tasks.
+            async with asyncio.timeout(10):
+                record = await self._entities.get(AgentEvalResultEntity, name=run.name, workspace=run.workspace)
+                snapshots = await load_model_usage(
+                    files=AsyncFilesClient.from_client(self._async_client),
+                    workspace=run.workspace,
+                    bundle_ref=record.bundle_ref,
+                )
+            for task in accepted:
+                task.model_usage = snapshots.get(str(task.task_index)) or TaskModelUsage(
+                    collection_error="snapshot_unavailable"
+                )
+        except Exception as exc:
+            logger.info("Cannot read run %s usage snapshot (%s)", run.name, type(exc).__name__)
+            for task in accepted:
+                task.model_usage = TaskModelUsage(
+                    collection_error="timeout" if isinstance(exc, TimeoutError) else "snapshot_unavailable"
+                )
+
+    async def get_task(
+        self, workspace: str, run_id: str, task_index: int, *, include_model_usage: bool = False
+    ) -> TasksetRunTaskDetail | None:
         """Read one task of a run, with its trials read from its task Job on this request.
 
         The Job is read as the caller. If the caller can't read it, the Job no longer exists or can't be reached,
@@ -462,6 +497,8 @@ class TasksetRunService:
             return None
 
         task = TasksetRunTaskDetail.model_validate(to_task(member).model_dump())
+        if include_model_usage:
+            await self._add_model_usage(run, [task])
         if member.task_job is None:
             return task
 
@@ -614,6 +651,7 @@ class TasksetRunService:
             )
             acceptance = RunAcceptance(
                 plan=plan,
+                frozen_tasks_digest=sha256(snapshot_bytes(plan.spec)).hexdigest(),
                 idempotency_key=req.idempotency_key,
                 request_digest=digest,
                 accepted_at=accepted_at,
@@ -864,6 +902,7 @@ class TasksetRunService:
                 entity_client=self._entities,
                 async_sdk=self._async_client,
                 is_local=False,
+                for_taskset_run=True,
                 # The resolver reads with service credentials; check each nested source as the caller first.
                 authorize=remember_allowed(self._authorizer),
                 defer=_never_run if dry_run else None,

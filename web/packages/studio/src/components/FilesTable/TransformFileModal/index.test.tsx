@@ -103,7 +103,7 @@ describe('TransformFileModal', () => {
     renderModal();
 
     // Messages needs an assistant turn, which nothing in this file matches.
-    await user.click(screen.getByRole('radio', { name: 'Messages' }));
+    await user.click(screen.getByRole('radio', { name: /^Messages/ }));
 
     expect(
       await screen.findByText(/must have a source before this transform can run/)
@@ -115,7 +115,7 @@ describe('TransformFileModal', () => {
     const user = userEvent.setup();
     renderModal();
 
-    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
 
     // The four source columns pass through, leaving a fifth row blank.
     expect(screen.queryByLabelText('Output key 6')).not.toBeInTheDocument();
@@ -156,7 +156,7 @@ describe('TransformFileModal', () => {
     const user = userEvent.setup();
     renderModal();
 
-    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    await user.click(screen.getByRole('radio', { name: /^Custom/ }));
     await user.type(screen.getByLabelText('Output key 1'), 'summary');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 

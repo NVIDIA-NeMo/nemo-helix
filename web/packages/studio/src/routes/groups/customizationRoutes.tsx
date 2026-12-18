@@ -3,17 +3,22 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
-import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
+import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
 import {
   gateCustomizationRoutes,
   gateModelDetailsRoutes,
-  getWorkspaceCustomizationJobListRoute,
+  getCustomizationRoute,
 } from '@studio/routes/utils';
-import type { RouteObject } from 'react-router';
+import { Navigate, type RouteObject } from 'react-router';
 
+const CustomizationLayout = lazyRoute(() =>
+  import('@studio/routes/CustomizationLayout').then((module) => ({
+    default: module.CustomizationLayout,
+  }))
+);
 const NewCustomizationRoute = lazyRoute(() =>
   import('@studio/routes/NewCustomizationRoute/index').then((module) => ({
     default: module.NewCustomizationRoute,
@@ -42,18 +47,35 @@ const ModelDetailRoute = lazyRoute(() =>
 
 export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
   {
-    path: ROUTES.workspace.newCustomizationJob,
-    element: <NewCustomizationRoute />,
+    path: ROUTES.workspace.customization,
+    element: <CustomizationLayout />,
     errorElement: <RouteErrorPanel title="Fine-tuning" />,
+    children: [
+      {
+        index: true,
+        element: <Navigate to="new" replace />,
+      },
+      {
+        path: ROUTES.workspace.newCustomizationJob,
+        element: <NewCustomizationRoute />,
+      },
+      {
+        element: <CustomizationJobListRoute />,
+        children: [
+          { path: ROUTES.workspace.customizationJobList, element: null },
+          ...(MODEL_DETAILS_ENABLED
+            ? []
+            : [
+                { path: ROUTES.workspace.modelDetail, element: null },
+                { path: ROUTES.workspace.modelAdapterDetail, element: null },
+              ]),
+        ],
+      },
+    ],
   },
   {
     path: ROUTES.workspace.newCustomizationJobScratch,
     element: <NewCustomizationFormRoute />,
-    errorElement: <RouteErrorPanel title="Fine-tuning" />,
-  },
-  {
-    path: ROUTES.workspace.customizationJobList,
-    element: <CustomizationJobListRoute />,
     errorElement: <RouteErrorPanel title="Fine-tuning" />,
   },
   {
@@ -75,6 +97,15 @@ export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
   ]),
 ]);
 
+// Every tab, not just the one the section lands on, so switching tabs never waits on a chunk.
+const preloadCustomizationPage = async () => {
+  await Promise.all([
+    CustomizationLayout.preload(),
+    NewCustomizationRoute.preload(),
+    CustomizationJobListRoute.preload(),
+  ]);
+};
+
 const NavIcon = ENTITY_ICONS.customModels;
 
 export const getCustomizationSideNavItems = (workspace: string) =>
@@ -84,8 +115,8 @@ export const getCustomizationSideNavItems = (workspace: string) =>
           id: 'custom-models',
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Fine-tuning',
-          href: getWorkspaceCustomizationJobListRoute(workspace),
-          prefetch: CustomizationJobListRoute.preload,
+          href: getCustomizationRoute(workspace),
+          prefetch: preloadCustomizationPage,
         },
       ]
     : [];

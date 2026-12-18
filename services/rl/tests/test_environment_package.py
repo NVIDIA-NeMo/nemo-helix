@@ -64,13 +64,22 @@ def test_write_adapter_package_layout(tmp_path: Path) -> None:
     wheels = tmp_path / "src_wheels"
     wheels.mkdir()
     (wheels / "fake-1.0.0-py3-none-any.whl").write_bytes(b"PK\x03\x04")
+    pool = tmp_path / "src_pool"
+    pool.mkdir()
+    (pool / "VENDORED_SERVER_LOCKS.txt").write_text("simple_agent\n", encoding="utf-8")
+    (pool / "fake-0.9.tar.gz").write_bytes(b"x")
 
     env_root = tmp_path / "env"
     manifest = write_adapter_wheels_package(
         out_dir=env_root,
         hub_id="primeintellect/ascii-tree",
         wheels_src=wheels,
+        server_wheels_src=pool,
     )
+    assert sorted(p.name for p in (env_root / "server-wheels").iterdir()) == [
+        "VENDORED_SERVER_LOCKS.txt",
+        "fake-0.9.tar.gz",
+    ]
     assert (env_root / "nemo-environment.yaml").is_file()
     assert (env_root / "configs" / "verifiers_agent.yaml").is_file()
     assert list((env_root / "wheels").glob("*.whl"))

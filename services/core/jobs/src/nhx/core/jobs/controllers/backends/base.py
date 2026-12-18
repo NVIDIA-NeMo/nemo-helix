@@ -106,9 +106,36 @@ RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset
     }
 )
 
-RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES | {
-    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
-}
+NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"
+NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH"
+NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT"
+
+JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
+
+
+def job_runtime_service_url_envvar(service_name: str) -> str:
+    """Return the env var name a job runtime reads for a platform service's URL."""
+    return f"NHX_{service_name.upper()}_URL"
+
+
+# Platform endpoints the backends inject (``get_job_runtime_shared_envvars``, ``to_shared_envvars`` and the
+# launcher OTLP logs settings). The launcher sends the step's credentials to these, so a step must not override them.
+RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset(
+    {
+        "NHX_BASE_URL",
+        "NHX_ADVERTISED_BASE_URL",
+        *(job_runtime_service_url_envvar(service_name) for service_name in JOB_RUNTIME_SERVICE_NAMES),
+        NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
+    }
+)
+
+RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = (
+    RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES
+    | {NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR}
+)
 
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
     "NEMO_WORKLOAD_",
@@ -142,12 +169,6 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             JOB_LOGS_ENDPOINT_ENVVAR,
             # Platform shared envvars (to_shared_envvars with NHX_ prefix)
             NHX_CONFIG_WARNINGS_DISABLED_ENV_VAR,
-            "NHX_AUTH_URL",
-            "NHX_BASE_URL",
-            "NHX_JOBS_URL",
-            "NHX_FILES_URL",
-            "NHX_MODELS_URL",
-            "NHX_SECRETS_URL",
         }
     )
     | RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
@@ -200,11 +221,6 @@ def validate_step_environment(environment: Iterable[HelixJobEnvironmentVariable]
     )
     if unsafe:
         raise ValueError(f"{source} must not contain '=' or NUL: {unsafe}")
-
-
-NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT"
-NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH"
-NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR = "NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT"
 
 
 @dataclass(frozen=True)
@@ -263,7 +279,6 @@ class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
 _DEFAULT_TASK_IMAGE_NAME = "nhx-tasks"
 # The platform API image ships the jobs-launcher at the default launcher_tool_path.
 _DEFAULT_LAUNCHER_IMAGE_NAME = "nhx-api"
-JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
 
 
 def resolve_task_image(container_image: str | None, default_task_image: str | None) -> str:
@@ -381,7 +396,7 @@ def get_job_runtime_shared_envvars(
     envvars = {"NHX_BASE_URL": base_url}
     for service_name in JOB_RUNTIME_SERVICE_NAMES:
         service_url = platform_config.service_discovery.get(service_name) or base_url
-        envvars[f"NHX_{service_name.upper()}_URL"] = _replace_loopback_address(
+        envvars[job_runtime_service_url_envvar(service_name)] = _replace_loopback_address(
             service_url,
             effective_loopback_address,
         )
@@ -446,7 +461,7 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
     @abstractmethod
     def shutdown(self): ...
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         """Delete a job's persistent storage. Backends with durable storage override this.
 
         Return True once the storage is gone, and False while its removal is still running, so the
@@ -464,16 +479,25 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
             step: The job step containing the environment variable reference.
         Returns:
             The environment variable to create to inform the job which secrets to fetch.
-            It has the format "ENV_VAR1=workspace/secret_name1,ENV_VAR2=workspace/secret_name2".
+            It has the format "ENV_VAR1=workspace/secret_name1#secret_id1,ENV_VAR2=workspace/secret_name2#secret_id2",
+            with the workspace and name percent-encoded, where each ID is the one the Jobs service recorded when it authorized the job, so the fetcher can refuse a
+            Secret deleted and created again under the name. The ID is empty for the environment-backed default NGC
+            API key. A Secret with no recorded ID (a step authorized before IDs were recorded) has no ``#``, and the
+            fetcher refuses it.
         """
-        env_var_str = ""
-        for envvar in (step.step_spec.environment or []) if step.step_spec else []:
+        if step.step_spec is None:
+            return ""
+        entries: list[str] = []
+        for envvar in step.step_spec.environment or []:
             if envvar.from_secret is not None:
-                if env_var_str != "":
-                    env_var_str += ","
                 secret_ref = parse_entity_ref(envvar.from_secret.name, default_workspace=step.workspace)
-                env_var_str += f"{envvar.name}={secret_ref.workspace}/{secret_ref.name}"
-        return env_var_str
+                key = f"{secret_ref.workspace}/{secret_ref.name}"
+                binding = f"#{step.step_spec.secret_ids[key] or ''}" if key in step.step_spec.secret_ids else ""
+                # Encoded, a configured name's ',', '=', '/', '#', spaces and '$' cannot shift the format's
+                # boundaries or be expanded by Kubernetes in the container's environment.
+                reference = f"{quote(secret_ref.workspace, safe='')}/{quote(secret_ref.name, safe='')}"
+                entries.append(f"{envvar.name}={reference}{binding}")
+        return ",".join(entries)
 
     def get_step(self, job: str, step_name: str, workspace: str, attempt_id: str | None = None) -> HelixJobStepResponse:
         """Fetch the latest state of a job step via the typed Jobs client."""

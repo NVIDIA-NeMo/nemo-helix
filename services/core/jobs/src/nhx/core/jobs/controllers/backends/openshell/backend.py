@@ -10,6 +10,12 @@ the platform never has to reach into the sandbox after creation. The sandbox's
 main-process exit code is the job's exit code: ``Completed`` maps to
 ``COMPLETED``, a nonzero ``exit_code`` to ``ERROR``.
 
+With workload token exchange enabled, Helix refuses the creator identity
+headers a sandbox would otherwise send. Each step then gets a workload
+delegation whose proof goes only to the gateway's credential driver. The
+gateway injects the creator's delegated access token on egress to Helix, and
+the sandbox holds a placeholder that is useless anywhere else.
+
 The channel/policy/launch code is a separate copy from the deployments plugin's
 OpenShell backend, so the jobs service does not depend on that plugin.
 """
@@ -22,6 +28,7 @@ import hashlib
 import importlib.metadata
 import logging
 import os
+import shlex
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -31,6 +38,18 @@ from urllib.parse import urlsplit, urlunsplit
 
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.auth import platform_auth_enabled
+from nemo_helix_plugin.auth.workload_delegations import (
+    WorkloadDelegationAlreadyActiveError,
+    WorkloadDelegationEntity,
+    WorkloadDelegationScope,
+    docker_delegation_name,
+)
+from nemo_helix_plugin.auth.workload_identity import (
+    WorkloadIdentityConfigError,
+    build_docker_opaque_workload_delegation,
+    get_workload_delegation_audience,
+    is_workload_identity_token_exchange_enabled,
+)
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.jobs.constants import (
@@ -46,7 +65,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider, GPUExecutionProvider
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
-from nemo_helix_plugin.openshell.types import GatewayWorkload, ProviderAccessRevoked
+from nemo_helix_plugin.openshell.types import PLATFORM_ACCESS_TOKEN_ENV, GatewayWorkload, ProviderAccessRevoked
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.auth import AuthContext
 from nhx.common.config import get_platform_config, nhx_user_data_dir
@@ -96,6 +115,7 @@ from nhx.core.jobs.controllers.backends.openshell.policy import (
     layer_policy_dict,
     load_policy_dict,
 )
+from nhx.core.jobs.controllers.backends.workload_tokens import create_authenticated_workload_delegation_store
 
 _OPENSHELL_IMPORT_ERROR: ImportError | None = None
 try:
@@ -103,7 +123,11 @@ try:
     from grpc import ssl_channel_credentials
     from grpc.aio import insecure_channel as aio_insecure_channel
     from grpc.aio import secure_channel as aio_secure_channel
-    from nemo_helix_plugin.openshell.isolation import restricted_platform_policy, validate_provider_environment
+    from nemo_helix_plugin.openshell.isolation import (
+        bind_platform_access,
+        restricted_platform_policy,
+        validate_provider_environment,
+    )
     from nhx.core.jobs.controllers.backends.openshell.sandbox_client import JobsSandboxClient
     from openshell import SandboxError, TlsConfig
     from openshell._proto import openshell_pb2 as pb
@@ -139,6 +163,16 @@ _DEFAULT_ENTRYPOINT = ("nemo-helix",)
 _TASK_STORAGE_PATH = "/tmp"
 _CONFIG_STORAGE_PATH = "/tmp/nhx-job-config"
 _STEP_CONFIG_FILE_PATH = f"{_CONFIG_STORAGE_PATH}/{NEMO_JOB_STEP_CONFIG_FILE_NAME}"
+
+# Where the launcher and task SDKs read their bearer in workload token mode
+# (NHX_ACCESS_TOKEN_FILE). It holds the gateway placeholder, never a Helix credential.
+_PLATFORM_ACCESS_TOKEN_FILE = "/tmp/nhx-platform-access/token"
+
+# Sandbox label naming the step's workload delegation. A lookup hint only: the
+# delegation record and the gateway's sandbox ID decide ownership.
+WORKLOAD_DELEGATION_ID_LABEL = "nhx.nvidia.com/workload_delegation_id"
+
+_TERMINAL_STATUSES = (HelixJobStatus.COMPLETED, HelixJobStatus.ERROR, HelixJobStatus.CANCELLED)
 
 # The step executors this backend is registered for (see backends.registry).
 OpenShellExecutionProvider: TypeAlias = CPUExecutionProvider | GPUExecutionProvider
@@ -180,6 +214,31 @@ def _rewrite_platform_urls(env: dict[str, str], egress: OpenShellJobEgressConfig
         port = egress.port or parsed.port
         netloc = egress.host if port is None else f"{egress.host}:{port}"
         env[key] = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def _platform_access_command(command: list[str]) -> list[str]:
+    """Write the gateway placeholder where the launcher reads its bearer, then exec *command*.
+
+    The wrapper execs, so the launcher remains the sandbox's main process and its
+    exit code is the job's. A missing placeholder fails the step before it runs.
+    The restrictive umask is confined to a subshell so the step keeps its own.
+    """
+    placeholder = f'"${PLATFORM_ACCESS_TOKEN_ENV}"'
+    token_file = shlex.quote(_PLATFORM_ACCESS_TOKEN_FILE)
+    script = (
+        f"[ -n {placeholder} ] || {{ echo 'Platform access placeholder is missing' >&2; exit 1; }}; "
+        f"( umask 077 && mkdir -p {shlex.quote(os.path.dirname(_PLATFORM_ACCESS_TOKEN_FILE))} "
+        f'&& printf %s {placeholder} > {token_file} ) && exec "$@"'
+    )
+    return ["/bin/sh", "-c", script, "nhx-platform-access", *command]
+
+
+def _is_bearer_safe_url(url: str | None) -> bool:
+    """Whether the Helix clients will send a bearer there: HTTPS, or loopback HTTP."""
+    parsed = urlsplit(url or "")
+    return parsed.scheme == "https" or (
+        parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    )
 
 
 def _sandbox_name(workspace: str, job: str, attempt_id: str, step: str) -> str:
@@ -252,6 +311,7 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         self._client = self._create_client()
         self._policy = self._build_executor_policy()
         self._jobs_controller_instance_id = _resolve_jobs_controller_instance_id()
+        self._workload_delegation_store = create_authenticated_workload_delegation_store(self._nemo_client)
         # Set while the gateway answers UNIMPLEMENTED, so the cleanup sweep (every few seconds) reports an
         # unsupported gateway once rather than on every sweep, and reports again when it recovers.
         self._gateway_unsupported = False
@@ -351,6 +411,13 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                     "message": "OpenShell secrets require gateway provider bindings; process-env injection is not supported."
                 },
             )
+        try:
+            platform_access = self._platform_access_required()
+        except WorkloadIdentityConfigError:
+            return JobUpdate(
+                status=HelixJobStatus.ERROR,
+                status_details={"message": "Could not resolve the platform auth configuration."},
+            )
         platform_config = get_platform_config()
 
         env = dict(self._execution_profile_config.env)
@@ -386,8 +453,11 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         )
 
         # Set auth context env vars so the launcher and the workload can make
-        # authenticated API calls on behalf of the job creator.
-        if step.auth_context:
+        # authenticated API calls on behalf of the job creator. With workload
+        # token exchange they send the gateway placeholder as their bearer instead.
+        if platform_access:
+            env["NHX_ACCESS_TOKEN_FILE"] = _PLATFORM_ACCESS_TOKEN_FILE
+        elif step.auth_context:
             auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
             env.update(auth_context.to_principal().get_env_var())
 
@@ -429,6 +499,18 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         sandbox_command = [launcher, "run", "--fetch-step-config", "--"] + entrypoint + command
 
         sandbox_name = _sandbox_name(step.workspace, step.job, step.attempt_id, step.name)
+        if platform_access:
+            problem = self._platform_access_problem(step, env)
+            if problem is not None:
+                return JobUpdate(status=HelixJobStatus.ERROR, status_details={"message": problem})
+            # An earlier schedule may have created this attempt's sandbox without its
+            # PENDING update being saved. Never mint a second proof for it.
+            existing = self._existing_sandbox(sandbox_name)
+            if isinstance(existing, JobUpdate):
+                return existing
+            if existing is not None:
+                return self._adopt_existing_sandbox(step, existing)
+            sandbox_command = _platform_access_command(sandbox_command)
         labels = {
             **self._base_controller_labels(),
             JOB_WORKSPACE_ID_LABEL: step.workspace,
@@ -495,9 +577,48 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                     status=HelixJobStatus.ERROR, status_details={"message": "Gateway provider provisioning failed."}
                 )
 
+        delegation_id: str | None = None
+        if platform_access:
+            assert egress is not None
+            try:
+                delegation, proof = self._build_workload_delegation(step)
+                delegation_id = self._workload_delegation_store.register(
+                    delegation, require_opaque_subject_token_hash=True
+                ).id
+            except WorkloadDelegationAlreadyActiveError:
+                # Another schedule of this attempt holds the grant. It is never replaced.
+                return JobUpdate(
+                    status=HelixJobStatus.ERROR,
+                    status_details={"message": "A workload delegation is already active for this step attempt."},
+                )
+            except Exception:
+                logger.warning("Workload delegation registration failed for job step %s", step.id)
+                return JobUpdate(
+                    status=HelixJobStatus.ERROR,
+                    status_details={"message": "Workload delegation registration failed."},
+                )
+            try:
+                provider = asyncio.run(self._prepare_platform_access(step, sandbox_name, proof))
+                spec.policy.CopyFrom(
+                    bind_platform_access(spec.policy, host=egress.host, port=egress.port, provider=provider)
+                )
+                spec.providers.append(provider)
+            except Exception:
+                # RPC errors can carry the registration ticket, which holds the proof.
+                logger.warning("Platform access provisioning failed for job step %s", step.id)
+                self._abandon_platform_access(step, sandbox_name, delegation_id, reason="provisioning failure")
+                return JobUpdate(
+                    status=HelixJobStatus.ERROR, status_details={"message": "Platform access provisioning failed."}
+                )
+            labels[WORKLOAD_DELEGATION_ID_LABEL] = delegation_id
+
         try:
-            self._client.create(workspace=self._workspace, spec=spec, name=sandbox_name, labels=labels)
+            created = self._client.create(workspace=self._workspace, spec=spec, name=sandbox_name, labels=labels)
         except grpc.RpcError as exc:
+            if delegation_id is not None:
+                # The request may have succeeded remotely. Dropping the grant leaves such a
+                # sandbox without Helix access; the cleanup sweep deletes it with its provider.
+                self._abandon_platform_access(step, sandbox_name, delegation_id, reason="sandbox creation failure")
             # The name is unique per attempt, so an existing sandbox is this attempt's own
             # (created by an earlier schedule whose PENDING update was not persisted).
             if _rpc_code(exc) == grpc.StatusCode.ALREADY_EXISTS:
@@ -515,7 +636,21 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                 status_details={"message": f"CreateSandbox failed: {_rpc_detail(exc)}"},
             )
         except SandboxError as exc:
+            if delegation_id is not None:
+                self._abandon_platform_access(step, sandbox_name, delegation_id, reason="sandbox creation failure")
             return JobUpdate(status=HelixJobStatus.ERROR, status_details={"message": f"CreateSandbox failed: {exc}"})
+
+        if delegation_id is not None:
+            try:
+                self._workload_delegation_store.bind_docker_container(delegation_id, created.id)
+            except Exception:
+                logger.warning("Could not bind the workload delegation for job step %s to its sandbox", step.id)
+                self._delete_sandbox_best_effort(sandbox_name)
+                self._abandon_platform_access(step, sandbox_name, delegation_id, reason="sandbox binding failure")
+                return JobUpdate(
+                    status=HelixJobStatus.ERROR,
+                    status_details={"message": "Could not bind the workload delegation to its sandbox."},
+                )
 
         return JobUpdate(
             status=HelixJobStatus.PENDING,
@@ -540,6 +675,12 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         return 1
 
     def sync(self, step: HelixJobStepWithContext) -> JobUpdate:
+        update = self._sync_sandbox(step)
+        if update.status in _TERMINAL_STATUSES:
+            self._release_workload_delegation(step)
+        return update
+
+    def _sync_sandbox(self, step: HelixJobStepWithContext) -> JobUpdate:
         sandbox_name = _sandbox_name(step.workspace, step.job, step.attempt_id, step.name)
         step_status = HelixJobStatus(getattr(step.status, "value", step.status))
         try:
@@ -632,32 +773,33 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         if status == HelixJobStatus.PENDING and step_status == HelixJobStatus.ACTIVE:
             status = HelixJobStatus.ACTIVE
         credentials = self._executor_config.gateway_credentials
-        if (
+        renewing = (
             credentials is not None
             and credentials.renewal_mode == "helix"
-            and step.step_spec is not None
-            and step.step_spec.gateway_providers
             and step_status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
             and phase in (pb.SANDBOX_PHASE_PROVISIONING, pb.SANDBOX_PHASE_READY)
-        ):
+        )
+        # Secret providers and platform access renew independently: losing one must not lapse the other.
+        problems: list[str] = []
+        if renewing and step.step_spec is not None and step.step_spec.gateway_providers:
             try:
                 asyncio.run(self._prepare_providers(step, sandbox_name, renew=True))
             except ProviderAccessRevoked:
-                return JobUpdate(
-                    status=status,
-                    status_details={
-                        "message": "Gateway provider access was removed. Start a new workload to restore access."
-                    },
-                )
+                problems.append("Gateway provider access was removed. Start a new workload to restore access.")
             except Exception:
                 # RPC errors can contain registration tickets. Keep public status
                 # and logs generic; the next reconcile retries without extending expiry.
                 logger.warning("Gateway credential renewal failed for job step %s; retrying.", step.id)
-                return JobUpdate(
-                    status=status,
-                    status_details={"message": "Gateway credential renewal failed; retrying. Credentials may expire."},
-                )
-        return JobUpdate(status=status, status_details={"message": f"Sandbox phase {phase_name}"})
+                problems.append("Gateway credential renewal failed; retrying. Credentials may expire.")
+        if renewing and WORKLOAD_DELEGATION_ID_LABEL in sandbox.metadata.labels:
+            try:
+                asyncio.run(self._renew_platform_access(step, sandbox_name))
+            except ProviderAccessRevoked:
+                problems.append("Platform access was removed. Start a new workload to restore access.")
+            except Exception:
+                logger.warning("Platform access renewal failed for job step %s; retrying.", step.id)
+                problems.append("Platform access renewal failed; retrying. Helix access may lapse.")
+        return JobUpdate(status=status, status_details={"message": " ".join(problems) or f"Sandbox phase {phase_name}"})
 
     def _sync_ttl_exceeded(self, step: HelixJobStepWithContext, step_status: HelixJobStatus, phase: int) -> int | None:
         """The exceeded TTL in seconds for a non-terminal sandbox, or None."""
@@ -754,8 +896,201 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
 
     # --- helpers ---
 
+    # --- workload delegation ---
+
+    @staticmethod
+    def _platform_access_required() -> bool:
+        """Whether sandboxes must reach Helix with a gateway-injected delegated token.
+
+        With workload token exchange enabled Helix refuses trusted identity
+        headers, so there is no other way for a sandbox to authenticate.
+        """
+        return platform_auth_enabled() and is_workload_identity_token_exchange_enabled()
+
+    def _platform_access_problem(self, step: HelixJobStepWithContext, env: dict[str, str]) -> str | None:
+        """Why this step cannot get delegated Helix access, checked before anything is created."""
+        credentials = self._executor_config.gateway_credentials
+        egress = self._executor_config.platform_egress
+        if step.auth_context is None:
+            return "Workload token exchange requires the job creator's auth context."
+        if credentials is None or credentials.platform_profile is None or egress is None:
+            return (
+                "Workload token exchange on OpenShell jobs requires gateway_credentials.platform_profile "
+                "and platform egress."
+            )
+        if not credentials.credential_refresh_verified:
+            # The delegated token lives for minutes. A gateway that does not refresh it cuts the step off mid-run.
+            return (
+                "Workload token exchange on OpenShell jobs requires gateway_credentials.credential_refresh_verified: "
+                "verify that the selected renewal_mode refreshes expiring credentials on this gateway."
+            )
+        if egress.tls == "skip":
+            return "Workload token exchange requires TLS inspection on the platform egress endpoint."
+        if not _is_bearer_safe_url(env.get("NHX_BASE_URL")):
+            return "Workload token exchange requires an HTTPS platform URL for OpenShell sandboxes."
+        return None
+
+    def _existing_sandbox(self, sandbox_name: str) -> pb.Sandbox | JobUpdate | None:
+        try:
+            return self._client.get_sandbox(sandbox_name, workspace=self._workspace)
+        except grpc.RpcError as exc:
+            if _rpc_code(exc) == grpc.StatusCode.NOT_FOUND:
+                return None
+            return JobUpdate(
+                status=HelixJobStatus.ERROR, status_details={"message": f"GetSandbox failed: {_rpc_detail(exc)}"}
+            )
+
+    def _step_delegation(self, step: HelixJobStepWithContext) -> WorkloadDelegationEntity | None:
+        """This step attempt's grant, identified by the IDs Helix stored on it."""
+        grant = self._workload_delegation_store.get(
+            docker_delegation_name(
+                workload_workspace=step.workspace, job_id=step.job, attempt_id=step.attempt_id, step_id=step.id
+            )
+        )
+        if grant is None or (grant.workload_workspace, grant.job_id, grant.attempt_id, grant.step_id) != (
+            step.workspace,
+            step.job,
+            step.attempt_id,
+            step.id,
+        ):
+            return None
+        return grant
+
+    def _adopt_existing_sandbox(self, step: HelixJobStepWithContext, sandbox: pb.Sandbox) -> JobUpdate:
+        """Continue with a sandbox an earlier schedule of this attempt created.
+
+        The sandbox label is only a hint. The grant must be this step's own,
+        active, and either bound to this sandbox ID or still unbound because the
+        create response was lost; then it is bound now.
+        """
+        name, sandbox_id = sandbox.metadata.name, sandbox.metadata.id
+        failure = JobUpdate(
+            status=HelixJobStatus.ERROR,
+            status_details={"message": f"Sandbox {name} exists without this step's workload delegation."},
+        )
+        try:
+            grant = self._step_delegation(step)
+            if (
+                grant is None
+                or not grant.is_active()
+                or sandbox.metadata.labels.get(WORKLOAD_DELEGATION_ID_LABEL) != grant.id
+                or grant.docker_container_id not in (None, sandbox_id)
+            ):
+                return failure
+            if grant.docker_container_id is None:
+                self._workload_delegation_store.bind_docker_container(grant.id, sandbox_id)
+        except Exception:
+            logger.warning("Could not verify the workload delegation of sandbox %s", name)
+            return failure
+        return JobUpdate(
+            status=HelixJobStatus.PENDING,
+            status_details={"message": f"Sandbox {name} already exists; awaiting READY"},
+        )
+
+    def _build_workload_delegation(self, step: HelixJobStepWithContext) -> tuple[WorkloadDelegationEntity, str]:
+        if step.auth_context is None:
+            raise ValueError("A workload delegation requires the job creator's auth context.")
+        return build_docker_opaque_workload_delegation(
+            scope=WorkloadDelegationScope(
+                workload_workspace=step.workspace, workload_kind="job", workload_instance_id=step.job
+            ),
+            workload_audience=get_workload_delegation_audience(),
+            workload_generation=f"{step.attempt_id}/{step.id}",
+            job_id=step.job,
+            attempt_id=step.attempt_id,
+            step_id=step.id,
+            auth_context=PluginAuthContext.model_validate(
+                step.auth_context.model_dump(mode="python", exclude_none=True)
+            ),
+            ttl_seconds_active=step_ttl_seconds_active(step, self._execution_profile_config.ttl_seconds_active),
+        )
+
+    @staticmethod
+    def _gateway_workload(step: HelixJobStepWithContext) -> GatewayWorkload:
+        return GatewayWorkload(
+            kind="job",
+            workspace=step.workspace,
+            name=step.job,
+            id=step.id,
+            attempt_id=step.attempt_id,
+            step_name=step.name,
+        )
+
+    async def _prepare_platform_access(self, step: HelixJobStepWithContext, sandbox_name: str, proof: str) -> str:
+        context = PluginAuthContext.model_validate(step.auth_context.model_dump()) if step.auth_context else None
+        async with self._provider_provisioner() as provisioner:
+            return await provisioner.prepare_platform_access(
+                workload_workspace=step.workspace,
+                workload_id=sandbox_name,
+                workload=self._gateway_workload(step),
+                auth_context=context,
+                proof=proof,
+            )
+
+    async def _renew_platform_access(self, step: HelixJobStepWithContext, sandbox_name: str) -> None:
+        context = PluginAuthContext.model_validate(step.auth_context.model_dump()) if step.auth_context else None
+        async with self._provider_provisioner() as provisioner:
+            await provisioner.renew_platform_access(
+                workload_workspace=step.workspace,
+                workload_id=sandbox_name,
+                workload=self._gateway_workload(step),
+                auth_context=context,
+            )
+
+    def _abandon_platform_access(
+        self, step: HelixJobStepWithContext, sandbox_name: str, delegation_id: str, *, reason: str
+    ) -> None:
+        """Drop the grant this schedule registered, by its exact ID, and its provider."""
+        try:
+            self._workload_delegation_store.revoke_by_id(delegation_id)
+        except Exception:
+            # The delegation sweep retries once the attempt is terminal.
+            logger.warning(
+                "Failed to revoke workload delegation after %s",
+                reason,
+                extra={"delegation_id": delegation_id, "job": step.job, "step": step.name},
+            )
+        try:
+            asyncio.run(self._cleanup_providers(step.workspace, sandbox_name))
+        except Exception:
+            logger.warning("Provider cleanup failed for job step %s; the cleanup sweep retries.", step.id)
+
+    def _release_workload_delegation(self, step: HelixJobStepWithContext) -> None:
+        """Delete a finished step's grant so its proof stops exchanging.
+
+        Looks the grant up from Helix's own record of this attempt and deletes
+        that exact ID. A grant bound to a sandbox other than the one now holding
+        this attempt's name is left alone. Failures are retried by the job
+        delegation sweep.
+        """
+        try:
+            grant = self._step_delegation(step)
+            if grant is None:
+                return
+            if grant.docker_container_id is not None:
+                sandbox_name = _sandbox_name(step.workspace, step.job, step.attempt_id, step.name)
+                try:
+                    sandbox_id = self._client.get_sandbox(sandbox_name, workspace=self._workspace).metadata.id
+                except grpc.RpcError as exc:
+                    if _rpc_code(exc) != grpc.StatusCode.NOT_FOUND:
+                        raise
+                    sandbox_id = None
+                if sandbox_id is not None and sandbox_id != grant.docker_container_id:
+                    logger.warning(
+                        "Workload delegation is bound to another sandbox; leaving it in place",
+                        extra={"delegation_id": grant.id, "job": step.job, "step": step.name},
+                    )
+                    return
+            self._workload_delegation_store.revoke_by_id(grant.id)
+        except Exception:
+            logger.warning(
+                "Failed to release workload delegation for job step %s; the delegation sweep retries.", step.id
+            )
+
     def _cleanup_step_providers(self, step: HelixJobStepWithContext, sandbox_name: str) -> bool:
-        if step.step_spec is None or not step.step_spec.gateway_providers:
+        credentials = self._executor_config.gateway_credentials
+        has_providers = step.step_spec is not None and bool(step.step_spec.gateway_providers)
+        if not has_providers and (credentials is None or credentials.platform_profile is None):
             return True
         try:
             asyncio.run(self._cleanup_providers(step.workspace, sandbox_name))

@@ -641,7 +641,7 @@ def test_history_list_excludes_disk_only_sessions_but_direct_get_remains_availab
         "first prompt",
         "default",
         "https://studio.test/studio",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
     )
     history.write_text(
         "\n".join(
@@ -1103,11 +1103,12 @@ def test_mcp_tools_list_includes_feature_flag_enabled_destinations(monkeypatch: 
     assert "chat with or try a model" in studio_link_tool["description"]
 
 
-def test_assistant_studio_flag_enables_assistant_and_dashboard_destinations():
+def test_assistant_studio_flag_does_not_enable_a_dashboard_or_assistant_page_destination():
+    """The assistant is a floating panel, so it has no page of its own to link to."""
     enabled_destinations = studio_links.enabled_destinations({"assistant_studio_enabled": True})
 
-    assert "assistant" in enabled_destinations
-    assert "dashboard" in enabled_destinations
+    assert "assistant" not in enabled_destinations
+    assert "dashboard" not in enabled_destinations
 
 
 def test_evals_feature_flags_gate_assistant_destinations():
@@ -1119,7 +1120,7 @@ def test_evals_feature_flags_gate_assistant_destinations():
 
 
 def test_dashboard_destination_follows_the_sandbox_dashboard_flag():
-    """Studio's DASHBOARD_ROUTE_ENABLED also opens /dashboard for the sandbox variant alone."""
+    """Studio's DASHBOARD_ROUTE_ENABLED is the sandbox dashboard flag."""
     enabled_destinations = studio_links.enabled_destinations({"dashboard_sandbox_enabled": True})
 
     assert "dashboard" in enabled_destinations
@@ -1130,7 +1131,7 @@ def test_build_studio_system_prompt_preserves_empty_enabled_destinations():
     prompt = assistant._build_studio_system_prompt(
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -1144,7 +1145,7 @@ def test_build_studio_system_prompt_includes_message_summary_contract():
     prompt = assistant._build_studio_system_prompt(
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -1179,7 +1180,7 @@ def test_build_assistant_system_prompt_uses_assistant_identity():
         str(uuid.uuid4()),
         "default",
         "https://studio.test",
-        "/workspaces/default/dashboard/assistant",
+        "/workspaces/default/dashboard",
         {},
     )
 
@@ -2063,7 +2064,7 @@ def test_platform_route_stream_uses_deployed_assistant(monkeypatch: pytest.Monke
             "message": "hello",
             "workspace": "default",
             "studio_base_url": "https://studio.test/studio",
-            "studio_pathname": "/workspaces/default/dashboard/assistant",
+            "studio_pathname": "/workspaces/default/dashboard",
         },
     )
 
@@ -2079,7 +2080,7 @@ def test_platform_route_stream_uses_deployed_assistant(monkeypatch: pytest.Monke
     assert captured["message"] == "hello"
     assert "Current Studio workspace: default" in captured["studio_system_prompt"]
     assert "Studio UI base URL: https://studio.test/studio" in captured["studio_system_prompt"]
-    assert "Current Studio route path: /workspaces/default/dashboard/assistant" in captured["studio_system_prompt"]
+    assert "Current Studio route path: /workspaces/default/dashboard" in captured["studio_system_prompt"]
     assert "you MUST call select_agent" in captured["studio_system_prompt"]
     assert "you MUST call select_model" in captured["studio_system_prompt"]
     # The options-picker directive is present and rewritten to the deployed agent's tool name.
@@ -2175,7 +2176,7 @@ def test_platform_route_stream_infers_studio_url_from_browser_headers(monkeypatc
         headers={
             "host": "attacker.example",
             "origin": "https://studio.example.com",
-            "referer": "https://studio.example.com/workspaces/default/dashboard/assistant",
+            "referer": "https://studio.example.com/workspaces/default/dashboard",
         },
     )
 
@@ -2185,7 +2186,7 @@ def test_platform_route_stream_infers_studio_url_from_browser_headers(monkeypatc
     )
     assert captured["message"] == "can you give me a link to it?"
     assert "Studio UI base URL: https://studio.example.com" in captured["studio_system_prompt"]
-    assert "Current Studio route path: /workspaces/default/dashboard/assistant" in captured["studio_system_prompt"]
+    assert "Current Studio route path: /workspaces/default/dashboard" in captured["studio_system_prompt"]
 
 
 def test_assistant_url_uses_only_configured_base_url(monkeypatch: pytest.MonkeyPatch):
@@ -2755,3 +2756,162 @@ async def test_invoke_assistant_emits_a_repeated_reasoning_step_once(monkeypatch
         blocks.extend(json.loads(payload)["message"]["content"])
     reasoning_blocks = [b for b in blocks if b.get("type") == "reasoning"]
     assert reasoning_blocks == [{"type": "reasoning", "text": "I thought about it."}]
+
+
+def _fake_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    deployment_pages: list[list[dict[str, Any]]] | None = None,
+    deployments_error: Exception | None = None,
+    workspaces: list[str] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Fake the platform calls behind GET /v2/assistant/status; returns the requests made."""
+    requests: list[tuple[str, dict[str, Any]]] = []
+    pages = deployment_pages if deployment_pages is not None else []
+
+    class _Response:
+        def __init__(self, body: dict[str, Any]):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, headers: dict[str, str], params: dict[str, Any]):
+            del headers
+            requests.append((url, params))
+            if url.endswith("/apis/entities/v2/workspaces"):
+                data = [{"name": name} for name in (workspaces or [])]
+                return _Response({"data": data if params["page"] == 1 else [], "pagination": {"total_pages": 1}})
+            if deployments_error is not None:
+                raise deployments_error
+            index = params["page"] - 1
+            return _Response(
+                {
+                    "data": pages[index] if index < len(pages) else [],
+                    "pagination": {"total_pages": len(pages)},
+                }
+            )
+
+    monkeypatch.setattr(assistant, "AsyncClient", lambda **kwargs: _Client())
+    monkeypatch.delenv("STUDIO_ASSISTANT_NAME", raising=False)
+    return requests
+
+
+def test_assistant_status_is_available_when_the_assistant_has_a_running_deployment(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running", "name": "d1"}]],
+    )
+
+    response = service_client.get("/v2/assistant/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": True}
+    assert requests[0][0].endswith("/apis/agents/v2/workspaces/default/deployments")
+
+
+def test_assistant_status_ignores_running_deployments_of_other_agents(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "some-other-agent", "status": "running"}]])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+@pytest.mark.parametrize("status", ["pending", "starting", "failed", "deleting"])
+def test_assistant_status_requires_the_deployment_to_be_running(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch, status: str
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "nemo-studio-assistant", "status": status}]])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+def test_assistant_status_is_unavailable_with_no_deployments(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+def test_assistant_status_finds_a_running_deployment_on_a_later_page(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[
+            [{"agent": "nemo-studio-assistant", "status": "failed"}],
+            [{"agent": "nemo-studio-assistant", "status": "running"}],
+        ],
+    )
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": True}
+    assert [params["page"] for _, params in requests] == [1, 2]
+
+
+def test_assistant_status_uses_the_configured_assistant_name(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "custom-assistant", "status": "running"}]])
+    monkeypatch.setenv("STUDIO_ASSISTANT_NAME", "custom-assistant")
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": True}
+
+
+def test_assistant_status_is_unavailable_instead_of_failing_when_the_platform_errors(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployments_error=httpx.ConnectError("platform down"))
+
+    response = service_client.get("/v2/assistant/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False}
+
+
+def test_assistant_status_is_unavailable_when_the_workspace_is_not_accessible(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running"}]],
+        workspaces=["someone-elses"],
+    )
+
+    response = service_client.get("/v2/assistant/status", params={"workspace": "mine"})
+
+    assert response.json() == {"available": False}
+    assert not any(url.endswith("/deployments") for url, _ in requests)
+
+
+def test_assistant_status_checks_the_requested_workspace_and_keeps_no_session_cache(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running"}]],
+        workspaces=["team-a"],
+    )
+
+    response = service_client.get("/v2/assistant/status", params={"workspace": "team-a"})
+
+    assert response.json() == {"available": True}
+    assert any(url.endswith("/apis/agents/v2/workspaces/team-a/deployments") for url, _ in requests)
+    assert assistant._session_workspace_cache == {}
+
+
+def test_assistant_status_rejects_an_invalid_workspace_name(service_client: TestClient):
+    assert service_client.get("/v2/assistant/status", params={"workspace": "bad/name"}).status_code == 400

@@ -4,7 +4,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import { ChevronLeft } from '@nemo/icons/icons';
 import {
@@ -253,7 +252,7 @@ export const SwitchyardOptimizationForm: FC<SwitchyardOptimizationFormProps> = (
                   </Banner>
                 )}
 
-                <LoadingButton
+                <Button
                   type="submit"
                   color="brand"
                   className="w-full"
@@ -261,7 +260,7 @@ export const SwitchyardOptimizationForm: FC<SwitchyardOptimizationFormProps> = (
                   disabled={!!blockingReason || isSubmitting}
                 >
                   Run optimization
-                </LoadingButton>
+                </Button>
               </Stack>
             </Card>
           </Grid>

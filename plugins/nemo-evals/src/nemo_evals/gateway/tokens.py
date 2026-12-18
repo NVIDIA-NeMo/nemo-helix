@@ -39,6 +39,7 @@ class TrialClaims(ModelPolicy):
     kind: Literal["trial"] = "trial"
     session: str = Field(min_length=1, max_length=256, description="The trial's Intake session.")
     intake_workspace: str = Field(min_length=1, max_length=256)
+    job_attempt_id: str | None = Field(default=None, min_length=1, max_length=256)
     evaluation: str | None = Field(default=None, max_length=256)
     task: str | None = Field(default=None, max_length=256)
 

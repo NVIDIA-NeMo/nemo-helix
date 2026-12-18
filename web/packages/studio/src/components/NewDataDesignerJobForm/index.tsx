@@ -3,7 +3,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useDataDesignerCreateJob } from '@nemo/sdk/generated/data-designer/data-designer';
 import type { CreateJobRequest as DataDesignerJobRequest } from '@nemo/sdk/generated/data-designer/schema';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
@@ -30,7 +30,7 @@ import {
 } from '@studio/routes/utils';
 import { type FC, useCallback, useEffect, useMemo } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { z } from 'zod';
 
 export type { DataDesignerModelOption };
@@ -252,17 +252,19 @@ export const NewDataDesignerJobForm: FC = () => {
                 Cancel
               </Button>
               <Flex gap="density-md">
-                <LoadingButton
+                <Button
+                  color="brand"
                   type="button"
                   kind="secondary"
                   onClick={runPreview}
                   loading={isPreviewing}
+                  disabled={isPreviewing}
                 >
                   Preview
-                </LoadingButton>
-                <LoadingButton type="submit" color="brand" loading={isSubmitting}>
+                </Button>
+                <Button type="submit" color="brand" loading={isSubmitting} disabled={isSubmitting}>
                   Create Job
-                </LoadingButton>
+                </Button>
               </Flex>
             </Flex>
           }

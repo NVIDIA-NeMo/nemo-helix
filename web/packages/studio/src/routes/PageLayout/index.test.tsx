@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   signOut: vi.fn(),
   workspace: undefined as string | undefined,
   paletteMounts: 0,
+  bannerMounts: 0,
 }));
 
 vi.mock('@studio/constants/environment', async (importOriginal) => ({
@@ -36,6 +37,22 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider'
   AssistantChatProvider: ({ children }: { children: ReactNode }) => children,
 }));
 
+// The provider above is a pass-through, so the real launcher would have no chat context to read.
+vi.mock('@studio/components/HelixAssistant', () => ({ HelixAssistant: () => null }));
+vi.mock('@studio/components/HelixAssistant/AssistantAvailabilityGate', () => ({
+  AssistantAvailabilityGate: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('@studio/components/Layouts/ConnectionBanner', async () => {
+  const { useEffect } = await import('react');
+  return {
+    ConnectionBanner: () => {
+      useEffect(() => {
+        mocks.bannerMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 vi.mock('@studio/components/Layouts/GlobalNav', () => ({ GlobalNav: () => null }));
 vi.mock('@studio/components/Layouts/SuspenseOutlet', () => ({ SuspenseOutlet: () => null }));
 vi.mock('@studio/routes/RootLayout/WorkspaceGuard', () => ({
@@ -167,5 +184,43 @@ describe('PageLayout command palette', () => {
     rerender(<PageLayout />);
 
     expect(mocks.paletteMounts).toBe(1);
+  });
+});
+
+describe('PageLayout connection banner', () => {
+  it('stays mounted on the session error view so recovery can clear the error', () => {
+    mocks.useAuthAutoLogin.mockReturnValue({
+      canSignIn: true,
+      canSignOut: true,
+      isAuthError: true,
+      isAuthPending: false,
+      isSignedOut: false,
+      signIn: vi.fn(),
+    });
+    mocks.bannerMounts = 0;
+
+    render(<PageLayout />, { wrapper: MemoryRouter });
+
+    // The session query fails when the server is down; its recovery refetch is driven by the banner's probe.
+    expect(screen.getByText('Unable to verify session')).toBeInTheDocument();
+    expect(mocks.bannerMounts).toBe(1);
+  });
+
+  it('keeps the banner mounted across workspace switches', () => {
+    mocks.useAuthAutoLogin.mockReturnValue({
+      isAuthError: false,
+      isAuthPending: false,
+      isSignedOut: false,
+      signIn: vi.fn(),
+    });
+    mocks.bannerMounts = 0;
+    mocks.workspace = 'first';
+    const { rerender } = render(<PageLayout />);
+
+    // A remount resets the hook's unreachable state and stops its recovery polling mid-outage.
+    mocks.workspace = 'second';
+    rerender(<PageLayout />);
+
+    expect(mocks.bannerMounts).toBe(1);
   });
 });

@@ -288,6 +288,7 @@ describe('StudioDataView', () => {
         ],
         value: 'accepted',
         kind: 'secondary',
+        className: 'shrink-0',
       });
     });
 

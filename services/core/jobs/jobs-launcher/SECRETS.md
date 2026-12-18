@@ -9,7 +9,7 @@ The jobs-launcher now supports automatic secret injection from the NeMo Helix Se
 
 The feature uses three environment variables:
 
-1. **`NEMO_JOB_SECRETS`** (required) - A comma-separated list of secret references, e.g  `NEMO_JOB_SECRETS='ENV_VAR=workspace/secret_name,OTHER_ENV_VAR=workspace/other_secret_name'`
+1. **`NEMO_JOB_SECRETS`** (required) - A comma-separated list of secret references, e.g  `NEMO_JOB_SECRETS='ENV_VAR=workspace/secret_name#secret_id,OTHER_ENV_VAR=workspace/other_secret_name#other_secret_id'`
 2. **`NHX_SECRETS_URL`** (required when NEMO_JOB_SECRETS is set) - The base URL of the NeMo Helix API (e.g., `http://localhost:8080`)
 3. **`NHX_PRINCIPAL`** (optional) - JSON containing auth context for authenticated API calls, e.g. `{"id":"user@example.com","email":"user@example.com","groups":["team-a"]}`
 
@@ -20,7 +20,7 @@ The launcher uses configured workload credentials, an access-token file, or the 
 ```bash
 # Set the required environment variables
 export NHX_SECRETS_URL="http://localhost:8080"
-export NEMO_JOB_SECRETS="HF_TOKEN=default/hf-token,WANDB_API_KEY=default/wandb-key"
+export NEMO_JOB_SECRETS="HF_TOKEN=default/hf-token#secret-1a2b,WANDB_API_KEY=default/wandb-key#secret-3c4d"
 export NHX_PRINCIPAL='{"id":"user@example.com"}'
 
 # Run your command - secrets will be injected as environment variables
@@ -30,29 +30,34 @@ jobs-launcher run python train.py
 ## How It Works
 
 1. The launcher parses the `NEMO_JOB_SECRETS` environment variable
-2. For each secret reference (e.g., `HF_TOKEN=default/hf-token`):
-   - Extracts the environment variable name (`HF_TOKEN`) and secret reference (`default/hf-token`)
+2. For each secret reference (e.g., `HF_TOKEN=default/hf-token#secret-1a2b`):
+   - Extracts the environment variable name (`HF_TOKEN`), secret reference (`default/hf-token`) and secret ID (`secret-1a2b`)
    - Calls the NeMo Helix API: `GET /apis/secrets/v2/workspaces/default/secrets/hf-token/access`
-   - Retrieves the secret data
+   - Checks that the returned secret has the expected ID, then takes its value
    - Creates an environment variable: `HF_TOKEN=<secret-value>`
 3. The subprocess is launched with all inherited environment variables plus the fetched secrets
 
 ## Secret Reference Format
 
-Each secret reference must follow the format: `ENV_VAR=workspace/secret_name`
+Each secret reference must follow the format: `ENV_VAR=workspace/secret_name#secret_id`
 
 The environment variable name (left side of `=`) is what gets set in the subprocess environment.
-The workspace/secret_name (right side of `=`) is what gets fetched from the API.
+The workspace/secret_name (between `=` and `#`) is what gets fetched from the API.
+The secret ID (after `#`) is the one the Jobs service recorded when it authorized the job. Updating a secret's value keeps its ID; a secret deleted and created again under the same name gets a new one, which the launcher refuses. The ID is empty (`ENV_VAR=system/ngc-api-key#`) for the platform's default NGC API key. A reference without `#` predates recorded IDs and is refused.
+
+The workspace and name are percent-encoded (`ngc api key` is written `ngc%20api%20key`). The Python subprocess runtime parses the format the same way; `cmd/testdata/secret_references.json` holds the cases both run.
+
+A launcher built before secret IDs were added cannot read this format, so its steps fail to start. If an execution profile pins `launcher_image` or `launcher_tool_path`, upgrade that launcher with the platform.
 
 Examples:
 
-- `HF_TOKEN=default/hf-token` - Fetches secret "hf-token" from "default" workspace and sets it as HF_TOKEN
-- `DATABASE_PASSWORD=production/db-pass` - Fetches secret "db-pass" from "production" workspace and sets it as DATABASE_PASSWORD
+- `HF_TOKEN=default/hf-token#secret-1a2b` - Fetches secret "hf-token" from "default" workspace, checks its ID is `secret-1a2b`, and sets it as HF_TOKEN
+- `DATABASE_PASSWORD=production/db-pass#secret-5e6f` - Fetches secret "db-pass" from "production" workspace, checks its ID is `secret-5e6f`, and sets it as DATABASE_PASSWORD
 
 Multiple secrets are separated by commas:
 
 ```bash
-export NEMO_JOB_SECRETS="HF_TOKEN=default/hf-token,WANDB_API_KEY=default/wandb-key,DB_PASS=production/db-password"
+export NEMO_JOB_SECRETS="HF_TOKEN=default/hf-token#secret-1a2b,WANDB_API_KEY=default/wandb-key#secret-3c4d,DB_PASS=production/db-password#secret-5e6f"
 ```
 
 ## Error Handling
@@ -60,7 +65,8 @@ export NEMO_JOB_SECRETS="HF_TOKEN=default/hf-token,WANDB_API_KEY=default/wandb-k
 The launcher will exit with an error if:
 
 - `NEMO_JOB_SECRETS` is set but `NHX_SECRETS_URL` is missing
-- A secret reference has an invalid format
+- A secret reference has an invalid format, or has no secret ID
+- A fetched secret's ID differs from the reference's: the secret was deleted and created again after the job was submitted. Resubmit the job.
 - The API returns an error (e.g., secret not found, authentication failure)
 - Network connectivity issues occur
 

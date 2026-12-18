@@ -21,6 +21,8 @@ CLOUD_PROVIDER_KIND_CONTAINER="cloud-provider-kind-${KIND_CLUSTER_NAME}"
 CLOUD_PROVIDER_KIND_IMAGE="registry.k8s.io/cloud-provider-kind/cloud-controller-manager:${CLOUD_PROVIDER_KIND_VERSION}"
 KIND_ENABLE_GATEWAY="${KIND_ENABLE_GATEWAY:-true}"
 KIND_ENABLE_NETWORK_POLICIES="${KIND_ENABLE_NETWORK_POLICIES:-false}"
+# Worker nodes next to the control plane, so a multi-node job's pods land on different nodes.
+KIND_WORKER_NODES="${KIND_WORKER_NODES:-0}"
 CALICO_VERSION="${CALICO_VERSION:-v3.32.1}"
 CALICO_MANIFEST_URL="${CALICO_MANIFEST_URL:-https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml}"
 CALICO_IMAGE_REGISTRY="${CALICO_IMAGE_REGISTRY:-docker.io/calico}"
@@ -179,6 +181,9 @@ nodes:
   - role: control-plane
     image: ${KIND_NODE_IMAGE}
 EOF
+    for _ in $(seq 1 "${KIND_WORKER_NODES}"); do
+        printf '  - role: worker\n    image: %s\n' "${KIND_NODE_IMAGE}" >> "${kind_config}"
+    done
     kind create cluster --name "${KIND_CLUSTER_NAME}" --config "${kind_config}"
     if [ "${KIND_ENABLE_NETWORK_POLICIES}" = "true" ]; then
         install_network_policy_provider
@@ -288,7 +293,8 @@ fi
 if [ -n "${GITHUB_ENV:-}" ]; then
     {
         echo "KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME}"
-        echo "KIND_IP_FAMILY=${KIND_IP_FAMILY}"
+        # The dedicated IP-family job sets KIND_IP_FAMILY itself. Exporting the
+        # default here also selects its Envoy and NetworkPolicy probes on ordinary clusters.
         if [ "${KIND_ENABLE_GATEWAY}" = "true" ]; then
             echo "KUBE_GATEWAY_NAME=${KUBE_GATEWAY_NAME}"
             echo "NHX_E2E_CLUSTER_URL="

@@ -286,6 +286,17 @@ class LLMJudge(MetricBase):
         default=None,
         description="JSON schema to apply structured output for the judge model evaluation. Structured output is derived from scores when omitted. Use this option if there are custom requirements for the output of the judge.",
     )
+    probe_timeout_seconds: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False, description="Total time to wait for the structured-output probe."
+    )
+    scoring_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Total time for one judge scoring request, including retries.",
+    )
+    probe_max_retries: int = Field(default=1, ge=0, description="Retries per structured-output probe format.")
+    scoring_max_retries: int = Field(default=3, ge=0, description="Retries per judge scoring request.")
     inference: InferenceParams | None = Field(default=None, description="Inference parameters for the judge model.")
     system_prompt: str | None = Field(
         default=None,
@@ -299,8 +310,9 @@ class LLMJudge(MetricBase):
     )
     ignore_request_failure: bool = Field(
         default=False,
-        description="If True, request failures will be ignored and the result will be marked as NaN. "
-        "If False (default), request failures will raise an exception.",
+        description="If True, request failures return NaN. This includes a judge that exhausts its token budget "
+        "without final text, even when compute_scores is called directly. The result includes a diagnostic "
+        "with token settings to adjust. If False (default), compute_scores raises on request failures.",
     )
 
     @model_validator(mode="after")
@@ -516,7 +528,8 @@ class DecisionJudge(MetricBase):
         default=False,
         description="If True, a failed request or an invalid answer is ignored and the row is marked as NaN. "
         "This covers the decision model and, on an escalated row, a failed request to the fallback judge. "
-        "If False (default), it raises an exception.",
+        "If the fallback exhausts its token budget without final text, either judge can tolerate the failure. "
+        "By default both judges raise on request failures.",
     )
 
     fallback: LLMJudge | None = Field(

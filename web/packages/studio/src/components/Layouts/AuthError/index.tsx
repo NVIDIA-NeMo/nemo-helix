@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError } from '@nemo/icons/icons';
 import { Button, Flex } from '@nvidia/foundations-react-core';
 import { useAuthSignOut } from '@studio/providers/auth';
@@ -34,9 +33,9 @@ export const AuthError: FC<AuthErrorProps> = ({ canSignIn, canSignOut, onSignIn 
   };
 
   return (
-    <main className="min-h-screen bg-surface-sunken text-primary">
+    <main className="min-h-0 flex-1 overflow-y-auto bg-surface-sunken text-primary">
       <ErrorMessage
-        height="100vh"
+        height="100%"
         header="Unable to verify session"
         message={
           canSignIn
@@ -54,14 +53,15 @@ export const AuthError: FC<AuthErrorProps> = ({ canSignIn, canSignOut, onSignIn 
               </Button>
             ) : (
               canSignOut && (
-                <LoadingButton
+                <Button
                   color="neutral"
                   kind="secondary"
                   loading={isSigningOut}
+                  disabled={isSigningOut}
                   onClick={handleSignOut}
                 >
                   {isSigningOut ? 'Signing out…' : 'Sign out'}
-                </LoadingButton>
+                </Button>
               )
             )}
             {/* The primary action always sits last, on the right. */}

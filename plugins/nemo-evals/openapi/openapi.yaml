@@ -1110,14 +1110,15 @@ paths:
       description: "Read stored run members in numeric task-index order without inspecting\
         \ Jobs.\n\nArgs:\n    workspace: Workspace containing the run and its children.\n\
         \    run_id: Public run name whose persisted entity ID scopes the members.\n\
-        \    phase: Optional stored member phase filter.\n    page: One-based page\
-        \ number, validated by FastAPI.\n    page_size: Maximum page size, from 1\
-        \ to 1000.\n    service: Shared request-scoped run service.\n\nReturns:\n\
-        \    Stored task page and filtered counts; existing runs with no members return\n\
-        \    an empty page. Null Job, Job status and error details are omitted.\n\n\
-        Raises:\n    HTTPException: Permission denied (403), the parent run is absent\
-        \ (404), or an unexpected\n        storage or projection failure occurs (sanitized\
-        \ 500)."
+        \    phase: Optional stored member phase filter.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    page: One-based page number, validated by FastAPI.\n    page_size:\
+        \ Maximum page size, from 1 to 1000.\n    service: Shared request-scoped run\
+        \ service.\n\nReturns:\n    Stored task page and filtered counts; existing\
+        \ runs with no members return\n    an empty page. Null Job, Job status and\
+        \ error details are omitted.\n\nRaises:\n    HTTPException: Permission denied\
+        \ (403), the parent run is absent (404), or an unexpected\n        storage\
+        \ or projection failure occurs (sanitized 500)."
       operationId: list_taskset_run_tasks_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks_get
       parameters:
       - name: workspace
@@ -1141,6 +1142,15 @@ paths:
           description: Include only members in this stored phase.
           title: Phase
         description: Include only members in this stored phase.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       - name: page
         in: query
         required: false
@@ -1187,12 +1197,13 @@ paths:
       description: "Read one task of a run with each of its trials, as its task Job\
         \ reports them while it runs.\n\nArgs:\n    workspace: Workspace containing\
         \ the run and its children.\n    run_id: Public run name.\n    task_index:\
-        \ Zero-based task index, as the run's task list gives it.\n    service: Shared\
-        \ request-scoped run service.\n\nReturns:\n    The stored task with ``trials``\
-        \ read from its task Job now; omitted before the task has a Job,\n    when\
-        \ the Job reported no trials, or when the caller can't read it.\n\nRaises:\n\
-        \    HTTPException: Permission denied (403), the run or task is absent (404),\
-        \ or an unexpected failure (500)."
+        \ Zero-based task index, as the run's task list gives it.\n    include_model_usage:\
+        \ Read saved gateway counts and routing decisions once the merged bundle is\
+        \ ready.\n    service: Shared request-scoped run service.\n\nReturns:\n  \
+        \  The stored task with ``trials`` read from its task Job now; omitted before\
+        \ the task has a Job,\n    when the Job reported no trials, or when the caller\
+        \ can't read it.\n\nRaises:\n    HTTPException: Permission denied (403), the\
+        \ run or task is absent (404), or an unexpected failure (500)."
       operationId: get_taskset_run_task_apis_evals_v2_workspaces__workspace__agent_evaluate_runs__run_id__tasks__task_index__get
       parameters:
       - name: workspace
@@ -1216,6 +1227,15 @@ paths:
           description: Zero-based index of the task in the run's resolved task list.
           title: Task Index
         description: Zero-based index of the task in the run's resolved task list.
+      - name: include_model_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Read saved per-model gateway usage after bundle finalization.
+          default: false
+          title: Include Model Usage
+        description: Read saved per-model gateway usage after bundle finalization.
       responses:
         '200':
           description: Successful Response
@@ -1306,6 +1326,86 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles/{profile}/network:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: Preview Sandbox Network
+      description: "Preview the network each task of a taskset would get under a sandbox\
+        \ profile, before submitting a run.\n\nA profile's listing shows its configured\
+        \ rules. What one task's sandbox may reach also depends on the\nnetwork mode\
+        \ in its `task.toml`: a `public` task gets the profile's `egress_allow`, an\
+        \ `allowlist` task\nits own hosts plus the profile's `agent_channel`, and\
+        \ a `no-network` task the `agent_channel` only.\nThis combines them with the\
+        \ code task Jobs build each sandbox's policy with, for the deployment's\n\
+        current configuration, and writes nothing.\n\nEach task lists the sandboxes\
+        \ a trial creates, each with the one network it keeps: the agent's\nsandbox,\
+        \ and a verifier's own sandbox when the task gives its verifier a separate\
+        \ environment. A task\nis `refused`, with every reason in `refusals`, when\
+        \ its trials would fail:\n\n- a sandbox, or a phase that overrides its sandbox's\
+        \ policy, asks for allowlist hosts the profile\n  doesn't cover (`uncovered_hosts`);\n\
+        - `task.toml` gives the agent's run or the verifier a network policy that\
+        \ differs from the one its\n  sandbox starts with. A sandbox's network can't\
+        \ change after it starts, so such a trial is refused\n  whichever step sets\
+        \ it.\n\nA submit does not check either: they are reported here so they can\
+        \ be fixed first. A task that isn't\n`refused` passes these network checks\
+        \ only; it can still fail to run for other reasons, such as its\nimage build.\n\
+        \nOnly host names are reported. The policy a sandbox is sent also denies private\
+        \ address ranges,\nexcept addresses the profile allows and the cluster's DNS\
+        \ resolver addresses, which aren't listed, so\nthe preview doesn't show which\
+        \ private addresses a sandbox can reach. The one exception is a\n`no-network`\
+        \ task under a profile with no `agent_channel`: its sandbox is denied everything.\
+        \ When\n`enforced` is false the profile's rules are never read back from the\
+        \ sandbox, so treat the hosts as\nunenforced. With `egress_verification` `default_action`,\
+        \ a sandbox that allows more than the hosts\nlisted is only logged, so the\
+        \ list is what was requested, not a verified complete one.\n\nThe caller must\
+        \ be able to read the taskset and each of its tasks."
+      operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: profile
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Profile
+      - name: taskset
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+            optionally with `#revision` (a tag or content digest). Without a revision,
+            the latest.'
+          examples:
+          - default/sort-suite
+          title: Taskset
+        description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+          optionally with `#revision` (a tag or content digest). Without a revision,
+          the latest.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxNetworkPreview'
+        '400':
+          description: 'The workspace is `-`: name the workspace to preview in.'
+        '403':
+          description: Caller lacks permission to preview, or to read the taskset
+            or one of its tasks.
+        '404':
+          description: The deployment has no sandbox profile of that name.
+        '422':
+          description: Kubernetes taskset runs aren't configured, the taskset or one
+            of its tasks is missing or isn't a Harbor task, or a task's task.toml
+            config is invalid.
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -4149,7 +4249,8 @@ components:
           allOf:
           - $ref: '#/components/schemas/FrozenTasksRef'
           description: The file that holds the job's tasks and trials, set when the
-            job keeps them outside its record. Helix deletes it once the job succeeds.
+            job keeps them outside its record. Helix deletes it once the job succeeds;
+            the result bundle keeps a copy, `frozen_tasks.json`.
       type: object
       title: AgentEvalOutputSpec
       description: 'An agent evaluation as its job stores and returns it.
@@ -6358,7 +6459,7 @@ components:
           description: 'Max wait for the Gym servers to report ready: `gym env start`
             colocated, the host''s bootstrap when sandboxed. Excludes pulling a sandboxed
             host''s image.'
-          default: 240.0
+          default: 600.0
         collection_timeout_s:
           title: Collection Timeout S
           description: Max wait for rollout collection, measured from when it starts;
@@ -6378,6 +6479,17 @@ components:
           title: Reward Key
           description: Key read from each rollout record.
           default: reward
+        scoring:
+          type: string
+          enum:
+          - gym
+          - external
+          title: Scoring
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
+          default: gym
       additionalProperties: false
       type: object
       required:
@@ -6685,6 +6797,12 @@ components:
           description: Harbor agent-phase timeout multiplier, applied to every trial.
           type: number
           exclusiveMinimum: 0.0
+        verifier_timeout_multiplier:
+          title: Verifier Timeout Multiplier
+          description: Harbor verifier-phase timeout multiplier, applied to every
+            trial.
+          type: number
+          exclusiveMinimum: 0.0
       additionalProperties: false
       type: object
       title: HarborRunnerTarget
@@ -6731,6 +6849,21 @@ components:
             holds the permission. It answers for the profile only: submitting a run
             also needs the permission to create taskset runs. With authentication
             off no restricted profile can be used.'
+        backend:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Backend
+          description: 'Where the profile''s sandboxes run: a registered sandbox backend,
+            by name, or null for the platform''s OpenSandbox server. A backend runs
+            single-container tasks only.'
+        platform_egress:
+          type: boolean
+          title: Platform Egress
+          description: True when the profile's sandboxes run under their platform's
+            own network rules rather than egress_allow and agent_channel, which are
+            then empty. Only tasks with public network access run on it.
+          default: false
         egress_allow:
           items:
             type: string
@@ -6761,22 +6894,25 @@ components:
             agent is already installed on the task''s image, or when egress_verification
             is off.'
         egress_verification:
-          type: string
-          enum:
-          - strict
-          - default_action
-          - 'off'
+          oneOf:
+          - type: string
+            enum:
+            - 'off'
+            - default_action
+            - strict
+          - type: 'null'
           title: Egress Verification
-          description: 'How the egress rules are checked on each sandbox after it
-            is created. With strict and default_action the sandbox''s egress policy
-            is read back, and the trial fails if it can''t be read or its default
-            isn''t deny. strict also fails the trial if a requested rule is missing
-            or the sandbox allows a host that wasn''t requested; an extra deny rule
-            is accepted. default_action only logs those two differences. off: the
-            rules are still sent to the sandbox, but its policy is never read back,
-            so nothing confirms the sandbox enforces them; it is for a cluster whose
-            sandboxes can''t run the egress sidecar. Treat such a profile''s rules
-            as unenforced.'
+          description: 'How the egress rules are checked on each OpenSandbox sandbox
+            after it is created; null on a backend profile, whose backend applies
+            the rules itself and isn''t read back. With strict and default_action
+            the sandbox''s egress policy is read back, and the trial fails if it can''t
+            be read or its default isn''t deny. strict also fails the trial if a requested
+            rule is missing or the sandbox allows a host that wasn''t requested; an
+            extra deny rule is accepted. default_action only logs those two differences.
+            off: the rules are still sent to the sandbox, but its policy is never
+            read back, so nothing confirms the sandbox enforces them; it is for a
+            cluster whose sandboxes can''t run the egress sidecar. Treat such a profile''s
+            rules as unenforced.'
         max_cpus:
           oneOf:
           - type: integer
@@ -7751,6 +7887,24 @@ components:
         replaces FastAPI''s request-validation schema, so the union keeps both shapes.'
     JsonValue:
       title: JsonValue
+    JudgeVerdict:
+      properties:
+        score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Score
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Threshold
+      type: object
+      required:
+      - score
+      - threshold
+      title: JudgeVerdict
+      description: Switchyard's capability classifier evidence, when reported.
     LiveMetricResult:
       properties:
         metric:
@@ -8303,6 +8457,32 @@ components:
 
         The prompt template *is* the request sent to the model, so it lives here with
         the endpoint.'
+    ModelUsage:
+      properties:
+        calls:
+          type: integer
+          title: Calls
+          default: 0
+        uncached_input_tokens:
+          title: Uncached Input Tokens
+          type: integer
+        cached_input_tokens:
+          title: Cached Input Tokens
+          type: integer
+        cache_write_input_tokens:
+          title: Cache Write Input Tokens
+          type: integer
+        output_tokens:
+          title: Output Tokens
+          type: integer
+        calls_missing_usage:
+          type: integer
+          title: Calls Missing Usage
+          default: 0
+      type: object
+      title: ModelUsage
+      description: Subtotals of reported provider counts. An unreported class stays
+        absent, an explicit zero stays zero.
     NatAgentConfig:
       properties:
         endpoint:
@@ -8380,6 +8560,51 @@ components:
       - format
       title: NemoAgentToolkitAgent
       description: NeMo Agent Toolkit target normalized to the shared streaming transport.
+    NetworkRefusal:
+      properties:
+        reason:
+          type: string
+          enum:
+          - uncovered_hosts
+          - unsupported_network_change
+          title: Reason
+          description: 'uncovered_hosts: a sandbox, or a phase that overrides its
+            sandbox''s policy, asks for allowlist hosts the profile doesn''t cover.
+            unsupported_network_change: task.toml gives the agent''s run or the verifier
+            a network policy that differs from the one its sandbox starts with, and
+            a sandbox''s network can''t change after it starts.'
+        step:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Step
+          description: The step whose phase sets the policy, for a multi-step task.
+            Null for a sandbox's own policy, and for a phase override of a task without
+            steps.
+        role:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Role
+          description: 'Whose policy it is: the agent''s or the verifier''s. For unsupported_network_change
+            it is the phase that asks for the change. For uncovered_hosts it is either
+            that role''s sandbox or that role''s phase override, and detail says which:
+            a verifier phase that overrides the agent''s sandbox, which it shares,
+            is reported as verifier.'
+        detail:
+          type: string
+          title: Detail
+          description: The reason in words, with the modes or hosts involved.
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      - step
+      - role
+      - detail
+      title: NetworkRefusal
+      description: One reason a task's trials would be refused under the profile.
     PaginationData:
       properties:
         page:
@@ -9347,6 +9572,56 @@ components:
       required:
       - data
       title: RevisionsPage
+    RoutingDecision:
+      properties:
+        selected_model:
+          type: string
+          title: Selected Model
+        provider_model:
+          title: Provider Model
+          description: Served model when the decision has exactly one observed provider
+            model.
+          type: string
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+          description: Usage on this native call or linked callback descendants, by
+            served model.
+        judge_verdict:
+          $ref: '#/components/schemas/JudgeVerdict'
+      type: object
+      required:
+      - selected_model
+      title: RoutingDecision
+    RoutingSession:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+        router_session_id:
+          title: Router Session Id
+          type: string
+        virtual_model:
+          title: Virtual Model
+          type: string
+        decisions:
+          items:
+            $ref: '#/components/schemas/RoutingDecision'
+          type: array
+          title: Decisions
+        switches:
+          type: integer
+          title: Switches
+      type: object
+      required:
+      - session_id
+      - decisions
+      - switches
+      title: RoutingSession
+      description: Selections in request order within one trial and optional router
+        affinity session.
     RowIntakePublicationSpec:
       properties:
         evaluation_name:
@@ -9462,6 +9737,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
       additionalProperties: false
       type: object
       title: RunConfig
@@ -9481,6 +9766,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9516,6 +9811,16 @@ components:
             samples from the dataset.
           type: integer
           minimum: 1.0
+        backoff_initial_ms:
+          title: Backoff Initial Ms
+          description: Initial exponential backoff for retries in milliseconds.
+          type: number
+          minimum: 0.0
+        backoff_cap_ms:
+          title: Backoff Cap Ms
+          description: Cap on exponential backoff before jitter and endpoint adjustments.
+          type: number
+          minimum: 0.0
         ignore_request_failure:
           type: boolean
           title: Ignore Request Failure
@@ -9554,6 +9859,72 @@ components:
       type: object
       title: RunConfigOnlineModel
       description: Job parameters for model online evaluation.
+    SandboxNetworkPreview:
+      properties:
+        profile:
+          type: string
+          title: Profile
+          description: The sandbox profile the preview is for.
+        taskset:
+          type: string
+          title: Taskset
+          description: The taskset revision previewed, pinned as workspace/name#digest.
+        egress_verification:
+          type: string
+          enum:
+          - strict
+          - default_action
+          - 'off'
+          title: Egress Verification
+          description: How the profile's rules are checked on each sandbox; see the
+            profile listing.
+        enforced:
+          type: boolean
+          title: Enforced
+          description: 'False when egress_verification is off: the rules are sent
+            to each sandbox but never read back, so nothing confirms them. True otherwise:
+            each sandbox''s policy is read back and must deny by default. True does
+            not mean the listed hosts were verified as complete: only strict fails
+            a trial whose sandbox allows a host that wasn''t requested, and default_action
+            only logs it.'
+        agent_setup_hosts:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Hosts
+          description: 'Hosts opened on top of the agent sandbox''s allowed_hosts
+            only while the agent installs itself, then removed. Empty when the profile
+            configures none or egress_verification is off. The preview doesn''t know
+            the run''s agent, so the hosts are listed even when a trial wouldn''t
+            open them: on an agent layer, for an agent loaded from agent_dir, or for
+            an agent that installs nothing, such as oracle.'
+        tasks:
+          items:
+            $ref: '#/components/schemas/TaskSandboxNetwork'
+          type: array
+          title: Tasks
+          description: Every task of the taskset, in taskset order.
+      additionalProperties: false
+      type: object
+      required:
+      - profile
+      - taskset
+      - egress_verification
+      - enforced
+      - agent_setup_hosts
+      - tasks
+      title: SandboxNetworkPreview
+      description: 'The network each task of a taskset would get under one sandbox
+        profile, as the deployment is configured now.
+
+
+        Host names only: the policy a sandbox is sent also denies private address
+        ranges, except addresses the
+
+        profile allows. Those rules depend on DNS answers inside the task Job and
+        aren''t reproduced here, so the
+
+        preview doesn''t show which private addresses a sandbox can reach.'
     SandboxSelection:
       properties:
         cpus:
@@ -9848,6 +10219,63 @@ components:
 
         Additional task- or runtime-specific inputs, such as `gym_row` for Gym tasks,
         are also accepted fields.'
+    TaskModelUsage:
+      properties:
+        status:
+          type: string
+          enum:
+          - observed
+          - partial
+          - unavailable
+          title: Status
+          default: unavailable
+        collection_error:
+          title: Collection Error
+          type: string
+          enum:
+          - timeout
+          - read_failed
+          - missing_attempt
+          - snapshot_unavailable
+        models:
+          additionalProperties:
+            $ref: '#/components/schemas/ModelUsage'
+          type: object
+          title: Models
+        unattributed:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed
+          description: Gateway calls by exclusion reason.
+        unattributed_routing:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Unattributed Routing
+          description: Excluded callback routing decisions by reason; excludes token
+            totals.
+        routing:
+          items:
+            $ref: '#/components/schemas/RoutingSession'
+          type: array
+          title: Routing
+        missing_sessions:
+          items:
+            type: string
+          type: array
+          title: Missing Sessions
+          description: Intake sessions with no readable gateway calls.
+        incomplete_sessions:
+          items:
+            type: string
+          type: array
+          title: Incomplete Sessions
+          description: Intake sessions with incomplete reads.
+      type: object
+      title: TaskModelUsage
+      description: A best-effort snapshot. No readable gateway calls does not imply
+        a free run.
     TaskProvenance:
       properties:
         entity_name:
@@ -9881,6 +10309,107 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskSandbox:
+      properties:
+        sandbox:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Sandbox
+          description: 'agent: the sandbox the agent is set up and runs in, and the
+            verifier too unless it has its own. verifier: a verifier''s own sandbox,
+            for a task that gives its verifier a separate environment.'
+        steps:
+          items:
+            type: string
+          type: array
+          title: Steps
+          description: For a verifier sandbox of a multi-step task, the steps whose
+            verifier starts with this network. Empty for the agent sandbox, which
+            every step shares, and for a task without steps.
+        network_mode:
+          type: string
+          enum:
+          - public
+          - allowlist
+          - no-network
+          title: Network Mode
+          description: The network mode task.toml gives the sandbox's environment.
+        allowed_hosts:
+          items:
+            type: string
+          type: array
+          title: Allowed Hosts
+          description: 'The hosts requested for the sandbox, with everything else
+            denied: the profile''s egress_allow for a public task, the task''s own
+            hosts plus the profile''s agent_channel for an allowlist task, and the
+            agent_channel alone for a no-network task. Empty means no host. Not listed:
+            the cluster''s DNS resolver addresses, which a sandbox may also reach
+            in every case but one: a no-network task under a profile with no agent_channel
+            is denied everything, the resolvers included. Whether a sandbox is checked
+            to allow exactly what was requested is egress_verification: only strict
+            fails a trial whose sandbox allows more.'
+        uncovered_hosts:
+          items:
+            type: string
+          type: array
+          title: Uncovered Hosts
+          description: 'Hosts an allowlist task asks for that no egress_allow entry
+            of the profile covers. Any entry here fails the trial: a task may narrow
+            the profile''s hosts, never extend them.'
+      additionalProperties: false
+      type: object
+      required:
+      - sandbox
+      - steps
+      - network_mode
+      - allowed_hosts
+      - uncovered_hosts
+      title: TaskSandbox
+      description: What one sandbox of a task's trials may reach under the profile,
+        from creation to the end of the trial.
+    TaskSandboxNetwork:
+      properties:
+        task:
+          type: string
+          title: Task
+          description: The stored task, as workspace/name.
+        task_index:
+          type: integer
+          title: Task Index
+          description: The task's position in the taskset, as a run numbers its tasks.
+        refused:
+          type: boolean
+          title: Refused
+          description: 'True when refusals isn''t empty, so the task''s trials would
+            fail. False means only that these network checks pass: a task can still
+            fail to run for other reasons, such as its image build.'
+        refusals:
+          items:
+            $ref: '#/components/schemas/NetworkRefusal'
+          type: array
+          title: Refusals
+          description: Every reason the task's trials would be refused, over all its
+            steps. Empty when none.
+        sandboxes:
+          items:
+            $ref: '#/components/schemas/TaskSandbox'
+          type: array
+          title: Sandboxes
+          description: The sandboxes a trial of the task creates, the agent's first,
+            each with the one network it keeps. Steps whose verifier sandboxes start
+            with the same network share an entry.
+      additionalProperties: false
+      type: object
+      required:
+      - task
+      - task_index
+      - refused
+      - refusals
+      - sandboxes
+      title: TaskSandboxNetwork
+      description: The network one task of the taskset gets under the profile.
     TaskSort:
       type: string
       enum:
@@ -10502,6 +11031,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -10645,6 +11179,11 @@ components:
           title: Taskset Ref
           description: Pinned taskset revision this run evaluates, for example default/sort-suite#<64-hex
             digest>.
+        frozen_tasks_digest:
+          title: Frozen Tasks Digest
+          description: SHA-256 hex digest of frozen_tasks.json at submission, even
+            when excluded from the bundle. Absent on older runs.
+          type: string
         phase:
           allOf:
           - $ref: '#/components/schemas/TasksetRunPhase'
@@ -10797,6 +11336,11 @@ components:
           description: The task's result bundle, accepted from its Job when the task
             succeeded.
           type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
       additionalProperties: false
       type: object
       required:
@@ -10860,6 +11404,11 @@ components:
           description: The task's result bundle, accepted from its Job when the task
             succeeded.
           type: string
+        model_usage:
+          allOf:
+          - $ref: '#/components/schemas/TaskModelUsage'
+          description: Saved gateway usage when include_model_usage is requested and
+            the merged bundle is ready.
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;
