@@ -136,6 +136,28 @@ async def test_async_submit_agent_spec(agent_spec: AgentEvalInputSpec, tmp_path:
         assert (directory / "agent-eval-results/trials.jsonl").is_file()
 
 
+def test_failed_agent_extraction_can_retry_in_the_same_directory(tmp_path: Path) -> None:
+    bundle = BytesIO()
+    with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
+        archive.addfile(tarfile.TarInfo("agent-eval-results/trials.jsonl"))
+    downloads = iter([b"invalid archive", bundle.getvalue()])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"{_AGENT_JOBS}/run":
+            return httpx.Response(200, json={"id": "job-id", "name": "run", "spec": {"task_count": 1}})
+        assert request.url.path == f"{_AGENT_JOBS}/job-id/results/agent-eval-results/download"
+        return httpx.Response(200, content=next(downloads))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = NemoClient(base_url="https://nhx.test", workspace="team", http_client=http_client)
+        job = Evaluator.from_client(client).get_agent_eval_job_resource("run")
+        with pytest.raises(tarfile.ReadError):
+            job.download_artifacts(tmp_path)
+        assert not list(tmp_path.iterdir())
+        directory = job.download_artifacts(tmp_path)
+        assert (directory / "agent-eval-results/trials.jsonl").is_file()
+
+
 async def test_same_named_jobs_cannot_mix_downloaded_evidence(tmp_path: Path) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         workspace = request.url.path.split("/workspaces/")[1].split("/")[0]

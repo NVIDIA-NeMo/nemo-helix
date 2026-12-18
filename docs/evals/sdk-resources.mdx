@@ -97,8 +97,9 @@ The client supplies the deployment URL, credentials and workspace.
 
 The agent handle's `get_result()` reads the optional standalone `AgentEvalSummary`.
 If that copy is missing, [read the summary from the bundle](/documentation/evaluate-models/agent-eval/reading-results#download-job-results).
-Downloads raise `FileExistsError` if `results/<job name>` exists. Use a fresh parent directory
-to keep each job's trials and evidence separate.
+Agent downloads raise `FileExistsError` if `results/<job name>` exists. Use separate
+parent directories for agent and dataset downloads. A dataset job with the same name
+can write into an existing directory.
 
 ## AsyncEvaluator
 

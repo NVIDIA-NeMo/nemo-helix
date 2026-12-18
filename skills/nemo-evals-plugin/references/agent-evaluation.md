@@ -378,6 +378,7 @@ print(summary.scores)
 
 Reuse `bundle` if you already downloaded it. Downloads raise `FileExistsError`
 if `results/<job name>` exists. Choose a fresh parent directory for another copy.
+Keep dataset downloads in a separate parent directory because they can reuse an existing job directory.
 Use `read_trials(bundle)` to inspect trials. With `AsyncEvaluator.from_client(async_client)`, await
 submission, status, waiting and both reads. Save `job.name` to reconnect later
 with `evaluator.get_agent_eval_job_resource(job_name)`.
