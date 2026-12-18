@@ -1,6 +1,6 @@
 module github.com/NVIDIA-NeMo/nemo-helix/services/guardrails/callouts
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0

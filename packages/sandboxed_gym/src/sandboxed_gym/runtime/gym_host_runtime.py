@@ -19,6 +19,7 @@ import collections.abc
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -32,6 +33,8 @@ import traceback
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from os import access
 from os import close as os_close
@@ -543,14 +546,13 @@ def _free_port_in_range(low: int, high: int) -> int:
     raise RuntimeError(f"no free port in range [{low}, {high}]")
 
 
-def _allocate_head_server_port(global_config: dict[str, Any]) -> int:
+def _allocate_head_server_port(global_config: dict[str, Any]) -> None:
     from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME
 
     low = int(global_config.get("port_range_low", DEFAULT_GYM_PORT_RANGE_LOW))
     high = int(global_config.get("port_range_high", DEFAULT_GYM_PORT_RANGE_HIGH))
     port = _free_port_in_range(low, high)
     global_config[HEAD_SERVER_KEY_NAME] = {"host": "0.0.0.0", "port": port}
-    return port
 
 
 def model_call_capture_dir(work_path: str) -> str:
@@ -1301,11 +1303,11 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
 
     # Import after the package is wired in: Gym reads extra search roots at import time.
     from nemo_gym.cli.env import RunHelper
-    from nemo_gym.global_config import GlobalConfigDictParserConfig
-    from nemo_gym.server_utils import BaseServerConfig
+    from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
+    from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME, BaseServerConfig
     from omegaconf import DictConfig
 
-    head_port = _allocate_head_server_port(global_config)
+    _allocate_head_server_port(global_config)
 
     run_helper = RunHelper()
     run_helper.start(
@@ -1315,6 +1317,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
             skip_load_from_dotenv=True,
         )
     )
+    # Gym may choose another port if the requested one is taken before bind.
+    head_port = get_global_config_dict()[HEAD_SERVER_KEY_NAME]["port"]
     head_server_config = BaseServerConfig(host="127.0.0.1", port=head_port)
     rollout_helper = _create_rollout_helper()
     return run_helper, head_server_config, rollout_helper
@@ -1503,6 +1507,244 @@ def run_rollouts_sync(
     ).result()
 
 
+def _json_bytes(value: Any) -> bytes:
+    """``value`` as a UTF-8 JSON body."""
+    return json.dumps(value).encode("utf-8")
+
+
+def _error_bytes(code: str, message: str) -> bytes:
+    """The host's error envelope as a body: ``{"error": {"code", "message", ...}}``."""
+    return _json_bytes(_runtime_error(code, message))
+
+
+def _route(path: str) -> str:
+    """The request path without its query string, which no route uses."""
+    return path.split("?", 1)[0]
+
+
+def _host_ready() -> bool:
+    """Whether bootstrap finished and the helpers a rollout needs are in place."""
+    return _READY and _HEAD_SERVER_CONFIG is not None and _ROLLOUT_HELPER is not None
+
+
+def encode_rollout_results(results: list[dict], max_response_bytes: int) -> bytes:
+    """The response body for a finished batch: the results envelope, or an error envelope.
+
+    Shared by ``/rollouts/run`` and ``/rollouts/results`` so a batch reads the same whichever way it was
+    collected. Returns an error envelope rather than raising, because both callers have already committed to
+    an answer by the time a batch finishes.
+    """
+    envelope = {
+        "results": results,
+        "job_id": os.environ.get("NHX_JOB_ID", ""),
+        "environment_path": os.environ.get("NHX_ENVIRONMENT_PATH", ""),
+        "work_path": os.environ.get("NHX_WORK_PATH", ""),
+    }
+    try:
+        body = _json_bytes(envelope)
+    except (TypeError, ValueError) as exc:
+        # A Gym result is an arbitrary object, so encoding it is part of running the
+        # batch and not a detail of the framing: a single value the environment left
+        # unencodable would otherwise take down the whole response.
+        detail = f"rollout results are not JSON-serializable: {exc}"
+        print(f"gym-host: rollouts failed: {detail}", flush=True)
+        return _error_bytes("internal", detail)
+    if len(body) > max_response_bytes:
+        return _error_bytes(
+            "payload_too_large",
+            f"response body {len(body)} exceeds max {max_response_bytes}; "
+            f"lower sandbox.rollout_chunk_size or raise sandbox.max_response_bytes",
+        )
+    return body
+
+
+#: The asynchronous rollout API: ``/rollouts/submit`` and ``/rollouts/results``. Advertised in ``/health`` so a
+#: caller can tell an image that has it from one that would answer 404.
+ASYNC_ROLLOUTS_FEATURE = "async_rollouts_v1"
+#: A caller's request id becomes a dictionary key and appears in logs, so it is kept to a plain token.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+#: Long enough that an idle caller asks rarely, short enough that every hop between the caller and the host
+#: sees traffic well within its idle timeout.
+MAX_RESULTS_WAIT_S = 60.0
+MAX_PENDING_ROLLOUTS_ENV_KEY = "NHX_MAX_PENDING_ROLLOUTS"
+DEFAULT_MAX_PENDING_ROLLOUTS = 256
+
+
+def _examples_digest(examples: list) -> str:
+    """A fingerprint of a batch's examples, to tell a resend of the same batch from a different one.
+
+    Keys are sorted so the same examples match however the caller ordered each row's fields.
+    """
+    return hashlib.sha256(json.dumps(examples, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _is_id_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _results_body(found: dict[str, list]) -> bytes:
+    """The ``/rollouts/results`` answer: ``{"results": [{"request_id", "response"}], "running", "unknown"}``.
+
+    Each response is spliced in as the bytes already encoded for it, so a large batch is not decoded and
+    encoded again on every poll.
+    """
+    items = b",".join(
+        b'{"request_id":%s,"response":%s}' % (_json_bytes(request_id), body) for request_id, body in found["results"]
+    )
+    return b'{"results":[%s],"running":%s,"unknown":%s}' % (
+        items,
+        _json_bytes(found["running"]),
+        _json_bytes(found["unknown"]),
+    )
+
+
+@dataclass
+class _SubmittedRollout:
+    #: Hash of the submitted examples: tells a resend of this batch from a different batch under the same id.
+    digest: str
+    future: concurrent.futures.Future[list[dict]]
+    #: Monotonic start time, for the host deadline.
+    started: float
+    #: The encoded response, kept once built: a result is returned again until it is acknowledged, and a
+    #: large batch is costly to encode.
+    body: bytes | None = None
+
+
+class AsyncRollouts:
+    """Batches submitted under a caller's request id, held until the caller acknowledges their results.
+
+    ``/rollouts/run`` ties a batch to one HTTP response, so a connection that drops after the host has
+    started the work loses the results, and resending runs the batch a second time. Here the request id makes
+    a resend harmless (the same id and body is the same batch), and a result stays on the host until the
+    caller says it has it, so a dropped connection costs only another request.
+
+    Nothing is evicted on its own: dropping an unacknowledged result would lose finished work silently.
+    Instead, a submission beyond ``max_entries`` is refused, which the caller sees and can retry. Memory is
+    therefore bounded by ``max_entries`` times the response size, not by the entry count alone.
+    """
+
+    def __init__(self, max_entries: int = DEFAULT_MAX_PENDING_ROLLOUTS) -> None:
+        self.max_entries = max_entries
+        self._entries: dict[str, _SubmittedRollout] = {}
+        # A Condition, so a caller waiting for results wakes when a batch finishes rather than polling. The
+        # lock is reentrant on purpose: cancelling a future while holding it runs the done-callback, which
+        # takes it again.
+        self._changed = threading.Condition(threading.RLock())
+
+    def submit(
+        self, request_id: str, digest: str, start: Callable[[], concurrent.futures.Future[list[dict]]]
+    ) -> tuple[int, dict[str, Any]]:
+        """Start the batch unless this id is already known. Returns the HTTP status and body to answer with."""
+        with self._changed:
+            entry = self._entries.get(request_id)
+            if entry is not None:
+                if entry.digest != digest:
+                    return 409, _runtime_error(
+                        "request_id_conflict", f"request id {request_id} was already used for a different batch"
+                    )
+                return 202, {"request_id": request_id, "state": "done" if entry.future.done() else "running"}
+            if len(self._entries) >= self.max_entries:
+                return 429, _runtime_error(
+                    "too_many_pending_rollouts",
+                    f"{len(self._entries)} batches are running or waiting to be acknowledged (max {self.max_entries})",
+                )
+            future = start()
+            self._entries[request_id] = _SubmittedRollout(digest, future, time.monotonic())
+        # Registered after the entry exists, so a waiter woken by it finds the entry.
+        future.add_done_callback(lambda _: self._notify())
+        return 202, {"request_id": request_id, "state": "running"}
+
+    def results(
+        self,
+        ids: list[str],
+        ack: list[str],
+        wait_s: float,
+        *,
+        deadline_s: float,
+        max_response_bytes: int,
+    ) -> dict[str, list]:
+        """Drop the acknowledged batches, then wait up to ``wait_s`` for any of ``ids`` to finish.
+
+        Returns ``{"results": [(request_id, body)], "running": [...], "unknown": [...]}``. An id is unknown
+        when it was never submitted, was already acknowledged, or the host restarted since. Acknowledging a
+        batch that is still running abandons it: its future is cancelled.
+
+        Every finished batch asked for is returned, each body within ``max_response_bytes``. Callers ask for one
+        or a few ids at a time, so the answer as a whole is not split further.
+        """
+        until = time.monotonic() + wait_s
+        with self._changed:
+            for request_id in ack:
+                entry = self._entries.pop(request_id, None)
+                # Acknowledging a batch that is still running means the caller gave up on it.
+                if entry is not None and not entry.future.done():
+                    entry.future.cancel()
+            while True:
+                now = time.monotonic()
+                waiting = [self._entries[i] for i in ids if i in self._entries]
+                ready = [i for i in ids if i in self._entries and self._finished(self._entries[i], now, deadline_s)]
+                # Nothing to wait for when every id is unknown: answering at once tells a caller whose host
+                # restarted without holding a handler thread for the whole wait.
+                if ready or not waiting or now >= until:
+                    break
+                # Wake at the earliest deadline too, so a batch that runs past it is reported on time.
+                self._changed.wait(timeout=min([until] + [entry.started + deadline_s for entry in waiting]) - now)
+            entries = {i: self._entries[i] for i in ready}
+            running = [i for i in ids if i in self._entries and i not in entries]
+            unknown = [i for i in ids if i not in self._entries]
+
+        # Encoded after releasing the lock: a large batch takes a while to serialize, and other callers'
+        # submits and polls should not wait on it.
+        results = [(i, self._body(entry, deadline_s, max_response_bytes)) for i, entry in entries.items()]
+        return {"results": results, "running": running, "unknown": unknown}
+
+    def _notify(self) -> None:
+        with self._changed:
+            self._changed.notify_all()
+
+    @staticmethod
+    def _finished(entry: _SubmittedRollout, now: float, deadline_s: float) -> bool:
+        return entry.future.done() or now - entry.started >= deadline_s
+
+    @staticmethod
+    def _body(entry: _SubmittedRollout, deadline_s: float, max_response_bytes: int) -> bytes:
+        """The batch's response body, encoded the first time it is asked for and kept after that."""
+        if entry.body is not None:
+            return entry.body
+        if not entry.future.done():
+            # Only reached past the deadline (see _finished): stop the batch and report why.
+            entry.future.cancel()
+            detail = f"rollout exceeded the host deadline of {deadline_s:g}s and was abandoned"
+            print(f"gym-host: rollouts failed: {detail}", flush=True)
+            body = _error_bytes("deadline_exceeded", detail)
+        elif entry.future.cancelled():
+            body = _error_bytes("internal", "rollout was cancelled before it finished")
+        else:
+            try:
+                results = entry.future.result()
+            except Exception as exc:
+                # The batch itself failed: return the failure as its result, as /rollouts/run does in its body.
+                detail = "".join(traceback.format_exception(exc, limit=_TRACEBACK_FRAMES))
+                print(f"gym-host: rollouts failed: {detail}", flush=True)
+                body = _error_bytes("internal", f"{type(exc).__name__}: {exc}\n{detail[-_MAX_TRACEBACK_CHARS:]}")
+            else:
+                print(
+                    f"gym-host: rollouts -> {len(results)} result(s) collected "
+                    f"{time.monotonic() - entry.started:.1f}s after submission",
+                    flush=True,
+                )
+                body = encode_rollout_results(results, max_response_bytes)
+        entry.body = body
+        return body
+
+
+_ASYNC_ROLLOUTS = AsyncRollouts()
+
+#: Short requests whose body is always read in full, so the connection can carry the next request. The
+#: long-running ``/rollouts/run`` keeps closing after each response, as callers and proxies expect.
+_KEEP_ALIVE_PATHS = ("/health", "/rollouts/submit", "/rollouts/results")
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _chunked: bool = False
@@ -1510,14 +1752,22 @@ class Handler(BaseHTTPRequestHandler):
     max_response_bytes: int = 268_435_456
     heartbeat_interval_s: float = _HEARTBEAT_INTERVAL_S
     rollout_deadline_s: float = _DEFAULT_ROLLOUT_DEADLINE_S
+    #: Socket timeout per read or write. Bounds how long an idle kept-alive connection holds a handler
+    #: thread; a waiting results call is not idle, because the handler is not reading while it waits.
+    timeout = 600
 
     def parse_request(self) -> bool:
         parsed = super().parse_request()
-        self.close_connection = True
+        # A request line too malformed to parse leaves no path, and the parent has already chosen to close.
+        if parsed and not _route(self.path).startswith(_KEEP_ALIVE_PATHS):
+            self.close_connection = True
         return parsed
 
     def do_GET(self) -> None:
-        path = self.path.split("?", 1)[0]
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            # A GET body is never read, so it would be parsed as the next request on a kept-alive connection.
+            self.close_connection = True
+        path = _route(self.path)
         if path == "/entries":
             if _BOOTSTRAP_ERROR is not None:
                 self._send_json(503, {"status": "failed", **_BOOTSTRAP_ERROR})
@@ -1533,19 +1783,28 @@ class Handler(BaseHTTPRequestHandler):
         # invisible to wait_ready.
         if _BOOTSTRAP_ERROR is not None:
             self._send_json(503, {"status": "failed", **_BOOTSTRAP_ERROR})
-        elif not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
+        elif not _host_ready():
             self._send_json(503, {"status": "starting"})
         else:
-            health: dict[str, Any] = {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+            health: dict[str, Any] = {"status": "ready", "features": [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]}
             if _IMAGE_GYM_REVISION:
                 health["gym_revision"] = _IMAGE_GYM_REVISION
             self._send_json(200, health)
 
     def do_POST(self) -> None:
+        path = _route(self.path)
+        if path == "/rollouts/submit":
+            self._submit()
+            return
+        if path == "/rollouts/results":
+            self._results()
+            return
         if not self.path.startswith("/rollouts/run"):
+            # The body is left unread, so the connection cannot carry another request.
+            self.close_connection = True
             self._send_empty(404)
             return
-        if not _READY or _HEAD_SERVER_CONFIG is None or _ROLLOUT_HELPER is None:
+        if not _host_ready():
             self._send_json(503, _BOOTSTRAP_ERROR or _runtime_error("bootstrap_failed", "Gym host not ready"))
             return
 
@@ -1684,31 +1943,111 @@ class Handler(BaseHTTPRequestHandler):
             f"gym-host: rollouts/run -> {len(results)} result(s) in {time.monotonic() - started:.1f}s",
             flush=True,
         )
-        envelope = {
-            "results": results,
-            "job_id": os.environ.get("NHX_JOB_ID", ""),
-            "environment_path": os.environ.get("NHX_ENVIRONMENT_PATH", ""),
-            "work_path": os.environ.get("NHX_WORK_PATH", ""),
-        }
+        return encode_rollout_results(results, self.max_response_bytes)
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        """Read the request body as a JSON object, or answer the error and return None.
+
+        On an error the body may be left unread, so the connection is closed rather than reused.
+        """
+        if self.headers.get("Transfer-Encoding"):
+            # Only Content-Length bodies are read here; a chunked body left on the connection would be parsed
+            # as the next request.
+            self.close_connection = True
+            self._send_json(411, _runtime_error("internal", "send the body with a Content-Length"))
+            return None
         try:
-            body = json.dumps(envelope).encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            # A Gym result is an arbitrary object, so encoding it is part of running the
-            # batch and not a detail of the framing: a single value the environment left
-            # unencodable would otherwise take down the whole response.
-            detail = f"rollout results are not JSON-serializable: {exc}"
-            print(f"gym-host: rollouts/run failed: {detail}", flush=True)
-            return self._error_body("internal", detail)
-        if len(body) > self.max_response_bytes:
-            return self._error_body(
-                "payload_too_large",
-                f"response body {len(body)} exceeds max {self.max_response_bytes}; "
-                f"lower sandbox.rollout_chunk_size or raise sandbox.max_response_bytes",
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0:
+            # A negative length would make the read below wait for the connection to close.
+            self.close_connection = True
+            self._send_json(400, _runtime_error("internal", "invalid Content-Length header"))
+            return None
+        if length > self.max_request_bytes:
+            self.close_connection = True
+            self._send_json(
+                413, _runtime_error("payload_too_large", f"request body {length} exceeds max {self.max_request_bytes}")
             )
-        return body
+            return None
+        raw = self.rfile.read(length)
+        try:
+            request = json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, _runtime_error("internal", "invalid JSON body"))
+            return None
+        if not isinstance(request, dict):
+            self._send_json(400, _runtime_error("internal", "the body must be a JSON object"))
+            return None
+        return request
+
+    def _submit(self) -> None:
+        """``POST /rollouts/submit``: start a batch under the caller's request id and answer at once."""
+        if not _host_ready():
+            # Answered before reading the body, so the connection cannot be reused.
+            self.close_connection = True
+            self._send_json(503, _BOOTSTRAP_ERROR or _runtime_error("bootstrap_failed", "Gym host not ready"))
+            return
+        request = self._read_json_body()
+        if request is None:
+            return
+        request_id = request.get("request_id")
+        examples = request.get("examples")
+        if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+            self._send_json(
+                400, _runtime_error("internal", "request_id must be 1-128 letters, digits, '.', '_' or '-'")
+            )
+            return
+        if not isinstance(examples, list):
+            self._send_json(400, _runtime_error("internal", "examples must be a list"))
+            return
+
+        # Called by the registry only when this id is new, so a resend never starts a second batch.
+        def start() -> concurrent.futures.Future[list[dict]]:
+            print(f"gym-host: rollouts/submit {request_id} <- {len(examples)} example(s)", flush=True)
+            return submit_rollouts(
+                examples,
+                _HEAD_SERVER_CONFIG,
+                _ROLLOUT_HELPER,
+                capture_dir=model_call_capture_dir(os.environ.get("NHX_WORK_PATH", "/job/work")),
+                # As for /rollouts/run: captures may use half the response, so traces that grow too large
+                # stop being captured instead of making the whole result too large to return.
+                capture_budget=self.max_response_bytes // 2,
+                route_failures_to_sidecar=_route_failures_to_sidecar(),
+            )
+
+        status, payload = _ASYNC_ROLLOUTS.submit(request_id, _examples_digest(examples), start)
+        self._send_json(status, payload)
+
+    def _results(self) -> None:
+        """``POST /rollouts/results``: acknowledge results, then wait briefly for any of the requested ids.
+
+        A POST rather than a GET because it carries the acknowledgements, and acknowledging twice is harmless,
+        so the caller can resend it after a dropped connection.
+        """
+        request = self._read_json_body()
+        if request is None:
+            return
+        ids, ack, wait_s = request.get("ids", []), request.get("ack", []), request.get("wait_s", 0)
+        if not (_is_id_list(ids) and _is_id_list(ack)):
+            self._send_json(400, _runtime_error("internal", "ids and ack must be lists of request ids"))
+            return
+        # bool is an int to Python, and NaN or infinity would never end the wait.
+        if not isinstance(wait_s, (int, float)) or isinstance(wait_s, bool) or not 0 <= wait_s < math.inf:
+            self._send_json(400, _runtime_error("internal", "wait_s must be a number of seconds >= 0"))
+            return
+        found = _ASYNC_ROLLOUTS.results(
+            ids,
+            ack,
+            min(float(wait_s), MAX_RESULTS_WAIT_S),
+            deadline_s=self.rollout_deadline_s,
+            max_response_bytes=self.max_response_bytes,
+        )
+        self._send_body(200, _results_body(found))
 
     def _error_body(self, code: str, message: str) -> bytes:
-        return json.dumps(_runtime_error(code, message)).encode("utf-8")
+        return _error_bytes(code, message)
 
     def _write_chunk(self, data: bytes) -> None:
         if not data:
@@ -1836,6 +2175,7 @@ def main() -> None:
     # Set from the caller's rollout_timeout_s. This, not that timeout, is what actually bounds a
     # batch: the client's is a per-read socket timeout, and the heartbeat keeps resetting it.
     Handler.rollout_deadline_s = _env_float(ROLLOUT_DEADLINE_ENV_KEY, Handler.rollout_deadline_s)
+    _ASYNC_ROLLOUTS.max_entries = _env_int(MAX_PENDING_ROLLOUTS_ENV_KEY, _ASYNC_ROLLOUTS.max_entries)
 
     _ensure_event_loop()
     try:

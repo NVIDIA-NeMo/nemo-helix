@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { RadioGroupRoot, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { FormSection } from '@studio/components/NewCustomizationForm/FormSection';
 import type { CustomizationFormFields } from '@studio/util/forms/customization';
 import { useFormContext } from 'react-hook-form';
@@ -36,27 +42,27 @@ export const BackendSelectionSection = () => {
   return (
     <FormSection title="Training Backend">
       <RadioGroupRoot
+        kind="tile"
         name="backend"
         value={backend}
         onValueChange={(v) =>
           setValue('backend', v as CustomizationFormFields['backend'], { shouldValidate: false })
         }
-        className="w-full"
         disabled={disabled}
       >
         <div className="grid grid-cols-2 gap-4">
           {BACKENDS.map((b) => (
-            <RadioCard
-              key={b.value}
-              value={b.value}
-              label={<Text kind="body/bold/lg">{b.title}</Text>}
-              description={
-                <Text className="text-secondary" kind="body/regular/md">
+            <RadioGroupItem key={b.value}>
+              <Stack gap="density-xs" className="flex-1">
+                <Flex align="center" justify="between" gap="density-md">
+                  <Text kind="body/bold/lg">{b.title}</Text>
+                  <RadioGroupInput value={b.value} />
+                </Flex>
+                <Text kind="body/regular/md" color="secondary">
                   {b.description}
                 </Text>
-              }
-              labelSide="left"
-            />
+              </Stack>
+            </RadioGroupItem>
           ))}
         </div>
       </RadioGroupRoot>

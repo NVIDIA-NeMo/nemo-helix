@@ -993,6 +993,63 @@ def test_patch_evaluation_leaves_omitted_fields_unchanged(client: TestClient) ->
     assert data["metadata"] == {"team": "switchyard"}
 
 
+def test_patch_evaluation_can_guard_against_name_reuse(client: TestClient) -> None:
+    group = client.post(EXPERIMENTS, json={"name": "guard-group"}).json()
+    body = _evaluation_body(name="guard-eval", experiment_group_id=group["id"], metadata={"owner": "studio"})
+    original = client.post(EVALUATIONS, json=body).json()
+    path = f"{EVALUATIONS}/guard-eval"
+    patch = {"expected_id": original["id"], "metadata_updates": {"job_id": "job-1"}}
+
+    updated = client.patch(path, json=patch)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["metadata"] == {"owner": "studio", "job_id": "job-1"}
+    assert client.delete(path).status_code == 204
+    assert client.patch(path, json=patch).status_code == 404
+    replacement = client.post(EVALUATIONS, json=body).json()
+    assert replacement["id"] != original["id"]
+
+    assert client.patch(path, json=patch).status_code == 409
+    assert client.get(path).json()["metadata"] == {"owner": "studio"}
+
+
+def test_patch_evaluation_distinguishes_merging_replacing_and_clearing_metadata(client: TestClient) -> None:
+    group = _create_group(client, "metadata-group")
+    body = _evaluation_body(name="metadata-eval", experiment_group_id=group["id"], metadata={"a": "1", "b": "2"})
+    client.post(EVALUATIONS, json=body).raise_for_status()
+    path = f"{EVALUATIONS}/metadata-eval"
+
+    updates = {"metadata_updates": {"a": "3"}}
+    assert client.patch(path, json={**updates, "metadata": None}).status_code == 422
+    assert client.patch(path, json=updates).json()["metadata"] == {"a": "3", "b": "2"}
+    assert client.patch(path, json={"metadata": {"c": "4"}}).json()["metadata"] == {"c": "4"}
+    assert client.patch(path, json={"metadata": None}).json()["metadata"] == {}
+
+
+def test_patch_evaluation_preserves_a_concurrent_write(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx.common.entities.client import EntityClient
+    from nhx.intake.api.v2.experiments import endpoints
+    from nhx.intake.entities.experiments import Evaluation
+
+    group = _create_group(client, "race-group")
+    body = _evaluation_body(name="race-eval", experiment_group_id=group["id"], metadata={})
+    original = client.post(EVALUATIONS, json=body).json()
+    path = f"{EVALUATIONS}/race-eval"
+
+    # Commit another producer's write between PATCH's identity check and the versioned update.
+    async def write_during_patch(
+        entity_client: EntityClient, *, evaluation: Evaluation, desired_group_ids: list[str]
+    ) -> None:
+        other = evaluation.model_copy(deep=True)
+        other.metadata["producer"] = "studio"
+        await entity_client.update(other)
+
+    monkeypatch.setattr(endpoints, "_validate_baseline_memberships_preserved", write_during_patch)
+    patch = {"expected_id": original["id"], "metadata_updates": {"job_id": "job-1"}}
+    response = client.patch(path, json=patch)
+    assert response.status_code == 409, response.text
+    assert client.get(path).json()["metadata"] == {"producer": "studio"}
+
+
 def test_patch_evaluation_dedupes_experiment_ids(client: TestClient) -> None:
     """Membership is a set: duplicate ids are stored once, so a group can't double-count an evaluation."""
     group = client.post(EXPERIMENTS, json={"name": "dedupe-grp"}).json()

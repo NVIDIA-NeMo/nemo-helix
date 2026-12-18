@@ -25,14 +25,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --no-dev \
         --no-install-project
 
-# CVE remediation for the isolated Gym venv.
-# cryptography 50.x is not lockable yet because nemo-gym pulls mlflow>=3.15.1,
-# whose current metadata caps cryptography at <50. Pin the post-sync override so
-# the scanner-visible artifact is deterministic until that upstream cap moves.
 # Ray's bundled Java jars carry httpcore5/jackson CVEs and are only needed for JVM workers.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy uv pip install --python /opt/gym-venv/bin/python --no-deps "cryptography==50.0.0" \
-    && find /opt/gym-venv -type d -path '*/site-packages/ray/jars' -prune -exec rm -rf {} + \
+RUN find /opt/gym-venv -type d -path '*/site-packages/ray/jars' -prune -exec rm -rf {} + \
     && test -z "$(find /opt/gym-venv -path '*/site-packages/ray/jars/*' -print -quit)"
 
 ARG NHX_COLLECT_SOURCES=0
@@ -42,7 +36,8 @@ RUN --mount=from=golang:1.27.4,source=/usr/local/go,target=/usr/local/go,readonl
     --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=docker/scripts/update-python-trust.py,target=/tmp/update-python-trust.py,readonly \
     --mount=type=bind,source=docker/scripts/collect-go-module-sources.py,target=/tmp/collect-go-module-sources.py,readonly \
-    GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py \
+    mkdir -p /usr/share/nemo-helix/source-distributions/rebuilt-wandb \
+    && GOTOOLCHAIN=local GOROOT=/usr/local/go python3 /tmp/update-python-trust.py \
         --refresh-ray-aiohttp-from /opt/gym-venv
 
 FROM cpu-tasks AS runtime

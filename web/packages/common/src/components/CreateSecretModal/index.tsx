@@ -93,8 +93,14 @@ export const CreateSecretModal: FC<CreateSecretModalProps> = ({
   const nameError = touchedFields.name ? errors.name?.message : undefined;
 
   const valueFormFieldProps = {
-    slotInfo: 'For security, the secret value will be encrypted and not displayed after creation.',
-    slotHelp: valueHelp,
+    slotHelp: (
+      <Stack gap="density-xs">
+        <span>
+          For security, the secret value will be encrypted and not displayed after creation.
+        </span>
+        {valueHelp}
+      </Stack>
+    ),
     slotError: errors.value?.message,
   };
 
@@ -143,14 +149,13 @@ export const CreateSecretModal: FC<CreateSecretModalProps> = ({
             status: nameError ? 'error' : undefined,
           }}
         />
-        <ControlledTextArea
+        <ControlledTextInput
           useControllerProps={{ control, name: 'description' }}
           name="description"
           label="Description (optional)"
           formFieldProps={{
             slotError: errors.description?.message,
           }}
-          rows={2}
         />
         {multilineValue ? (
           <ControlledTextArea
