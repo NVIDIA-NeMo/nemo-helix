@@ -5203,16 +5203,6 @@ declare module "react" {
   }
 }
 //#endregion
-//#region src/components/LoadingButton/index.d.ts
-interface Props$6 extends ComponentProps<typeof Button> {
-  loading?: boolean;
-  height?: number;
-}
-/**
- * Button for displaying a spinner to convey an in-progress button state
- */
-export declare const LoadingButton: FC<PropsWithChildren<Props$6>>;
-//#endregion
 //#region src/components/FormModal/index.d.ts
 interface FormModalProps {
   open: boolean;
@@ -5243,7 +5233,7 @@ interface FormModalProps {
   cancelableWhileDisabled?: boolean;
   attributes?: {
     CancelButton?: ComponentProps<typeof Button>;
-    SubmitButton?: ComponentProps<typeof LoadingButton>;
+    SubmitButton?: ComponentProps<typeof Button>;
     Form?: ComponentPropsWithoutRef<'form'>;
   };
 }
@@ -5275,7 +5265,7 @@ export declare const CancelConfirmationModal: FC<CancelConfirmationModalProps>;
 export declare const CANCEL_JOB_DESCRIPTION = "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops.";
 //#endregion
 //#region src/components/ConfirmationModal/index.d.ts
-type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
+type SubmitButtonColor = NonNullable<ComponentProps<typeof Button>['color']>;
 interface ConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose' | 'cancelButtonText' | 'initialFocus'> {
   /** Return true when the action succeeded (shows success toast); false shows error toast. */
   onConfirm: () => boolean | Promise<boolean>;
@@ -10511,6 +10501,8 @@ declare namespace index_d_exports {
 //#endregion
 //#region src/components/DataView/useRowClick.d.ts
 type RowClickHandler<DataType> = (row: DataType, index: number, event: React.MouseEvent) => void;
+/** The in-app path a row opens, or `undefined` when the row opens no page. */
+type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 //#endregion
 //#region src/components/DataView/StudioDataViewToolbar.d.ts
 interface StudioDataViewToolbarProps<DataType = unknown> {
@@ -10542,6 +10534,11 @@ export declare function StudioDataViewToolbar<DataType = unknown>({ searchField,
 //#region src/components/DataView/StudioDataView.d.ts
 export declare const ROW_SELECTION_COLUMN_SIZE = 50;
 export declare const ROW_ACTIONS_COLUMN_SIZE = 50;
+interface StudioDataViewTab {
+  value: string;
+  label: ReactNode;
+  total?: number;
+}
 /**
  * Implements a common DataView component for Studio.
  * Opinionated prop choices for DataView components for consistency across Studio.
@@ -10554,8 +10551,18 @@ interface Props$4<DataType> {
    * When provided, rows become clickable with cursor-pointer styling and keyboard-navigable.
    * Clicks on interactive child elements (buttons, links, inputs, etc.) are excluded automatically.
    * Add `data-no-row-click` to any element to opt it out of row-click delegation.
+   *
+   * For a row that opens a page, use `useRowLinks` from
+   * `@nemo/common/src/hooks/useRowNavigation` instead: it returns this handler and `getRowHref`, so
+   * hovering the row prefetches the page.
    */
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   /**
    * Maximum number of text lines to show in each data cell before truncating
    * with an ellipsis. Prebuilt columns (row-selection, row-actions) are not affected.
@@ -10588,6 +10595,7 @@ interface Props$4<DataType> {
    * Useful for controls like a sort dropdown that belong visually in the toolbar.
    */
   toolbarSlotEnd?: ReactNode;
+  tabs?: StudioDataViewTab[];
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -10600,13 +10608,14 @@ interface Props$4<DataType> {
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };
 }
-export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
+export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, getRowHref, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
 type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
 type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
 type UploadFilesetFile = (workspace: string, name: string, path: string, body: Blob, signal?: AbortSignal) => Promise<FilesetFileOutput>;
+type DownloadFilesetFile = (workspace: string, name: string, path: string, signal?: AbortSignal) => Promise<Blob>;
 //#endregion
 //#region src/components/FilesetPicker/types.d.ts
 interface FilesetPickerNoun {
@@ -10624,6 +10633,27 @@ interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
 }
+interface FilePreview {
+  text: string;
+  totalRows?: number;
+}
+type LoadFilePreview = (workspace: string, filesetName: string, filePath: string, signal: AbortSignal) => Promise<FilePreview | null>;
+interface FilesetFileSectionUpload {
+  /** Where an uploaded file goes, such as `train/${fileName}`. `assignFiles` must place it in this section. */
+  destinationPath: (fileName: string) => string;
+  acceptedFileExtensions?: readonly string[];
+  /** Names the files in "Upload … files", such as `training`. Defaults to the section label. */
+  filesLabel?: string;
+}
+interface FilesetFileSection {
+  id: string;
+  label: string;
+  required: boolean;
+  showSampleCount?: boolean;
+  emptyMessage?: ReactNode;
+  upload?: FilesetFileSectionUpload;
+}
+type AssignFilesetFiles = (files: readonly FilesetFileOutput[]) => Partial<Record<string, readonly FilesetFileOutput[]>>;
 //#endregion
 //#region src/components/FilesetPicker/FilesetPickerCore.d.ts
 interface FilesetPickerCoreProps {
@@ -10662,6 +10692,38 @@ interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
 declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
 //#endregion
+//#region src/components/FilesetPicker/FilesetFileSummaryView.d.ts
+interface FilesetFileSummaryViewProps {
+  workspace: string;
+  filesetName: string;
+  sections: readonly FilesetFileSection[];
+  assignFiles: AssignFilesetFiles;
+  listFilesetFiles: ListFilesetFiles;
+  loadContent: LoadFilePreview;
+  /** Offers uploads in sections with `upload`. Pass it only for local filesets. */
+  uploadFile?: UploadFilesetFile;
+  onUploadingChange?: (uploading: boolean) => void;
+}
+//#endregion
+//#region src/components/FilesetPicker/FilesetFileSummaryCore.d.ts
+interface FilesetFileSummaryCoreProps extends Omit<FilesetFileSummaryViewProps, 'loadContent'> {
+  /**
+   * Downloads a file for its preview and sample count. Pass `createFilePreviewDownload(host)`,
+   * which fetches only the start of large files; `filesDownloadFile` downloads them whole.
+   */
+  downloadFilePreview: DownloadFilesetFile;
+}
+declare const FilesetFileSummaryCore: FC<FilesetFileSummaryCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/createFilePreviewDownload.d.ts
+interface FilePreviewDownloadAccess {
+  apiBaseUrl: string;
+  auth: {
+    getAccessToken: () => string;
+  };
+}
+export declare const createFilePreviewDownload: ({ apiBaseUrl, auth }: FilePreviewDownloadAccess) => DownloadFilesetFile;
+//#endregion
 //#region src/api/filesets/useFilesetSearchCore.d.ts
 interface UseFilesetSearchCoreOptions {
   workspace: string;
@@ -10683,6 +10745,14 @@ interface UseFilesetSearchResult {
   error: Error | null;
 }
 declare const useFilesetSearchCore: ({ workspace, listFilesets, purpose, description, enabled, pageSize }: UseFilesetSearchCoreOptions) => UseFilesetSearchResult;
+//#endregion
+//#region src/components/LoadingButton/index.d.ts
+/**
+ * Button for displaying a spinner to convey an in-progress button state
+ *
+ * @deprecated Use KUI `Button` directly with the `loading` prop instead. `LoadingButton` only forwards to `Button` with `color="brand"`.
+ */
+export declare const LoadingButton: FC<ComponentProps<typeof Button>>;
 //#endregion
 //#region src/utils/logs.d.ts
 /** Whether more lines may still arrive (`live`) or the log has ended (`ended`). */
@@ -11043,8 +11113,9 @@ interface WorkspaceModelSelectCoreProps extends Omit<ModelSelectProps, keyof Mod
 declare const WorkspaceModelSelectCore: FC<WorkspaceModelSelectCoreProps>;
 //#endregion
 //#region src/components/RadioCard/index.d.ts
+/** @deprecated Use KUI's tile radio group instead; see {@link RadioCard}. */
 interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupItem>, 'children'> {
-  /** The radio value (forwarded to RadioGroupInput) */
+  /** The radio value. */
   value: string;
   /** Primary label (e.g. "Radio Label") */
   label: ReactNode;
@@ -11055,35 +11126,56 @@ interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupItem>, 'ch
   /** Type scale for the label and description. Defaults suit a full-size card. */
   labelKind?: ComponentProps<typeof Text>['kind'];
   descriptionKind?: ComponentProps<typeof Text>['kind'];
-  /** Rendered at the end of the label row, pushed right — a status or metadata Badge. */
+  /** Rendered at the end of the label row, pushed right — a status or metadata Badge. Must not be interactive. */
   slotEnd?: ReactNode;
   /** Optional icon or element shown between the radio indicator and the label */
   icon?: ReactNode;
-  /** Id for the label element (used for aria-labelledby). Defaults to `${value}-label` */
+  /** Id for the label text element. Defaults to a generated id unique on the page. */
   labelId?: string;
-  /** Which side of the card the radio input renders on. @default "right" */
+  /** Which side of the card the radio indicator renders on. @default "right" */
   labelSide?: 'left' | 'right';
-  /** Shows the radio indicator dot; when false the input is only visually hidden and the selected border conveys state. @default true */
+  /** Shows the radio indicator dot; when false the selected border alone conveys state. @default true */
   showIndicator?: boolean;
-  /** When true, shows the card as selected. When used inside RadioGroupRoot, the group's value controls this; pass checked so the card reflects the active state (e.g. checked={value === 'this-option'}). */
+  /**
+   * Overrides the checked state read from the enclosing RadioGroupRoot.
+   * @deprecated The group's `value` drives the checked state; this prop is no longer needed.
+   */
   checked?: boolean;
-  /** Whether the underlying radio input is disabled */
+  /** Whether the radio is disabled. Defaults to the group's `disabled`. */
   disabled?: boolean;
-  /** Additional attributes to pass to the Panel or RadioGroupItem components */
+  /** Additional attributes for the inner components. */
   attributes?: {
     Card?: Partial<ComponentProps<typeof Card$1>>;
+    /** @deprecated Forwarded to the card's `<label>` element. */
     RadioGroupItem?: Partial<ComponentProps<typeof RadioGroupItem>>;
+    /** @deprecated Forwarded to the card's native radio input. */
     RadioGroupInput?: Partial<ComponentProps<typeof RadioGroupInput>>;
   };
 }
 /**
- * A card-style radio option with optional icon, primary label, and description.
- * Use inside RadioGroupRoot for single-selection from a list of options.
+ * A selectable card for one option of a radio group, with an optional icon, label and description.
+ * The whole card is a `<label>` around KUI's `CardControl`, so clicking anywhere on it selects the
+ * option, and the card takes its selected, focus and disabled styling from the native radio.
+ * Use inside RadioGroupRoot; give the group a `name` so arrow keys move between cards.
+ *
+ * Do not put interactive elements (links, buttons, inputs) inside the card.
+ *
+ * @deprecated Use KUI's tile radio group instead: `RadioGroupRoot kind="tile"` with a
+ * `RadioGroupItem` and `RadioGroupInput` per option. KUI then draws the tile, the radio dot and
+ * every state. Put the dot in the title row so it stays centred on the title. This component
+ * stays exported only so existing plugins keep working, and will be removed in a later release.
  *
  * @example
- * <RadioGroupRoot value={value} onValueChange={setValue}>
- *   <RadioCard value="a" label="Option A" description="First option" icon={<Cube />} />
- *   <RadioCard value="b" label="Option B" description="Second option" />
+ * <RadioGroupRoot kind="tile" name="choice" value={value} onValueChange={setValue}>
+ *   <RadioGroupItem>
+ *     <Stack gap="density-xs" className="flex-1">
+ *       <Flex align="center" justify="between" gap="density-md">
+ *         <Text kind="body/bold/md">Option A</Text>
+ *         <RadioGroupInput value="a" />
+ *       </Flex>
+ *       <Text kind="body/regular/sm" color="secondary">First option</Text>
+ *     </Stack>
+ *   </RadioGroupItem>
  * </RadioGroupRoot>
  */
 export declare const RadioCard: FC<RadioCardProps>;
@@ -12166,7 +12258,7 @@ export declare const ControlledTextInput: ({ useControllerProps, label, 'aria-la
 type DataViewStateOptions = NonNullable<Parameters<typeof useDataViewState>[0]>;
 /**
  * Options for useStudioDataViewState hook.
- * Accepts the same options as DataView.useDataViewState, plus URL sync defaults.
+ * Accepts the same options as DataView.useDataViewState, plus URL defaults.
  * Note: `pagination` and `sorting` are read from URL params, not from options.
  */
 interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagination' | 'sorting'> {
@@ -12180,6 +12272,8 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
    * Example: [{ id: 'created_at', desc: true }] for descending by created_at.
    */
   defaultSort?: SortEntry[];
+  /** Column filters used when the URL has no `filters` param; an empty param keeps them off. */
+  defaultColumnFilters?: ColumnFiltersState;
   /**
    * Enable multi-column sort. When true, the `sort` URL param and the sorting state round-trip an
    * ordered, comma-separated list of fields (e.g. shift-click a second column header). Defaults to
@@ -12189,6 +12283,8 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
+  /** Default tab. When set, the active tab lives in the URL `tab` param. */
+  defaultTab?: string;
 }
 interface SortEntry {
   id: string;
@@ -12214,12 +12310,8 @@ interface StudioDataViewState<FilterType = Record<string, unknown>> extends Data
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Debounced search bar value (300ms). Use this for API queries. */
-  debouncedSearchBar: string;
-  /** Debounced column filters (300ms). Use this for API queries. */
-  debouncedColumnFilters: ColumnFiltersState;
   /**
-   * Convention-mapped API filter object built from debounced columnFilters and searchBar.
+   * Convention-mapped API filter object built from columnFilters and searchBar.
    * - `columnFilters` entries map to `filter` keys: `{id, value}` → `filter[id] = value`,
    *   unless a `filterFieldMap` entry remaps the id to a different API key.
    * - `searchBar` is exposed as `searchText` when non-empty. Consumers are responsible for
@@ -12231,26 +12323,10 @@ interface StudioDataViewState<FilterType = Record<string, unknown>> extends Data
   resetFilters: () => void;
 }
 /**
- * Opinionated React hook that wraps {@link DataView.useDataViewState} to synchronize
- * table state (pagination and sorting) with URL search parameters.
+ * Derives DataView table state (pagination, sorting, search, column filters, tab) from the URL
+ * search params. Setters write the URL; there are no Effects mirroring DataView state.
  *
- * Ensures DataView's pagination and sorting state and the URL's query params are always in sync,
- * so that users can share/bookmark current view state, and can use browser navigation
- * controls (back/forward) seamlessly.
- *
- * @param {UseStudioDataViewStateOptions} [options] - Accepts all options for DataView's useDataViewState
- *   except `pagination` and `sorting`, plus `defaultPage`, `defaultPageSize`, and `defaultSort`
- *   for setting fallback URL values.
- *
- * @returns {StudioDataViewState} - Extended DataView state object with URL sync and helper functions.
- *
- * @remarks
- * - Page numbers in the URL are 1-based, while DataView expects 0-based pageIndex.
- * - Sort in URL uses string format: "field" for ascending, "-field" for descending.
- * - defaultSort uses DataView's object format: { id: 'field', desc: boolean }.
- * - Pagination automatically resets to page 1 when sorting changes.
- * - Use `resetPagination()` when search/filter criteria change.
- * - Intended for table/data grid views where browser-driven navigation is desirable.
+ * Sort, search and filter changes reset the page in the same write.
  */
 export declare const useStudioDataViewState: <FilterType = Record<string, unknown>>(options?: UseStudioDataViewStateOptions) => StudioDataViewState<FilterType>;
 //#endregion
@@ -12372,4 +12448,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssignFilesetFiles, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFilesetFile, type DownloadFormat, type FetchAllPagesOptions, type FilePreviewDownloadAccess, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSection, type FilesetFileSectionUpload, type FilesetFileSelection, FilesetFileSummaryCore as FilesetFileSummary, type FilesetFileSummaryCoreProps as FilesetFileSummaryProps, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewTab, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

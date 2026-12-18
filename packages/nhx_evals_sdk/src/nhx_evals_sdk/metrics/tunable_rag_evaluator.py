@@ -121,7 +121,9 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
 
         try:
             response = await self.inference_fn(self._require_model(), request, max_retries, client=self.client)
-            output_text = inference.process_output(response, hooks=self._postprocess_hooks)
+            output_text = inference.process_output(
+                response, hooks=[*self._postprocess_hooks, inference.RejectReasoningOnly("judge")]
+            )
         except inference.ClientInferenceError as error:
             return self._failed_result(f"Inference failed: {error}")
 
@@ -148,7 +150,6 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
                 {"role": "system", "content": "You must respond only in JSON format."},
                 {"role": "user", "content": prompt},
             ],
-            "max_tokens": 1024,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -160,6 +161,9 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
         }
         if self.inference is not None:
             request.update(self.inference.model_dump(exclude_none=True))
+        # Some models reject `max_tokens`. Only default it when no limit is configured.
+        if "max_completion_tokens" not in request:
+            request.setdefault("max_tokens", 1024)
         return self._apply_preprocess_hooks(request)
 
     def _score_from_parsed(self, parsed: dict[str, Any]) -> MetricResult:

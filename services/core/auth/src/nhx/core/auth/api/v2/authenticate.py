@@ -21,7 +21,6 @@ from nemo_helix_plugin.auth.types import (
 )
 from nemo_helix_plugin.auth.types import ResolvedTokenKind as PublicResolvedTokenKind
 from nhx.common.auth.bearer import MalformedBearerTokenError
-from nhx.common.auth.broker_tokens import mint_broker_access_token
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.middleware import request_bearer_token
 from nhx.common.auth.openapi import BEARER_AUTH_OPENAPI
@@ -43,15 +42,13 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     workload_token_issuer,
 )
 from nhx.core.auth.app.access_keys import AccessKeyRegistry, get_access_key_registry
-from nhx.core.auth.oidc_broker.routes import get_credential_store, resolve_web_session
-from nhx.core.auth.oidc_broker.web_session import (
-    WEB_SESSION_COOKIE,
-    require_web_session_write_origin,
-    web_sessions_enabled,
-)
+from nhx.core.auth.oidc_broker.routes import get_credential_store
+from nhx.core.auth.oidc_broker.session_auth import authenticate_web_session, session_bearer_token
+from nhx.core.auth.oidc_broker.web_session import WEB_SESSION_COOKIE
 from nhx.core.entities.app.repository import AccountCredentialStore
 
 router = APIRouter(tags=["Authentication"])
+callout_router = APIRouter(tags=["Authentication"])  # Not registered on the direct bearer ingress.
 logger = logging.getLogger(__name__)
 
 
@@ -507,20 +504,9 @@ async def _ext_authz_bearer_token(
         if any(header in request.headers for header in _BROWSER_FETCH_METADATA_HEADERS):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ext-authz is a gateway callout")
         config = get_auth_config()
-        if not web_sessions_enabled(config):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session")
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            require_web_session_write_origin(request, config)
-        session = await resolve_web_session(request, credential_store)
-        if session is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session")
-        workload = config.oidc.workload
-        if workload is not None:
-            expires_at = min(session.expires_at, int(time.time()) + min(workload.token_ttl_seconds, 60))
-            try:
-                access_token = await mint_broker_access_token(config, session.principal, expires_at, session.scopes)
-            except RuntimeError as exc:
-                raise HTTPException(status_code=503, detail="Helix token signing is unavailable") from exc
+        session = await authenticate_web_session(request, config, credential_store)
+        if config.oidc.workload is not None:
+            access_token = await session_bearer_token(config, session)
             return Response(
                 status_code=status.HTTP_200_OK,
                 headers={"Authorization": f"Bearer {access_token}"},
@@ -537,7 +523,7 @@ async def _ext_authz_bearer_token(
         issuer_boundary,
         original_path,
     )
-    if get_auth_config().oidc.workload is not None or resolved.require_api_scope:
+    if get_auth_config().oidc.workload is not None or resolved.require_api_scope or resolved.access_key_resources:
         # Forward the original bearer so the service can enforce the grant even when it has no scopes.
         return Response(status_code=status.HTTP_200_OK)
     return Response(status_code=status.HTTP_200_OK, headers=resolved.principal_headers())
@@ -581,7 +567,7 @@ async def authenticate_bearer_token_post(
     )
 
 
-@router.api_route(
+@callout_router.api_route(
     "/ext-authz",
     methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
@@ -600,7 +586,7 @@ async def ext_authz_bearer_token(
     )
 
 
-@router.api_route(
+@callout_router.api_route(
     "/ext-authz/{original_path:path}",
     methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,

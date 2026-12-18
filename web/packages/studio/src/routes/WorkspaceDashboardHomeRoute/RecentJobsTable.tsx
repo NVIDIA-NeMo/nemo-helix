@@ -3,12 +3,11 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
-import type { RowClickHandler } from '@nemo/common/src/components/DataView/useRowClick';
 import { ElapsedTime } from '@nemo/common/src/components/ElapsedTime';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { getSourceTitle } from '@studio/components/dataViews/JobsDataView/sourceDisplay';
@@ -19,7 +18,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getNewCustomizationJobRoute } from '@studio/routes/utils';
 import { isJobRunning } from '@studio/routes/WorkspaceDashboardHomeRoute/recentJobsUtils';
 import { useRecentJobs } from '@studio/routes/WorkspaceDashboardHomeRoute/useRecentJobs';
-import { type ComponentProps, useCallback } from 'react';
+import type { ComponentProps } from 'react';
 import { useNavigate } from 'react-router';
 
 // Module-level so cells don't remount on every poll.
@@ -66,23 +65,18 @@ const makeColumns: ComponentProps<typeof StudioDataView<HelixJobResponse>>['make
 export const RecentJobsTable = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: HelixJobResponse) => getJobDetailRoute(row, workspace));
 
   const dataViewState = useStudioDataViewState({
     defaultPageSize: 10,
   });
   const { pageRows, totalCount, isLoading, error } = useRecentJobs(workspace, dataViewState);
 
-  const handleRowClick = useCallback<RowClickHandler<HelixJobResponse>>(
-    (row, _index, event) => openRow(event, getJobDetailRoute(row, workspace)),
-    [openRow, workspace]
-  );
-
   return (
     <StudioDataView<HelixJobResponse>
       dataViewState={dataViewState}
       makeColumns={makeColumns}
-      onRowClick={handleRowClick}
+      {...rowLinks}
       attributes={{
         DataViewRoot: {
           data: pageRows,

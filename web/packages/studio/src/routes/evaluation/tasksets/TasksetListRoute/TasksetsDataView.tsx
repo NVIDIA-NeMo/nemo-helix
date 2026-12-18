@@ -12,6 +12,7 @@ import {
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { useEvalsListTasksets } from '@nemo/sdk/generated/evals/evals-plugin-tasksets-routes';
@@ -24,7 +25,6 @@ import type { TasksetActionRequest } from '@studio/routes/evaluation/tasksets/ty
 import { getTasksetDetailRoute } from '@studio/routes/utils';
 import { keepPreviousData } from '@tanstack/react-query';
 import type { ComponentProps, FC } from 'react';
-import { useNavigate } from 'react-router';
 
 interface Props {
   workspace: string;
@@ -33,7 +33,9 @@ interface Props {
 }
 
 export const TasksetsDataView: FC<Props> = ({ workspace, onCreate, onRequestAction }) => {
-  const navigate = useNavigate();
+  const rowLinks = useRowLinks((taskset: Taskset) =>
+    getTasksetDetailRoute(workspace, taskset.name)
+  );
   const dataViewState = useStudioDataViewState<TasksetFilter>({
     defaultSort: [{ id: 'updated_at', desc: true }],
   });
@@ -117,7 +119,7 @@ export const TasksetsDataView: FC<Props> = ({ workspace, onCreate, onRequestActi
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={(taskset) => navigate(getTasksetDetailRoute(workspace, taskset.name))}
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: { placeholder: 'Search tasksets...' },
         DataViewRoot: {

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from nemo_evals.api.schemas import HarborTaskDefinition, TaskRef
 from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTaskHash
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity, TasksetEntity, TasksetRevisionEntity
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY
 from nemo_evals.revisions import publish_revision
@@ -28,7 +29,16 @@ from nhx_evals_sdk.agent_eval.tasks import SemanticView
 
 @pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize(
-    "invalid", [None, "missing-member", "missing-revision", "duplicate-metric", "invalid-view", "reserved-name"]
+    "invalid",
+    [
+        None,
+        "missing-member",
+        "missing-revision",
+        "duplicate-metric",
+        "invalid-view",
+        "reserved-name",
+        "fabric-telemetry",
+    ],
 )
 async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatch, direct, invalid):
     """Exercise the HTTP submission route, ensuring invalid selections fail and valid jobs embed snapshots
@@ -129,7 +139,9 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
     monkeypatch.setattr("nemo_helix_plugin.jobs.api_factory.AsyncJobsClient.from_client", lambda *args: jobs)
     monkeypatch.setattr("nemo_evals.jobs.agent_evaluate.client_from_platform", lambda *args: jobs)
     app = FastAPI()
-    routes = add_job_routes(AgentEvalJob, route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN])
+    routes = add_job_routes(
+        AgentEvalJob, route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN], acting_service=EVALS_SERVICE
+    )
     app.include_router(routes, prefix="/apis/evals/v2/workspaces/{workspace}")
     app.dependency_overrides[get_entity_client] = lambda: entity_store
     app.dependency_overrides[get_nemo_client] = lambda: MagicMock()
@@ -138,6 +150,12 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
         "profile": "harbor-test",
         "spec": {"tasks": public_tasks, "target": {"kind": "harbor", "source": {"name": "oracle"}}},
     }
+    if invalid == "fabric-telemetry":
+        request["spec"]["target"] = {
+            "kind": "harbor",
+            "source": {"agent": "registered-agent"},
+            "agent_kwargs": {"fabric_telemetry": "relay"},
+        }
     if invalid == "reserved-name":
         # A taskset run's name: the Job's record would be refused after it ran, so the dry run refuses it too.
         request["name"] = "run-0123456789abcdef"
@@ -148,10 +166,15 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
     response = TestClient(app).post("/apis/evals/v2/workspaces/default/agent-evaluate/jobs", json=request)
     if invalid:
         assert response.status_code == 422, response.text
+        if invalid == "fabric-telemetry":
+            message = response.json()["detail"][0]["msg"]
+            assert "agent_kwargs.fabric_telemetry" in message and "telemetry.enabled" in message
         assert captured == written == []
         return
     assert response.status_code == 201, response.text
     body = captured[0]
+    # The grant that lets the Job publish its own record: only a Job Evals submitted carries one.
+    assert body.service_attributes == {"result_publish": {"result_type": "agent_eval"}}
     assert isinstance(task.spec, HarborTaskDefinition)
     expected = [
         {

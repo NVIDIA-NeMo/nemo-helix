@@ -69,6 +69,7 @@ def make_run(acceptance, *, phase=TasksetRunPhase.ACCEPTED) -> TasksetRunEntity:
         taskset_ref=acceptance.plan.taskset_ref,
         plan_ref="default/existing-plan#plan.json",
         plan_digest="a" * 64,
+        frozen_tasks_digest=acceptance.frozen_tasks_digest,
         request_digest=acceptance.request_digest,
         idempotency_key=acceptance.idempotency_key,
         accepted_at=acceptance.accepted_at,
@@ -159,6 +160,7 @@ async def test_first_accept(store, entity_store, files_service, acceptance) -> N
     assert run.phase is TasksetRunPhase.ACCEPTED
     assert run.result_state.value == "pending"
     assert run.request_digest == acceptance.request_digest
+    assert run.frozen_tasks_digest == acceptance.frozen_tasks_digest
     assert run.idempotency_key == acceptance.idempotency_key
     assert run.taskset_ref == acceptance.plan.taskset_ref
     assert (run.accepted_at, run.execution_deadline_at, run.finalization_deadline_at) == (
@@ -387,6 +389,7 @@ async def test_accept_overlapping_submits(store, entity_store, files_service, ac
     b = with_snapshot(
         replace(
             acceptance,
+            frozen_tasks_digest="b" * 64,
             accepted_at=acceptance.accepted_at + timedelta(seconds=1),
             execution_deadline_at=acceptance.execution_deadline_at + timedelta(seconds=1),
             finalization_deadline_at=acceptance.finalization_deadline_at + timedelta(seconds=1),
@@ -412,6 +415,7 @@ async def test_accept_overlapping_submits(store, entity_store, files_service, ac
     assert len(entity_store.entities) == len(plan_filesets(files_service)) == 1
     winner, loser = (a, b) if first.created else (b, a)
     assert first.run.accepted_at == winner.accepted_at
+    assert first.run.frozen_tasks_digest == winner.frozen_tasks_digest
     assert first.run.execution_deadline_at == winner.execution_deadline_at
     assert first.run.finalization_deadline_at == winner.finalization_deadline_at
     assert await store.load_plan(first.run) == winner.plan
@@ -1165,6 +1169,7 @@ async def test_run_mutations_pin_the_legacy_plan(
         updated = await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
     assert updated.plan_fileset_id == allocation.id
     assert updated.plan_digest == before_digest
+    assert updated.frozen_tasks_digest == acceptance.frozen_tasks_digest
     assert files_service.calls == [("get", "default", "existing-plan")]
 
     # Reusing the name after the mutation must not change the recorded allocation.

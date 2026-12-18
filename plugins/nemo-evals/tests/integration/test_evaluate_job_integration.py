@@ -13,13 +13,14 @@ the row-eval half of result persistence (the agent-eval half lives in ``test_age
 from __future__ import annotations
 
 import pytest
-from nemo_evals.jobs.evaluate import EvaluateInputSpec, EvaluateJob
+from nemo_evals.jobs.evaluate import AGGREGATE_SCORES_RESULT_NAME, EvaluateInputSpec, EvaluateJob
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.evals.client import EvaluatorClient
 from nemo_helix_plugin.scheduler import NemoJobScheduler
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
@@ -75,6 +76,15 @@ def test_submit_offline_row_eval_persists_result(subprocess_platform: str) -> No
     # (Evaluator.eval_results -> the /eval-results route). Row-eval records the metric types
     # applied; an inline dataset has no dataset_ref, and an offline run has no target.
     evaluator = Evaluator.from_client(client)
+    # The Evals result routes accept the job name for metadata and its stable ID for downloads.
+    evals_client = EvaluatorClient.from_client(client)
+    metadata = evals_client.get_evaluate_job_result(
+        workspace=WORKSPACE, job=job_name, name=AGGREGATE_SCORES_RESULT_NAME
+    ).data()
+    assert metadata.job == job.id
+    scores = evaluator.get_job_resource(job_name, workspace=WORKSPACE).get_result()
+    assert len(scores.row_scores) == 2
+
     result = evaluator.eval_results.retrieve(job_name, workspace=WORKSPACE)
     assert result.job_id == job_name
     assert result.metric_types == ["exact-match"]

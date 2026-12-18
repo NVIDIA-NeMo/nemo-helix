@@ -13,12 +13,16 @@ function resolveRelease(version) {
     );
   const [, base, suffix] = match;
   const rc = suffix?.startsWith("rc-");
+  const wheelVersion = rc
+    ? `${base}.dev${suffix.slice(3)}`
+    : `${base}${suffix || ""}`;
   return {
     chart_version: version,
-    wheel_version: rc
-      ? `${base}.dev${suffix.slice(3)}`
-      : `${base}${suffix || ""}`,
-    wheel_index: rc ? "https://pypi.nvidia.com" : "https://pypi.org/simple",
+    wheel_version: wheelVersion,
+    // Select only the RC wheel from NVIDIA; its dependencies resolve from PyPI.
+    wheel_requirement: rc
+      ? `nemo-helix[all] @ https://pypi.nvidia.com/nemo-helix/nemo_helix-${wheelVersion}-py3-none-any.whl`
+      : `nemo-helix[all]==${wheelVersion}`,
     image_registry: rc
       ? "ghcr.io/nvidia-nemo/nemo-helix"
       : "nvcr.io/nvidia/nemo-helix",

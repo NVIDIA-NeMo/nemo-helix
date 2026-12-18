@@ -35,6 +35,7 @@ from nemo_evals.sdk.sandbox_profile_resources import (
 )
 from nemo_evals.sdk.taskset_resources import AsyncEvaluatorTasksetsResource, EvaluatorTasksetsResource
 from nemo_evals.taskset_runs.entities import MemberPhase
+from nemo_evals.taskset_runs.model_usage import TaskModelUsage
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
@@ -80,6 +81,11 @@ class TaskResult(NamedTask):
 
     result: AgentEvalResult | None = None
     """Set when the task succeeded and its Job's record is for the task's own bundle."""
+
+    @property
+    def model_usage(self) -> TaskModelUsage | None:
+        """Saved gateway usage when requested after the run's merged bundle is ready."""
+        return self.task.model_usage if self.task else None
 
 
 class TasksetRunResults(BaseModel):
@@ -273,12 +279,18 @@ class EvaluatorTasksetRunsResource:
         phase: MemberPhase | None = None,
         page: int = 1,
         page_size: int = 100,
+        include_model_usage: bool = False,
     ) -> Page[TasksetRunTask]:
         """One task-index-ordered page of a run's ``/tasks`` rows, by member name (``task-<i>``)."""
         request = endpoints.list_run_tasks(
             workspace=self._client.resolve_workspace(workspace),
             run_id=run_id,
-            query_params={"page": page, "page_size": page_size, "phase": phase},  # the client drops a None phase
+            query_params={
+                "page": page,
+                "page_size": page_size,
+                "phase": phase,
+                "include_model_usage": include_model_usage or None,
+            },
         )
         return self._client.send(request).data()
 
@@ -297,15 +309,18 @@ class EvaluatorTasksetRunsResource:
         """
         yield from self._iter_tasks(self.retrieve(run, workspace=workspace) if isinstance(run, str) else run)
 
-    def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
+    def results(
+        self, run_id: str, *, workspace: str | None = None, include_model_usage: bool = False
+    ) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
+        Pass ``include_model_usage=True`` to read saved gateway usage and routing decisions once the merged bundle is ready.
         Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
         run = self.retrieve(run_id, workspace=workspace)
         tasks: builtins.list[TaskResult] = []
-        for named in self._iter_tasks(run):
+        for named in self._iter_tasks(run, include_model_usage=include_model_usage):
             result = None
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
             if (job := _succeeded_job(named)) is not None:
@@ -321,7 +336,7 @@ class EvaluatorTasksetRunsResource:
         request = endpoints.cancel_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return self._client.send(request).data()
 
-    def _iter_tasks(self, run: TasksetRunStatus) -> builtins.list[NamedTask]:
+    def _iter_tasks(self, run: TasksetRunStatus, *, include_model_usage: bool = False) -> builtins.list[NamedTask]:
         """Every task of ``run``, read in full before any is returned.
 
         A list, not a generator, on purpose:
@@ -337,7 +352,13 @@ class EvaluatorTasksetRunsResource:
         rows: builtins.list[TasksetRunTask] = []
         number = 1
         while True:
-            page = self.tasks(run.run_id, workspace=run.workspace, page=number, page_size=_TASKS_PAGE_SIZE)
+            page = self.tasks(
+                run.run_id,
+                workspace=run.workspace,
+                page=number,
+                page_size=_TASKS_PAGE_SIZE,
+                include_model_usage=include_model_usage,
+            )
             rows += page.data
             if _last_page(page, number):
                 break
@@ -443,12 +464,18 @@ class AsyncEvaluatorTasksetRunsResource:
         phase: MemberPhase | None = None,
         page: int = 1,
         page_size: int = 100,
+        include_model_usage: bool = False,
     ) -> Page[TasksetRunTask]:
         """One task-index-ordered page of a run's ``/tasks`` rows, by member name (``task-<i>``)."""
         request = endpoints.list_run_tasks(
             workspace=self._client.resolve_workspace(workspace),
             run_id=run_id,
-            query_params={"page": page, "page_size": page_size, "phase": phase},  # the client drops a None phase
+            query_params={
+                "page": page,
+                "page_size": page_size,
+                "phase": phase,
+                "include_model_usage": include_model_usage or None,
+            },
         )
         return (await self._client.send(request)).data()
 
@@ -471,15 +498,18 @@ class AsyncEvaluatorTasksetRunsResource:
         for named in await self._iter_tasks(fetched):
             yield named
 
-    async def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
+    async def results(
+        self, run_id: str, *, workspace: str | None = None, include_model_usage: bool = False
+    ) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
+        Pass ``include_model_usage=True`` to read saved gateway usage and routing decisions once the merged bundle is ready.
         Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
         run = await self.retrieve(run_id, workspace=workspace)
         tasks: builtins.list[TaskResult] = []
-        for named in await self._iter_tasks(run):
+        for named in await self._iter_tasks(run, include_model_usage=include_model_usage):
             result = None
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
             if (job := _succeeded_job(named)) is not None:
@@ -496,13 +526,21 @@ class AsyncEvaluatorTasksetRunsResource:
         request = endpoints.cancel_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return (await self._client.send(request)).data()
 
-    async def _iter_tasks(self, run: TasksetRunStatus) -> builtins.list[NamedTask]:
+    async def _iter_tasks(
+        self, run: TasksetRunStatus, *, include_model_usage: bool = False
+    ) -> builtins.list[NamedTask]:
         """Every task of ``run``, read in full before any is returned; see the sync resource's ``_iter_tasks``."""
         names = _names_by_index(await self._pinned_taskset(run))
         rows: builtins.list[TasksetRunTask] = []
         number = 1
         while True:
-            page = await self.tasks(run.run_id, workspace=run.workspace, page=number, page_size=_TASKS_PAGE_SIZE)
+            page = await self.tasks(
+                run.run_id,
+                workspace=run.workspace,
+                page=number,
+                page_size=_TASKS_PAGE_SIZE,
+                include_model_usage=include_model_usage,
+            )
             rows += page.data
             if _last_page(page, number):
                 break

@@ -357,6 +357,46 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
     assert response.json() == {"keys": []}
 
 
+def test_auth_disabled_allows_workload_profile_without_key_and_disables_exchange_and_jwks(
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    config = AuthConfig(
+        enabled=False,
+        access_keys=AccessKeyConfig(enabled=True),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            workload=OIDCWorkloadConfig(client_id="nemo-helix-workload"),
+        ),
+    )
+    Configuration.set_override(config)
+    app = FastAPI()
+    app.dependency_overrides[exchange.get_workload_token_exchange_service] = lambda: exchange_service
+    app.dependency_overrides[exchange.get_entity_client] = lambda: entity_client
+    app.include_router(exchange.router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    jwks_response = client.get("/jwks")
+    assert jwks_response.status_code == 200
+    assert jwks_response.json() == {"keys": []}
+
+    token_response = client.post(
+        "/token",
+        data={
+            "grant_type": exchange.TOKEN_EXCHANGE_GRANT_TYPE,
+            "client_id": "nemo-helix-workload",
+            "subject_token": "unused",
+            "subject_token_type": exchange.JWT_TOKEN_TYPE,
+        },
+    )
+    assert token_response.status_code == 400
+    assert token_response.json() == {
+        "error": "invalid_request",
+        "error_description": "Token exchange is not enabled",
+    }
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:
@@ -1141,16 +1181,17 @@ def test_opaque_docker_proof_token_with_missing_row_returns_invalid_request(clie
     assert response.json()["error"] == "invalid_request"
 
 
-@pytest.mark.parametrize("workload_kind", [None, "job"])
+@pytest.mark.parametrize(("workload_kind", "job_uid"), [(None, "immutable-job-id"), ("job", None)])
 def test_opaque_docker_proof_token_mints_delegated_access_token(
     workload_kind: str | None,
+    job_uid: str | None,
     client: TestClient,
     exchange_config: AuthConfig,
     exchange_service: exchange.WorkloadTokenExchangeService,
     entity_client: _FakeEntityClient,
 ) -> None:
     subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
-    delegation = _delegation_entity(opaque_subject_token_hash=token_hash, workload_kind=workload_kind)
+    delegation = _delegation_entity(opaque_subject_token_hash=token_hash, workload_kind=workload_kind, job_uid=job_uid)
     entity_client.entities[delegation.name] = delegation
 
     response = client.post(
@@ -1160,7 +1201,10 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
 
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
-    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
     assert claims["sub"] == "creator@example.com"
     assert claims["groups"] == "workspace-editors"
     # The job actor needs its own grant; submitter roles must not leak into act.
@@ -1168,12 +1212,9 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
-    # The proof is bound to its delegation by hash, not to a pod: the token names the Job's ID and attempt, but not
-    # the Job's name or workspace, which other checks trust.
-    assert (claims["nhx_workload_job_id"], claims["nhx_workload_attempt_id"]) == (
-        delegation.job_uid,
-        delegation.attempt_id,
-    )
+    # OpenShell uses the same proof with no immutable Job ID in its delegation record.
+    assert claims.get("nhx_workload_job_id") == delegation.job_uid
+    assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
     assert not {"nhx_workload_job", "nhx_workload_workspace"} & claims.keys()
 
 
@@ -1188,7 +1229,7 @@ def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
         principal_id="service:evals",
         principal_on_behalf_of="creator@example.com",
         # A stored grant can't supply Auth's namespace or the reserved jobs one.
-        service_attributes={"evals": grant, "jobs": {"build": "forged"}, "auth": {"delegation_id": "forged"}},
+        service_attributes={"evals": grant, "jobs": {"workspace": "forged"}, "auth": {"delegation_id": "forged"}},
     )
     subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
     delegation = _delegation_entity(opaque_subject_token_hash=token_hash, auth_context=auth_context)
@@ -1202,7 +1243,11 @@ def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert claims["sub"] == "creator@example.com"
-    assert claims["nhx_service_attributes"] == {"evals": grant, "auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "evals": grant,
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
 
 
 def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_row(
@@ -1284,9 +1329,15 @@ def test_retry_jwt_references_new_grant_and_old_proof_is_rejected(
         )
         assert refreshed.status_code == 200
         claims = _decode_access_token(refreshed.json()["access_token"], exchange_config, exchange_service)
-        assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": current.id}}
+        assert claims["nhx_service_attributes"] == {
+            "auth": {"delegation_id": current.id},
+            "jobs": {"workspace": current.workload_workspace},
+        }
     old_claims = _decode_access_token(old_jwt, exchange_config, exchange_service)
-    assert old_claims["nhx_service_attributes"] == {"auth": {"delegation_id": old.id}}
+    assert old_claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": old.id},
+        "jobs": {"workspace": old.workload_workspace},
+    }
 
 
 def test_opaque_docker_proof_token_requires_private_subject_token_type(
@@ -1422,7 +1473,10 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert entity_client.get_calls == [delegation.name]
-    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
     assert claims["nhx_workload_job_id"] == delegation.job_uid
@@ -2079,6 +2133,18 @@ def test_jwt_subject_token_decoder_requires_explicit_workload_subject_issuers(
 
     with pytest.raises(exchange.jwt.InvalidIssuerError):
         asyncio.run(exchange_service.decode_jwt_subject_token(exchange_config, subject_token))
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "authority"),
+    [("fd00:10:96::1", "8443", "[fd00:10:96::1]"), ("[fd00:10:96::1]", "443", "[fd00:10:96::1]")],
+)
+def test_kubernetes_api_url_preserves_address_authority(
+    monkeypatch: pytest.MonkeyPatch, host: str, authority: str, port: str
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", host)
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", port)
+    assert exchange._kubernetes_api_url() == f"https://{authority}:{port}"
 
 
 KubernetesResponses = dict[str, tuple[int, dict[str, Any]]]

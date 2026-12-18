@@ -297,6 +297,8 @@ class JobDryRunValidationErrorResponse(RootModel[HTTPValidationError | JobDryRun
 class HelixJobResponse(BaseModel):
     """Response model for a platform job."""
 
+    created_by: str | None = Field(default=None, description="Authenticated principal that created the job")
+
     id: str
     attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     name: str
@@ -474,14 +476,13 @@ class CreateHelixJobRequest(BaseModel):
         default=None,
         json_schema_extra={"nullable": True},
         description=(
-            "Facts the creating platform service vouches for, signed into the Job's workload access tokens under "
-            "that service's name in the nhx_service_attributes claim; backends that issue no workload token, such "
-            "as OpenShell, carry none. With auth on, only a platform service acting for a principal may set them; "
-            "with auth off, a valid value is ignored. A definition update (PATCH /jobs/{name}) or a rerun through "
-            "the API drops them for every step that starts afterwards, including later steps of an attempt already "
-            "running; a step already running keeps receiving tokens with them until it ends. Control updates, such as PATCH /jobs/{name}/control, keep them. "
-            "Same limits as a Scoped Access Key's service_attributes, "
-            "checked in every mode: an invalid value, such as an empty object, gets 422 even with auth off."
+            "Facts the creating platform service vouches for, signed into the initial attempt's workload access "
+            "tokens under that service's name in the nhx_service_attributes claim. Every step of that attempt "
+            "keeps them, even if the Job definition or controls change before the step starts. Replacement "
+            "definitions and reruns do not inherit them. Backends that issue no workload token, such as "
+            "OpenShell, carry none. With auth on, only a platform service acting for a principal may set them. "
+            "With auth off, a valid value is ignored. The same limits as a Scoped Access Key's service_attributes "
+            "apply in every mode. An invalid value, such as an empty object, gets 422 even with auth off."
         ),
     )
 

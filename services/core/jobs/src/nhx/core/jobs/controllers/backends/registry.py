@@ -90,6 +90,12 @@ def _gpu_kubernetes_backend() -> type[JobBackend]:
     return GPUKubernetesJobBackend
 
 
+def _distributed_gpu_kubernetes_backend() -> type[JobBackend]:
+    from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import DistributedGPUKubernetesJobBackend
+
+    return DistributedGPUKubernetesJobBackend
+
+
 def _volcano_backend() -> type[JobBackend]:
     from nhx.core.jobs.controllers.backends.kubernetes.volcano_job import VolcanoJobBackend
 
@@ -124,7 +130,7 @@ BACKEND_LOADERS: BackendLoadersT = {
     BackendKey("gpu", "openshell"): _openshell_backend,
     BackendKey("cpu", "kubernetes_job"): _cpu_kubernetes_backend,
     BackendKey("gpu", "kubernetes_job"): _gpu_kubernetes_backend,
-    BackendKey("gpu_distributed", "kubernetes_job"): _gpu_kubernetes_backend,
+    BackendKey("gpu_distributed", "kubernetes_job"): _distributed_gpu_kubernetes_backend,
     BackendKey("gpu_distributed", "volcano_job"): _volcano_backend,
     BackendKey("subprocess", "subprocess"): _subprocess_backend,
     BackendKey("cpu", "e2e"): _e2e_cpu_backend,

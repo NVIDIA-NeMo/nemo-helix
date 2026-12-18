@@ -24,7 +24,7 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
 
 | Concern | DO | DON'T |
 | --- | --- | --- |
-| Entry | `export { Root }` (component) + `export { navItems }` from `src/index.ts` | export `mount()` or call `createRoot` |
+| Entry | `export { Root }` (component) + `export { navItems }` from `src/index.ts`, optionally `export { commands }` | export `mount()` or call `createRoot` |
 | Routing | Studio's shared router — `Routes`/`Route`/`NavLink`/`Navigate`/`Outlet`/`useNavigate`. Route `path`s are relative; every `to` / `href` must be **absolute** (see below) | `BrowserRouter`, `history.pushState` patching, hardcoded `basename`, relative `to` |
 | Components | KUI from `@nvidia/foundations-react-core` — `Text`, `Stack`, `Flex`, `Button` | hand-rolled styled `<div>`s or native `<button>` |
 | Tables, forms, status | Studio's shared UI from `@nemo/common` — `StudioDataView`, `useStudioDataViewState`, `ControlledTextInput`, `StatusBadge`, … | re-implement a table/empty state/relative timestamp, or deep-import `@nemo/common/src/...` |
@@ -172,6 +172,14 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 
 `src/index.ts` must export `Root` (a `ComponentType<PluginRootProps>`) and
 `navItems(workspaceId) => PluginNavGroup[]`. See `src/Root.tsx` and `src/Nav.tsx`.
+
+It may also export `commands(workspaceId) => PluginCommand[]` (`{ id, label, keywords?, href }`)
+to add entries to Studio's command palette. Commands are destinations, not callbacks: the plugin's
+code may not be loaded when one is picked, so Studio navigates to `href`. To trigger an action,
+link to a route that performs it on arrival: the example's command opens Overview with
+`?action=notify`, and `useNotifyAction` in `src/Root.tsx` sends a toast and drops the param. Don't
+add a command that only opens a page already in `navItems`; the palette lists nav items itself.
+Studio lists commands under Actions with no default shortcut. See `src/Commands.ts`.
 
 ## Externals & versions
 

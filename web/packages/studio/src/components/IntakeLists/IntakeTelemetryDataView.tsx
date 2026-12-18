@@ -9,6 +9,7 @@ import '@nemo/common/src/components/DataView/StudioDataView.css';
 import { StudioAppliedFilters } from '@nemo/common/src/components/DataView/StudioAppliedFilters';
 import {
   type RowClickHandler,
+  type RowHrefGetter,
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
@@ -123,6 +124,12 @@ export interface IntakeTelemetryDataViewProps<DataType> {
   dataViewState: DataView.DataViewState;
   makeColumns: ComponentProps<typeof DataView.Root<DataType>>['makeColumns'];
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   maxTwoLines?: boolean;
   searchField?: string;
   renderBulkActions?: (props: {
@@ -150,6 +157,7 @@ export const IntakeTelemetryDataView = <DataType,>({
   makeColumns,
   dataViewState,
   onRowClick,
+  getRowHref,
   maxTwoLines = true,
   renderBulkActions,
   scrollContainerRef,
@@ -166,8 +174,10 @@ export const IntakeTelemetryDataView = <DataType,>({
     wrapColumns,
     onClick: rowClickHandler,
     onAuxClick: rowAuxClickHandler,
+    onMouseOver: rowPrefetchHandler,
+    onFocus: rowFocusHandler,
     className: rowClickClassName,
-  } = useRowClick(onRowClick, data);
+  } = useRowClick(onRowClick, data, getRowHref);
 
   const effectiveMakeColumns: typeof makeColumns = useMemo(() => {
     const withRowClick = wrapColumns(makeColumns);
@@ -236,6 +246,8 @@ export const IntakeTelemetryDataView = <DataType,>({
                 stickyTableHeader={attributes?.DataViewTableContent?.stickyTableHeader ?? true}
                 onClick={rowClickHandler}
                 onAuxClick={rowAuxClickHandler}
+                onMouseOver={rowPrefetchHandler}
+                onFocus={rowFocusHandler}
                 renderEmptyState={() => (
                   <Block className="h-full">
                     <TableEmptyState

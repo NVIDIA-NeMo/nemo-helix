@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
+from nemo_evals.api.sandbox_profile_access import RestrictedSandboxProfileError
 from nemo_evals.api.service.taskset_run_service import (
     IntakeUnavailableError,
     RunEvaluationDeniedError,
@@ -86,7 +87,12 @@ _DRY_RUN_DESCRIPTION = (
             "description": "Replay an identical existing run, or, with dry_run=true, what submitting would run.",
         },
         201: {"description": "Accept a new run with frozen taskset and agent inputs."},
-        403: {"description": "Caller lacks permission to access a source or run resource."},
+        403: {
+            "description": (
+                "Caller lacks permission to access a source or run resource, or the sandbox profile is restricted "
+                "and the caller wasn't granted it (`restricted_sandbox_profile`)."
+            )
+        },
         409: {
             "description": (
                 "The idempotency key already belongs to a different request, or the run's Intake Evaluation "
@@ -136,7 +142,8 @@ async def submit_taskset_run(
 
     Raises:
         RequestValidationError: The execution budget exceeds the operator maximum.
-        HTTPException: Source denial (403), conflicting key or Evaluation dataset (409), resolution rejection
+        HTTPException: Source denial (403), a restricted sandbox profile the caller wasn't granted (403,
+            ``restricted_sandbox_profile``, not retried), conflicting key or Evaluation dataset (409), resolution rejection
             (422), an unavailable image build service before acceptance (503, safe to resend), an Intake
             Evaluation that couldn't be created before acceptance (503), an Intake Evaluation refused
             before acceptance (403, not retried), or a sanitized unexpected failure (500).
@@ -173,6 +180,9 @@ async def submit_taskset_run(
         ) from exc
     except TasksetRunResolutionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RestrictedSandboxProfileError as exc:
+        # Refused before the replay lookup, so nothing was accepted; a retry is refused until the role is granted.
+        raise HTTPException(status_code=403, detail=str(exc), headers={"x-should-retry": "false"}) from exc
     except IntakeUnavailableError as exc:
         # Raised before acceptance: nothing exists yet, so a retry is safe with or without an idempotency_key.
         raise HTTPException(status_code=503, detail=str(exc), headers={"x-should-retry": "true"}) from exc
@@ -471,6 +481,9 @@ async def list_taskset_run_tasks(
     workspace: str,
     run_id: str,
     phase: MemberPhase | None = Query(default=None, description="Include only members in this stored phase."),
+    include_model_usage: bool = Query(
+        default=False, description="Read saved per-model gateway usage after bundle finalization."
+    ),
     page_params: PageParams = Depends(make_page_dep()),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> Page[TasksetRunTask]:
@@ -480,6 +493,7 @@ async def list_taskset_run_tasks(
         workspace: Workspace containing the run and its children.
         run_id: Public run name whose persisted entity ID scopes the members.
         phase: Optional stored member phase filter.
+        include_model_usage: Read saved gateway counts and routing decisions once the merged bundle is ready.
         page: One-based page number, validated by FastAPI.
         page_size: Maximum page size, from 1 to 1000.
         service: Shared request-scoped run service.
@@ -494,7 +508,12 @@ async def list_taskset_run_tasks(
     """
     try:
         result = await service.list_tasks(
-            workspace, run_id, phase=phase, page=page_params.page, page_size=page_params.page_size
+            workspace,
+            run_id,
+            phase=phase,
+            page=page_params.page,
+            page_size=page_params.page_size,
+            include_model_usage=include_model_usage,
         )
     except PermissionDeniedError as exc:
         logger.warning(
@@ -531,6 +550,9 @@ async def get_taskset_run_task(
     workspace: str,
     run_id: str,
     task_index: int = Path(ge=0, description="Zero-based index of the task in the run's resolved task list."),
+    include_model_usage: bool = Query(
+        default=False, description="Read saved per-model gateway usage after bundle finalization."
+    ),
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunTaskDetail:
     """Read one task of a run with each of its trials, as its task Job reports them while it runs.
@@ -539,6 +561,7 @@ async def get_taskset_run_task(
         workspace: Workspace containing the run and its children.
         run_id: Public run name.
         task_index: Zero-based task index, as the run's task list gives it.
+        include_model_usage: Read saved gateway counts and routing decisions once the merged bundle is ready.
         service: Shared request-scoped run service.
 
     Returns:
@@ -549,7 +572,7 @@ async def get_taskset_run_task(
         HTTPException: Permission denied (403), the run or task is absent (404), or an unexpected failure (500).
     """
     try:
-        result = await service.get_task(workspace, run_id, task_index)
+        result = await service.get_task(workspace, run_id, task_index, include_model_usage=include_model_usage)
     except PermissionDeniedError as exc:
         logger.warning(
             "Downstream permission denied while attempting to get taskset run task %s/%s/%s (status=%s, request_id=%s)",

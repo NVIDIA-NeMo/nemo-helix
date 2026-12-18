@@ -11,6 +11,7 @@ import {
 } from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { useLiveSeconds } from '@nemo/common/src/hooks/useLiveSeconds';
@@ -45,12 +46,13 @@ import {
   taskCountForJob,
 } from '@studio/api/evaluation/agent-evaluations';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { AgentEvalTaskResultsPanel } from '@studio/components/evaluation/AgentEvalTaskResultsPanel';
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { EvalMetricCoverageTable } from '@studio/components/evaluation/EvalMetricCoverageTable';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
+import { JobBackendLinks } from '@studio/components/evaluation/Jobs/JobBackendLinks';
 import { StatusLogsContent } from '@studio/components/evaluation/Jobs/StatusLogsContent';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -65,7 +67,6 @@ import { formatCost } from '@studio/util/intakeTelemetry';
 import { agentEvalExport } from '@studio/util/resultExports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FC, useEffect, useState } from 'react';
-import { Link } from 'react-router';
 
 const TERMINAL_STATUSES = new Set([
   'completed',
@@ -125,7 +126,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
   // How long the run took, once it finished. The job row itself cannot answer this — it is written
   // at create and on rerun, never on a status change — so the duration comes from the evaluation the
   // run published under. Fetched by name, so it lands as soon as the publish does.
-  const publishedEvaluation = job?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(job?.spec.publication?.intake);
   const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
     query: { enabled: !!workspace && !!publishedEvaluation && isJobTerminal },
   });
@@ -296,6 +297,12 @@ export const AgentEvaluationDetailRoute: FC = () => {
                 }
                 loading={isLoadingJob}
               />
+              <JobBackendLinks
+                workspace={workspace}
+                jobId={job.id}
+                currentAttempt={job.attempt_id}
+                status={job.status}
+              />
               <KVPair label="Agent" value={agentNameForJob(job) ?? '-'} loading={isLoadingJob} />
               <KVPair label="Cost" value={formatCost(evaluation?.cost_usd?.sum)} />
               <KVPair
@@ -355,7 +362,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
             )}
             {isJobTerminal && isLoadingResult && (
               <Flex justify="center" align="center" className="min-h-[120px] w-full">
-                <Spinner size="small" aria-label="Loading scores..." />
+                <Spinner kind="ring" aria-label="Loading scores..." />
               </Flex>
             )}
             {isJobTerminal && !isLoadingResult && (
@@ -385,7 +392,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
 
         {isJobTerminal && isLoadingBundle && (
           <Flex justify="center" align="center" className="min-h-[120px] w-full">
-            <Spinner size="small" aria-label="Loading task results..." />
+            <Spinner kind="ring" aria-label="Loading task results..." />
           </Flex>
         )}
 

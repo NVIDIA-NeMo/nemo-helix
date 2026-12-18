@@ -176,7 +176,7 @@ export const EvaluationResultDetailsRoute: FC = () => {
                 )}
                 {!isPending && !hasFailed && isLoadingScores && (
                   <Flex justify="center" align="center" className="min-h-[120px] w-full">
-                    <Spinner size="small" aria-label="Loading scores..." />
+                    <Spinner kind="ring" aria-label="Loading scores..." />
                   </Flex>
                 )}
                 {!isPending && !hasFailed && !isLoadingScores && !scoresError && (
@@ -198,7 +198,7 @@ export const EvaluationResultDetailsRoute: FC = () => {
             )}
             {!isPending && !hasFailed && isLoadingRows && (
               <Flex justify="center" align="center" className="min-h-[120px] w-full">
-                <Spinner size="small" aria-label="Loading row results..." />
+                <Spinner kind="ring" aria-label="Loading row results..." />
               </Flex>
             )}
             {!isPending && !hasFailed && !isLoadingRows && !rowsError && (

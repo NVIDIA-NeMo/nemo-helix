@@ -50,7 +50,7 @@ export const GeneratedConfigResult: FC<GeneratedConfigResultProps> = ({
         gap="density-sm"
         className="h-full min-h-[220px] rounded-md border border-base bg-surface-raised p-density-xl"
       >
-        <Spinner size="small" aria-label={isFixing ? 'Fixing' : 'Generating'} />
+        <Spinner kind="ring" aria-label={isFixing ? 'Fixing' : 'Generating'} />
         <Text kind="body/regular/sm" className="text-secondary">
           {isFixing ? 'Working through the issues…' : 'Drafting your columns…'}
         </Text>

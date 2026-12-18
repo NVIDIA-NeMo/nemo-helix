@@ -90,6 +90,17 @@ const deleteActionRestrictedSyntax = [
   },
 ];
 
+// A row that opens a page should name the page, so hovering the row can prefetch its code. Tables
+// that also pass a `get…Href` prop (getRowHref, getModelHref) already name it.
+const rowLinkRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement:not(:has(> JSXAttribute[name.name=/^get\\w*Href$/])) > JSXAttribute[name.name='onRowClick'] CallExpression[callee.name=/^(navigate|openRow)$/]",
+    message:
+      'A row that opens a page should use `useRowLinks((row) => href)` from @nemo/common/src/hooks/useRowNavigation and spread the result onto the data view, so hovering the row prefetches the page and Cmd-click opens a new tab. If the click does more than open the page, keep onRowClick and also pass `getRowHref`.',
+  },
+];
+
 const deleteModalRestrictedSyntax = [
   {
     selector:
@@ -168,6 +179,7 @@ const baseRules = {
     ...deleteActionRestrictedSyntax,
     ...deleteModalRestrictedSyntax,
     ...cancelModalRestrictedSyntax,
+    ...rowLinkRestrictedSyntax,
   ],
 };
 
@@ -181,6 +193,13 @@ const vitestImportPath = {
   message:
     "Do not import runtime values from 'vitest'. Test APIs are exposed as globals via `globals: true` in the shared vitest config (vi, describe, it, expect, beforeEach, afterEach). Type-only imports (e.g. `import type { Mock } from 'vitest'`) are allowed.",
   allowTypeImports: true,
+};
+
+const routerLinkImportPath = {
+  name: 'react-router',
+  importNames: ['Link', 'NavLink'],
+  message:
+    "Import Link and NavLink from '@nemo/common/src/components/PrefetchLink' instead. They load the page's code when the link is hovered or focused.",
 };
 
 const ignores = [
@@ -230,7 +249,10 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -247,7 +269,10 @@ export default [
       ...baseRules,
       'import/no-default-export': 'error',
       'no-console': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -270,6 +295,18 @@ export default [
       'vitest/consistent-test-it': ['error', { fn: 'it' }],
       'testing-library/no-debugging-utils': 'error',
       'no-restricted-imports': ['error', { paths: [vitestImportPath] }],
+    },
+  },
+  // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
+  // `prefetch`, so they keep the plain NavLink. Shared test helpers mock `react-router` as a whole.
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
+      `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+      `${pathPrefix}packages/studio/src/tests/**/*.{ts,tsx}`,
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
     },
   },
   // Re-merge the alias rule into common/studio tests, since the block above replaces no-restricted-imports

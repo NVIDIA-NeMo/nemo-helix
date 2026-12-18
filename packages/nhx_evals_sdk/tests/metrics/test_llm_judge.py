@@ -3,15 +3,22 @@
 
 import asyncio
 import json
+import logging
 import math
+import pickle
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
+import nhx_evals_sdk.inference as inference
 import pytest
+import respx
 from jsonschema.exceptions import SchemaError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.execution.values import EvaluationError
 from nhx_evals_sdk.inference import (
     AddInferenceParameter,
     ClientInferenceError,
@@ -31,7 +38,7 @@ from nhx_evals_sdk.metrics.llm_judge import (
 from nhx_evals_sdk.metrics.protocol import MetricOutput, MetricResult
 from nhx_evals_sdk.structured_output import InferenceStructuredOutput, StructuredOutputMode
 from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
-from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.models import Model, ModelRef, ReasoningParams
 from nhx_evals_sdk.values.params import InferenceParams, RunConfig
 from nhx_evals_sdk.values.protocol import validate_metric_result
 from nhx_evals_sdk.values.scores import (
@@ -102,7 +109,7 @@ def _new_range_score(parser: JSONScoreParser | RegexScoreParser | None) -> Range
     return RangeScore(name="truthfulness", minimum=0, maximum=1, parser=parser)
 
 
-def _empty_judge_response() -> dict:
+def _empty_judge_response(*, reasoning_content: str | None = None) -> dict:
     return {
         "id": "chatcmpl-9a4691b4bff51b26",
         "object": "chat.completion",
@@ -120,7 +127,7 @@ def _empty_judge_response() -> dict:
                     "function_call": None,
                     "tool_calls": [],
                     "reasoning": None,
-                    "reasoning_content": "Need clarification.",
+                    "reasoning_content": reasoning_content,
                 },
             }
         ],
@@ -795,22 +802,6 @@ class TestLLMJudgeMetric:
                 _fields_set={"model", "scores", "prompt_template", "structured_output"},
             )
 
-    def test_handle_none_output_error_mentions_reasoning_only_responses(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        error = metric._handle_none_output_error(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "content": None,
-                            "reasoning_content": "Need more tokens",
-                        }
-                    }
-                ]
-            }
-        )
-        assert "reasoning output but no final text content" in str(error)
-
     def test_handle_invalid_output_returns_fallback_when_ignore_request_failure_enabled(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], ignore_request_failure=True)
         fallback = MetricResult(outputs=[MetricOutput(name="helpfulness", value=float("nan"))])
@@ -821,11 +812,6 @@ class TestLLMJudgeMetric:
         fallback = MetricResult(outputs=[MetricOutput(name="helpfulness", value=float("nan"))])
         with pytest.raises(ValueError, match="boom"):
             metric._handle_invalid_output(ValueError("boom"), fallback, "ignored")
-
-    def test_validate_output_text_raises_for_none_output(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        with pytest.raises(ValueError, match="LLM judge returned no usable textual content"):
-            metric._validate_output_text(None, {"choices": [{"message": {"content": None}}]})
 
     def test_render_request_warns_on_overlapping_keys_and_includes_score_dumps(self, mocker: MockerFixture):
         warn = mocker.patch("nhx_evals_sdk.metrics.llm_judge._logger.warning")
@@ -859,11 +845,53 @@ class TestLLMJudgeMetric:
         assert "max_tokens" not in request
         assert request["max_completion_tokens"] == 1024
 
+    @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+    @pytest.mark.parametrize("source", ["inference", "template"])
     @pytest.mark.asyncio
-    async def test_metric_retries_with_max_completion_tokens(self, mocker: MockerFixture):
+    async def test_completion_limit_survives_retry_and_next_row(self, mocker: MockerFixture, field: str, source: str):
+        params = llm_judge_param_dict()
+        if source == "inference":
+            params["inference"] = {field: 8192}
+        else:
+            params["prompt_template"][field] = 8192
+        metric = LLMJudgeMetric.model_validate(params)
+        sent = []
+
+        async def infer(model, request, *args, **kwargs):
+            sent.append({k: v for k, v in request.items() if k in ("max_tokens", "max_completion_tokens")})
+            if "max_tokens" in request:
+                raise ClientInferenceError(
+                    mocker.Mock(
+                        status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model")
+                    )
+                )
+            return {"choices": [{"message": {"content": "QUALITY: good"}}]}
+
+        metric.set_inference_fn(infer)
+        for _ in range(2):
+            await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        expected = [{"max_completion_tokens": 8192}] * 2
+        if field == "max_tokens":
+            expected.insert(0, {"max_tokens": 8192})
+        assert sent == expected
+
+    @pytest.mark.parametrize(
+        "setting, template_key", [("max_tokens", "max_completion_tokens"), ("max_completion_tokens", "max_tokens")]
+    )
+    def test_judge_inference_limit_overrides_template_alias(self, setting: str, template_key: str):
+        params = llm_judge_param_dict({"inference": {setting: 8192}})
+        params["prompt_template"][template_key] = 512
+        request = LLMJudgeMetric.model_validate(params)._render_request({}, {"output_text": "answer"})
+        assert request[setting] == 8192
+        assert template_key not in request
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("second_fails", [False, True])
+    async def test_metric_retries_with_max_completion_tokens(self, mocker: MockerFixture, second_fails):
         metric = LLMJudgeMetric(
             model=_make_model(),
             scores=[_make_metric_score()],
+            ignore_request_failure=True,
         )
         error = ClientInferenceError(
             mocker.Mock(status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model"))
@@ -876,13 +904,17 @@ class TestLLMJudgeMetric:
                 # Preflight probes share this inference_fn; they are not scoring requests.
                 return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
             captured_requests.append(deepcopy(request))
-            if len(captured_requests) == 1:
+            if len(captured_requests) == 1 or second_fails:
                 raise error
             return {"choices": [{"message": {"content": '{"helpfulness": 3}'}}]}
 
         metric.set_inference_fn(inference_fn)
 
-        assert (await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})).outputs[0].value == 3
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        if second_fails:
+            assert math.isnan(result.outputs[0].value)
+        else:
+            assert result.outputs[0].value == 3
         assert len(captured_requests) == 2
         first_request = captured_requests[0]
         second_request = captured_requests[1]
@@ -900,6 +932,22 @@ class TestLLMJudgeMetric:
         )
 
         assert (await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})).outputs[0].value == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ignore", [False, True])
+    async def test_truncated_judge_json_remains_a_parse_failure(self, mocker: MockerFixture, ignore: bool):
+        metric = LLMJudgeMetric(
+            model=_make_model(),
+            scores=[_make_metric_score()],
+            reasoning=ReasoningParams(end_token="</think>"),
+            ignore_request_failure=ignore,
+        )
+        message = {"role": "assistant", "content": '{"helpfulness": '}
+        metric.set_inference_fn(
+            mocker.AsyncMock(return_value={"choices": [{"message": message, "finish_reason": "length"}]})
+        )
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert math.isnan(result.outputs[0].value)
 
     @pytest.mark.asyncio
     async def test_metric_invalid_output_returns_nan_when_ignore_enabled(self, mocker: MockerFixture):
@@ -983,6 +1031,7 @@ class TestLLMJudgeMetric:
             return_value=StructuredOutputMode.ROOT_GUIDED_JSON,
         )
 
+        await metric.preflight()
         await metric.preflight()
 
         detect.assert_awaited_once()
@@ -1111,16 +1160,46 @@ class TestLLMJudgeMetric:
         with pytest.raises(ValueError, match="LLM judge returned no usable textual content for score parsing"):
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
 
+    @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_none_output_raises(self, mocker: MockerFixture):
-        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict())
-        metric.set_inference_fn(mocker.AsyncMock(return_value=_empty_judge_response()))
-
-        with pytest.raises(
-            ValueError,
-            match="inference\\.extra_body\\.nvext\\.max_thinking_tokens",
-        ):
+    async def test_reasoning_only_judge_respects_ignore_request_failure(
+        self, mocker: MockerFixture, ignore: bool, caplog
+    ):
+        caplog.set_level(logging.DEBUG, logger=inference.__name__)
+        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": ignore}))
+        request = mocker.AsyncMock(return_value=_empty_judge_response(reasoning_content="PRIVATE_JUDGE"))
+        metric.set_inference_fn(request)
+        if ignore:
+            result = await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "answer"})
+            assert math.isnan(result.outputs[0].value)
+            assert "inference.max_tokens" in result.diagnostics[0].message
+            assert "PRIVATE_JUDGE" not in str(result.diagnostics) + caplog.text
+            request.assert_awaited_once()
+            return
+        with pytest.raises(inference.TokenBudgetExhaustedError) as exc_info:
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
+        assert "PRIVATE_JUDGE" not in str(exc_info.value)
+        assert "chatcmpl-9a4691b4bff51b26" in caplog.text
+        assert "PRIVATE_JUDGE" not in caplog.text
+        assert not isinstance(exc_info.value, (ValueError, RuntimeError))
+        assert "reasoning output but no final text content" in str(exc_info.value)
+        assert "inference.max_tokens" in str(exc_info.value)
+        assert "inference.extra_body.nvext.max_thinking_tokens" in str(exc_info.value)
+        request.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_reasoning_only_after_max_completion_tokens_retry(self, mocker: MockerFixture):
+        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": False}))
+        error = ClientInferenceError(
+            mocker.Mock(status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model"))
+        )
+        request = mocker.AsyncMock(side_effect=[error, _empty_judge_response(reasoning_content="PRIVATE")])
+        metric.set_inference_fn(request)
+        with pytest.raises(inference.TokenBudgetExhaustedError, match="max_thinking_tokens") as exc_info:
+            await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert "max_completion_tokens" in str(exc_info.value)
+        assert request.await_count == 2
+        assert "max_completion_tokens" in request.await_args.args[1]
 
 
 class TestGenerateStructuredOutput:
@@ -1802,6 +1881,88 @@ async def test_compute_scores_self_preflight_keeps_the_unresolved_model_ref_erro
         await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
 
 
+def test_legacy_pickled_judge_restores_missing_defaults():
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], scoring_max_retries=7)
+    del metric.probe_timeout_seconds
+
+    restored = pickle.loads(pickle.dumps(metric))
+
+    assert restored.probe_timeout_seconds == 60
+    assert restored.scoring_max_retries == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["probe", "scoring"])
+async def test_judge_deadline_stops_stalled_inference(phase):
+    metric = LLMJudgeMetric(
+        model=_make_model(),
+        scores=[_make_metric_score()],
+        probe_timeout_seconds=0.05 if phase == "probe" else 60,
+        scoring_timeout_seconds=0.05 if phase == "scoring" else 120,
+    )
+
+    async def inference_fn(model, request, max_retries, **kwargs):
+        if _is_structured_output_probe(request) and phase == "scoring":
+            return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+        await asyncio.sleep(5)
+        pytest.fail("Judge deadline did not interrupt inference")
+
+    metric.set_inference_fn(inference_fn)
+    with pytest.raises(TimeoutError, match=f"LLM judge {phase}"):
+        await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+
+
+@pytest.mark.asyncio
+async def test_probe_deadline_includes_lock_wait():
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], probe_timeout_seconds=0.05)
+    async with metric._require_preflight_lock():
+        with pytest.raises(TimeoutError, match="LLM judge probe"):
+            await asyncio.wait_for(compute_scores(metric), timeout=2)
+        metric.ignore_request_failure = True
+        result = await asyncio.wait_for(compute_scores(metric), timeout=2)
+        assert math.isnan(result.outputs[0].value)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_judge_retries_per_probe_format_and_scoring_request(mocker: MockerFixture):
+    model = _make_model()
+    metric = LLMJudgeMetric(
+        model=model,
+        scores=[_make_metric_score()],
+        probe_max_retries=2,
+        scoring_max_retries=1,
+    )
+    jitter = mocker.patch("nhx_evals_sdk.resilience.policy.uniform", return_value=0)
+    mocker.patch("nhx_evals_sdk.resilience.scheduler.cooldown_for_failure_class", return_value=0)
+    rate_limited = httpx.Response(429)
+    probe = httpx.Response(
+        200, json={"choices": [{"message": {"role": "assistant", "content": '{"__nhx_probe_score": 1}'}}]}
+    )
+    route = respx.post(model.url).mock(
+        side_effect=[
+            rate_limited,
+            rate_limited,
+            rate_limited,
+            httpx.ReadTimeout("timeout"),
+            probe,
+            rate_limited,
+            rate_limited,
+        ]
+    )
+    with pytest.raises(EvaluationError, match="Unexpected error making completion request"):
+        await Evaluator().run(
+            [metric],
+            [{"prompt": "hello", "output_text": "world"}],
+            config=RunConfig(backoff_initial_ms=10, backoff_cap_ms=15),
+        )
+
+    requests = [json.loads(call.request.content) for call in route.calls]
+    assert ["response_format" in request for request in requests] == [True] * 3 + [False] * 4
+    assert [_is_structured_output_probe(request) for request in requests] == [True] * 5 + [False] * 2
+    assert jitter.call_args_list == [mocker.call(0, upper) for upper in (0.010, 0.015, 0.010, 0.010)]
+
+
 @pytest.mark.asyncio
 async def test_concurrent_direct_compute_scores_probe_the_endpoint_once():
     """Direct callers may gather many compute_scores() with no run session to cache detection.
@@ -1838,16 +1999,22 @@ class TestPreflightLockLifecycle:
     """
 
     @pytest.mark.asyncio
-    async def test_resolve_models_keeps_the_preflight_lock(self):
+    async def test_resolve_models_keeps_the_preflight_lock(self, mocker: MockerFixture):
         metric = LLMJudgeMetric(model=ModelRef(root="workspace/judge"), scores=[_make_metric_score()])
         lock = metric._require_preflight_lock()
 
-        await metric.resolve_models(_RegisteredModelResolver())
-
-        assert metric._preflight_lock is lock, (
-            "resolve_models must not clear the preflight lock: doing so splits preflight "
-            "synchronisation while a concurrent compute_scores() is mid-probe"
+        metric.set_inference_fn(
+            mocker.AsyncMock(return_value={"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]})
         )
+        async with lock:
+            resolving = asyncio.create_task(metric.resolve_models(_RegisteredModelResolver()))
+            probing = asyncio.create_task(metric.preflight())
+            await asyncio.sleep(0)
+            assert not resolving.done()
+        await asyncio.gather(resolving, probing)
+
+        assert metric._preflight_lock is lock
+        assert not metric._has_unresolved_structured_output_hook()
 
     def test_deepcopy_starts_with_a_fresh_preflight_lock(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])

@@ -16,6 +16,7 @@ from nhx.common.auth.principal_identifier import (
     parse_principal_identifier,
     parse_service_name,
 )
+from nhx.common.controller.registry import BUILT_IN_CONTROLLERS
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.entities.app.repository import (
     AccountIdentityConflictError,
@@ -46,7 +47,6 @@ _BUILT_IN_SERVICE_NAMES = {
     "intake",
     "jobs",
     "jobs-controller",
-    "model-metadata",
     "models",
     "models-controller",
     "platform",
@@ -156,6 +156,7 @@ def _account_type_from_descriptor(descriptor: Mapping[str, Any]) -> AccountType:
 
 def _available_service_names(config: AuthServiceConfig) -> set[str]:
     names = set(_BUILT_IN_SERVICE_NAMES)
+    names.update(name for name, registration in BUILT_IN_CONTROLLERS.items() if registration.service_identity)
     names.update(config.allowed_service_principals)
     try:
         from nhx.platform_runner.registry import get_available_services

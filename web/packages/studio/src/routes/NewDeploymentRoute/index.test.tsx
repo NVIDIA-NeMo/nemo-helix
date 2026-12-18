@@ -29,7 +29,7 @@ describe('NewDeploymentRoute', () => {
 
   it('prefills the Workspace source from `?model=`', async () => {
     renderPage('/workspaces/default/deployments/~new?model=default%2Fmy-model');
-    expect(await screen.findByRole('radio', { name: /model/i })).toBeChecked();
+    expect(await screen.findByRole('radio', { name: /^Existing model/i })).toBeChecked();
   });
 
   /**

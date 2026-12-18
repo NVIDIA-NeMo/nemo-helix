@@ -364,13 +364,13 @@ export const ControlledSearchableSelect = ({
             <Stack className="overflow-auto w-full" style={{ maxHeight }}>
               {isLoading && filteredOptions.length === 0 ? (
                 <Flex align="center" justify="center" className="py-4">
-                  <Spinner aria-label="Loading options" size="small" />
+                  <Spinner aria-label="Loading options" kind="ring" />
                 </Flex>
               ) : filteredOptions.length > 0 ? (
                 <>
                   {isLoading && (
                     <Flex align="center" justify="center" className="py-2">
-                      <Spinner aria-label="Refreshing options" size="small" />
+                      <Spinner aria-label="Refreshing options" kind="ring" />
                     </Flex>
                   )}
                   {(() => {
@@ -433,7 +433,7 @@ export const ControlledSearchableSelect = ({
                           : 'h-px min-h-px w-full shrink-0 py-0'
                       }
                     >
-                      {loadingMore ? <Spinner aria-label="Loading more" size="small" /> : null}
+                      {loadingMore ? <Spinner aria-label="Loading more" kind="ring" /> : null}
                       {showDoneFooter ? (
                         <Text kind="body/regular/sm" className="text-subtle">
                           {doneLoadingMessage}

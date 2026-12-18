@@ -17,6 +17,7 @@ class AgentHardenerRunPerms(PermissionSet, namespace="agent-hardener.runs"):
     LIST = perm("List Agent Hardener runs")
     READ = perm("Read an Agent Hardener run")
     DELETE = perm("Delete an Agent Hardener run record")
+    WRITE = perm("Create or replace an Agent Hardener run record")
     APPLY = perm("Apply a run's hardened workflow to its agent")
     COMPOSE = perm("Compose a chosen subset of a run's recommended defenses")
     EVENTS_READ = perm("Stream an Agent Hardener run's live events", suffix="events.read")

@@ -45,7 +45,7 @@ export const FileValidationPanel: FC<FileValidationPanelProps> = ({ validation }
   if (isPending) {
     return (
       <Flex align="center" gap="density-sm" className="py-density-md">
-        <Spinner size="small" description="Validating dataset files..." />
+        <Spinner kind="ring" description="Validating dataset files..." />
       </Flex>
     );
   }

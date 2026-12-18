@@ -109,7 +109,7 @@ dev = [
   # Dev only, so its unit tests and type checks run with the rest; it stays out of
   # `enabled-plugins` and `nemo-helix[all]`, so no shipped image carries Strands.
   "strands-harness-optimizer-plugin",
-  "nvidia-nat-atif>=1.9.0a20260811,<1.10", # ATIF schema models for intake ATIF ingest
+  "nvidia-nat-atif==1.10.0", # ATIF schema models for intake ATIF ingest
   "nemo-helix-tools",               # License and package-layout maintenance tooling
   "nhx-build-tools",                       # Build hook helpers imported by package-local hatch_build.py files
   "nhx-dev-mcp",                                    # Include MCP dev tools
@@ -419,7 +419,7 @@ override-dependencies = [
   "xgrammar>=0.1.32",         # High – customizer + nhx-gpu-tasks
   "fastmcp>=3.4.4",           # GHSA-vv7q-7jx5-f767 (Critical) + GHSA-rww4-4w9c-7733 (High)
   "wandb>=0.31.2",            # wandb-core Go CVEs (nspect); optional integrations + training images
-  "cryptography>=50.0.0,<51", # GHSA-g6cj-pr64-35w5; overrides nvidia-nat-core's <47 cap after changelog review
+  "cryptography>=50.0.0,<51", # GHSA-g6cj-pr64-35w5
   "click>=8.2.0",             # Below CVEs are based on constraints that garak has
   "litellm==1.100.4",         # GHSA-7hp6-4w63-5g45 fix; avoid compromised 1.107.0
   "python-dotenv>=1.2.2",

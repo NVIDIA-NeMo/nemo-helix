@@ -586,6 +586,8 @@ async def auth_jwks_response(
     config: AuthConfig,
     workload_token_exchange_service: WorkloadTokenExchangeService,
 ) -> JsonWebKeySetResponse:
+    if not config.enabled:
+        return JsonWebKeySetResponse(keys=[])
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
@@ -719,7 +721,7 @@ def _kubernetes_api_url() -> str:
     host = os.environ.get("KUBERNETES_SERVICE_HOST")
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
-    if ":" in host:
+    if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 
@@ -929,14 +931,14 @@ def _build_delegated_claims(
         claims["nhx_subject_account_id"] = delegated_principal.account_id
     if delegated_principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
-    if delegation.job_id and verified_subject.bound_reference is not None:
-        claims["nhx_workload_job"] = delegation.job_id
-        claims["nhx_workload_workspace"] = delegation.workload_workspace
+    job_workspace = None
+    if delegation.job_id and (verified_subject.bound_reference is not None or verified_subject.is_opaque_docker_proof):
         claims.update(_job_attempt_claims(delegation))
-    elif delegation.job_id and verified_subject.is_opaque_docker_proof:
-        # A Docker proof is bound to the delegation the Jobs controller made for this attempt by its hash, not to a
-        # pod. Only the claims a Job's own-attempt check reads: no Job name or workspace, which other checks trust.
-        claims.update(_job_attempt_claims(delegation))
+        if verified_subject.bound_reference is not None:
+            claims["nhx_workload_job"] = delegation.job_id
+            claims["nhx_workload_workspace"] = delegation.workload_workspace
+        if delegation.attempt_id:
+            job_workspace = delegation.workload_workspace
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
@@ -945,7 +947,9 @@ def _build_delegated_claims(
     # Only a Job carries a grant. job_id, not workload_kind: only the Jobs controllers set job_id,
     # while a Deployment's config chooses its own workload_kind.
     grant = delegation.auth_context.service_attributes if delegation.job_id is not None else {}
-    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(grant, delegation_id=delegation.id)
+    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(
+        grant, delegation_id=delegation.id, verified_job_workspace=job_workspace
+    )
     return claims
 
 
@@ -1081,7 +1085,7 @@ async def token_exchange(
 ) -> WorkloadTokenExchangeResponse | JSONResponse:
     """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
-    workload = config.oidc.workload
+    workload = config.oidc.workload if config.enabled else None
     exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
     if workload is None and exchange_client_id is None:
         return _oauth_error(400, "invalid_request", "Token exchange is not enabled")

@@ -3,7 +3,6 @@
 
 import { triggerDownload } from '@nemo/common/src/utils/file';
 import { Download } from '@nemo/icons/icons';
-import { anonymizerDownloadRunJobResult } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { HelixJobResultResponse } from '@nemo/sdk/generated/anonymizer/schema';
 import { Banner, Button, Flex, Panel, Spinner, Stack, Text } from '@nvidia/foundations-react-core';
 import { useState, type FC } from 'react';
@@ -15,6 +14,7 @@ interface ResultsPanelProps {
   readonly isLoading: boolean;
   readonly isTerminal: boolean;
   readonly loadError: boolean;
+  readonly downloadResult: (workspace: string, jobName: string, name: string) => Promise<Blob>;
 }
 
 export const ResultsPanel: FC<ResultsPanelProps> = ({
@@ -24,6 +24,7 @@ export const ResultsPanel: FC<ResultsPanelProps> = ({
   isLoading,
   isTerminal,
   loadError,
+  downloadResult,
 }) => {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -32,7 +33,7 @@ export const ResultsPanel: FC<ResultsPanelProps> = ({
     setDownloading(name);
     setError(undefined);
     try {
-      const blob = await anonymizerDownloadRunJobResult(workspace, jobName, name);
+      const blob = await downloadResult(workspace, jobName, name);
       triggerDownload(blob, name);
     } catch {
       setError(`Could not download ${name}`);

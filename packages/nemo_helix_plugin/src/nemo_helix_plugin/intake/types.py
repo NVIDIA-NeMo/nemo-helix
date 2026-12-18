@@ -205,9 +205,11 @@ class EvaluationPatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_id: str | None = None
     experiment_ids: list[str] | None = None
     source_link: str | None = None
     metadata: dict[str, str] | None = None
+    metadata_updates: dict[str, str] | None = None
     description: str | None = None
     parent_evaluation_id: str | None = None
     status: str | None = None

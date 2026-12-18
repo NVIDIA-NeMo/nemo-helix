@@ -30,6 +30,10 @@ valid_service_principal(principal) if {
 # ServiceSystem when they have no explicit bindings in policy data (see static-authz.yaml).
 effective_roles(principal, workspace) := roles if {
 	valid_service_principal(principal)
+	role := data.authz.restricted_service_roles[principal]
+	roles := [role]
+} else := roles if {
+	valid_service_principal(principal)
 	explicit := object.get(object.get(data.authz.principals, principal, {}).workspaces, workspace, [])
 	count(explicit) > 0
 	roles := explicit
@@ -361,6 +365,32 @@ get_route_principals := get_actor_principals if {
 	count(selected_route_contract.actor_perms) > 0
 } else := get_subject_principals
 
+# Verified groups named like service principals must not pick up the implicit ServiceSystem role.
+service_shaped_actor_groups := {group |
+	some group in actor_group_principals
+	valid_service_principal(group)
+	group != extract_principal_id
+}
+
+# Direct caller's route permissions in "system". Service-shaped groups count only through
+# their explicit bindings.
+direct_system_permissions_satisfied if {
+	extract_on_behalf_of_principal_id == ""
+	principals := get_actor_principals - service_shaped_actor_groups
+	identity_permissions_satisfied(principals, "system", selected_route_contract.actor_perms, true)
+}
+
+direct_system_permissions_satisfied if {
+	extract_on_behalf_of_principal_id == ""
+	some group in service_shaped_actor_groups
+	roles := object.get(object.get(data.authz.principals, group, {}).workspaces, "system", [])
+	count(roles) > 0
+	every permission in selected_route_contract.actor_perms {
+		some role in roles
+		permission_satisfied(get_identity_role_permissions(role, group, true), permission)
+	}
+}
+
 # This capability is consumed only by the canonical Secret-value route. Generic
 # permission queries and global caller classification retain their existing rules.
 verified_delegated_secret_request if {
@@ -380,6 +410,14 @@ selected_actor_permissions_satisfied(workspace) if {
 	every permission in selected_route_contract.actor_perms {
 		permission in get_role_permissions("DelegatedService")
 	}
+} else if {
+	# A verified Job can satisfy the log-upload permission in its own workspace.
+	object.get(input, "verified_workload_delegation", false) == true
+	workspace != "-"
+	input.workload_job_workspace == workspace
+	is_string(extract_on_behalf_of_principal_id)
+	extract_on_behalf_of_principal_id != ""
+	selected_route_contract.actor_perms == ["jobs.logs.create"]
 }
 
 route_permissions_satisfied(workspace) if {

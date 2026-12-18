@@ -452,6 +452,36 @@ def test_the_route_checks_every_snapshot_read_and_write_before_any_write(ctx: Cl
     assert _jobs(ctx) == 0
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
+@pytest.mark.parametrize("denied", ["POST", "PUT"], ids=["create fileset", "upload tasks"])
+def test_a_named_output_still_requires_permission_to_freeze_tasks(
+    ctx: ClientContext, dry_run: bool, denied: str
+) -> None:
+    _upload(ctx, _row("q"))
+    filesets = "/apis/files/v2/workspaces/default/filesets"
+
+    async def authorize(method: str, path: str) -> None:
+        if method == denied and path.startswith(filesets):
+            if method == "POST":
+                assert path == filesets
+            else:
+                assert path.startswith(f"{filesets}/job-tasks-") and path.endswith("/-/tasks.json")
+            raise HTTPException(status_code=403, detail="token lacks files:write")
+
+    _authorize_as(ctx, authorize)
+    response = ctx.test_client.post(
+        "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
+        params={"dry_run": "true"} if dry_run else None,
+        json={"spec": _spec(_tasks()), "profile": "default", "output_location": "golden"},
+    )
+
+    assert response.status_code == 403, response.text
+    assert "files:write" in response.text
+    assert _writes(ctx, "tasks") == _writes(ctx, "tasksets") == 0
+    assert _tasks_filesets(ctx) == set()
+    assert _jobs(ctx) == 0
+
+
 def test_a_compile_refusal_leaves_the_snapshot_unchanged(ctx: ClientContext, monkeypatch: pytest.MonkeyPatch) -> None:
     _upload(ctx, _row("q1"), _row("q2"))
     _submit(ctx, _tasks())
@@ -515,7 +545,9 @@ def test_a_fileset_source_needs_a_gym_target() -> None:
 # --- Stored shape and definition updates ---------------------------------------------------------------
 
 
-def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(ctx: ClientContext) -> None:
+def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(
+    ctx: ClientContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _upload(ctx, _row("q1"))
     created = ctx.test_client.post(
         "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
@@ -524,6 +556,9 @@ def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(ctx: ClientConte
     assert created.status_code < 300, created.text
     route = f"/apis/evals/v2/workspaces/default/agent-evaluate/jobs/{created.json()['name']}"
 
+    # The ownership lookup opens a service client outside the request's dependency overrides.
+    # Route it to the same in-process Jobs service that holds the submitted job.
+    monkeypatch.setattr("nemo_helix_plugin.jobs.api_factory.get_async_nemo_client", lambda **_: ctx.async_client)
     refused = ctx.test_client.patch(route, json={"spec": _spec(_tasks(snapshot=None))})
     described = ctx.test_client.patch(route, json={"description": "golden run"})
 

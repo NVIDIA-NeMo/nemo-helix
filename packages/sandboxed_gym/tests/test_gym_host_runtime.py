@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.request
 import zipfile
 from email.message import Message
 from http.server import HTTPServer, ThreadingHTTPServer
@@ -35,6 +36,52 @@ from sandboxed_gym.environment_package import (
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
+
+
+@pytest.mark.parametrize("dual_stack", [False, True])
+def test_runtime_http_listener_serves_expected_address_families(monkeypatch, dual_stack):
+    if dual_stack and not socket.has_dualstack_ipv6():
+        pytest.skip("Dual-stack IPv6 sockets are unavailable on this host")
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_BOOTSTRAP_ERROR", None)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", object())
+    bind_host = "::" if dual_stack else "0.0.0.0"
+    with runtime._Server((bind_host, 0), runtime.Handler) as server:
+        if dual_stack:
+            assert server.socket.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            authorities = ("127.0.0.1", "[::1]") if dual_stack else ("127.0.0.1",)
+            for authority in authorities:
+                with opener.open(f"http://{authority}:{server.server_address[1]}/health", timeout=2) as response:
+                    assert response.status == 200
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("bind_host, expected", [(None, "0.0.0.0"), ("::", "::")])
+def test_main_requires_opt_in_for_ipv6_listener(monkeypatch, bind_host, expected):
+    for name in ("_RUN_HELPER", "_HEAD_SERVER_CONFIG", "_ROLLOUT_HELPER", "_BOOTSTRAP_ERROR"):
+        monkeypatch.setattr(runtime, name, None)
+    monkeypatch.setattr(runtime, "_READY", False)
+    monkeypatch.setattr(runtime, "_install_output_tail", lambda: None)
+    monkeypatch.setattr(runtime, "_ensure_event_loop", lambda: None)
+    monkeypatch.setattr(runtime, "bootstrap_gym_host", lambda: (object(), object(), object()))
+    if bind_host is None:
+        monkeypatch.delenv("NHX_RUNTIME_HTTP_HOST", raising=False)
+    else:
+        monkeypatch.setenv("NHX_RUNTIME_HTTP_HOST", bind_host)
+    monkeypatch.setenv("NHX_RUNTIME_HTTP_PORT", "0")
+    create_server = MagicMock()
+    monkeypatch.setattr(runtime, "_Server", create_server)
+    runtime.main()
+    create_server.assert_called_once_with((expected, 0), runtime.Handler)
+    create_server.return_value.serve_forever.assert_called_once_with()
 
 
 class _FakeRolloutHelper:
@@ -201,7 +248,10 @@ def test_health_ready(ready_server):
 
     with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as resp:
         assert resp.status == 200
-        assert json.loads(resp.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+        assert json.loads(resp.read().decode()) == {
+            "status": "ready",
+            "features": [AGENT_BUNDLE_FEATURE, runtime.ASYNC_ROLLOUTS_FEATURE],
+        }
 
 
 def test_rollouts_run_returns_results(ready_server):
@@ -677,6 +727,12 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     wheels_dir.mkdir()
     (wheels_dir / "a_dep-1.0-py3-none-any.whl").write_bytes(b"")
     (wheels_dir / "b_dep-2.0-py3-none-any.whl").write_bytes(b"")
+    # A pool of the servers' own locked versions is searched too, and moves Gym off ``uv sync --locked``
+    # (which reads only the uv cache) by naming an index, unless the operator already did.
+    (tmp_path / "server-wheels").mkdir()
+    (tmp_path / "server-wheels" / "a_dep-0.9-py3-none-any.whl").write_bytes(b"")
+    for key in runtime.UV_INDEX_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
 
     # Capture the uv command without trying to install these intentionally empty wheel fixtures.
     calls = []
@@ -713,13 +769,32 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     ]
     assert kwargs == {"capture_output": True, "text": True, "check": False}
     assert install_dir.is_dir()
-    assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == str(wheels_dir)
+    assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == f"{wheels_dir},{tmp_path / 'server-wheels'}"
+    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == runtime.DEFAULT_PACKAGE_INDEX_URL
     # Child processes and the already-running host both prefer staged packages over image packages.
     assert runtime.os.environ["PYTHONPATH"] == f"{install_dir}{runtime.os.pathsep}/image/packages"
     assert runtime._import_path()[0] == str(install_dir)
     # The wheelhouse is the closure. A reachable index would otherwise win with a newer build
     # and the server venvs would download packages this package already vendors.
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
+
+
+@pytest.mark.parametrize(("pool", "index_url"), [(False, None), (True, "https://mirror.example/simple")])
+def test_the_default_index_is_only_set_for_a_pool_without_an_operator_index(
+    tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url
+):
+    for key in runtime.UV_INDEX_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    if index_url:
+        monkeypatch.setenv("UV_INDEX_URL", index_url)
+    if pool:
+        (tmp_path / "server-wheels").mkdir()
+        (tmp_path / "server-wheels" / "a_dep-0.9-py3-none-any.whl").write_bytes(b"")
+    package = _stage_wheelhouse(tmp_path, monkeypatch)
+
+    runtime._install_wheels_v1_dependencies(package, str(tmp_path / "work"))
+
+    assert runtime.UV_DEFAULT_INDEX_ENV_KEY not in runtime.os.environ
 
 
 def _stage_wheelhouse(tmp_path, monkeypatch):
@@ -1387,7 +1462,7 @@ def test_health_stays_answerable_during_a_rollout(slow_server):
     try:
         time.sleep(0.2)
         with urllib.request.urlopen(f"{base_url}/health", timeout=5) as health:
-            assert json.loads(health.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+            assert json.loads(health.read().decode())["status"] == "ready"
     finally:
         release.set()
         rollout.join(timeout=10)
@@ -1417,7 +1492,7 @@ def test_a_disconnected_caller_cancels_the_batch(slow_server):
     release.set()
     # And the server stays healthy for the next caller rather than wedging on the broken one.
     with urllib.request.urlopen(f"{base_url}/health", timeout=5) as health:
-        assert json.loads(health.read().decode()) == {"status": "ready", "features": [AGENT_BUNDLE_FEATURE]}
+        assert json.loads(health.read().decode())["status"] == "ready"
 
 
 def test_rollouts_reuse_one_live_event_loop():

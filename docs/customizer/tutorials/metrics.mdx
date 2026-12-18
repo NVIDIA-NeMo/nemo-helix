@@ -221,7 +221,7 @@ job = customization.automodel.jobs.create(
     spec=spec,
 )
 
-print(f"Submitted job: {job.job.name}")
+print(f"Submitted job: {job.data().name}")
 ```
 
 The `api_key_secret` field references a stored secret containing your `WANDB_API_KEY`.

@@ -35,6 +35,24 @@ class Fileset(EntityBase):
     custom_fields: Dict[str, Any] = Field(default_factory=dict, description="Custom fields for the fileset.")
 
 
+class JobArtifactOwner(EntityBase):
+    """Fields from a stored Job that identify its artifact scope."""
+
+    __entity_type__: ClassVar[str] = "platform_job"
+
+    fileset: str | None = None
+    fileset_id: str | None = None
+    output_location: str | None = None
+
+
+class JobLogAttempt(EntityBase):
+    """The parent Job of the attempt named by an upload credential."""
+
+    __entity_type__: ClassVar[str] = "platform_job_attempt"
+
+    job: str
+
+
 class FileLock(EntityBase):
     """File lock entity for coordinating file writes across requests.
 

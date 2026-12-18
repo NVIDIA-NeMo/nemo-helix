@@ -17,3 +17,5 @@ networkPolicies:
       enabled: true
     modelAdapters:
       enabled: false
+    deployedAgents:
+      enabled: false

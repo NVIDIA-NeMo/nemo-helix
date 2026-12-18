@@ -11,7 +11,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import {
   type ApiFilter,
   useStudioDataViewState,
@@ -53,7 +53,10 @@ const MAX_EXPERIMENT_EVALUATIONS = 200;
 type EvaluationResultsFilter = EvaluateJobsListFilter & { experiment?: string };
 
 /** Ties a job to the Intake evaluation it published under, and through it to its Experiment. */
-const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
+// Jobs submitted before `evaluation_id` was renamed still carry the old key in their stored spec,
+// so a published-evaluation filter has to match either.
+const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_name';
+const LEGACY_PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
 
 /** Experiment cell: links to the Experiment(s) the run belongs to, or a dash for a run with none. */
 const ExperimentCell = ({ workspace, job }: { workspace: string; job: EvaluateJob }) => {
@@ -91,7 +94,12 @@ const buildFilter = (
     conditions.push({ 'spec.target.name': { $eq: targetModelName } });
   }
   if (experimentEvaluationNames?.length) {
-    conditions.push({ [PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } });
+    conditions.push({
+      $or: [
+        { [PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } },
+        { [LEGACY_PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } },
+      ],
+    });
   }
   // `experiment` is handled above (via the evaluation names); it is not a jobs-API field.
   const jobFilterEntries = Object.entries(apiFilter.filter ?? {}).filter(
@@ -127,7 +135,9 @@ export const EvaluationResultsDataView = ({
   onCreate,
 }: EvaluationResultsDataViewProps = {}) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluateJob) =>
+    row.name ? getEvaluationResultDetailsRoute(workspace, row.name) : undefined
+  );
   const queryClient = useQueryClient();
 
   const dataViewState = useStudioDataViewState<EvaluationResultsFilter>({
@@ -301,7 +311,7 @@ export const EvaluationResultsDataView = ({
   ];
 
   const hasActiveFilters =
-    !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
+    !!dataViewState.searchBar.state || dataViewState.columnFiltering.state.length > 0;
   const isInitialEmpty = jobs.length === 0 && !isLoading && !error && !hasActiveFilters;
 
   // A failed experiment lookup is reported inside the table so its filter stays reachable and can
@@ -315,12 +325,7 @@ export const EvaluationResultsDataView = ({
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={(row, _index, event) => {
-        if (!row.name) {
-          return;
-        }
-        openRow(event, getEvaluationResultDetailsRoute(workspace, row.name));
-      }}
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: {
           placeholder: 'Search by name',

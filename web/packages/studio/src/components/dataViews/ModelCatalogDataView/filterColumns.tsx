@@ -15,14 +15,14 @@ import {
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
+import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { MetadataFilterField } from '@studio/components/dataViews/ModelCatalogDataView/MetadataFilterField';
 import { ModelProviderFilterField } from '@studio/components/dataViews/ModelCatalogDataView/ModelProviderFilterField';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import type { ComponentProps } from 'react';
 
-export const CUSTOMIZABLE_FILTER_ID = 'customizable';
-export const FINE_TUNABLE_KEY = 'fine_tunable';
+const LEGACY_CUSTOMIZABLE_FILTER_ID = 'customizable';
 
 /**
  * One "LoRA" filter for two API fields: `adapters` (trained adapters are attached to the model)
@@ -43,8 +43,8 @@ const getLoraOptions = () => [
  * Customizer-only filters while Customizer is disabled); drop those so no stale chip shows.
  */
 export const isSupportedFilter = ({ id, value }: { id: string; value: unknown }) => {
-  if (id === CUSTOMIZABLE_FILTER_ID) {
-    return CUSTOMIZER_ENABLED;
+  if (id === LEGACY_CUSTOMIZABLE_FILTER_ID) {
+    return false;
   }
   if (id === LORA_FILTER_ID) {
     return getLoraOptions().some((option) => option.value === value);
@@ -104,24 +104,6 @@ const toOptionalString = (value: unknown) =>
 export const makeFilterColumns =
   (workspace: string): ComponentProps<typeof DataView.Root<ModelEntity>>['makeColumns'] =>
   ({ accessor }) => [
-    // Set by the toolbar's Fine-tunable checkbox; kept out of the panel, but labels its chip.
-    ...(CUSTOMIZER_ENABLED
-      ? [
-          accessor(() => '', {
-            id: CUSTOMIZABLE_FILTER_ID,
-            header: 'Fine-tunable',
-            enableSorting: false,
-            enableColumnFilter: false,
-            meta: {
-              filter: {
-                type: 'multi-select',
-                label: 'Fine-tunable',
-                options: [{ value: FINE_TUNABLE_KEY, label: 'Fine-tunable' }],
-              },
-            },
-          }),
-        ]
-      : []),
     accessor(() => '', {
       id: LORA_FILTER_ID,
       header: 'LoRA',
@@ -185,17 +167,20 @@ export const makeFilterColumns =
   ];
 
 /**
- * Builds the Models API filter from DataView column filter state and the name search:
- * Fine-tunable becomes `fileset: true`, the LoRA option becomes a boolean, `family` / name become
- * substring matches, capabilities / modalities / sizes match any checked value (shared with the model
- * selectors), and context length is a minimum.
+ * Builds the Models API filter from DataView column filter state, the name search and the
+ * Fine-tunable tab: Fine-tunable becomes `fileset: true`, the LoRA option becomes a boolean,
+ * `family` / name become substring matches, capabilities / modalities / sizes match any checked
+ * value (shared with the model selectors), and context length is a minimum.
  */
 export const toModelEntityFilter = (
   columnFilters: Record<string, unknown> | undefined,
-  searchText?: string
+  searchText?: string,
+  fineTunableOnly = false
 ): ModelEntityFilterInput | undefined => {
+  const supportedFilters = Object.fromEntries(
+    Object.entries(columnFilters ?? {}).filter(([id, value]) => isSupportedFilter({ id, value }))
+  );
   const {
-    [CUSTOMIZABLE_FILTER_ID]: customizable,
     family,
     [LORA_FILTER_ID]: lora,
     capabilities,
@@ -203,10 +188,10 @@ export const toModelEntityFilter = (
     context_length: contextLength,
     [SIZE_FILTER_ID]: size,
     ...filter
-  } = columnFilters ?? {};
+  } = supportedFilters;
   // Fine-tunable means "has a checkpoint fileset"; ignored while Customizer is disabled.
-  if (CUSTOMIZER_ENABLED && customizable && Object.keys(customizable).length > 0) {
-    filter.fileset = true;
+  if (CUSTOMIZER_ENABLED && fineTunableOnly) {
+    Object.assign(filter, FINE_TUNABLE_MODEL_FILTER);
   }
   if (CUSTOMIZER_ENABLED && lora === LORA_ADAPTERS) {
     filter.adapters = true;

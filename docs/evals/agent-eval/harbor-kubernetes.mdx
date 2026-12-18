@@ -64,15 +64,24 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   ```
 
   ```console
-  NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
-  harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
-  harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
+  NAME               DEFAULT  ACCESS                  RUNS ON          EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
+  harbor-open        no       restricted (no access)  opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local, github.com, ...   8         32768 MB    102400 MB    0
+  harbor-standard    yes      open                    opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
+  harbor-web         no       open                    opensandbox      strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
+  managed            no       open                    managed-sandbox  -             platform rules                                                 8         32768 MB    102400 MB    0
   ```
 
+  - **ACCESS:** whether you pass the profile's access check in this workspace. Submitting a run also needs a role that can create runs there, such as Editor.
+    - `open`: anyone who can submit runs may use it.
+    - `restricted (granted)`: the operator limits who uses it, and you were granted it here.
+    - `restricted (no access)`: a submit with it returns `403 restricted_sandbox_profile`. See [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile).
+    - In JSON, the fields are `restricted` and `can_use`.
+  - **RUNS ON:** where the profile's sandboxes run: `opensandbox`, the platform's OpenSandbox server, or the name of a sandbox backend, another sandbox service the deployment registered. A backend runs single-container tasks only: submit refuses a task with a compose file there.
   - **NETWORK:** the profile's configured rule for tasks with `public` network access (Harbor's default): the hosts their sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway. Without `--no-truncate` a long list is clipped.
     - It isn't every host a sandbox can reach. A `no-network` task is allowed the profile's agent channel hosts and nothing else, even when NETWORK says `none`. An `allowlist` task is allowed its own hosts plus the agent channel.
     - To see the agent channel, use `--output-format json` and read `agent_channel`. Check it when your tasks are `no-network` or `allowlist` and the agent calls a model.
-  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox.
+    - `platform rules`: the backend's sandboxes run under the sandbox service's own network rules, not the profile's. Only tasks with `public` network access run there: submit refuses a `no-network` or `allowlist` task.
+  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox. `-` on a backend profile: the backend applies the rules itself, and nothing reads them back.
     - `strict` and `default_action` read each sandbox's policy back. A trial fails if the policy can't be read or doesn't deny by default.
     - `strict` also fails a trial if a requested rule is missing or the sandbox allows a host that wasn't requested. Extra deny rules are accepted: they only narrow access.
     - `default_action` logs a missing rule or an unrequested allowed host and doesn't fail the trial.
@@ -86,6 +95,7 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task is allowed the profile's agent channel hosts and nothing else. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - To see what each task of a stored taskset would reach under a profile, see [Preview a taskset's network](#preview-a-tasksets-network).
   - If no listed profile matches your taskset's egress needs, ask a cluster admin to add one.
   - Symptoms of a blocked host:
     - During agent setup: the trial ends with an install error, before the agent runs.
@@ -96,6 +106,61 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 Harbor task packages contain build, solution and verifier code that runs in your cluster. Submit only packages you trust.
 
 </Warning>
+
+### Preview a taskset's network
+
+The profile list shows each profile's rules. What one task's sandbox may reach also depends on the network mode in its `task.toml`. To see the result for every task of a stored taskset before you submit:
+
+```bash
+nemo evals runs sandbox-profiles network harbor-web --taskset default/sort-suite --no-truncate
+```
+
+```console
+Profile harbor-web, taskset default/sort-suite#3f9c…, egress check strict.
+Also open only while the agent installs itself (not on an agent layer, or for an agent that installs nothing): registry.npmjs.org, pypi.org
+1 task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: default/fetch-pypi
+1 task(s) ask a sandbox to change its network after it starts, which isn't supported, and would fail:
+  default/quiet-agent: the agent phase asks for network no-network, but the agent sandbox it runs in starts with public, and a sandbox's network can't change after it starts
+
+TASKS  TASK                          SANDBOX   MODE        ALLOWED HOSTS                                                  NOT COVERED  REFUSED
+12     default/sort-1 (+11 more)     agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            -
+3      default/offline-1 (+2 more)   agent     no-network  nemo-helix-api.nemo-helix.svc.cluster.local                    -            -
+1      default/fetch-pypi            agent     allowlist   pypi.org, nemo-helix-api.nemo-helix.svc.cluster.local          pypi.org     hosts not covered
+1      default/quiet-agent           agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            network change
+1      default/checked               agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            -
+1      default/checked               verifier  no-network  nemo-helix-api.nemo-helix.svc.cluster.local                    -            -
+```
+
+- **Rows:** tasks that get the same network share a row. TASKS is how many, and TASK names the first. Add `--task <name>` to show one task.
+  - Tasks with the same sandboxes but a different REFUSED value stay in separate rows.
+- **SANDBOX:** each sandbox keeps one network from the moment it starts.
+  - `agent`: the sandbox the agent is set up and runs in. The verifier runs there too unless it has its own.
+  - `verifier`: a verifier's own sandbox, for a task that gives its verifier a separate environment. It may start with a different network than the agent's. For a multi-step task the row names the steps that share it, such as `verifier (build, solve)`.
+- **ALLOWED HOSTS:** everything requested for the sandbox. Everything else is denied. `none` means no host.
+  - `public` task: the profile's hosts.
+  - `allowlist` task: its own hosts plus the profile's agent channel.
+  - `no-network` task: the agent channel only.
+- **NOT COVERED:** hosts an `allowlist` task asks for that the profile doesn't cover.
+- **REFUSED:** why the task's trials would fail. Submit checks neither reason.
+  - `-` means the task passes these network checks, not that it can run. For example, a multi-step task whose verifier has its own environment still fails when its image is prepared, with `multi_step_separate_verifier_unsupported`.
+  - `hosts not covered`: the sandbox asks for the hosts in NOT COVERED, or the agent's or verifier's own network setting asks for hosts the profile doesn't cover. The lines above the table name those. Use a profile that covers them, or ask your operator to add them.
+  - `network change`: `task.toml` gives the agent's run or the verifier a different network than its sandbox starts with. A sandbox's network can't change after it starts, so the trial is refused. The lines above the table name the step and whether it is the agent's or the verifier's setting. Set the network on the task's `[environment]`, or give the verifier its own environment.
+- The lines above the table name the taskset revision, the hosts opened only while an agent installs itself, and the tasks that would fail.
+  - If the egress check is `off`, they also say the rules are unenforced.
+  - If it is `default_action`, they say a sandbox that allows more hosts than listed is only logged, so the list is what was requested, not a verified complete one.
+- The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges, except addresses the profile allows and the cluster's DNS resolver addresses, which aren't listed. So the preview doesn't show which private addresses a sandbox can reach. The one exception is a `no-network` task under a profile with no agent channel: its sandbox is denied everything.
+- `--output-format json` lists every task, sandbox and refusal separately. In Python, use `Evaluator.taskset_runs.sandbox_profiles.network("harbor-web", taskset="default/sort-suite")`.
+- You need read access to the taskset and every task in it. Without it the preview is refused before any task is read.
+
+### Use a restricted sandbox profile
+
+An operator can mark a profile restricted, usually one that opens more of the network. You need a grant in the workspace you submit in.
+
+- **Check your access:** `nemo evals runs sandbox-profiles list --workspace <workspace>`. ACCESS shows `restricted (granted)` or `restricted (no access)`. Access is per workspace, so check the workspace you submit in.
+- **If you don't have access:** ask an admin of that workspace to grant you the `EvalsRestrictedSandbox` role, or to add you to the group that holds it. Say which taskset and profile you need and why. Your operator's process is in [Restricted sandbox profiles](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#restricted-sandbox-profiles).
+- **Workspace admins** can already use every restricted profile in their workspace.
+- With authentication off, no restricted profile can be used. Use one marked `open`.
+- If your grant is revoked, runs already accepted keep running. New submits are refused.
 
 ## Quickstart: one task with `oracle`
 
@@ -652,9 +717,18 @@ The bundle:
 
 ```console
 agent-eval-results/
-  report.html     # summary and every score; open in a browser
-  summary.json    # the scores `runs results` shows
+  report.html       # summary and every score; open in a browser
+  summary.json      # the scores `runs results` shows
+  model_usage.json  # gateway usage and routing by task index at merge time
+  frozen_tasks.json  # all planned tasks in submission order, even for partial results
   tasks.jsonl  trials.jsonl  scores.jsonl  metadata.json  run.json
+```
+
+Compare the SHA-256 of `frozen_tasks.json` with `run.frozen_tasks_digest` in run status. The bundle omits the file for older runs without a digest or when `result_ignore_patterns` excludes it.
+
+```bash
+nemo evals runs status "$RUN_ID" --workspace "$WS" --json | jq -r '.run.frozen_tasks_digest'
+shasum -a 256 "$RUN_ID/agent-eval-results/frozen_tasks.json"
 ```
 
 Read the trials in Python:
@@ -667,6 +741,54 @@ trials = read_trials("run-0123456789abcdef/agent-eval-results")
 
 - Each task Job also keeps its own bundle: `nemo jobs results download agent-eval-results --job <run-id>-task-<i> --workspace "$WS" --output-file task.tar.gz`.
 - See [Reading Results](/documentation/evaluate-models/agent-eval/reading-results) for the bundle format.
+
+### Read model usage and routing decisions
+
+Enable [trial recording](#optional-record-trials) on the agent's virtual model and each virtual model a router calls back through the gateway. You can read usage without publishing an Experiment. Usage becomes available once the merged result bundle is ready.
+
+Using the [Python SDK client](#submit-and-track-with-the-python-sdk), request usage for the tasks whose bundles the run accepted.
+
+```python
+results = evaluator.taskset_runs.results(run_id, include_model_usage=True)
+for task in results.tasks:
+    usage = task.model_usage
+    if usage is None:
+        continue
+    print(task.name, usage.status, usage.unattributed)
+    for model, counts in usage.models.items():
+        print(model, counts.calls, counts.uncached_input_tokens,
+              counts.cached_input_tokens, counts.cache_write_input_tokens,
+              counts.output_tokens, counts.calls_missing_usage)
+    for session in usage.routing:
+        print(session.session_id, session.router_session_id, session.switches)
+        for decision in session.decisions:
+            print(decision.selected_model, decision.provider_model, decision.models, decision.judge_verdict)
+```
+
+Both sync and async clients also accept `include_model_usage=True` on `taskset_runs.tasks()` for one page. For HTTP, append `?include_model_usage=true` to either task endpoint.
+
+- `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs/{run_id}/tasks`
+- `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs/{run_id}/tasks/{task_index}`
+
+The default response omits `model_usage`. With the flag, accepted tasks include the saved report once the merged bundle is ready. It stays absent while finalization is pending.
+
+| Field | How to interpret it |
+| --- | --- |
+| `status` | `observed` means the read found gateway calls with no known gaps. `partial` means some counts, calls or sessions are missing or excluded. `unavailable` means no usable telemetry was read. |
+| `models` | Calls and provider token subtotals by served model across the task's trials. Cache reads and writes are separate from uncached input. An absent count is unknown. An explicit zero is a measured zero. `calls_missing_usage` counts calls with incomplete or inconsistent token data. |
+| `unattributed` | Counts of excluded gateway calls by reason, including invalid timestamps and ambiguous trial rows. |
+| `unattributed_routing` | Excluded callback decisions or decisions without linked provider usage, by reason. These mark the report partial and contribute no calls or tokens. |
+| `collection_error` | An explicit `timeout`, `read_failed`, `missing_attempt` or `snapshot_unavailable`. Check missing and incomplete sessions to distinguish absent telemetry from failed reads. |
+| `missing_sessions`, `incomplete_sessions` | Intake session IDs with no readable gateway calls or with a failed or truncated read, respectively. |
+| `routing` | Reported selections in request order and model switches within each virtual model and trial's Intake session. A router session ID, when available, separates conversations within the trial. Native Switchyard classifiers can also report a `judge_verdict` with the score and threshold. |
+
+The trial credential identifies both the Intake session and the platform Job attempt. The bundle reader counts only spans whose attempt matches the task's accepted bundle. Sandbox IPs, records and clocks are not needed, so the same attribution works with OpenSandbox and the newer sandbox backends. Harbor retries within the accepted Job attempt count toward its cost; earlier platform Job attempts do not. Spans recorded before attempt identity was added cannot be attributed to an accepted attempt.
+
+Only gateway model calls contribute tokens. A callback router's parent span can report a choice through the `x-model-router-selected-model` response header; its descendant calls carry the usage. Each decision's `models` uses the same served-model keys as the task totals and includes usage on the native call or linked callback descendants. `provider_model` is set when exactly one served model is observed. A callback with both judge and generation models keeps both in `models` and leaves `provider_model` absent. Missing trace links leave the decision's usage unknown. Parent decisions and nested decisions never add tokens to the task totals. Native Switchyard's provider-direct judge requests bypass gateway recording, so their tokens are unavailable.
+
+The merged bundle's `model_usage.json` maps each accepted task's zero-based index (as a string) to the report at merge time. Task endpoints read this saved snapshot once per request, using your permissions on the result record and bundle. They do not query Intake or rebuild usage, and later telemetry arrivals do not change the snapshot. The bundle Job needs access to the task files and permission to list Intake spans in the run's workspace. Delegation to a workspace Viewer provides the span permission; the JobRunner role alone doesn't.
+
+Recording is best effort, so even an observed snapshot can miss calls. Collection allows 10 seconds per task, with eight tasks at a time and a 60-second overall budget. Completed counts survive a timeout, and unfinished tasks carry `collection_error: "timeout"`. Each trial read checks up to 50 pages of 100 spans for each of calls and router outcomes. Snapshot API reads allow 10 seconds and at most 16 MiB. Missing or incomplete usage leaves the Harbor scores unchanged.
 
 ## Handle failures
 
@@ -750,8 +872,9 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals runs sandbox-profiles list`, or omit it |
+| 403 `restricted_sandbox_profile: '…' needs evaluator.sandbox-profiles.restricted.admin …` | The profile is restricted and you weren't granted it in this workspace, or authentication is off | [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile), or pick a profile whose ACCESS is `open` |
 | `Kubernetes taskset runs aren't configured in this deployment` | The operator hasn't enabled taskset runs | Ask your operator; see the Note in [Before you begin](#before-you-begin) |
-| 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
+| 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `multi_container_not_yet_supported`, `network_mode_unsupported`: the profile runs on a sandbox backend that can't run this task (a compose file, or a network narrower than public under `platform rules`); use an OpenSandbox profile. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
 | 422 `closed_book_required` | A run with `closed_book: true` whose `model.ref` isn't a closed-book virtual model | [Run closed-book](#optional-run-closed-book) |
 | `platform auth is on, so the agent needs a key to call the Inference Gateway` | No gateway key in `env_secrets` | [Step 2](#2-give-the-agent-a-gateway-key) |
 | Task Job fails with `could not issue … trials their own Inference Gateway key` | Platform auth is on and Scoped Access Keys are off, you can't create them, or `auth.access_keys.max_expires_in_seconds` is under 86400 (trial keys last 24 h) | Ask your operator to enable [Scoped Access Keys](/documentation/access-control/deployment#scoped-access-keys) with a maximum lifetime of at least 24 h |

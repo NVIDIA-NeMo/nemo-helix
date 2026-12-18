@@ -67,14 +67,21 @@ node docs/fern/scripts/sync-colab-links.mjs --docs-root docs --ref release/0.6
 ## `ipynb-to-mdx.py`
 
 Converts Jupyter notebooks to **inline Fern MDX** using `nemo_nb` (`NotebookConverter`,
-same engine as `nemo-nb to-sphinx-md`). Post-processes for Fern frontmatter, a Google
-Colab banner, and canonical `/documentation/...` internal links.
+same engine as `nemo-nb to-sphinx-md`). Post-processes for Fern frontmatter, MDX
+comments (`{/* */}`, since MDX does not parse `<!-- -->`), and canonical
+`/documentation/...` internal links. The notebook's H1 is dropped in favor of the
+frontmatter title. The converter writes no Colab button; run `sync-colab-links.mjs`
+afterwards to add it back.
 
 ### Run MDX conversion
 
 ```bash
 uv run python docs/fern/scripts/ipynb-to-mdx.py --all-customizer-tutorials
+node docs/fern/scripts/sync-colab-links.mjs
 ```
+
+Every `.mdx` generated from a notebook is listed in `CUSTOMIZER_TUTORIALS` or
+`DATA_DESIGNER_TUTORIALS`; add new tutorials there so the bulk run keeps them in sync.
 
 Or a single notebook:
 

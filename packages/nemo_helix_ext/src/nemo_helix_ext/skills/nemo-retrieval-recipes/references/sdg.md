@@ -121,8 +121,10 @@ roughly an hour for a ~190k-row split at the default batch of 16. Raise
 `mining.query_embedding_batch_size` / `mining.document_embedding_batch_size`
 (64–128 fits a 48 GB card) before assuming a long run is hung.
 
-Leave `tokenizer_backend` at its default, `nemo_wrapped_auto`. That loads the encoder's own Hugging Face
-`tokenizer.json`, the one it is trained and served with. `nemo_auto` lets Automodel pick a tokenizer
+Leave `tokenizer_backend` at its default, `nemo_wrapped_auto`. That uses Hugging Face `AutoTokenizer`, which
+loads the encoder's `tokenizer.json`, the one it is trained and served with. The exception is a Mistral-family
+checkpoint that also ships `tekken.json` (such as Ministral 8B): `AutoTokenizer` loads `tekken.json` for it
+under either setting. `nemo_auto` lets Automodel pick a tokenizer
 registered for the model type instead. For Nemotron 3 Embed 1B (model type `ministral3`) that is Mistral's
 `tekken.json` format, which the checkpoint does not ship, so mining fails with `Some kwargs ... are not
 supported by MistralCommonBackend.from_pretrained`. Use `nemo_auto` only for an encoder that ships its own

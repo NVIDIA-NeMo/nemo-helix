@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import { prefetchRoute } from '@nemo/common/src/utils/prefetchRoute';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+
+vi.mock('@nemo/common/src/utils/prefetchRoute', () => ({ prefetchRoute: vi.fn() }));
 
 vi.mock('@nvidia/foundations-react-core', () => ({
   Block: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
@@ -159,10 +162,14 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
     className,
     onClick,
     onAuxClick,
+    onMouseOver,
+    onFocus,
   }: {
     className?: string;
     onClick?: React.MouseEventHandler;
     onAuxClick?: React.MouseEventHandler;
+    onMouseOver?: React.MouseEventHandler;
+    onFocus?: React.FocusEventHandler;
   }) => (
     // ref (not JSX onClick) so jsx-a11y doesn't flag the test-only <table>
     <table
@@ -171,6 +178,12 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
         if (el) {
           el.onclick = onClick ? (onClick as unknown as (e: MouseEvent) => void) : null;
           el.onauxclick = onAuxClick ? (onAuxClick as unknown as (e: MouseEvent) => void) : null;
+          el.onmouseover = onMouseOver ? (onMouseOver as unknown as (e: MouseEvent) => void) : null;
+          // React's onFocus bubbles, like the native focusin, which has no `on` property.
+          if (onFocus && !el.dataset.focusBound) {
+            el.dataset.focusBound = 'true';
+            el.addEventListener('focusin', onFocus as unknown as EventListener);
+          }
         }
       }}
     >
@@ -200,8 +213,14 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
   Pagination: ({ children }: React.PropsWithChildren) => (
     <div data-testid="dv-pagination">{children}</div>
   ),
+  Tabs: (props: Record<string, unknown>) => {
+    mockTabsProps = props;
+    return <div role="tablist" />;
+  },
   TanstackTable: {},
 }));
+
+let mockTabsProps: Record<string, unknown> | undefined;
 
 type TestData = { id: string; name: string; subRows?: TestData[] };
 
@@ -251,6 +270,54 @@ describe('StudioDataView', () => {
     mockRenderedRows = [];
     mockRootData = [];
     mockFlatRows = [];
+    mockTabsProps = undefined;
+  });
+
+  describe('tabs', () => {
+    it('renders no tabs without the tabs prop', () => {
+      render(<StudioDataView {...defaultProps} />);
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    });
+
+    it('passes the tabs, their totals and the selected tab as secondary tabs', () => {
+      render(
+        <StudioDataView
+          {...defaultProps}
+          dataViewState={
+            { ...mockDataViewState, tab: { state: 'accepted', set: vi.fn() } } as never
+          }
+          tabs={[
+            { value: 'all', label: 'All' },
+            { value: 'accepted', label: 'Accepted', total: 37 },
+            { value: 'rejected', label: 'Rejected', total: 0 },
+          ]}
+        />
+      );
+      expect(mockTabsProps).toEqual({
+        tabs: [
+          { value: 'all', children: 'All', count: undefined },
+          { value: 'accepted', children: 'Accepted', count: 37 },
+          { value: 'rejected', children: 'Rejected', count: 0 },
+        ],
+        value: 'accepted',
+        kind: 'secondary',
+        className: 'shrink-0',
+      });
+    });
+
+    it('renders the tabs above the toolbar', () => {
+      render(
+        <StudioDataView
+          {...defaultProps}
+          searchField="name"
+          tabs={[{ value: 'all', label: 'All' }]}
+        />
+      );
+      const position = screen
+        .getByRole('tablist')
+        .compareDocumentPosition(screen.getByTestId('search-bar'));
+      expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
   });
 
   describe('search bar', () => {
@@ -341,6 +408,46 @@ describe('StudioDataView', () => {
       fireEvent.click(screen.getByText('Alice'));
 
       expect(onRowClick).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getRowHref', () => {
+    const getRowHref = (row: TestData) => (row.id === '3' ? undefined : `/people/${row.id}?tab=a`);
+
+    beforeEach(() => vi.mocked(prefetchRoute).mockClear());
+
+    it("prefetches a row's page, without its query, once per row the pointer enters", () => {
+      render(<StudioDataView {...defaultProps} onRowClick={vi.fn()} getRowHref={getRowHref} />);
+
+      fireEvent.mouseOver(screen.getByText('Alice'));
+      fireEvent.mouseOver(screen.getByText('Delete Alice'));
+      fireEvent.mouseOver(screen.getByText('Bob'));
+
+      expect(vi.mocked(prefetchRoute).mock.calls).toEqual([['/people/1'], ['/people/2']]);
+    });
+
+    it("prefetches a row's page when its keyboard target gets focus", () => {
+      render(<StudioDataView {...defaultProps} onRowClick={vi.fn()} getRowHref={getRowHref} />);
+
+      screen.getAllByRole('button', { name: 'Open row' })[1].focus();
+
+      expect(prefetchRoute).toHaveBeenCalledWith('/people/2');
+    });
+
+    it('prefetches nothing for a row without a page', () => {
+      render(<StudioDataView {...defaultProps} onRowClick={vi.fn()} getRowHref={getRowHref} />);
+
+      fireEvent.mouseOver(screen.getByText('Charlie'));
+
+      expect(prefetchRoute).not.toHaveBeenCalled();
+    });
+
+    it('prefetches nothing without getRowHref', () => {
+      render(<StudioDataView {...defaultProps} onRowClick={vi.fn()} />);
+
+      fireEvent.mouseOver(screen.getByText('Alice'));
+
+      expect(prefetchRoute).not.toHaveBeenCalled();
     });
   });
 

@@ -5,7 +5,7 @@ import { getAssistantActiveSessionStorageKey } from '@studio/routes/agents/Assis
 import { AssistantSessionNotFoundError } from '@studio/routes/agents/AssistantChatRoute/api';
 import { AssistantChatProvider } from '@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider';
 import { useAssistantChatContext } from '@studio/routes/agents/AssistantChatRoute/context/useAssistantChatContext';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   applySession: vi.fn(),
   handleReset: vi.fn(),
   getAssistantSessionHistory: vi.fn(),
+  hasActiveRun: false,
+  isRunning: false,
+  runtimeOptions: null as { studioPathname?: string } | null,
+  studioNavigationRequest: null as object | null,
   sessionId: null as string | null,
   toastError: vi.fn(),
 }));
@@ -32,10 +36,14 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/util', () => ({
 }));
 
 vi.mock('@studio/routes/agents/AssistantChatRoute/useAssistantChatRuntime', () => ({
-  useAssistantChatRuntime: () => ({
+  useAssistantChatRuntime: (options: { studioPathname?: string }) => ({
+    ...((mocks.runtimeOptions = options), {}),
+    hasActiveRun: () => mocks.hasActiveRun,
     loadSession: mocks.applySession,
     handleReset: mocks.handleReset,
+    isRunning: mocks.isRunning,
     sessionId: mocks.sessionId,
+    studioNavigationRequest: mocks.studioNavigationRequest,
   }),
 }));
 
@@ -67,6 +75,10 @@ describe('AssistantChatProvider', () => {
     vi.clearAllMocks();
     localStorage.clear();
     mocks.sessionId = null;
+    mocks.isRunning = false;
+    mocks.hasActiveRun = false;
+    mocks.runtimeOptions = null;
+    mocks.studioNavigationRequest = null;
   });
 
   it('fetches history and loads it into the runtime on loadSession', async () => {
@@ -111,6 +123,39 @@ describe('AssistantChatProvider', () => {
     expect(mocks.applySession).not.toHaveBeenCalled();
   });
 
+  it("drops a pending restore when the composer's Reset clears the thread", async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+    const ComposerReset = () => {
+      const { chat } = useAssistantChatContext();
+      return (
+        <button type="button" onClick={chat.handleReset}>
+          composer reset
+        </button>
+      );
+    };
+
+    renderProvider(<ComposerReset />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+    await userEvent.click(screen.getByText('composer reset'));
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.handleReset).toHaveBeenCalled();
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
   it('hydrates the stored active session on mount', async () => {
     localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
     mocks.getAssistantSessionHistory.mockResolvedValue({
@@ -140,5 +185,177 @@ describe('AssistantChatProvider', () => {
     await waitFor(() => expect(localStorage.getItem(storageKey)).toBeNull());
     expect(mocks.applySession).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('does not forget a different active session when the stored one turns out to be missing', async () => {
+    const storageKey = getAssistantActiveSessionStorageKey(WORKSPACE);
+    localStorage.setItem(storageKey, 'missing-session');
+    let rejectHistory: (error: Error) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectHistory = reject;
+      })
+    );
+
+    renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+    // A send starts a new session and stores it while the restore is still in flight.
+    localStorage.setItem(storageKey, 'new-session');
+    rejectHistory(new AssistantSessionNotFoundError('no such session history'));
+    // Let the rejection settle, then check nothing wiped the newer pointer.
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(localStorage.getItem(storageKey)).toBe('new-session');
+  });
+
+  it('drops a pending restore that finishes after the provider unmounts', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    view.unmount();
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it('drops a pending restore while a submitted prompt awaits the navigation decision', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    // The prompt is in the thread, but isRunning stays false until the user decides.
+    mocks.studioNavigationRequest = { id: 'nav-1' };
+    view.rerender(
+      <MemoryRouter initialEntries={[`/workspaces/${WORKSPACE}/jobs`]}>
+        <AssistantChatProvider workspace={WORKSPACE}>
+          <div />
+        </AssistantChatProvider>
+      </MemoryRouter>
+    );
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it('drops a restore that returns after a send claimed the run, before any render reflects it', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    // The runtime claimed the run synchronously; isRunning and the navigation request haven't
+    // rendered yet, so only the synchronous check can see the send.
+    mocks.hasActiveRun = true;
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
+  });
+
+  it("reports idle once the composer's Reset cancels a pending restore", async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    mocks.getAssistantSessionHistory.mockReturnValue(new Promise(() => undefined));
+    const Probe = () => {
+      const { chat, loadStatus } = useAssistantChatContext();
+      return (
+        <button type="button" onClick={chat.handleReset}>
+          status:{loadStatus}
+        </button>
+      );
+    };
+
+    renderProvider(<Probe />);
+    await screen.findByText('status:loading');
+    await userEvent.click(screen.getByText('status:loading'));
+
+    expect(await screen.findByText('status:idle')).toBeInTheDocument();
+  });
+
+  it('shares only the pathname, not the query string, with the assistant', () => {
+    render(
+      <MemoryRouter initialEntries={[`/workspaces/${WORKSPACE}/jobs?token=abc&tab=x`]}>
+        <AssistantChatProvider workspace={WORKSPACE}>
+          <div />
+        </AssistantChatProvider>
+      </MemoryRouter>
+    );
+
+    expect(mocks.runtimeOptions?.studioPathname).toBe(`/workspaces/${WORKSPACE}/jobs`);
+  });
+
+  it('drops a pending restore when a send starts so it cannot replace the new thread', async () => {
+    localStorage.setItem(getAssistantActiveSessionStorageKey(WORKSPACE), 'session-1');
+    let resolveHistory: (value: unknown) => void = () => undefined;
+    mocks.getAssistantSessionHistory.mockReturnValue(
+      new Promise((resolve) => {
+        resolveHistory = resolve;
+      })
+    );
+
+    const view = renderProvider(<div />);
+    await waitFor(() => expect(mocks.getAssistantSessionHistory).toHaveBeenCalled());
+
+    // The user sends from the launcher before the restore has come back.
+    mocks.isRunning = true;
+    view.rerender(
+      <MemoryRouter initialEntries={[`/workspaces/${WORKSPACE}/jobs`]}>
+        <AssistantChatProvider workspace={WORKSPACE}>
+          <div />
+        </AssistantChatProvider>
+      </MemoryRouter>
+    );
+    await act(async () => {
+      resolveHistory({
+        session_id: 'session-1',
+        items: [],
+        chat_artifacts: { selections: [], files: [], links: [], tools: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mocks.applySession).not.toHaveBeenCalled();
   });
 });

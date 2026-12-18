@@ -95,7 +95,7 @@ core-service = [
 # Generated from [tool.bundle-package]; do not edit by hand.
 data-designer-nemo = [
   "nemo-helix-plugin",
-  "data-designer==0.9.7",
+  "data-designer==1.0.1",
   "anyio>=4.0",
   "duckdb",
   "pydantic>=2",
@@ -273,12 +273,12 @@ nemo-agents-plugin = [
   "nemo-helix-plugin",
   "nemo-deployments-plugin",
   "nemo-agent-config-example-email-security-triage",
-  "nvidia-nat-core>=1.9.0a20260811,<1.10",
-  "nvidia-nat-langchain>=1.9.0a20260811,<1.10",
-  "nvidia-nat-atif>=1.9.0a20260811,<1.10",
-  "nvidia-nat-config-optimizer>=1.9.0a20260811,<1.10",
-  "nvidia-nat-eval>=1.9.0a20260811,<1.10",
-  "nvidia-nat-opentelemetry>=1.9.0a20260811,<1.10",
+  "nvidia-nat-core==1.10.0",
+  "nvidia-nat-langchain==1.10.0",
+  "nvidia-nat-atif==1.10.0",
+  "nvidia-nat-config-optimizer==1.10.0",
+  "nvidia-nat-eval==1.10.0",
+  "nvidia-nat-opentelemetry==1.10.0",
   "langchain-aws==1.1.0",
   "boto3>=1.43.3,<1.44",
   "botocore>=1.43.3,<1.44",
@@ -338,8 +338,8 @@ nemo-agents-plugin-nooa = [
 # Generated from [tool.bundle-package]; do not edit by hand.
 nemo-anonymizer-plugin = [
   "nemo-helix-plugin",
-  "nemo-anonymizer==0.4.0",
-  "data-designer==0.9.7",
+  "nemo-anonymizer==0.6.0",
+  "data-designer==1.0.1",
   "data-designer-nemo",
   "httpx>=0.27",
   "fastapi",
@@ -402,7 +402,7 @@ nemo-customizer-plugin = [
 nemo-data-designer-plugin = [
   "nemo-helix-plugin",
   "nhx-customization-common",
-  "data-designer==0.9.7",
+  "data-designer==1.0.1",
   "data-designer-nemo",
   "httpx>=0.27",
   "fastapi",
@@ -580,7 +580,7 @@ nhx-common = [
   "opentelemetry-instrumentation-httpx>=0.64b0",
   "opentelemetry-exporter-otlp-proto-http>=1.38.0",
   "opentelemetry-exporter-otlp-proto-grpc>=1.38.0",
-  "opentelemetry-sdk>=1.38.0",
+  "opentelemetry-sdk>=1.38.0,<1.46",
   "prometheus-client>=0.23.0",
   "structlog>=24.1.0",
   "nvidia-ml-py>=13.0.0",
@@ -821,6 +821,7 @@ nemo-evals-trial-recording = "nemo_evals.gateway.middleware.trial_recording:Tria
 "evals.retrieve-eval" = "nemo_evals.jobs.retrieve_eval:RetrieveEvalJob"
 "agent-optimization.optimize" = "nemo_optimization.jobs.optimize:OptimizeJob"
 "agent-optimization.switchyard" = "nemo_switchyard.jobs.optimize:SwitchyardOptimizeJob"
+"anonymizer.evaluate" = "nemo_anonymizer_plugin.jobs.evaluate:EvaluateJob"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.logging_provider"]

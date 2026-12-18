@@ -12,9 +12,12 @@ snapshot, and the evaluation step deletes it once the run has succeeded.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import tempfile
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from filesets import AsyncFilesetFileSystem
@@ -42,8 +45,8 @@ async def snapshot_registered_agent_files(
     """Copy the agent's Ethos FileSet into a fresh job-owned FileSet and return that FileSet's ref.
 
     The caller has already checked the Ethos FileSet exists. ``snapshot`` names the new FileSet when the
-    caller chose its name in advance; otherwise it gets a fresh one. A failure after the snapshot FileSet
-    was created deletes it again so a failed submission does not leave a half-copied FileSet behind.
+    caller chose its name in advance; otherwise it gets a fresh one. A failure or cancellation after the
+    snapshot FileSet was created deletes it again so the submission does not leave a half-copied FileSet behind.
     """
     source = f"{workspace}/{ethos_fileset_name(agent_name)}"
     snapshot = snapshot or snapshot_fileset_name()
@@ -54,7 +57,7 @@ async def snapshot_registered_agent_files(
         )
     ).data()
     receipt = FilesetReceipt(ref=f"{workspace}/{snapshot}", fileset_id=allocated.id)
-    try:
+    async with discard_on_failure(files, receipt):
         with tempfile.TemporaryDirectory(prefix=".agent-files-snapshot-") as directory:
             downloaded = await _download_fileset_ref(
                 FilesetRef(root=source), directory, fs=AsyncFilesetFileSystem(client=files)
@@ -66,10 +69,20 @@ async def snapshot_registered_agent_files(
                     path=path.relative_to(downloaded).as_posix(),
                     content=path.read_bytes(),
                 )
-    except Exception:
-        await discard_registered_agent_files(files, receipt)
-        raise
     return receipt
+
+
+@asynccontextmanager
+async def discard_on_failure(files: AsyncFilesClient, receipt: FilesetReceipt) -> AsyncGenerator[None]:
+    """Delete the copy at ``receipt`` if the block fails or is cancelled, then re-raise.
+
+    The delete is shielded so the cancellation that stopped the copy does not stop its cleanup too.
+    """
+    try:
+        yield
+    except BaseException:
+        await asyncio.shield(discard_registered_agent_files(files, receipt))
+        raise
 
 
 async def discard_registered_agent_files(files: AsyncFilesClient, ref: FilesetReceipt) -> None:

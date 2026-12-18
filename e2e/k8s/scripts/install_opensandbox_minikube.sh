@@ -35,6 +35,7 @@
 #   SANDBOX_PULL_SECRET          Pull Secret the template names, required in KUBE_NAMESPACE (default: nvcrimagepullsecret)
 #   SKIP_VERIFY=1                Skip k8s/helm/examples/opensandbox/verify/shared-kernel.sh
 #   HELM_TIMEOUT                 Helm --wait timeout (default: 10m)
+#   OPENSANDBOX_SERVER_HOST      Optional listener override: 0.0.0.0 or :: (IPv6)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +56,11 @@ SANDBOX_PULL_SECRET="${SANDBOX_PULL_SECRET:-nvcrimagepullsecret}"
 OPENSANDBOX_CONTROLLER_VERSION="${OPENSANDBOX_CONTROLLER_VERSION:-0.2.0}"
 OPENSANDBOX_UMBRELLA_VERSION="${OPENSANDBOX_UMBRELLA_VERSION:-0.2.2}"
 OPENSANDBOX_RELEASES="${OPENSANDBOX_RELEASES:-https://github.com/opensandbox-group/OpenSandbox/releases/download}"
+OPENSANDBOX_SERVER_HOST="${OPENSANDBOX_SERVER_HOST:-0.0.0.0}"
+case "${OPENSANDBOX_SERVER_HOST}" in
+    0.0.0.0|::) ;;
+    *) log_error "OPENSANDBOX_SERVER_HOST must be 0.0.0.0 or ::"; exit 1 ;;
+esac
 
 CHART_CACHE=""
 SERVER_VALUES=""
@@ -178,7 +184,8 @@ json.dump(secret, sys.stdout)
 ' | kubectl apply -n "${KUBE_NAMESPACE}" -f -
 
 SERVER_VALUES="$(mktemp)"
-sed "s/REPLACE_WITH_RELEASE_NAMESPACE/${KUBE_NAMESPACE}/g" \
+sed -e "s/REPLACE_WITH_RELEASE_NAMESPACE/${KUBE_NAMESPACE}/g" \
+  -e "s/host = \"0.0.0.0\"/host = \"${OPENSANDBOX_SERVER_HOST}\"/" \
   "${EXAMPLES}/opensandbox-server.yaml" > "${SERVER_VALUES}"
 
 log_info "Helm upgrade opensandbox-controller..."

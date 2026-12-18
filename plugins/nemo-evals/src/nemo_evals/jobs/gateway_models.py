@@ -84,16 +84,16 @@ async def check_gateway_model(
     await HelixMetricModelResolver(models_client, authorize=authorize).resolve_model(target.gateway_model)
 
 
-#: The OpenSandbox environment setting that lists the hosts a no-network sandbox may still reach.
+#: The sandbox environment setting (OpenSandbox or backend) that lists the hosts a no-network sandbox may still reach.
 AGENT_CHANNEL_HOSTS_KWARG = "agent_channel_hosts"
-#: The OpenSandbox environment setting naming the CA bundle its sandbox trusts for the gateway.
+#: The sandbox environment setting (OpenSandbox or backend) naming the CA bundle its sandbox trusts for the gateway.
 GATEWAY_CA_FILE_KWARG = "gateway_ca_file"
 #: Step variable carrying the agents plugin's ``deployments.gateway_url_override`` to a task Job.
 GATEWAY_URL_OVERRIDE_ENVVAR = "NEMO_EVALS_GATEWAY_URL_OVERRIDE"
 
 
 def sandbox_agent_channel(environment: HarborEnvironmentConfig | None) -> list[str]:
-    """The hosts an OpenSandbox ``environment`` lets a no-network sandbox reach; none for another environment."""
+    """The hosts a task Job's sandbox ``environment`` lets a no-network sandbox reach; none for one without a channel."""
     hosts = environment.kwargs.get(AGENT_CHANNEL_HOSTS_KWARG) if environment is not None else None
     return [host for host in hosts if isinstance(host, str)] if isinstance(hosts, list) else []
 

@@ -60,6 +60,7 @@ const stubAllFeatureFlagsOff = () => {
 };
 
 const customizationRoutes = [
+  ROUTES.workspace.customization,
   ROUTES.workspace.customizationJobList,
   ROUTES.workspace.customizationJobDetails,
 ];
@@ -118,7 +119,9 @@ describe('Routes', () => {
         ROUTES.workspace.agentEvaluationDetail,
         ROUTES.workspace.agentEvaluationNew,
         ROUTES.workspace.baseModels,
+        ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
+        ROUTES.workspace.dataDesigner,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
         ROUTES.workspace.dataDesignerJobNew,
@@ -234,14 +237,14 @@ describe('Routes', () => {
       ).toBe(true);
     });
 
-    it('should include the dashboard route if assistant studio is enabled', async () => {
+    it('should exclude the dashboard route if only assistant studio is enabled', async () => {
       vi.stubEnv('VITE_FF_ASSISTANT_STUDIO_ENABLED', 'true');
       vi.stubEnv('VITE_FF_DASHBOARD_SANDBOX_ENABLED', 'false');
       const { routes } = await import('@studio/routes/index');
-      expect(findIfRouteExists(routes, ROUTES.workspace.dashboard)).toBe(true);
+      expect(findIfRouteExists(routes, ROUTES.workspace.dashboard)).toBe(false);
     });
 
-    it('should exclude the dashboard route if neither dashboard variant is enabled', async () => {
+    it('should exclude the dashboard route if the sandbox dashboard is disabled', async () => {
       vi.stubEnv('VITE_FF_ASSISTANT_STUDIO_ENABLED', 'false');
       vi.stubEnv('VITE_FF_DASHBOARD_SANDBOX_ENABLED', 'false');
       const { routes } = await import('@studio/routes/index');

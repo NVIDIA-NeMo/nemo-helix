@@ -1178,6 +1178,7 @@ RUN = {
     "run_id": "run-0123456789abcdef",
     "workspace": "default",
     "taskset_ref": "default/debug-1f9c2a7e#" + "e" * 64,
+    "frozen_tasks_digest": "d" * 64,
     "phase": "accepted",
     "result_state": "pending",
     "accepted_at": "2026-10-16T12:00:00Z",
@@ -1350,6 +1351,7 @@ def test_results_json_shares_the_status_task_shape():
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
     assert set(body) == {"run", "tasks"}  # no merged record yet
+    assert body["run"]["frozen_tasks_digest"] == RUN["frozen_tasks_digest"]
     assert [(t["index"], t["name"], t["state"]) for t in body["tasks"]] == [
         (0, "greet", "succeeded"),
         (1, "sum", "registered (active)"),
@@ -1756,7 +1758,7 @@ RECORDED_TASKS = [  # GET …/runs/{id}/tasks, as the API returns it (nulls omit
         "job_status": "completed",
         "publication": {
             "status": "completed",
-            "evaluation_id": "e",
+            "evaluation_name": "e",
             "trial_count": 2,
             "evaluator_result_count": 0,
             "skipped": [],
@@ -1855,6 +1857,7 @@ def test_status_json_lists_each_tasks_state():
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
     assert body["run"]["progress"] == RECORDED_PROGRESS
+    assert body["run"]["frozen_tasks_digest"] == RUN["frozen_tasks_digest"]
     assert body["tasks"][1]["task"]["job_status"] == "active"  # the raw status, beside the state cell
     assert [(t["index"], t["name"], t["state"]) for t in body["tasks"]] == [
         (0, "greet", "succeeded"),

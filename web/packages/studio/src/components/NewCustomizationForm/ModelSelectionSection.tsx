@@ -4,6 +4,7 @@
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { ModelSelectV2, type ModelSelection } from '@nemo/common/src/components/ModelSelectV2';
+import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import { FormField, Stack } from '@nvidia/foundations-react-core';
 import { FormSection } from '@studio/components/NewCustomizationForm/FormSection';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -33,7 +34,7 @@ export const ModelSelectionSection = () => {
   const modelSearch = useModelSearch({
     workspace,
     enabled: open,
-    filter: { fileset: true },
+    filter: FINE_TUNABLE_MODEL_FILTER,
   });
 
   const selectedValue: ModelSelection | null = modelField.value

@@ -13,6 +13,7 @@ from importlib.metadata import EntryPoint
 from nemo_helix_plugin.controller import NemoController
 from nemo_helix_plugin.discovery import discover_entry_points
 from nemo_helix_plugin.service import NemoService
+from nhx.common.controller.registry import BUILT_IN_CONTROLLERS
 from nhx.common.service import Service
 from nhx.platform_runner.loader import ControllerRunFunc
 from nhx.platform_runner.plugin_adapter import NemoServiceAdapter, make_controller_run_func
@@ -33,12 +34,7 @@ AVAILABLE_SERVICES: dict[str, str] = {
     "inference-gateway": "nhx.core.inference_gateway.main:service",
 }
 
-AVAILABLE_CONTROLLERS: dict[str, str] = {
-    "jobs": "nhx.core.jobs.controllers.main:run",
-    "models": "nhx.core.models.controllers.main:run",
-    "model-metadata": "nhx.core.models.controllers.metadata_main:run",
-    "entities": "nhx.core.entities.controllers.main:run",
-}
+AVAILABLE_CONTROLLERS = {name: registration.run_target for name, registration in BUILT_IN_CONTROLLERS.items()}
 
 AVAILABLE_SIDECARS: dict[str, str] = {
     "adapters": "nhx.core.models.sidecars.adapters.main:run",

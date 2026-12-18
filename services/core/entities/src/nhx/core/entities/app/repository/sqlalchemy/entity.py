@@ -18,6 +18,7 @@ from nhx.core.entities.app.repository.exceptions import (
 from nhx.core.entities.app.repository.policy import NO_OP_ENTITY_FIELD_POLICY, EntityFieldPolicy
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
+from nhx.core.entities.app.repository.sqlalchemy.or_branches import split_or_branches
 from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.entities import Entity
 from nhx.core.entities.utils.identifiers import generate_entity_id
@@ -27,6 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 MAX_GROUP_COUNT_ROWS = 1000
+# Past this many rows (page * page_size) the per-branch queries fetch more than they save.
+MAX_OR_SPLIT_WINDOW_ROWS = 1000
+# More branches than this means one UNION term per branch costs more than it saves (and SQLite rejects
+# compound selects past 500 terms), so the single query is kept.
+MAX_OR_SPLIT_BRANCHES = 10
 
 
 def _validate_json_data(data: Any) -> None:
@@ -244,6 +250,7 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 query = query.where(DBEntity.workspace == workspace)
             # If workspace is ALL_WORKSPACES, query all workspaces (access control via filter)
 
+            scoped_query = query
             if filter_op is not None:
                 filter_repo = SQLAlchemyFilterRepository(
                     DBEntity,
@@ -252,15 +259,35 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
                 )
                 query = query.where(filter_op.apply(filter_repo))
 
-            if sort is not None:
-                query = query.order_by(self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name))
-            else:
-                query = query.order_by(DBEntity.created_at.desc())
-
+            sort_key = (
+                self._get_sort_key(sort, dialect_name=sess.get_bind().dialect.name)
+                if sort is not None
+                else DBEntity.created_at.desc()
+            )
             # OFFSET pages require a total order even when the requested values
             # are equal or missing. IDs are unique across workspaces and types.
-            query = query.order_by(DBEntity.id.asc())
-            db_entities, total = await execute_page(sess, query, model=DBEntity, page=page, page_size=page_size)
+            order_by = (sort_key, DBEntity.id.asc())
+            query = query.order_by(*order_by)
+
+            # A filter that ANDs in an `$or` cannot stop early on one index when few rows match, so
+            # page each branch separately and merge (see `or_branches`).
+            id_branches = None
+            branches = split_or_branches(filter_op)
+            if (
+                branches is not None
+                and len(branches) <= MAX_OR_SPLIT_BRANCHES
+                and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS
+            ):
+                id_branches = [scoped_query.where(branch.apply(filter_repo)).order_by(*order_by) for branch in branches]
+            db_entities, total = await execute_page(
+                sess,
+                query,
+                model=DBEntity,
+                page=page,
+                page_size=page_size,
+                id_branches=id_branches,
+                order_by=order_by,
+            )
 
             entities = [self.field_policy.project(entity.to_pydantic()) for entity in db_entities]
 

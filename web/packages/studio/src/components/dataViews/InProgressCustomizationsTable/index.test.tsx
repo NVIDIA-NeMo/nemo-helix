@@ -33,7 +33,7 @@ const jobsResponse = (jobs: unknown[]) => ({
 
 const renderTable = () =>
   renderRoute(<InProgressCustomizationsTable workspace="ws" />, {
-    history: '/workspaces/ws/fine-tune',
+    history: '/workspaces/ws/fine-tune/models',
     routes: [
       {
         path: ROUTES.workspace.customizationJobList,

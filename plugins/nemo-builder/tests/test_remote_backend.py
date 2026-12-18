@@ -127,6 +127,12 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
     async def secret_readable(workspace: str, name: str) -> bool:
         return f"{workspace}/{name}" not in unreadable
 
+    async def fileset_readable(workspace: str, name: str) -> bool:
+        return True
+
+    async def image_readable(name: str) -> bool:
+        raise AssertionError("every row is the caller's own")
+
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         raise AssertionError("nothing is copied")
 
@@ -137,8 +143,11 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
         workspace="default",
         entity_client=client,
         create_job=jobs.create_job,
-        get_job_fields=jobs.get_job_fields,
+        get_job=jobs.get_job,
+        submitter="alice",
         secret_readable=secret_readable,
+        fileset_readable=fileset_readable,
+        image_readable=image_readable,
         resolve_upstream=resolve_upstream,
         default_platform="linux/amd64",
     )
@@ -149,7 +158,7 @@ class TestSubmit:
     async def test_rows_are_written_pending_in_the_services_repository(self) -> None:
         client = FakeEntityClient()
         await _submit(client)
-        assert client.events == ["create:demo-1.app", "create_job"]
+        assert client.events == ["get_job:builder-demo-1", "create:demo-1.app", "create_job"]
         row = client.rows["demo-1.app"]
         assert (row.status, row.registry, row.repository) == (
             "pending",

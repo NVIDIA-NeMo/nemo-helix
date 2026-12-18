@@ -446,6 +446,8 @@ async def test_compile_builds_subprocess_step_carrying_the_spec() -> None:
         "defense_policy": None,
         "source_run": None,
         "models": None,
+        "pinned_models": None,
+        "pinned_secret_refs": {},
     }
 
 
@@ -1778,6 +1780,18 @@ def test_manifest_secret_values_let_explicit_refs_win_over_the_deployments(
     assert ("default", "deployed") not in lookups
 
 
+def test_manifest_secret_values_are_the_refs_pinned_at_submit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A manifest edited while the job was queued is not read: the step's grant covers only the pinned refs."""
+    sdk = _agent_manifest_sdk(secret_refs={"SHARED": "ws2/edited-after-submit"})
+    _fake_secret_store(monkeypatch, {"ws2/explicit": "vx", "ws2/edited-after-submit": "wrong"})
+
+    values = manifest_mod._manifest_secret_values(
+        sdk, "m1", make_job_context(tmp_path), pinned_refs={"SHARED": "ws2/explicit"}
+    )
+
+    assert values == {"SHARED": "vx"}
+
+
 def test_manifest_secret_values_are_empty_without_refs(tmp_path: Path) -> None:
     assert manifest_mod._manifest_secret_values(_agent_manifest_sdk(), "m1", make_job_context(tmp_path)) == {}
 
@@ -1800,6 +1814,50 @@ def test_manifest_secrets_land_in_the_victim_dotenv(tmp_path: Path, monkeypatch:
     job.run({"manifest_id": "m1"}, ctx=_ctx(tmp_path), sdk=sdk)
 
     assert f"REMOTE_TOKEN={_SECRET_VALUE}" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("config", "expected_models"),
+    [
+        ({"manifest_id": "m1", "pinned_models": None}, {}),
+        ({"manifest_id": "m1", "pinned_models": {"safety": {"model": "pinned/guard"}}}, None),
+        ({"manifest_id": "m1"}, "absent"),
+    ],
+    ids=["pinned-none", "pinned", "compiled-before-pinning"],
+)
+def test_a_run_with_pinned_models_ignores_models_added_to_the_manifest_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], expected_models: object
+) -> None:
+    """A safety model added to the manifest while the job was queued must not become the run's judge."""
+    manifest = _manifest_with_secret(tmp_path)
+    overrides: dict[str, Any] = {}
+
+    def materialize(_sdk: Any, _manifest_id: str, _ctx: Any, config_overrides: dict[str, Any]) -> str:
+        overrides.update(config_overrides)
+        return str(manifest)
+
+    monkeypatch.setattr(run_module.AgentHardenerConfig, "get", lambda: _provisioned_config(tmp_path))
+    monkeypatch.setattr(run_module._common, "resolve_model_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_module._common, "build_model_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(run_module, "_manifest_models", lambda *_a: {"safety": {"model": "added/later"}})
+    monkeypatch.setattr(run_module, "_materialize_manifest", materialize)
+    monkeypatch.setattr(run_module, "_agent_staleness_warning", lambda *_a: None)
+    monkeypatch.setattr(run_module, "_manifest_secret_values", lambda *_a: {})
+    monkeypatch.setattr(run_module, "_cached_benign_suite", lambda *_a: [])
+    monkeypatch.setattr(run_module, "_manifest_rounds", lambda *_a: 1)
+    monkeypatch.setattr(run_module, "_run_one_shot", lambda *_a, **_k: execution.RunOutcome("completed", 0))
+    sdk, _ = _capturing_sdk()
+    job = run_module.AgentHardenerRunJob()
+    monkeypatch.setattr(job, "report_progress", lambda *a, **k: None)
+
+    job.run(config, ctx=_ctx(tmp_path), sdk=sdk)
+
+    if expected_models == "absent":
+        assert overrides["models"]["safety"]["model"] == "added/later"
+    elif expected_models is None:
+        assert overrides["models"]["safety"]["model"] == "pinned/guard"
+    else:
+        assert overrides["models"] == expected_models
 
 
 @pytest.mark.parametrize("read", [_manifest_rounds, _manifest_models])
