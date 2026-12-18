@@ -8,7 +8,9 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from nhx.common.auth import AuthContext
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
+from nhx.common.provider_credentials import ProviderCredentialAuthorization
 from nhx.core.models.api.service.model_provider_service import (
     ModelProviderService,
     ModelProviderValidationError,
@@ -1144,3 +1146,37 @@ async def test_delete_provider_retry_cannot_select_a_replacement(model_provider_
     mock_entity_client.delete_by_id.assert_awaited_once_with(
         ModelProviderEntity, "original-id", expected_db_version=original.db_version
     )
+
+
+@pytest.mark.asyncio
+async def test_replacement_preserves_creator_and_hides_credential_authorization(
+    mock_entity_client,
+    sample_provider_entity,
+):
+    creator = AuthContext(principal_id="alice@example.test")
+    authorizer = AuthContext(principal_id="bob@example.test")
+    sample_provider_entity._created_by = creator.principal_id
+    sample_provider_entity.with_auth_context(creator)
+    auth_context_client = AsyncMock(spec=EntityClient)
+    auth_context_client.get.return_value = sample_provider_entity
+    mock_entity_client.update.return_value = sample_provider_entity
+    service = ModelProviderService(mock_entity_client, auth_context_client=auth_context_client)
+    request = UpsertModelProviderRequest(
+        host_url="https://new.example.test",
+        api_key_secret_name="new-key",
+    )
+    authorization = ProviderCredentialAuthorization(
+        host_url=request.host_url,
+        secret_name="new-key",
+        secret_id="new-secret-id",
+        authorizer=authorizer,
+    )
+
+    result = await service.upsert_model_provider(
+        "default", sample_provider_entity.name, request, auth_context=authorizer, authorization=authorization
+    )
+    assert result.auth_context == creator
+    assert sample_provider_entity.auth_context is not None
+    assert sample_provider_entity.auth_context.principal_id == creator.principal_id
+    assert sample_provider_entity.auth_context.service_attributes["models"] == authorization.model_dump(mode="json")
+    mock_entity_client.update.assert_awaited_once_with(sample_provider_entity)

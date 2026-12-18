@@ -162,8 +162,9 @@ class InferenceMiddlewareCacheAccessorImpl:
         outbound_headers = CIMultiDict(provider.default_extra_headers or {})
         for key, value in (provider.required_extra_headers or {}).items():
             outbound_headers[key] = value
-        if provider_info.secret_value and not provider.calls_back_as_caller:
-            header_name, header_value = render_auth_header(provider_info.secret_value, provider.auth_header_format)
+        secret_value = provider_info.current_secret_value
+        if secret_value and not provider.calls_back_as_caller:
+            header_name, header_value = render_auth_header(secret_value, provider.auth_header_format)
             outbound_headers[header_name] = header_value
 
         return ModelProviderInferenceTarget(
@@ -173,7 +174,7 @@ class InferenceMiddlewareCacheAccessorImpl:
             required_extra_body=dict(provider.required_extra_body or {}),
             outbound_headers=dict(outbound_headers.items()),
             missing_secret_name=provider.api_key_secret_name
-            if provider.api_key_secret_name and not provider_info.secret_value
+            if provider.api_key_secret_name and not secret_value
             else None,
             calls_back_as_caller=provider.calls_back_as_caller,
         )

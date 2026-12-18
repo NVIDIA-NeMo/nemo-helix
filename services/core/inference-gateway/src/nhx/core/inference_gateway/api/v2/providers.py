@@ -170,7 +170,7 @@ async def provider_proxy(
     if model_info is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Model provider not found for {workspace}/{name}")
 
-    if model_info.model_provider.api_key_secret_name and not model_info.secret_value:
+    if model_info.model_provider.api_key_secret_name and not model_info.current_secret_value:
         raise_unresolved_provider_secret(workspace, name)
 
     # Check if this specific provider is a mock provider based on name prefix
@@ -198,12 +198,15 @@ async def provider_proxy(
             reasoning_notes = _translate_provider_reasoning(parsed, trailing_uri, model_info, model_cache)
             body = parsed
 
+    secret_value = model_info.current_secret_value
+    if model_info.model_provider.api_key_secret_name and not secret_value:
+        raise_unresolved_provider_secret(workspace, name)
     next_request_info = await build_next_request(
         request,
         host_url=model_info.model_provider.host_url,
         trailing_uri=trailing_uri,
         body=body,
-        auth_token=model_info.secret_value,
+        auth_token=secret_value,
         auth_header_format=model_info.model_provider.auth_header_format,
         default_extra_body=model_info.model_provider.default_extra_body,
         default_extra_headers=model_info.model_provider.default_extra_headers,

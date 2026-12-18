@@ -594,10 +594,25 @@ class ModelProviderSort(StrEnum):
     STATUS_DESC = "-status"
 
 
-class CreateModelProviderRequest(BaseModel):
-    """Request model for creating a ModelProvider."""
-
+class _ModelProviderWriteRequest(BaseModel):
     model_config = ENTITY_NAME_CONFIG
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_authority_fields(cls, data: object) -> object:
+        if isinstance(data, dict) and data.keys() & {
+            "_auth_context",
+            "auth_context",
+            "authorization",
+            "authorizer",
+            "credential_authorization",
+        }:
+            raise ValueError("Provider credential authorization comes from the authenticated request.")
+        return data
+
+
+class CreateModelProviderRequest(_ModelProviderWriteRequest):
+    """Request model for creating a ModelProvider."""
 
     name: str = Field(
         description=f"Name of the model provider. {constants.NAME_PATTERN_DESCRIPTION}",
@@ -682,7 +697,7 @@ class CreateModelProviderRequest(BaseModel):
         return _validate_host_url(v)
 
 
-class UpsertModelProviderRequest(BaseModel):
+class UpsertModelProviderRequest(_ModelProviderWriteRequest):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
     All fields must be provided - partial updates are not supported for security reasons.

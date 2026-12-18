@@ -19,7 +19,6 @@ from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
     SYSTEMONE_PATH,
     BackendFormat,
@@ -31,7 +30,6 @@ from nemo_helix_plugin.inference_middleware import (
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
-from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
 from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
@@ -201,6 +199,8 @@ class NextRequestInfo:
     query_params: dict[str, str]
     """Query parameters to include in the request"""
 
+    has_provider_credential: bool = False
+
 
 async def build_next_request(
     request: Request,
@@ -290,6 +290,7 @@ async def build_next_request(
         headers=headers,
         method=request.method,
         query_params=dict(request.query_params),
+        has_provider_credential=bool(auth_token),
     )
 
 
@@ -585,6 +586,7 @@ async def proxy_request(
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.has_provider_credential,
         )
         upstream_status_seen = response.status
 
@@ -762,6 +764,7 @@ async def fetch_proxy_response(
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.has_provider_credential,
             auto_decompress=True,
         )
         upstream_status_seen = response.status
@@ -1236,7 +1239,7 @@ async def virtual_model_raw_proxy(
         raise_no_providers_for_model_entity(model_ref.workspace, model_ref.name)
     _, provider_info = entity.model_providers[0]
     provider = provider_info.model_provider
-    if provider.api_key_secret_name and not provider_info.secret_value:
+    if provider.api_key_secret_name and not provider_info.current_secret_value:
         raise_unresolved_provider_secret(provider.workspace, provider.name)
     if _is_systemone_path(trailing_uri) or resolve_backend_format(entity, virtual_model) is BackendFormat.SYSTEMONE:
         _refuse_raw_body(f"Model '{model_ref.workspace}/{model_ref.name}' is served by a System One backend")
@@ -1252,13 +1255,17 @@ async def virtual_model_raw_proxy(
             request_body={},
         )
 
+    body = await request.body()
+    secret_value = provider_info.current_secret_value
+    if provider != provider_info.model_provider or (provider.api_key_secret_name and not secret_value):
+        raise_unresolved_provider_secret(provider.workspace, provider.name)
     next_request_info = await build_next_request(
         request,
         host_url=provider.host_url,
         trailing_uri=trailing_uri,
-        auth_token=provider_info.secret_value,
+        auth_token=secret_value,
         auth_header_format=provider.auth_header_format,
-        body=await request.body(),
+        body=body,
         default_extra_headers=provider.default_extra_headers,
         required_extra_headers=provider.required_extra_headers,
     )
@@ -1461,7 +1468,7 @@ async def virtual_model_proxy(
 
         if (
             resolved_model_provider_info.model_provider.api_key_secret_name
-            and not resolved_model_provider_info.secret_value
+            and not resolved_model_provider_info.current_secret_value
         ):
             raise_unresolved_provider_secret(
                 resolved_model_provider_info.model_provider.workspace,
@@ -1549,7 +1556,7 @@ async def virtual_model_proxy(
                 request,
                 host_url=resolved_model_provider_info.model_provider.host_url,
                 trailing_uri=proxy_path,
-                auth_token=resolved_model_provider_info.secret_value,
+                auth_token=resolved_model_provider_info.current_secret_value,
                 auth_header_format=resolved_model_provider_info.model_provider.auth_header_format,
                 body=json_body,
                 default_extra_body=resolved_model_provider_info.model_provider.default_extra_body,
@@ -1676,41 +1683,3 @@ async def virtual_model_proxy(
             pending.append(post_response_task)
 
     return final_response
-
-
-async def retrieve_secret_value(workspace: str, secret_name: str, client: AsyncNemoClient) -> str:
-    """
-    Retrieve a raw API key from the Platform Secrets service.
-
-    Args:
-        workspace: The workspace containing the secret
-        secret_name: The name of the secret to retrieve
-        client: The async platform client used to reach the secrets service
-
-    Returns:
-        The raw secret string (e.g., "sk-ant-...")
-
-    Raises:
-        HTTPException: If the secret is not found or there's an error retrieving it
-    """
-    try:
-        logger.debug(f"Retrieving API key from secrets service: {workspace}/{secret_name}")
-        secrets = AsyncSecretsClient.from_client(client)
-        response = (await secrets.access_secret(name=secret_name, workspace=workspace)).data()
-        api_key = response.value
-
-        if not api_key:
-            logger.error(f"API key secret found but data is empty: {workspace}/{secret_name}")
-            raise HTTPException(status_code=500, detail=f"API key secret is empty: {workspace}/{secret_name}")
-
-        logger.debug(f"Successfully retrieved API key from secret {workspace}/{secret_name}")
-        return api_key
-    except ClientNotFoundError as e:
-        logger.error(f"API key secret not found: {workspace}/{secret_name}")
-        raise HTTPException(status_code=500, detail=f"API key secret not found: {workspace}/{secret_name}") from e
-    except HTTPException:
-        # Re-raise HTTPException as-is
-        raise
-    except Exception as e:
-        logger.exception(f"Error retrieving API key: {workspace}/{secret_name}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve API key: {e}") from e
