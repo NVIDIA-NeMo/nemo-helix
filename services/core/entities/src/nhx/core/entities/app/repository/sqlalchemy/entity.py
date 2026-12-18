@@ -63,9 +63,9 @@ def _validate_workspace_scope(
     unique_by: str | None,
 ) -> None:
     if workspaces is not None and workspace != ALL_WORKSPACES:
-        raise ValueError(f"'workspaces' can only be used with the '{ALL_WORKSPACES}' workspace")
+        raise ValueError(f"'workspaces' only applies when listing all workspaces ('{ALL_WORKSPACES}')")
     if workspaces is not None and not workspaces:
-        raise ValueError("'workspaces' must name at least one workspace")
+        raise ValueError("'workspaces' must contain at least one workspace")
     if unique_by is not None and workspaces is None:
         raise ValueError("'unique_by' requires 'workspaces' to set which workspace wins")
 

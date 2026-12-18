@@ -149,7 +149,7 @@ class ListEntitiesQueryParams(TypedDict, total=False):
     # Group matching entities by a data field; the server returns the tallies in
     # the ``group_counts`` envelope field instead of the usual item payload.
     count_by: NotRequired[str]
-    # Comma-separated workspaces for the "-" route, earliest first.
+    # With workspace "-" (all workspaces), list only these comma-separated workspaces, earliest first.
     workspaces: NotRequired[str]
     unique_by: NotRequired[Literal["name"]]
 
