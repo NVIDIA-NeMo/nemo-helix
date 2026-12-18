@@ -42,6 +42,8 @@ def _counts(tmp_path: Path, text: str) -> dict[str, int]:
         '{\\"request_id\\": \\"r-1\\", \\"note\\": \\"ssn 123-45-6789, phone 555-867-5309\\"}',
         "2026-12-18T01:36:00Z 123-45-6789 555-867-5309 run_id: 42",
         '{"trace_id": "4bf92f35", "msg": "SSN 123-45-6789 call (555) 867-5309"}',
+        '{"customer_uuid": "123-45-6789", "user_uuid": "555-867-5309"}',
+        "trace_id=abc\n123-45-6789\nspan_id=def\n555-867-5309",
     ],
 )
 def test_pii_beside_trace_metadata_is_detected(tmp_path: Path, text: str) -> None:
@@ -52,6 +54,7 @@ def test_pii_beside_trace_metadata_is_detected(tmp_path: Path, text: str) -> Non
     "text",
     [
         '{"trace_id": "123-45-6789"}',
+        '{"uuid": "123-45-6789"}',
         '{"span_id": "555-867-5309"}',
         "x-request-id: 555-867-5309",
         'job_id = "123-45-6789"',

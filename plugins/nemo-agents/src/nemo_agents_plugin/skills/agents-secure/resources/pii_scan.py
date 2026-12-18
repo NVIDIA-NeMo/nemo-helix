@@ -96,8 +96,8 @@ def _mask_prefix(value: str, prefix_len: int) -> str:
 
 # Matches text ending at an ID key's value so far (`"trace_id": "req-<match>`), incl. JSON-escaped quotes.
 _ID_VALUE_PREFIX_RE = re.compile(
-    r"(?:request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|correlation_id|x-request-id|uuid)"
-    r"[\\\"']*\s*[:=]\s*[\\\"']*[\w./:\-]*$",
+    r"(?<![\w\-])(?:request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|correlation_id|x-request-id|uuid)"
+    r"[\\\"']*\s*[:=]\s*[\\\"']*[\w./:\-]*\Z",
     re.IGNORECASE,
 )
 
