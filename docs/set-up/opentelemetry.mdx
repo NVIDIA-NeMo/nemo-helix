@@ -148,9 +148,17 @@ deployment's log exporter, endpoint, protocol, and gRPC TLS setting. Leave
 `NHX_JOB_LOG_SOURCE` unset.
 
 When deployment log export is off, managed tasks inherit
-`OTEL_LOGS_EXPORTER=none`. Workloads with explicit OTLP log settings use their
-own exporter configuration and credentials. Choose a collector endpoint that
-the tasks can reach.
+`OTEL_LOGS_EXPORTER=none`. When it is on, tasks that set their own OTLP log
+environment variables keep their exporter configuration and credentials. Those
+variables can come from the task image, execution profile, or Job step.
+
+Use a literal collector endpoint that tasks can reach. The URL must be free
+of user information, query strings, and fragments. An invalid endpoint disables
+inherited direct log export. Helix Task logs remain available.
+
+Launcher-based execution profiles need a launcher build that supports
+application log inheritance. Update any pinned launcher or task image that
+supplies an older launcher.
 
 ### Opt out of direct log export
 

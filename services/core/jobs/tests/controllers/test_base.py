@@ -12,6 +12,7 @@ from urllib.parse import urlunsplit
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LOG_SOURCE_ENVVAR,
 )
@@ -95,9 +96,16 @@ class TestManagedJobReservedEnvironment:
         with pytest.raises(ValueError, match=name):
             validate_no_reserved_managed_job_environment_variable_names([name], source="Job step environment keys")
 
-    @pytest.mark.parametrize("name", [NHX_JOB_LOG_SOURCE_ENVVAR, NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            NHX_JOB_LOG_SOURCE_ENVVAR,
+            NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+            NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
+        ],
+    )
     @pytest.mark.parametrize("from_secret", [False, True])
-    def test_step_cannot_select_or_redirect_console_log_export(self, name, from_secret):
+    def test_step_cannot_set_launcher_managed_log_configuration(self, name, from_secret):
         variable = (
             HelixJobEnvironmentVariable(name=name, from_secret=HelixJobSecretEnvironmentVariableRef(name="log-setting"))
             if from_secret

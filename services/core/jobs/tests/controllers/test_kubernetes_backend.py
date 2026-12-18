@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import datetime
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ from kubernetes.client.rest import ApiException
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.constants import (
     JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
@@ -1337,6 +1339,34 @@ def deployment_otel_settings(monkeypatch: pytest.MonkeyPatch) -> OTELSettings:
         pytest.param({"otel_logs_exporter": "none"}, None, None, None, id="exporter-none"),
         pytest.param({"otel_sdk_disabled": True}, None, None, None, id="sdk-disabled"),
         pytest.param({"otel_python_log_auto_instrumentation": False}, None, None, None, id="python-handler-disabled"),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://user@collector.example:4318/v1/logs"},
+            None,
+            None,
+            None,
+            id="userinfo",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_endpoint": "https://collector.example:4318/otlp?key=example"},
+            None,
+            None,
+            None,
+            id="query",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://collector.example:4318/v1/logs#fragment"},
+            None,
+            None,
+            None,
+            id="fragment",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://collector.example:4318/$(CUSTOM_PATH)/v1/logs"},
+            None,
+            None,
+            None,
+            id="pod-env-expansion",
+        ),
         pytest.param({}, "https://collector.example:4318/otlp/v1/logs", "http/protobuf", None, id="http-base"),
         pytest.param(
             {
@@ -1392,18 +1422,26 @@ def test_kubernetes_job_inherits_deployment_log_export(
 
     pod = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"].spec.template.spec
     env = pod.containers[0].env
-    expected = {
-        "OTEL_LOGS_EXPORTER": "otlp" if expected_endpoint else "none",
+    env_by_name = {var.name: var.value for var in env}
+    application_defaults = env_by_name[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR]
+    log_transport = {
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": expected_endpoint,
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": expected_protocol,
         "OTEL_EXPORTER_OTLP_LOGS_INSECURE": expected_insecure,
     }
-    for name, value in expected.items():
-        assert [var.value for var in env if var.name == name] == ([] if value is None else [value])
+    assert not set(env_by_name) & log_transport.keys()
+    if expected_endpoint:
+        assert "OTEL_LOGS_EXPORTER" not in env_by_name
+        assert json.loads(application_defaults) == {
+            "OTEL_LOGS_EXPORTER": "otlp",
+            **{name: value for name, value in log_transport.items() if value is not None},
+        }
+    else:
+        assert env_by_name["OTEL_LOGS_EXPORTER"] == "none"
+        assert application_defaults == ""
 
     uid_sources = [var.value_from.field_ref.field_path for var in env if var.name == "NHX_K8S_POD_UID"]
     assert uid_sources == (["metadata.uid"] if expected_endpoint else [])
-    env_by_name = {var.name: var.value for var in env}
     assert env_by_name["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == traces_endpoint
     assert all(env_by_name[name] == "" for name in JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS)
     assert not set(env_by_name) & {
@@ -1419,9 +1457,9 @@ def test_kubernetes_job_inherits_deployment_log_export(
 
 
 @pytest.mark.parametrize(
-    ("overrides", "expected_endpoint", "expected_protocol", "expected_application_exporter"),
+    ("overrides", "expected_endpoint", "expected_protocol", "expected_application_defaults"),
     [
-        pytest.param({}, "https://collector.example:4318/parent/v1/logs", "http/protobuf", "none", id="http"),
+        pytest.param({}, "https://collector.example:4318/parent/v1/logs", "http/protobuf", None, id="http"),
         pytest.param(
             {
                 "otel_exporter_otlp_logs_endpoint": "collector.example:4317",
@@ -1429,13 +1467,55 @@ def test_kubernetes_job_inherits_deployment_log_export(
             },
             "collector.example:4317",
             "grpc",
-            "none",
+            None,
             id="grpc-logs-override",
         ),
-        pytest.param({"otel_logs_exporter": "none"}, "", "", "none", id="exporter-none"),
-        pytest.param({"otel_sdk_disabled": True}, "", "", "none", id="sdk-disabled"),
-        pytest.param({"otel_exporter_otlp_endpoint": None}, "", "", "otlp", id="no-endpoint"),
-        pytest.param({"otel_exporter_otlp_protocol": "http/json"}, "", "", "otlp", id="unrecognized-protocol"),
+        pytest.param({"otel_logs_exporter": "none"}, "", "", None, id="exporter-none"),
+        pytest.param({"otel_sdk_disabled": True}, "", "", None, id="sdk-disabled"),
+        pytest.param(
+            {"otel_exporter_otlp_endpoint": None},
+            "",
+            "",
+            {
+                "OTEL_LOGS_EXPORTER": "otlp",
+                "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/protobuf",
+                "OTEL_EXPORTER_OTLP_LOGS_INSECURE": "FALSE",
+            },
+            id="no-endpoint",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_protocol": "http/json"},
+            "",
+            "",
+            {
+                "OTEL_LOGS_EXPORTER": "otlp",
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "https://collector.example:4318/parent/",
+                "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+                "OTEL_EXPORTER_OTLP_LOGS_INSECURE": "FALSE",
+            },
+            id="unrecognized-protocol",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://user@collector.example:4318/v1/logs"},
+            "",
+            "",
+            None,
+            id="userinfo",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://collector.example:4318/v1/logs?key=example"},
+            "",
+            "",
+            None,
+            id="query",
+        ),
+        pytest.param(
+            {"otel_exporter_otlp_logs_endpoint": "https://collector.example:4318/v1/logs#fragment"},
+            "",
+            "",
+            None,
+            id="fragment",
+        ),
     ],
 )
 def test_kubernetes_console_log_export_uses_launcher_and_preserves_files(
@@ -1447,7 +1527,7 @@ def test_kubernetes_console_log_export_uses_launcher_and_preserves_files(
     overrides,
     expected_endpoint,
     expected_protocol,
-    expected_application_exporter,
+    expected_application_defaults,
 ):
     kubernetes_job._execution_profile_config.env[NHX_JOB_LOG_SOURCE_ENVVAR] = "console"
     deployment_otel_settings.otel_logs_exporter = "otlp"
@@ -1469,11 +1549,22 @@ def test_kubernetes_console_log_export_uses_launcher_and_preserves_files(
     pod = kubernetes_job._batch_v1.create_namespaced_job.call_args.kwargs["body"].spec.template.spec
     env = {item.name: item for item in pod.containers[0].env}
     assert env[NHX_JOB_LOG_SOURCE_ENVVAR].value == ""
-    assert env["OTEL_LOGS_EXPORTER"].value == expected_application_exporter
     assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"].value == "http://traces.example:4317"
-    assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env
-    if expected_application_exporter == "none":
-        assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env
+    assert not set(env) & {
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_LOGS_INSECURE",
+        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    }
+    application_defaults = env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR].value
+    if expected_application_defaults:
+        assert json.loads(application_defaults) == expected_application_defaults
+        assert "OTEL_LOGS_EXPORTER" not in env
+        assert env["NHX_K8S_POD_UID"].value_from.field_ref.field_path == "metadata.uid"
+    else:
+        assert application_defaults == ""
+        assert env["OTEL_LOGS_EXPORTER"].value == "none"
+        assert "NHX_K8S_POD_UID" not in env
     assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR].value == expected_endpoint
     assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR].value == expected_protocol
     assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR].value == ("false" if expected_endpoint else "")
@@ -1498,6 +1589,12 @@ def test_kubernetes_console_log_export_uses_launcher_and_preserves_files(
         pytest.param("step", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc", id="step-protocol"),
         pytest.param("step", "OTEL_EXPORTER_OTLP_INSECURE", "false", id="step-general-transport"),
         pytest.param("secret", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", "export-headers", id="step-secret-headers"),
+        pytest.param(
+            "step",
+            "OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER",
+            "job-provider",
+            id="step-credential-provider",
+        ),
     ],
 )
 def test_kubernetes_job_keeps_job_owned_log_export(
@@ -1529,6 +1626,7 @@ def test_kubernetes_job_keeps_job_owned_log_export(
     env = pod.containers[0].env
     assert [var.value for var in env if var.name == name] == ([] if source == "secret" else [value])
     env_by_name = {var.name: var.value for var in env}
+    assert env_by_name[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR] == ""
     assert all(env_by_name[key] == "" for key in JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS)
     assert not set(env_by_name) & ({"OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"} - {name})
     assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env_by_name

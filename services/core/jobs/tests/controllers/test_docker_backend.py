@@ -17,6 +17,7 @@ from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs.constants import (
     JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
@@ -417,21 +418,30 @@ def test_docker_job_schedule_passes_effective_otlp_log_settings(
     assert placement.status == HelixJobStatus.PENDING
     env = docker_client_mock.containers.create.call_args.kwargs["environment"]
     assert env[NHX_JOB_LOG_SOURCE_ENVVAR] == ""
+    application_defaults = env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR]
     if console_export:
+        assert application_defaults == ""
         assert env["OTEL_LOGS_EXPORTER"] == "none"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR] == "collector.example:4317"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR] == "grpc"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR] == "true"
         assert env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR] == ""
-        assert "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env
     else:
         assert all(env[name] == "" for name in JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS)
-        assert env["OTEL_LOGS_EXPORTER"] == "otlp"
-        assert env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] == "collector.example:4317"
-        assert env["OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"] == "grpc"
-        assert env["OTEL_EXPORTER_OTLP_LOGS_INSECURE"] == "true"
-    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in env
-    assert "OTEL_EXPORTER_OTLP_LOGS_HEADERS" not in env
+        assert "OTEL_LOGS_EXPORTER" not in env
+        assert json.loads(application_defaults) == {
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "collector.example:4317",
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+            "OTEL_EXPORTER_OTLP_LOGS_INSECURE": "true",
+        }
+    assert not set(env) & {
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_LOGS_INSECURE",
+        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    }
     assert env[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].endswith(
         "/apis/files/v2/workspaces/default/filesets/test-logs-fileset/otlp/v1/logs"
     )

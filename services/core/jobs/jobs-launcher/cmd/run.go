@@ -6,6 +6,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 )
 
 const secretFetchTimeout = 30 * time.Second
+
+const applicationLogEnv = "NHX_JOB_LAUNCHER_APPLICATION_LOG_ENV"
 
 // secretClient is the client runExec fetches the job's Secrets with; tests replace it.
 var secretClient = func(session *nhxclient.Session, endpoint nhxclient.Endpoint, principal *nhxclient.Principal) nhxclient.SecretClient {
@@ -263,6 +266,46 @@ func workloadEnvFromParent() []string {
 	return filtered
 }
 
+// applyApplicationLogDefaults leaves workload-owned exporter settings intact,
+// including credentials supplied by the image or fetched as Secrets.
+func applyApplicationLogDefaults(env []string) []string {
+	configuration := os.Getenv(applicationLogEnv)
+	if configuration == "" {
+		return env
+	}
+	for _, item := range env {
+		key, _, _ := strings.Cut(item, "=")
+		switch key {
+		case "OTEL_LOGS_EXPORTER",
+			"OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER",
+			"OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER":
+			return env
+		}
+		if strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_") &&
+			!strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_METRICS_") &&
+			!strings.HasPrefix(key, "OTEL_EXPORTER_OTLP_TRACES_") {
+			return env
+		}
+	}
+
+	var defaults map[string]string
+	if err := json.Unmarshal([]byte(configuration), &defaults); err != nil || defaults["OTEL_LOGS_EXPORTER"] != "otlp" {
+		logger.Print("Could not read task application log defaults")
+		return env
+	}
+	for _, key := range []string{
+		"OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "OTEL_EXPORTER_OTLP_LOGS_INSECURE",
+	} {
+		if value, ok := defaults[key]; ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
 // runExecWithStdin sets up OTEL and runs the specified command with stdin
 func runExecWithStdin(args []string) (exitCode int, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -341,6 +384,8 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 			logger.Printf("Injected %d secret(s) as environment variables\n", len(secretEnvVars))
 		}
 	}
+
+	cmd.Env = applyApplicationLogDefaults(cmd.Env)
 
 	// Set up process group so we can forward signals to the subprocess and its children
 	cmd.SysProcAttr = &syscall.SysProcAttr{

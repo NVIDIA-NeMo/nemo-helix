@@ -17,6 +17,7 @@ from kubernetes.config import ConfigException, load_incluster_config, load_kube_
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
     NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
@@ -1724,7 +1725,7 @@ def create_pod_template_spec(
             )
         )
     env.extend(client.V1EnvVar(name=name, value=value) for name, value in log_export_env.items())
-    if log_export_env.get("OTEL_LOGS_EXPORTER") == "otlp" and "NHX_K8S_POD_UID" not in env_names:
+    if log_export_env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR] and "NHX_K8S_POD_UID" not in env_names:
         env.append(
             client.V1EnvVar(
                 name="NHX_K8S_POD_UID",

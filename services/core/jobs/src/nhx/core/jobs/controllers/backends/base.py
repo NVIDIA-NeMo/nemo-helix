@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import (
     JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_INSECURE_ENVVAR,
     NHX_JOB_LAUNCHER_CONSOLE_LOGS_PROTOCOL_ENVVAR,
@@ -143,7 +145,11 @@ RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES: frozenset[str
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = (
     RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
     | RESERVED_MANAGED_JOB_PLATFORM_ENDPOINT_ENVIRONMENT_VARIABLE_NAMES
-    | {NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, *JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS}
+    | {
+        NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
+        NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        *JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS,
+    }
 )
 
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
@@ -398,7 +404,14 @@ def _has_workload_log_export_settings(
     # headers retrieved by the launcher. Mixing it with the deployment endpoint
     # could send workload credentials to a different destination.
     return any(
-        name == "OTEL_LOGS_EXPORTER"
+        name
+        in {
+            "OTEL_LOGS_EXPORTER",
+            "OTEL_PYTHON_EXPORTER_OTLP_GRPC_CREDENTIAL_PROVIDER",
+            "OTEL_PYTHON_EXPORTER_OTLP_GRPC_LOGS_CREDENTIAL_PROVIDER",
+            "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER",
+            "OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER",
+        }
         or (
             name.startswith("OTEL_EXPORTER_OTLP_")
             and not name.startswith(("OTEL_EXPORTER_OTLP_METRICS_", "OTEL_EXPORTER_OTLP_TRACES_"))
@@ -409,6 +422,22 @@ def _has_workload_log_export_settings(
 
 def _deployment_logs_insecure() -> str | None:
     return os.getenv("OTEL_EXPORTER_OTLP_LOGS_INSECURE", os.getenv("OTEL_EXPORTER_OTLP_INSECURE"))
+
+
+def _is_task_log_endpoint(endpoint: str, protocol: str) -> bool:
+    # Validate before either exporter puts the URL in a workload environment.
+    # Kubernetes can expand references to other environment variables.
+    if any(delimiter in endpoint for delimiter in ("?", "#", "$(")):
+        return False
+    if any(ord(char) <= 32 or ord(char) == 127 for char in endpoint):
+        return False
+    address = f"//{endpoint}" if protocol == "grpc" and "://" not in endpoint else endpoint
+    parsed = _split_url(address)
+    if parsed is None or not parsed.hostname or parsed.username is not None:
+        return False
+    if protocol == "grpc":
+        return parsed.scheme in {"", "http", "https"} and parsed.path in {"", "/"}
+    return parsed.scheme in {"http", "https"}
 
 
 def get_job_log_export_envvars(
@@ -428,11 +457,13 @@ def get_job_log_export_envvars(
         # explicitly without changing the task's trace and metric settings.
         return {"OTEL_LOGS_EXPORTER": "none"}
 
-    env = {
-        "OTEL_LOGS_EXPORTER": "otlp",
-        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": otel_settings.logs_export_protocol,
-    }
-    if endpoint := otel_settings.logs_export_endpoint:
+    protocol = otel_settings.logs_export_protocol
+    endpoint = (otel_settings.logs_export_endpoint or "").strip()
+    if endpoint and not _is_task_log_endpoint(endpoint, protocol):
+        return {"OTEL_LOGS_EXPORTER": "none"}
+
+    env = {"OTEL_LOGS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": protocol}
+    if endpoint:
         env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = endpoint
     insecure = _deployment_logs_insecure()
     if insecure is not None:
@@ -449,6 +480,7 @@ def get_launcher_job_log_export_envvars(
     # Runtime configuration must also mask settings baked into an arbitrary image.
     env = dict.fromkeys(sorted(JOB_LAUNCHER_CONSOLE_LOGS_ENVVARS), "")
     env[NHX_JOB_LOG_SOURCE_ENVVAR] = ""
+    env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR] = ""
     protocol = otel_settings.logs_export_protocol
     endpoint = (otel_settings.logs_export_endpoint or "").strip()
     if (
@@ -457,8 +489,15 @@ def get_launcher_job_log_export_envvars(
         or otel_settings.otel_sdk_disabled
         or not endpoint
         or protocol not in {"grpc", "http/protobuf"}
+        or not _is_task_log_endpoint(endpoint, protocol)
     ):
-        env.update(get_job_log_export_envvars(environment_names, step_environment))
+        application_env = get_job_log_export_envvars(environment_names, step_environment)
+        if application_env.get("OTEL_LOGS_EXPORTER") == "otlp":
+            # Image defaults are visible only inside the container. Let the
+            # launcher keep the image's endpoint and credentials together.
+            env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR] = json.dumps(application_env)
+        else:
+            env.update(application_env)
         return env
     if _has_workload_log_export_settings(environment_names, step_environment):
         return env

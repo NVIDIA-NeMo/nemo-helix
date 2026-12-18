@@ -465,12 +465,13 @@ def test_schedule_passes_the_telemetry_opt_out_through(
 
 
 @pytest.mark.parametrize(
-    ("exporter", "sdk_disabled", "python_logging_enabled", "expected_exporter"),
+    ("exporter", "sdk_disabled", "python_logging_enabled", "endpoint_suffix", "expected_exporter"),
     [
-        pytest.param("otlp", False, True, "otlp", id="enabled"),
-        pytest.param("none", False, True, "none", id="exporter-disabled"),
-        pytest.param("otlp", True, True, "none", id="sdk-disabled"),
-        pytest.param("otlp", False, False, "none", id="python-logging-disabled"),
+        pytest.param("otlp", False, True, "", "otlp", id="enabled"),
+        pytest.param("none", False, True, "", "none", id="exporter-disabled"),
+        pytest.param("otlp", True, True, "", "none", id="sdk-disabled"),
+        pytest.param("otlp", False, False, "", "none", id="python-logging-disabled"),
+        pytest.param("otlp", False, True, "?token=example", "none", id="endpoint-with-query"),
     ],
 )
 def test_schedule_passes_effective_otlp_log_settings_to_subprocess(
@@ -482,13 +483,16 @@ def test_schedule_passes_effective_otlp_log_settings_to_subprocess(
     exporter,
     sdk_disabled,
     python_logging_enabled,
+    endpoint_suffix,
     expected_exporter,
 ):
     monkeypatch.setattr(otel_settings, "otel_logs_exporter", exporter)
     monkeypatch.setattr(otel_settings, "otel_sdk_disabled", sdk_disabled)
     monkeypatch.setattr(otel_settings, "otel_python_log_auto_instrumentation", python_logging_enabled)
     monkeypatch.setattr(otel_settings, "otel_exporter_otlp_endpoint", "http://general.example:4317")
-    monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_endpoint", "http://logs.example:4318/v1/logs")
+    monkeypatch.setattr(
+        otel_settings, "otel_exporter_otlp_logs_endpoint", "http://logs.example:4318/v1/logs" + endpoint_suffix
+    )
     monkeypatch.setattr(otel_settings, "otel_exporter_otlp_logs_protocol", "http/protobuf")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://general.example:4317")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "Authorization=controller-only")
