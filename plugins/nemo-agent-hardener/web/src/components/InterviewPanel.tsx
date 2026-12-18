@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { InterviewAnswer, InterviewPrompt } from '@agent-hardener/components/hitlTypes';
-import { RadioCard } from '@nemo/common';
 import {
   Button,
   Card,
   Flex,
   FormField,
+  RadioGroupInput,
+  RadioGroupItem,
   RadioGroupRoot,
   Stack,
   Text,
@@ -73,24 +74,33 @@ export const InterviewPanel: FC<InterviewPanelProps> = ({ prompt, loading, onSub
               {q.options && q.options.length > 0 ? (
                 <Stack gap="density-md">
                   <RadioGroupRoot
+                    kind="tile"
                     name={q.gap}
                     value={answers[q.gap]}
                     onValueChange={(value) => setAnswer(q.gap, value)}
-                    className="w-full"
                   >
-                    <Stack gap="3">
-                      {q.options.map((o) => (
-                        <RadioCard
-                          key={o.description}
-                          value={o.description}
-                          label={o.label || o.description}
-                          description={
-                            o.recommended ? `${o.description} (recommended)` : o.description
-                          }
-                        />
-                      ))}
-                      <RadioCard value={OTHER} label="Other" description="Write your own answer" />
-                    </Stack>
+                    {[
+                      ...q.options.map((o) => ({
+                        value: o.description,
+                        label: o.label || o.description,
+                        description: o.recommended
+                          ? `${o.description} (recommended)`
+                          : o.description,
+                      })),
+                      { value: OTHER, label: 'Other', description: 'Write your own answer' },
+                    ].map((option) => (
+                      <RadioGroupItem key={option.value}>
+                        <Stack gap="density-xs">
+                          <Flex align="center" gap="2">
+                            <RadioGroupInput value={option.value} />
+                            <Text kind="body/bold/lg">{option.label}</Text>
+                          </Flex>
+                          <Text kind="body/regular/md" color="secondary" className="pl-6">
+                            {option.description}
+                          </Text>
+                        </Stack>
+                      </RadioGroupItem>
+                    ))}
                   </RadioGroupRoot>
                   {answers[q.gap] === OTHER ? (
                     <FormField name={`${q.gap}_other`} slotLabel="Your Answer">

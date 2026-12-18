@@ -177,8 +177,7 @@ def test_gym_locks_resolve_fixed_virtualenv(project: str) -> None:
 
     lock = _load_pyproject(ROOT / "docker/locks" / project / "uv.lock")
     versions = [Version(package["version"]) for package in lock["package"] if package["name"] == "virtualenv"]
-    if project == "nhx-gym-tasks":
-        assert versions
+    assert versions
     assert all(version >= Version("21.14.13") for version in versions)
 
 
@@ -351,21 +350,31 @@ def test_deployments_plugin_is_optional_for_models_service():
     )
 
 
-def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:
+def test_gym_images_share_the_pinned_revision_and_ray_support() -> None:
     project = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/pyproject.toml")
     source = project["tool"]["uv"]["sources"]["nemo-gym"]
     assert source["git"] == "https://github.com/NVIDIA-NeMo/Gym.git"
     assert re.fullmatch("[a-f0-9]{40}", source["rev"])
-    lock = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/uv.lock")
-    gym = next(package for package in lock["package"] if package["name"] == "nemo-gym")
-    assert gym["source"]["git"].endswith("#" + source["rev"])
+    ray_versions = set()
+    for image in ("nhx-gym-host", "nhx-gym-tasks"):
+        directory = ROOT / "docker/locks" / image
+        manifest = _load_pyproject(directory / "pyproject.toml")
+        assert manifest["tool"]["uv"]["sources"]["nemo-gym"] == source
+        assert "nemo-gym[ray]" in manifest["project"]["dependencies"]
+        packages = {pkg["name"]: pkg for pkg in _load_pyproject(directory / "uv.lock")["package"]}
+        assert packages["nemo-gym"]["source"]["git"].endswith("#" + source["rev"])
+        assert "mlflow" not in packages
+        ray_versions.add(packages["ray"]["version"])
+    assert len(ray_versions) == 1
+
+
+def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:
     dockerfile = (ROOT / "docker/gym-host/Dockerfile").read_text()
     assert "setup_command.py" not in dockerfile
     assert 'Version(version("cryptography")) < Version("50.0.0")' in dockerfile
     assert "*/mlflow-*.dist-info/METADATA" in dockerfile
     assert "*/ray/jars/*" in dockerfile
     assert "*/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-*.dist-info" in dockerfile
-    assert not {package["name"] for package in lock["package"]} & {"mlflow", "ray"}
 
 
 def test_gym_host_broker_is_discoverable_in_owner_and_codex_environments() -> None:

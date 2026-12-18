@@ -293,7 +293,8 @@ fi
 if [ -n "${GITHUB_ENV:-}" ]; then
     {
         echo "KIND_CLUSTER_NAME=${KIND_CLUSTER_NAME}"
-        echo "KIND_IP_FAMILY=${KIND_IP_FAMILY}"
+        # The dedicated IP-family job sets KIND_IP_FAMILY itself. Exporting the
+        # default here also selects its Envoy and NetworkPolicy probes on ordinary clusters.
         if [ "${KIND_ENABLE_GATEWAY}" = "true" ]; then
             echo "KUBE_GATEWAY_NAME=${KUBE_GATEWAY_NAME}"
             echo "NHX_E2E_CLUSTER_URL="
