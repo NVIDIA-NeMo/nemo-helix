@@ -86,8 +86,36 @@ class TestLoadHelixSkills:
     def test_contains_expected_skills(self):
         skills = load_skills()
         # Canonical platform skills must remain present — adding new ones is free.
-        expected = {"inference"}
+        expected = {"inference", "nemo-setup"}
         assert expected <= skills.keys()
+
+    def test_setup_skill_keeps_install_cli_only_and_uses_verified_nemotron_defaults(self):
+        skill = load_skills()["nemo-setup"]
+        normalized = " ".join(skill.content.split())
+
+        assert "Install is CLI-only." in normalized
+        assert 'uv tool install "nemo-helix[all]"' in normalized
+        assert "make bootstrap" in normalized
+        assert "LISTEN_OK" in normalized
+        assert "nvidia-nemotron-3-5-super-vl-120b-a12b" in normalized
+        assert "nvidia-nemotron-3-5-lightning-30b-a3b" in normalized
+        assert "nemo setup --auto" in normalized
+
+    def test_platform_skills_do_not_reference_retired_setup_skill_names_or_steps(self):
+        stale_patterns = (
+            re.compile(r"route(?:[^.\n]*)\bto `setup`"),
+            re.compile(r"`setup`/`nemo-status`"),
+            re.compile(r"`nemo-setup`\s+Step\s+[34]"),
+            re.compile(r"reinstall the four workspace packages"),
+        )
+        offenders: list[str] = []
+        for name, skill in load_skills().items():
+            if skill.source_plugin != "platform":
+                continue
+            for pattern in stale_patterns:
+                if pattern.search(skill.content):
+                    offenders.append(f"{name}: {pattern.pattern}")
+        assert not offenders, f"Found stale setup skill references: {offenders}"
 
     def test_each_skill_has_valid_fields(self):
         for name, skill in load_skills().items():

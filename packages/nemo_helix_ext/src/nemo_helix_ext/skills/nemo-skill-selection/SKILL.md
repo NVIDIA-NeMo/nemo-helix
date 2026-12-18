@@ -4,7 +4,7 @@
 
 name: nemo-skill-selection
 description: Help a user get started with NeMo Helix or choose the next platform workflow when their goal is broad or spans several skills. Use for onboarding, an end-to-end platform walkthrough, or deciding where to start improving an existing agent. Only for NeMo Helix; not for designing a general-purpose request router.
-compatibility: nemo-helix >= 0.1.0; selection plus a host scan on macOS or Linux; works without an installed CLI (selector can pick setup, which then tells the user how to run the CLI install).
+compatibility: nemo-helix >= 0.1.0; selection plus a host scan on macOS or Linux; works without an installed CLI (selector can pick `nemo-setup`, which then tells the user how to run the CLI install).
 maturity: active
 license: Apache-2.0
 user-invocable: true
@@ -36,7 +36,7 @@ Match the user's intent to one downstream skill. Pick exactly one.
 
 | The user says or implies | Hand off to | Why |
 |---|---|---|
-| "set up", "install", "get started", "try NeMo", "first time" | `setup` | Verify the platform is installed and running. If not, the skill tells the user how to run the CLI install (`make bootstrap` + `nemo setup`). Install itself is CLI-only. |
+| "set up", "install", "get started", "try NeMo", "first time" | `nemo-setup` | Verify the platform is installed and running. If not, the skill tells the user how to run the CLI install (`uv tool install "nemo-helix[all]"` or `make bootstrap`) and `nemo setup`. Install itself is CLI-only. |
 | "write agent.yaml", "validate agent.yaml", "choose a harness", "migrate this NAT YAML", "convert to nemo-agents-spec-v1" | `nemo-agent-config` | Author or migrate the Platform-managed machine-readable config without running the full build |
 | "build the agent", "create the agent", "deploy", "implement these requirements" | `nemo-build-agent` | Build from confirmed requirements, default to Platform `agent.yaml`, register, deploy, evaluate, and optionally apply guardrails |
 | "ask my agent", "try the agent", "test it", "invoke this agent.yaml" | `nemo-try-agent` | Invoke a named deployment or run a local agent YAML config once |
@@ -82,7 +82,7 @@ fi
 echo "$NHX_URL"
 ```
 
-If this prints `CONFIG_ERROR`, the CLI config exists but the active context cannot be resolved (for example, `NHX_CURRENT_CONTEXT` names a missing context). Stop and show the user the error. Do not fall through to the local scan, and do not route to `setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
+If this prints `CONFIG_ERROR`, the CLI config exists but the active context cannot be resolved (for example, `NHX_CURRENT_CONTEXT` names a missing context). Stop and show the user the error. Do not fall through to the local scan, and do not route to `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
 
 `nemo --help` prints the same information on its first line (`Active context: <name> (workspace: <ws>, platform: <url>)`), and `nemo config view` shows the full active context.
 
@@ -127,10 +127,10 @@ Interpretation:
 
 | What you observe | Hand off to | Why |
 |---|---|---|
-| (1) returns a listener AND (2) returns `200` | the requested downstream skill | Platform is up and ready. Skip `setup`. |
+| (1) returns a listener AND (2) returns `200` | the requested downstream skill | Platform is up and ready. Skip `nemo-setup`. |
 | (1) returns a listener but (2) returns `no-response` or non-200 | `nemo-status` | Something is bound to the platform port but the platform is not ready. Do not start a second platform. |
 | (1) empty but (3) finds another `nemo services` process OR more than one data dir / config | **stop, do not hand off yet** | Another install on this host, possibly on a different port. Surface only the redacted PID, user, and executable inventory emitted above. Ask whether to tear that one down first, pick a different port + data dir, or abort. Two installs writing to the same `~/.config/nhx/config.yaml` is how users end up with one Studio frontend pointing at the wrong backend. |
-| (1), (2), and (3) all empty | `setup`, after [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) | Clean machine, no platform running. Check whether you can host it before anything runs `nemo setup` or `nemo services run`. |
+| (1), (2), and (3) all empty | `nemo-setup`, after [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) | Clean machine, no platform running. Check whether you can host it before anything runs `nemo setup` or `nemo services run`. |
 
 Read-only callers (this skill, `nemo-status`, the build/try pre-flights) should not trust `nemo services status` or `nemo services ls` as an up-check. Both report stale "running" from a held instance lock after the underlying process has died. The lock reconciles automatically the next time `nemo services run` is invoked, but until that happens, `lsof` is ground truth. (Tracking a CLI-side fix for this so we can drop the workaround from skills.)
 
@@ -153,7 +153,7 @@ When the probe confirms a denial, or the user wants the platform to outlive this
 
 ## What to announce
 
-Tell the user, in one sentence, which skill is next and what it will do. For example: "Handing off to `setup` to verify the platform is installed and running. If it isn't, the skill will tell you the CLI command to run; install is a 5-minute shell step that this skill cannot do reliably for you."
+Tell the user, in one sentence, which skill is next and what it will do. For example: "Handing off to `nemo-setup` to verify the platform is installed and running. If it isn't, the skill will tell you the CLI command to run; install is a 5-minute shell step that this skill cannot do reliably for you."
 
 Then hand off. Do not run downstream workflow or state-changing platform commands from this skill.
 
@@ -163,7 +163,7 @@ If the user's intent doesn't fit any row, do not guess. Read out the available s
 
 ```
 NeMo Helix skills I can route to:
-  setup           verify install or get the CLI install command
+  nemo-setup      verify install, start/reconnect local services, or get the CLI install command
   nemo-agent-config  author, validate, or migrate Platform agent.yaml
   nemo-build-agent  build from confirmed requirements, register, deploy, evaluate, and sign off
   nemo-try-agent  invoke a named deployment or local agent YAML config
@@ -217,7 +217,7 @@ Do not proactively suggest Studio as the path for anything a skill already cover
 ## Gotchas
 
 - **One skill at a time.** Do not load more than one downstream skill in the same turn. Each downstream skill is a full procedure with its own context budget.
-- **Install must happen before any skill can do useful work.** Build, try, and status all assume the platform is up. If the user has not run the CLI install (`make bootstrap` + `nemo setup`), the skills cannot work around that; hand them to `setup` for instructions.
+- **Install must happen before any skill can do useful work.** Build, try, and status all assume the platform is up. If the user has not run the CLI install (`uv tool install "nemo-helix[all]"` or `make bootstrap` + `nemo setup`), the skills cannot work around that; hand them to `nemo-setup` for instructions.
 - **A sandboxed shell cannot host the platform.** `Not permitted to listen on ...` from `nemo services run` or `nemo setup` is a sandbox denial, not a port conflict. Follow [Starting the platform from a sandboxed agent](#starting-the-platform-from-a-sandboxed-agent) and ask the user how to host it.
 - **NeMo Helix is the product name.** Capital N, e, M, o, P. Not "nemo" or "Nemo." NAT on first mention is "NVIDIA NeMo Agent Toolkit (NAT)."
 - **Model customization** for chat/SFT/RL goes to the `nemo-customizer` plugin skill when `nemo-customizer-plugin` (and a training backend) are installed. **Embedding and reranking recipes** (domain corpus, retrieval SDG, `bi_encoder` / `cross_encoder`, `retrieve-eval`) go to `nemo-retrieval-recipes`. If those skills are not available, tell the user to enable the plugins and install skills — do not improvise training with an external library.

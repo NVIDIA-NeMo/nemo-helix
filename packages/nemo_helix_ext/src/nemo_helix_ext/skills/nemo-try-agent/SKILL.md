@@ -133,7 +133,7 @@ If `INVOKE_FAILED` or `EMPTY_RESPONSE`: surface that to the user and stop. Do no
 | 5xx or platform error | Platform or deployed runtime is unhealthy | Route to `nemo-status` to surface the underlying error |
 | Empty response on a spec-handled question | Quality issue, not invocation issue | Stop and report; do not loop until the user decides next step |
 | "I cannot help" on every question | System prompt or tool wiring wrong in YAML | Route to `nemo-build-agent` to inspect and redeploy |
-| `agents plugin unavailable` | Plugin not installed | Route to `nemo-setup` Step 3 |
+| `agents plugin unavailable` | Plugin not installed | Route to `nemo-build-agent` or `nemo-setup` to install the NeMo Agents plugin extra |
 
 ## Gotchas
 

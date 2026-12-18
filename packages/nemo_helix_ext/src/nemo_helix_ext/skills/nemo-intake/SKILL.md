@@ -82,7 +82,7 @@ curl -i "$NHX_BASE_URL/apis/intake/v2/workspaces/$WORKSPACE/spans?page=1&page_si
 ```
 
 Continue only on `200`; an empty list is healthy. `503` means Intake cannot reach ClickHouse. For
-other failures, report the response and route platform startup problems to `setup` or `nemo-status`.
+other failures, report the response and route platform startup problems to `nemo-setup` or `nemo-status`.
 
 ## Choose an ingest path
 
