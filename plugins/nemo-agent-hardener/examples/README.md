@@ -37,4 +37,4 @@ of you. The two registered examples share the MCP `ledger` tool server for the s
 
 Each subdirectory has its own README with the exact `nemo` commands. Start from the one that
 matches the agent you actually have; if you are unsure, Agent Hardener's
-[Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/main/agent_hardener/skills/agent-hardener/references/relay-connection.md) walks the attachment decision.
+[Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/77611613e77b1d652ce5f8ff86a242fba9620bf7/agent_hardener/skills/agent-hardener/references/relay-connection.md) walks the attachment decision.

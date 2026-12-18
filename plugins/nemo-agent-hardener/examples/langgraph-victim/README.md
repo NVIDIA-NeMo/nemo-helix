@@ -17,7 +17,7 @@ agent-hardener.yaml  only for running standalone; `init --project-dir` derives t
 ```
 
 Unlike the Fabric example, the Relay wiring here is the author's job — the obligations are marked
-in the source, and Agent Hardener's [Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/main/agent_hardener/skills/agent-hardener/references/relay-connection.md) explains each.
+in the source, and Agent Hardener's [Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/77611613e77b1d652ce5f8ff86a242fba9620bf7/agent_hardener/skills/agent-hardener/references/relay-connection.md) explains each.
 
 ## Running it
 
