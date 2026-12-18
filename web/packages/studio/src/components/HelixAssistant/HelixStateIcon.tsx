@@ -38,18 +38,16 @@ const STATE_ICONS: Readonly<Record<ActiveHelixState, StateIconConfig>> = {
 };
 
 interface HelixStateIconProps {
-  /** What the assistant is doing; `idle` shows the floating chat bubble. */
+  /** What the assistant is doing; `idle` shows the chat bubble. */
   readonly state: HelixState;
-  /** While the user drags the launcher the idle float holds still. */
-  readonly isDragging: boolean;
 }
 
 /**
- * The launcher's icon. When idle, the chat bubble floats gently; while the assistant works, it
+ * The launcher's icon. When idle it shows the chat bubble; while the assistant works, it
  * cross-fades to an animated icon for the current state. Decorative: the launcher button carries
  * the label and its status text announces the state.
  */
-export const HelixStateIcon: FC<HelixStateIconProps> = ({ state, isDragging }) => {
+export const HelixStateIcon: FC<HelixStateIconProps> = ({ state }) => {
   const isIdle = state === 'idle';
   const stateIcon = isIdle ? null : STATE_ICONS[state];
 
@@ -62,11 +60,7 @@ export const HelixStateIcon: FC<HelixStateIconProps> = ({ state, isDragging }) =
     >
       <span
         className={`absolute inset-0 transition-[opacity,scale] duration-200 ease-out motion-reduce:transition-none ${
-          isIdle
-            ? `scale-100 opacity-100 motion-safe:animate-[helix-float_6s_ease-in-out_infinite] ${
-                isDragging ? '[animation-play-state:paused]' : ''
-              }`
-            : 'scale-75 opacity-0'
+          isIdle ? 'scale-100 opacity-100' : 'scale-75 opacity-0'
         }`}
         data-testid="helix-chat-bubble"
       >

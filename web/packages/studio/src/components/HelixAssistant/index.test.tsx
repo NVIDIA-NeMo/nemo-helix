@@ -139,13 +139,12 @@ describe('HelixAssistant', () => {
     await waitFor(() => expect(screen.getByTestId('compact-chat-thread')).not.toBeVisible());
   });
 
-  it('floats the chat bubble when idle, with no state icon', () => {
+  it('shows the chat bubble, still and with no state icon, when idle', () => {
     renderHelix();
 
     expect(getStateIcon()).toHaveAttribute('data-state', 'idle');
-    expect(screen.getByTestId('helix-chat-bubble')).toHaveClass(
-      'motion-safe:animate-[helix-float_6s_ease-in-out_infinite]'
-    );
+    expect(screen.getByTestId('helix-chat-bubble')).toHaveClass('opacity-100');
+    expect(screen.getByTestId('helix-chat-bubble').className).not.toMatch(/animate-/);
     expect(screen.queryByTestId(/^helix-state-icon-/)).not.toBeInTheDocument();
   });
 

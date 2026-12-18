@@ -132,23 +132,6 @@ body {
 /* NeMo Assistant launcher animations. Each is applied behind Tailwind's `motion-safe:` variant in
    HelixAssistant/HelixStateIcon, so they are off for users who prefer reduced motion. */
 
-/* Idle: the chat bubble drifts and tilts slowly, as if weightless. */
-@keyframes helix-float {
-  0%,
-  100% {
-    transform: translate(0, 0) rotate(0deg);
-  }
-  25% {
-    transform: translate(1px, -3px) rotate(3deg);
-  }
-  50% {
-    transform: translate(0, -1px) rotate(0deg);
-  }
-  75% {
-    transform: translate(-1px, -3px) rotate(-3deg);
-  }
-}
-
 /* Thinking: the sparkle twinkles. */
 @keyframes helix-twinkle {
   0%,

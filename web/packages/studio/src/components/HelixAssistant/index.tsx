@@ -270,7 +270,7 @@ export const HelixAssistant: FC = () => {
           onDoubleClick={dragHandlers.onDoubleClick}
           onClick={handleTriggerClick}
         >
-          <HelixStateIcon state={helixState} isDragging={isDragging} />
+          <HelixStateIcon state={helixState} />
           {isAwaitingUserInput || hasUnreadResponse ? (
             <span
               className="pointer-events-none absolute right-0 top-0 size-3 rounded-full bg-status-warning ring-2 ring-surface-sunken dark:ring-surface-raised"
