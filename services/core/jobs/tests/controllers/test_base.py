@@ -759,6 +759,23 @@ class TestCheckTaskStaleness:
             )
             assert backend.check_step_is_stale(step) is True
 
+    def test_not_stale_when_the_leader_just_completed_and_the_workers_are_idle(self):
+        """Only the leader reports progress. Its completion is the newest update, so the idle workers are not stale."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        backend = _make_backend()
+        step = _make_step(staleness_timeout=60, created_at=now - datetime.timedelta(seconds=7200))
+
+        with _patched_jobs_client(backend) as mock_jobs:
+            _set_tasks(
+                mock_jobs,
+                [
+                    _make_task(status="completed", updated_at=now),
+                    _make_task(status="active", updated_at=now - datetime.timedelta(seconds=7000)),
+                    _make_task(status="active", updated_at=now - datetime.timedelta(seconds=7000)),
+                ],
+            )
+            assert backend.check_step_is_stale(step) is False
+
     def test_not_stale_when_one_active_task_is_fresh(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         backend = _make_backend()

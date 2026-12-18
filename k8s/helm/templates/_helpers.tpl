@@ -953,6 +953,9 @@ true contradicts `kai` and `none`.
 {{- if not .Values.scheduling.kai.schedulerName -}}
 {{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
 {{- end -}}
+{{- if not .Values.scheduling.kai.queueLabelKey -}}
+{{- fail "scheduling.kai.queueLabelKey must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
 {{- end -}}
 {{- $scheduler -}}
 {{- end -}}
