@@ -94,21 +94,17 @@ def _mask_prefix(value: str, prefix_len: int) -> str:
 # --------------------------------------------------------------------------- #
 
 
-_ID_KEY_RE = re.compile(
-    r"(request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|"
-    r"correlation_id|x-request-id|uuid)",
+# Matches text ending at an ID key's value so far (`"trace_id": "req-<match>`), incl. JSON-escaped quotes.
+_ID_VALUE_PREFIX_RE = re.compile(
+    r"(?:request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|correlation_id|x-request-id|uuid)"
+    r"[\\\"']*\s*[:=]\s*[\\\"']*[\w\-]*$",
     re.IGNORECASE,
 )
-# An ID key immediately before the match (`"trace_id": "<match>`), incl. JSON-escaped quotes.
-_ID_VALUE_PREFIX_RE = re.compile(_ID_KEY_RE.pattern + r"[\\\"']*\s*[:=]\s*[\\\"']*$", re.IGNORECASE)
-_ISO_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?")
 
 
-def _is_metadata_value(context: str, match: re.Match[str]) -> bool:
-    """True when the match itself is an ID value or part of an ISO timestamp."""
-    if _ID_VALUE_PREFIX_RE.search(context[: match.start()]):
-        return True
-    return any(ts.start() < match.end() and match.start() < ts.end() for ts in _ISO_TIMESTAMP_RE.finditer(context))
+def _is_id_value(context: str, match: re.Match[str]) -> bool:
+    """True when the match sits inside the value of an ID key, not merely near one."""
+    return _ID_VALUE_PREFIX_RE.search(context[: match.start()]) is not None
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -135,11 +131,11 @@ def _guard_ssn(context: str, match: re.Match[str]) -> bool:
     after = context[end : end + 1]
     if before.isdigit() or after.isdigit():
         return False
-    return not _is_metadata_value(context, match)
+    return not _is_id_value(context, match)
 
 
 def _guard_phone(context: str, match: re.Match[str]) -> bool:
-    if _is_metadata_value(context, match):
+    if _is_id_value(context, match):
         return False
     # Drop if the run is embedded in a longer digit run (Unix epoch shape).
     start, end = match.span()

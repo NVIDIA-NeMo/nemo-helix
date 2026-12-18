@@ -55,6 +55,7 @@ def test_pii_beside_trace_metadata_is_detected(tmp_path: Path, text: str) -> Non
         "x-request-id: 555-867-5309",
         'job_id = "123-45-6789"',
         '{\\"trace_id\\": \\"123-45-6789\\"}',
+        '{"trace_id": "req-123-45-6789"}',
     ],
 )
 def test_metadata_value_itself_is_ignored(tmp_path: Path, text: str) -> None:
