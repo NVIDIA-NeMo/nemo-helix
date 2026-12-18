@@ -38,6 +38,35 @@ remain available, but the publisher logs a warning and skips both the
 durations and the job link. Retrying with an unguarded write could modify
 a different Evaluation. Upgrading does not backfill missing metadata.
 
+## Linking uploaded run logs to Intake
+
+After uploading a run's logs, you can pass `logs_fileset` directly to
+[`publish_to_intake`](src/nemo_evals/intake/publish.py). The publisher records
+the reference in each ATIF trajectory's `extra.logs_fileset`. It does not upload
+or check files. The job publisher leaves this option unset because a saved
+result bundle alone does not confirm a log upload.
+
+Keep the reference separately and pass the same `logs_fileset` when retrying a
+partial publish. The saved result does not include this argument. A new call
+replays every trial, so omitting the reference removes the link from previously
+published ATIF spans and changing it replaces the link.
+
+| Input in workspace `demo` | Stored reference |
+| --- | --- |
+| `run-logs` | `demo/run-logs` |
+| `archive/run-logs#` | `archive/run-logs` |
+| `fileset://archive/run-logs#run-42/agent.log` | `archive/run-logs#run-42/agent.log` |
+
+Use `[workspace/]fileset[#path]` with an optional `fileset://` prefix. Two names
+separated by `/` always identify the workspace and fileset. Use `#` before a
+relative path inside the fileset. Each name and path segment can contain
+letters, digits, dots, underscores and hyphens. Empty segments, `.` and `..`
+are rejected before publication.
+
+To read this interim field, decode the root span's `raw_attributes` JSON in
+Intake's detailed span response. OTLP traces do not carry the link. If you
+supply `logs_fileset`, the publisher warns once per run when any trials use OTLP.
+
 ## Fileset cleanup
 
 Metric bundles, taskset plans, and registered-agent snapshots retain their fileset IDs
