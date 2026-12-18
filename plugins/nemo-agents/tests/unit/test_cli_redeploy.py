@@ -451,7 +451,7 @@ def test_redeploy_rejects_conflicting_format_before_teardown(tmp_path: Path, mak
     rec = _Recorder(deployments=[])
     result = _redeploy(tmp_path, make_cli_state, rec, "--config-format", "nemo-agents-spec-v1")
     assert result.exit_code == 1
-    assert "config_format must match config.config_format" in result.output
+    assert "--config-format must match config_format in the agent file" in result.output
     assert rec.calls == []
 
 

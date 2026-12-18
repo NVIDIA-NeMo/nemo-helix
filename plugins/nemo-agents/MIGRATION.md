@@ -5,9 +5,10 @@
 
 ## Registration and evaluation
 
-New registrations and inline definitions default to Fabric (`nemo-agents-spec-v1`).
-If you have a NAT workflow, use `--config-format nat-workflow-v1` with
-`nemo agents register` and `nemo agents redeploy`, or pass
+New registrations, inline definitions, and local commands default to Fabric
+(`nemo-agents-spec-v1`). For a raw NAT workflow, pass
+`--config-format nat-workflow-v1` to `nemo agents register`, `redeploy`, `run`,
+`invoke --agent-config`, or `package`. In Python, pass
 `config_format="nat-workflow-v1"` to `AgentsResource.register`. An explicit
 format in the config still works. If you specify both formats, they must match.
 For files shared with the native NAT CLI, set the format on the request so the
@@ -23,8 +24,7 @@ the tagged definition with its files and verify readiness before switching traff
 Existing NAT agents remain readable and deployable. There is no automatic
 conversion or scheduled removal. Helix reads a stored agent's explicit format
 first, then the tag inside its config. Persisted records predating both tags
-retain NAT semantics. Local `run`, `invoke --agent-config`, and `package` still
-accept untagged NAT files. Keep an explicit Fabric tag in files used by those commands.
+retain NAT semantics.
 
 `nemo agents evaluate` is deprecated. It still submits the NAT job for existing
 workflows, including inline workflows and deployed endpoints. For new evaluations,

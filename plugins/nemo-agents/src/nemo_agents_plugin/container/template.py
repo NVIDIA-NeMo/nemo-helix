@@ -41,6 +41,7 @@ from nemo_agents_plugin.container.sandbox import (
     render_workdir_setup,
     resolve_sandbox_profile,
 )
+from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
 from nemo_agents_plugin.fabric.adapters import HARNESS_ADAPTER_IDS
 
 # Marker written as the first line of every plugin-generated ``.dockerignore``
@@ -720,6 +721,7 @@ def resolve_shared_render_params(
     agent_version: str | None = None,
     agent_author: str | None = None,
     metadata: dict[str, str] | None = None,
+    config_format: str | None = None,
     contract_version: str | None = None,
     cache_scope: str | None = None,
 ) -> SharedRenderParams:
@@ -779,6 +781,7 @@ def resolve_shared_render_params(
             pyproject,
             agent_version=agent_version,
             agent_author=agent_author,
+            config_format=config_format,
         )
 
     return SharedRenderParams(
@@ -938,6 +941,7 @@ def render_fabric_dockerfile(
         agent_version=agent_version,
         agent_author=agent_author,
         metadata=metadata,
+        config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         # With a wheel, the version the image installs comes from the wheel, not the
         # build host, so labels and the agent id describe what is actually inside.
         contract_version=contract_version,

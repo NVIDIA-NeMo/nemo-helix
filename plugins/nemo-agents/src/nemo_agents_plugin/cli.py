@@ -63,6 +63,7 @@ import httpx
 import typer
 import yaml
 from nemo_agents_plugin.agent_config import AgentRegistration
+from nemo_agents_plugin.agent_config_formats import AgentConfigFormatError, resolve_agent_config_format
 from nemo_agents_plugin.cli_context_defaults import fill_context_defaults_on_submit
 from nemo_agents_plugin.cli_redeploy_lock import RedeployLease, RedeployLockLost, lease_timestamp
 from nemo_agents_plugin.deployment_routing import is_deployment_routable
@@ -176,7 +177,7 @@ _DEPLOYMENT_RESOLUTION_PAGE_SIZE = 100
 _LABELS_ADAPTER: TypeAdapter[dict[str, str]] = TypeAdapter(Labels)
 _T = TypeVar("_T")
 
-RegistrationFormatOption = Annotated[
+AgentConfigFormatOption = Annotated[
     str | None,
     typer.Option(
         "--config-format",
@@ -400,6 +401,7 @@ def _register_local_commands(app: typer.Typer) -> None:
             file_okay=True,
             dir_okay=False,
         ),
+        config_format: AgentConfigFormatOption = None,
         input: Optional[str] = typer.Option(
             None,
             "--input",
@@ -442,7 +444,11 @@ def _register_local_commands(app: typer.Typer) -> None:
         workspace = resolve_cli_workspace(typer_ctx, workspace)
         base_url = _resolve_base_url()
         if agent_config:
-            _local_invoke(agent_config, input, input_file, workspace=workspace, base_url=base_url)
+            _local_invoke(
+                agent_config, input, input_file, workspace=workspace, base_url=base_url, config_format=config_format
+            )
+        elif config_format is not None:
+            raise typer.BadParameter("--config-format requires --agent-config.")
         elif agent or agent_deployment:
             _platform_invoke(
                 base_url,
@@ -472,16 +478,12 @@ def _register_local_commands(app: typer.Typer) -> None:
             file_okay=True,
             dir_okay=False,
         ),
+        config_format: AgentConfigFormatOption = None,
         host: str = typer.Option("0.0.0.0", "--host"),
         port: int = typer.Option(8080, "--port", "-p"),
     ) -> None:
         """Run an agent locally as a persistent FastAPI server."""
-        config = _load_yaml(agent_config)
-        if not isinstance(config, dict):
-            typer.echo(f"Error: agent config {agent_config} root must be a YAML mapping.", err=True)
-            raise typer.Exit(code=1)
-
-        config_format = config.get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)
+        _, config_format = _load_agent_config(agent_config, config_format)
         if config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
             cmd = [
                 sys.executable,
@@ -494,11 +496,8 @@ def _register_local_commands(app: typer.Typer) -> None:
                 "--port",
                 str(port),
             ]
-        elif config_format == NAT_WORKFLOW_CONFIG_FORMAT:
-            cmd = ["nat", "start", "fastapi", "--config_file", agent_config.name, "--host", host, "--port", str(port)]
         else:
-            typer.echo(f"Error: unsupported config_format {config_format!r}", err=True)
-            raise typer.Exit(code=1)
+            cmd = ["nat", "start", "fastapi", "--config_file", agent_config.name, "--host", host, "--port", str(port)]
 
         typer.echo(f"Starting agent server: {' '.join(cmd)}")
         try:
@@ -519,15 +518,12 @@ def _register_local_commands(app: typer.Typer) -> None:
             ...,
             "--agent",
             "-c",
-            help=(
-                "Path to an agent YAML config file: a Fabric agent spec "
-                "('config_format: nemo-agents-spec-v1') or a NAT workflow "
-                "('config_format: nat-workflow-v1', the default when omitted)."
-            ),
+            help="Path to an agent YAML file. Defaults to Fabric. For a raw NAT workflow, pass --config-format nat-workflow-v1.",
             exists=True,
             file_okay=True,
             dir_okay=False,
         ),
+        config_format: AgentConfigFormatOption = None,
         pyproject: Optional[Path] = typer.Option(
             None,
             "--pyproject",
@@ -671,7 +667,7 @@ def _register_local_commands(app: typer.Typer) -> None:
         from nemo_agents_plugin.container.builder import detect_agent_config_format
 
         try:
-            config_format = detect_agent_config_format(agent)
+            config_format = detect_agent_config_format(agent, config_format=config_format)
         except ValueError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1)
@@ -1197,7 +1193,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             file_okay=True,
             dir_okay=False,
         ),
-        config_format: RegistrationFormatOption = None,
+        config_format: AgentConfigFormatOption = None,
         description: str = typer.Option("", "--description"),
         label: list[str] = typer.Option(
             [],
@@ -1431,7 +1427,7 @@ def _register_platform_commands(app: typer.Typer) -> None:
             file_okay=True,
             dir_okay=False,
         ),
-        config_format: RegistrationFormatOption = None,
+        config_format: AgentConfigFormatOption = None,
         description: str = typer.Option("", "--description", help="Agent description (as on register)."),
         label: list[str] = typer.Option(
             [],
@@ -2980,6 +2976,7 @@ def _local_invoke(
     input_file: Optional[Path],
     workspace: str = _DEFAULT_WORKSPACE,
     base_url: str = _DEFAULT_BASE_URL,
+    config_format: str | None = None,
 ) -> None:
     """Invoke a local agent config once and print the result.
 
@@ -2999,14 +2996,10 @@ def _local_invoke(
         typer.echo("Error: provide --input or --input-file.", err=True)
         raise typer.Exit(code=1)
 
-    config_dict = _load_yaml(agent_config)
-    config_format = config_dict.get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)
+    config_dict, config_format = _load_agent_config(agent_config, config_format)
     if config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT:
         _local_fabric_invoke(config_dict, queries, base_dir=agent_config.parent)
         return
-    if config_format != NAT_WORKFLOW_CONFIG_FORMAT:
-        typer.echo(f"Error: unsupported config_format {config_format!r}", err=True)
-        raise typer.Exit(code=1)
 
     with temp_injected_config(agent_config, workspace, base_url=base_url) as injected_path:
         for query in queries:
@@ -3704,6 +3697,18 @@ _USE_IMAGE_ENTRYPOINT_MODE_ERROR = (
 )
 
 
+def _load_agent_config(path: Path, config_format: str | None) -> tuple[dict[str, Any], str]:
+    config = _load_yaml(path)
+    if not isinstance(config, dict):
+        typer.echo(f"Error: agent config {path} root must be a YAML mapping.", err=True)
+        raise typer.Exit(code=1)
+    try:
+        return config, resolve_agent_config_format(config, config_format)
+    except AgentConfigFormatError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def _validate_agent_config_for_register(
     agent_config: Path | None, *, name: str, config_format: str | None = None
 ) -> tuple[RegisterAgentRequest, list[tuple[Path, bytes]] | None]:
@@ -3715,10 +3720,7 @@ def _validate_agent_config_for_register(
             raise typer.BadParameter("--config-format requires --agent-config.")
         return RegisterAgentRequest(name=name), None
 
-    config_dict = _load_yaml(agent_config)
-    if not isinstance(config_dict, dict):
-        typer.echo(f"Error: agent config {agent_config} root must be a YAML mapping.", err=True)
-        raise typer.Exit(code=1)
+    config_dict, resolved_format = _load_agent_config(agent_config, config_format)
     # The registration block becomes the agent's own fields, never part of its stored config.
     try:
         registration = AgentRegistration.model_validate(config_dict.pop("helix_registration", None) or {})
@@ -3728,10 +3730,9 @@ def _validate_agent_config_for_register(
     payload: dict[str, Any] = {
         "name": name,
         "config": config_dict,
+        "config_format": resolved_format,
         **registration.model_dump(mode="json", exclude_none=True),
     }
-    if config_format is not None:
-        payload["config_format"] = config_format
     try:
         request = RegisterAgentRequest.model_validate(payload)
     except ValidationError as error:
@@ -3739,11 +3740,6 @@ def _validate_agent_config_for_register(
         raise typer.Exit(code=1) from error
     defaulted_format = config_format is None and "config_format" not in config_dict
     config_dict, config_format = request.config, request.config_format
-    if config_format not in {NEMO_AGENTS_SPEC_CONFIG_FORMAT, NAT_WORKFLOW_CONFIG_FORMAT}:
-        typer.echo(f"Error: unsupported config_format {config_format!r}", err=True)
-        raise typer.Exit(code=1)
-    # Send the resolved format explicitly whenever the caller supplied a config file.
-    request = request.model_copy(update={"config_format": config_format})
     if config_dict.keys() <= {"name", "description", "config_format"}:
         request.config = {}
         return request, None

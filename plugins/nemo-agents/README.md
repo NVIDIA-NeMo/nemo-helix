@@ -13,10 +13,10 @@ See [service credentials in OpenShell sandboxes](docs/provider-fulfillments.md) 
 
 The plugin supports two agent flows:
 
-- **Fabric agents** use the `nemo-agents-spec-v1` contract, the default for new registrations.
+- **Fabric agents** use the `nemo-agents-spec-v1` contract, the default for registration and local commands.
 - **NVIDIA Agent Toolkit (NAT) workflows** use the legacy `nat-workflow-v1`
   configuration format. [Specify the format explicitly](MIGRATION.md#registration-and-evaluation)
-  when registering a NAT workflow.
+  when registering, running, invoking locally, or packaging a NAT workflow.
 
 Both flows provide:
 
@@ -176,7 +176,7 @@ nemo --help   # should show "agents" under Plugins
 | Runtime | Platform-managed execution through supported harness adapters | NVIDIA Agent Toolkit runtime |
 | Local execution | Invoked through the Platform agent runtime | Delegated to `nat run` |
 | Platform lifecycle | `nemo agents register`, `deploy`, and `invoke` | The same Platform lifecycle commands |
-| Packaging | Automatically selects the Platform agent image pipeline | Automatically selects the NAT image pipeline |
+| Packaging | Automatically selects the Platform agent image pipeline | Pass `--config-format nat-workflow-v1` for raw workflows |
 | Compatibility status | First-class flow | Supported legacy flow |
 
 ---
@@ -844,7 +844,7 @@ nemo agents deploy --agent react-agent
 # Container mode (docker): requires the nemo-deployments controller plus a
 # configured docker executor (see agents.deployments / deployments.executors).
 # Build an image first, then deploy with that tag:
-#   nemo agents package --agent examples/react-agent/react-agent.yml --tag react-agent:local
+#   nemo agents package --agent examples/react-agent/react-agent.yml --config-format nat-workflow-v1 --tag react-agent:local
 #   nemo agents deploy --agent react-agent --mode docker --image react-agent:local
 #
 # --mode k8s needs a k8s executor and a registry-reachable image; in-cluster
@@ -928,8 +928,7 @@ passes it to `nat eval --endpoint`.
 NAT workflows use the same progressive pipeline, flags, build-context rules,
 tagging convention, OCI labels, and security defaults described in
 [Packaging agents as container images](#packaging-agents-as-container-images).
-When `nemo agents package` detects a `nat-workflow-v1` config, it selects the
-NAT image pipeline automatically.
+For raw NAT files, use `--config-format nat-workflow-v1` to select the NAT image pipeline.
 
 Pass `--nat-version` to make the installed NAT runtime reproducible. The value
 defaults to `NAT_VERSION` and then to the CLI's built-in version (`1.8.0`). This
@@ -940,6 +939,7 @@ From `plugins/nemo-agents/`, build the ReAct example with:
 ```bash
 nemo agents package \
   --agent examples/react-agent/react-agent.yml \
+  --config-format nat-workflow-v1 \
   --nat-version 1.8.0 \
   --tag react-agent:local
 ```

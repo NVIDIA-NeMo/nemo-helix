@@ -158,13 +158,13 @@ The CLI, API, and Python SDK default to Fabric (`nemo-agents-spec-v1`) for new
 registrations, including empty configs. The CLI reads `config_format` from the
 YAML file. The API and SDK use `config.config_format` when the outer
 `config_format` is omitted. If you specify both, they must match.
-Keep the tag in `agent.yaml` for Studio uploads. Local invocation, serving,
-and packaging also need the Fabric tag because they still treat untagged
-files as NAT workflows.
+Local `nemo agents run`, `invoke --agent-config`, and `package` use the same
+Fabric default. Keep the tag in `agent.yaml` for Studio uploads.
 
-Existing NeMo Agent Toolkit (NAT) agents keep their workflows. To register or
-redeploy a raw NAT file, pass `--config-format nat-workflow-v1`. This keeps the
-file usable with NAT's own CLI.
+Existing NeMo Agent Toolkit (NAT) agents keep their workflows. Pass
+`--config-format nat-workflow-v1` when registering, redeploying, running,
+invoking locally, or packaging a raw NAT workflow. This keeps the file usable
+with NAT's own CLI.
 
 ```bash
 nemo agents register --name react-agent --config-format nat-workflow-v1 \

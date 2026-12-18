@@ -195,7 +195,17 @@ def test_run_starts_nat_server_for_nat_config(tmp_path: Path) -> None:
     with patch("nemo_agents_plugin.cli.run_command") as run:
         result = CliRunner().invoke(
             app,
-            ["run", "--agent-config", str(config), "--host", "127.0.0.1", "--port", "8081"],
+            [
+                "run",
+                "--agent-config",
+                str(config),
+                "--config-format",
+                "nat-workflow-v1",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8081",
+            ],
         )
 
     assert result.exit_code == 0, result.stderr
@@ -216,9 +226,10 @@ def test_run_starts_nat_server_for_nat_config(tmp_path: Path) -> None:
     )
 
 
-def test_run_starts_fabric_server_for_platform_config(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tagged", [False, True])
+def test_run_starts_fabric_server_for_platform_config(tmp_path: Path, tagged: bool) -> None:
     config = tmp_path / "agent.yaml"
-    config.write_text("config_format: nemo-agents-spec-v1\nname: fabric-agent\n")
+    config.write_text(("config_format: nemo-agents-spec-v1\n" if tagged else "") + "name: fabric-agent\n")
 
     app = AgentsCLI().get_cli()
     with patch("nemo_agents_plugin.cli.run_command") as run:
@@ -243,6 +254,44 @@ def test_run_starts_fabric_server_for_platform_config(tmp_path: Path) -> None:
         check=True,
         cwd=tmp_path,
     )
+
+
+@pytest.mark.parametrize("command", ["register", "invoke", "run", "package"])
+def test_agent_commands_reject_conflicting_config_formats(tmp_path: Path, command: str) -> None:
+    config = tmp_path / "agent.yaml"
+    config.write_text("config_format: nemo-agents-spec-v1\nname: fabric-agent\n")
+    args = [command, "--agent" if command == "package" else "--agent-config", str(config)]
+    if command == "register":
+        args.extend(["--name", "fabric-agent"])
+    elif command == "invoke":
+        args.extend(["--input", "hello"])
+
+    result = CliRunner().invoke(AgentsCLI().get_cli(), [*args, "--config-format", "nat-workflow-v1"])
+
+    assert result.exit_code != 0
+    assert "--config-format must match config_format in the agent file" in result.stderr
+
+
+def test_platform_invoke_rejects_local_config_format() -> None:
+    result = CliRunner().invoke(
+        AgentsCLI().get_cli(),
+        ["invoke", "--agent", "registered", "--input", "hello", "--config-format", "nat-workflow-v1"],
+    )
+    assert result.exit_code == 2
+    assert "--config-format requires --agent-config" in result.stderr
+
+
+def test_local_invoke_explicit_nat_workflow(tmp_path: Path) -> None:
+    config = tmp_path / "workflow.yaml"
+    config.write_text("workflow:\n  _type: chat_completion\n")
+    with patch("nemo_agents_plugin.cli.run_command") as run:
+        result = CliRunner().invoke(
+            AgentsCLI().get_cli(),
+            ["invoke", "--agent-config", str(config), "--config-format", "nat-workflow-v1", "--input", "hello"],
+        )
+    assert result.exit_code == 0, result.stderr
+    run.assert_called_once()
+    assert run.call_args.args[0][:2] == ["nat", "run"]
 
 
 def test_run_rejects_empty_yaml_config(tmp_path: Path) -> None:
@@ -499,7 +548,7 @@ def test_register_resolves_default_model_placeholder(tmp_path, placeholder: str)
         ("null", "root must be a YAML mapping"),
         ("[]", "root must be a YAML mapping"),
         ("false", "root must be a YAML mapping"),
-        ("config_format: []", "Input should be a valid string"),
+        ("config_format: []", "unsupported config_format"),
         ("helix_registration:\n  reference: []", "Input should be a valid dictionary"),
         ("helix_registration:\n  default_inptu: hi", "Extra inputs are not permitted"),
         (
@@ -1090,7 +1139,8 @@ def test_invoke_timeout_error_message() -> None:
 
 
 @pytest.mark.parametrize("with_reference", [False, True])
-def test_local_invoke_runs_fabric_config_once(tmp_path: Path, with_reference: bool) -> None:
+@pytest.mark.parametrize("tagged", [False, True])
+def test_local_invoke_runs_fabric_config_once(tmp_path: Path, with_reference: bool, tagged: bool) -> None:
     import json as _json
 
     from nemo_agents_plugin.fabric.runtime import FabricRuntimeResult
@@ -1099,7 +1149,7 @@ def test_local_invoke_runs_fabric_config_once(tmp_path: Path, with_reference: bo
     config.write_text(
         "\n".join(
             [
-                "config_format: nemo-agents-spec-v1",
+                "config_format: nemo-agents-spec-v1" if tagged else "",
                 "name: fabric-agent",
                 "default_harness: hermes",
                 "harnesses:",

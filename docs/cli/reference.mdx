@@ -7981,6 +7981,7 @@ nemo agents invoke [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--input, -i`: Input query string for local invocation.
 * `--input-file <PATH>`: JSON file containing a list of input queries for batch invocation.
 * `--agent, -a`: Name of a platform-deployed agent to invoke (platform required).
@@ -8006,6 +8007,7 @@ nemo agents run [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--host`: [default: 0.0.0.0]
 * `--port, -p <INTEGER>`: [default: 8080]
 
@@ -8039,7 +8041,8 @@ nemo agents package [OPTIONS]
 
 **Options:**
 
-* `--agent, -c <FILE>`: Path to an agent YAML config file: a Fabric agent spec ('config_format: nemo-agents-spec-v1') or a NAT workflow ('config_format: nat-workflow-v1', the default when omitted).
+* `--agent, -c <FILE>`: Path to an agent YAML file. Defaults to Fabric. For a raw NAT workflow, pass `--config-format` nat-workflow-v1.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--pyproject <FILE>`: Path to pyproject.toml (enables project mode).
 * `--no-build`: Stop after render — emit Dockerfile + .dockerignore only (no image built).
 * `--publish`: After building, tag and push to `--registry`.
