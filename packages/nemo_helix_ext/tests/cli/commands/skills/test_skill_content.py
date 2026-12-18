@@ -99,7 +99,15 @@ class TestLoadHelixSkills:
         assert "LISTEN_OK" in normalized
         assert "nvidia-nemotron-3-5-super-vl-120b-a12b" in normalized
         assert "nvidia-nemotron-3-5-lightning-30b-a3b" in normalized
-        assert "nemo setup --auto" in normalized
+        assert '"$NEMO_BIN" setup --auto' in normalized
+        assert "--workspace default" not in normalized
+        assert "write-capable retry" in normalized
+
+    def test_onboarding_skills_support_global_cli_installs(self):
+        skills = load_skills()
+        for name in ("nemo-setup", "nemo-skill-selection", "nemo-status", "nemo-try-agent"):
+            content = skills[name].content
+            assert "command -v nemo" in content, f"{name} must support global CLI installs without .venv"
 
     def test_platform_skills_do_not_reference_retired_setup_skill_names_or_steps(self):
         stale_patterns = (

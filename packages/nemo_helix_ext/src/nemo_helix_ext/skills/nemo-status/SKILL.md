@@ -6,7 +6,7 @@ name: nemo-status
 description: Read-only dashboard for NeMo Helix. Combines platform health, deployed agents, registered providers, and available models into a single view. Use over generic status checks for any NeMo Helix dashboard request.
 preconditions:
   - nemo_cli_available
-compatibility: nemo-helix >= 0.1.0; read-only CLI calls only; no state changes; safe under any sandbox (requires `lsof`, `curl`, and a venv with the `nemo` binary — no Docker); works whether or not the agents plugin is installed (degrades gracefully).
+compatibility: nemo-helix >= 0.1.0; read-only CLI calls only; no state changes; safe under any sandbox (requires `lsof`, `curl`, and the `nemo` binary in `.venv` or on `PATH` — no Docker); works whether or not the agents plugin is installed (degrades gracefully).
 maturity: active
 license: Apache-2.0
 user-invocable: true
@@ -21,10 +21,17 @@ Single dashboard view of the running platform. Read-only. Never modifies state.
 
 ## Pre-flight
 
-Confirm the CLI is installed. If `.venv/bin/nemo` is missing, route to `nemo-setup` and stop:
+Confirm the CLI is installed (either in a source checkout's `.venv` or on `PATH` from `uv tool install`). If neither exists, route to `nemo-setup` and stop:
 
 ```bash
-[ -x .venv/bin/nemo ] && echo "CLI_OK" || echo "CLI_MISSING"
+if [ -x .venv/bin/nemo ]; then
+  NEMO_BIN=.venv/bin/nemo
+elif command -v nemo >/dev/null 2>&1; then
+  NEMO_BIN=$(command -v nemo)
+else
+  echo "CLI_MISSING"; exit 1
+fi
+echo "CLI_OK ($NEMO_BIN)"
 ```
 
 ## What you do
@@ -34,7 +41,11 @@ Confirm the CLI is installed. If `.venv/bin/nemo` is missing, route to `nemo-set
 ```bash
 # Honors NHX_BASE_URL and NHX_CURRENT_CONTEXT. Resolves to http://localhost:8080 when there is no config
 # file at the default path; the except branch covers NHX_CONFIG_FILE naming a missing file.
-NHX_URL=$(.venv/bin/python -c '
+NEMO_BIN_DIR=$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$NEMO_BIN")")
+NEMO_PY="$NEMO_BIN_DIR/python"
+[ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
+[ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
+NHX_URL=$("$NEMO_PY" -c '
 from nemo_helix_ext.config.config import get_context
 try:
     print(str(get_context().cluster.base_url).rstrip("/"))
@@ -79,9 +90,9 @@ Only if the platform is up, run the remaining commands to capture the other dash
 
 ```bash
 curl -fsS --connect-timeout 2 --max-time 5 "$NHX_URL/status"
-.venv/bin/nemo agents deployments list 2>/dev/null
-.venv/bin/nemo inference providers list
-.venv/bin/nemo models list | head -10
+"$NEMO_BIN" agents deployments list 2>/dev/null
+"$NEMO_BIN" inference providers list
+"$NEMO_BIN" models list | head -10
 ```
 
 The `/status` response is JSON; parse `services.ready`, `services.not_ready`, `controllers.healthy`, and `controllers.status` before rendering the summary block.
@@ -112,12 +123,12 @@ For drill-downs:
 
 | Drill-down | Command |
 |---|---|
-| Agent details | `.venv/bin/nemo agents get <name>` |
-| Provider details | `.venv/bin/nemo inference providers get <name>` |
-| Model details | `.venv/bin/nemo models get <name>` |
-| Recent logs | `.venv/bin/nemo services logs -n 50` |
-| Log file path | `.venv/bin/nemo services logs --path` |
-| Known service instances on this host | `.venv/bin/nemo services ls` (advisory — see gotcha on stale locks) |
+| Agent details | `"$NEMO_BIN" agents get <name>` |
+| Provider details | `"$NEMO_BIN" inference providers get <name>` |
+| Model details | `"$NEMO_BIN" models get <name>` |
+| Recent logs | `"$NEMO_BIN" services logs -n 50` |
+| Log file path | `"$NEMO_BIN" services logs --path` |
+| Known service instances on this host | `"$NEMO_BIN" services ls` (advisory — see gotcha on stale locks) |
 
 ## Verification
 
@@ -128,8 +139,8 @@ Status is itself a verification: the commands together prove the platform is rea
 | Symptom | Cause | Recovery |
 |---|---|---|
 | `PLATFORM_DOWN` from probe | Nothing bound to the configured local port (`$LOCAL_PORT`) | Route to `nemo-setup`; do not run the other three commands |
-| `PLATFORM_WEDGED` from probe | Listener exists, but `/health/ready` is not returning 200 — likely a crashed, partially-started, or not-ready platform | Tail `.venv/bin/nemo services logs -n 100` and surface the error. Common cause is a stale instance lock; the user can clear it with `nemo services stop --force` then re-run `nemo services run`. |
-| `.venv/bin/nemo services ls` shows stopped rows with `-` for PID/address | Stopped instance directory on disk (logs may remain) | Run `.venv/bin/nemo services ls --all` for the full list. Remove with `.venv/bin/nemo services prune` or `.venv/bin/nemo services rm <scope>`. Cross-check liveness with `lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN`. |
+| `PLATFORM_WEDGED` from probe | Listener exists, but `/health/ready` is not returning 200 — likely a crashed, partially-started, or not-ready platform | Tail `"$NEMO_BIN" services logs -n 100` and surface the error. Common cause is a stale instance lock; the user can clear it with `nemo services stop --force` then re-run `nemo services run`. |
+| `"$NEMO_BIN" services ls` shows stopped rows with `-` for PID/address | Stopped instance directory on disk (logs may remain) | Run `"$NEMO_BIN" services ls --all` for the full list. Remove with `"$NEMO_BIN" services prune` or `"$NEMO_BIN" services rm <scope>`. Cross-check liveness with `lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN`. |
 | `agents deployments list` returns "no such command" | Agents plugin not installed | Note in the summary: "Agents: plugin not installed"; do not fail the dashboard |
 | `inference providers list` empty | Provider not registered | Route to `nemo-setup` to register an inference provider |
 | `models list` empty for more than 60s after setup | Model discovery still running | Re-run after 30s; report the wait time |
@@ -139,6 +150,6 @@ Status is itself a verification: the commands together prove the platform is rea
 
 - **Read-only means read-only.** Never run `create`, `delete`, `stop`, or any state-changing command from this skill, even if the dashboard suggests something is broken. Route to `nemo-setup` or `nemo-teardown` for state changes.
 - **`agents deployments list` requires the agents plugin.** If it returns "no such command", the user has not installed the agents plugin yet; note that explicitly rather than failing silently.
-- **`.venv/bin/nemo services ls` defaults to running instances only.** Use `.venv/bin/nemo services ls --all` to see stopped instance directories that still have logs on disk. Remove them with `.venv/bin/nemo services prune` or `.venv/bin/nemo services rm <scope>`. For liveness, cross-check against `lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN`.
+- **`"$NEMO_BIN" services ls` defaults to running instances only.** Use `"$NEMO_BIN" services ls --all` to see stopped instance directories that still have logs on disk. Remove them with `"$NEMO_BIN" services prune` or `"$NEMO_BIN" services rm <scope>`. For liveness, cross-check against `lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN`.
 - **Status is a snapshot.** A model still discovering will show as missing. Re-run after 30 seconds if the user just finished setup.
-- **Use `.venv/bin/nemo`, not bare `nemo`.** Bash sessions do not carry venv activation across calls.
+- **Resolve `NEMO_BIN` per shell call.** Bash sessions do not carry venv activation across calls, and global `uv tool install` users have no `.venv`. Resolve `.venv/bin/nemo` first and fall back to `command -v nemo`.

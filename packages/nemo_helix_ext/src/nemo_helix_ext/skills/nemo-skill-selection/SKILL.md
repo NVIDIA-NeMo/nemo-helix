@@ -66,10 +66,22 @@ Before handing off, find out which platform the CLI points at. `nemo setup` can 
 
 ```bash
 # 0. Which platform does the active context use? Honors NHX_BASE_URL and NHX_CURRENT_CONTEXT.
-#    With no config file at the default path, this resolves to http://localhost:8080.
+#    Works for both source checkouts (.venv/bin/nemo) and global installs (`uv tool install`).
 #    Prints "no-config" only when there is no CLI install, or NHX_CONFIG_FILE names a missing file.
-if [ -x .venv/bin/python ]; then
-  NHX_URL=$(.venv/bin/python -c '
+if [ -x .venv/bin/nemo ]; then
+  NEMO_BIN=.venv/bin/nemo
+elif command -v nemo >/dev/null 2>&1; then
+  NEMO_BIN=$(command -v nemo)
+else
+  NEMO_BIN=""
+fi
+
+if [ -n "$NEMO_BIN" ]; then
+  NEMO_BIN_DIR=$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$NEMO_BIN")")
+  NEMO_PY="$NEMO_BIN_DIR/python"
+  [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
+  [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
+  NHX_URL=$("$NEMO_PY" -c '
 from nemo_helix_ext.config.config import get_context
 try:
     print(str(get_context().cluster.base_url).rstrip("/"))
