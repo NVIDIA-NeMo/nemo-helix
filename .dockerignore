@@ -13,6 +13,7 @@ Dockerfile.bake
 .env
 **/.env
 **/__pycache__
+native/regorus-pdp/target/
 **/node_modules
 web/packages/sdk/generated/
 # Local pi agent state (git-ignored); stale sandbox worktrees break context scanning.

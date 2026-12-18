@@ -912,6 +912,16 @@ jobs:
           prune-cache: false
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
+      - name: Install Regorus for embedded policy parity tests
+        if: matrix.python-version == '3.13' && matrix.group == 'core-services'
+        run: |
+          docker buildx bake regorus-pdp-artifacts \
+            --set regorus-pdp-artifacts.platform=linux/amd64 \
+            --set regorus-pdp-artifacts.output=type=local,dest=native/regorus-pdp/target/ci-wheel
+          uv pip install --python "$(command -v python)" --no-deps \
+            --target "$RUNNER_TEMP/regorus-python" native/regorus-pdp/target/ci-wheel/artifacts/*.whl
+          PYTHONPATH="$RUNNER_TEMP/regorus-python" python -c 'import helix_regorus_pdp'
+          printf 'PYTHONPATH=%s\n' "$RUNNER_TEMP/regorus-python" >> "$GITHUB_ENV"
       - name: Run unit tests
         run: make test-unit-ci
         env:

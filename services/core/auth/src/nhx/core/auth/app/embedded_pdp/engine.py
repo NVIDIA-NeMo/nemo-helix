@@ -1,17 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""OPA WASM Policy Engine using wasmtime."""
+"""Runtime selection and policy data publication for the embedded PDP."""
 
 import hashlib
 import json
 import logging
 import threading
+from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Literal, Optional, cast
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
 from nhx.core.auth.app.embedded_pdp.policy_wasm import ensure_embedded_policy_wasm
+from nhx.core.auth.app.embedded_pdp.regorus import NATIVE_MODULE, RegorusPolicy, load_program
 from nhx.core.auth.app.scope_families import with_scope_families
 from wasmtime import Config, Engine, Func, FuncType, Instance, Limits, Memory, MemoryType, Module, Store, ValType
 
@@ -25,6 +28,18 @@ DATA_LOADING_FUEL = 10_000_000_000
 
 class PolicyEngineError(Exception):
     """Error during policy evaluation."""
+
+
+@lru_cache(maxsize=3)
+def uses_regorus(mode: Literal["wasmtime", "regorus", "auto"]) -> bool:
+    if mode == "wasmtime":
+        return False
+    if find_spec(NATIVE_MODULE) is not None:
+        return True
+    if mode == "regorus":
+        raise PolicyEngineError("Regorus is unavailable. Use a release Auth image containing the Regorus extension.")
+    logger.info("Regorus extension is absent. Using Wasmtime for embedded authorization.")
+    return False
 
 
 _engine_lock = threading.Lock()
@@ -166,7 +181,10 @@ class OPAPolicy:
         validate_static_authz_data(data)
         self.store.set_fuel(DATA_LOADING_FUEL)
         self._export_func("opa_heap_ptr_set")(self.store, self._base_heap)
-        self._data_addr = self._write_json(data)
+        data_addr = self._write_json(data)
+        if not data_addr:
+            raise PolicyEngineError("WASM rejected the authorization document")
+        self._data_addr = data_addr
         self._data_heap = self._export_func("opa_heap_ptr_get")(self.store)
 
     def evaluate(self, input_data: Dict[str, Any], entrypoint: int = 0) -> Any:
@@ -188,9 +206,31 @@ class OPAPolicy:
         self._export_func("eval")(self.store, ctx)
         return self._read_json(self._export_func("opa_eval_ctx_get_result")(self.store, ctx))
 
+    def decision(self, entrypoint: str, input_data: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            result = self.evaluate(input_data, ENTRYPOINT_MAP[entrypoint])
+        except PolicyEngineError:
+            raise
+        except Exception as exc:
+            if "all fuel consumed" in str(exc):
+                raise PolicyEngineError(f"Policy evaluation exceeded fuel limit for entrypoint '{entrypoint}'") from exc
+            if "memory" in str(exc).lower():
+                raise PolicyEngineError(
+                    f"Policy evaluation exceeded memory limit for entrypoint '{entrypoint}'"
+                ) from exc
+            raise PolicyEngineError(f"WASM execution error: {exc}") from exc
+
+        if isinstance(result, list):
+            result = result[0] if result else None
+        if isinstance(result, dict) and "result" in result:
+            result = result["result"]
+        if result is not None and not isinstance(result, dict):
+            raise PolicyEngineError("WASM returned an invalid decision")
+        return result
+
 
 class _PolicyRuntimeManager:
-    """Owns policy data snapshots and thread-local WASM policy runtimes."""
+    """Owns policy data snapshots and thread-local evaluator runtimes."""
 
     def __init__(self) -> None:
         self._local = threading.local()
@@ -205,11 +245,17 @@ class _PolicyRuntimeManager:
             if hasattr(self._local, attr):
                 delattr(self._local, attr)
 
-    def _create_policy(self) -> OPAPolicy:
+    def _create_policy(self) -> OPAPolicy | RegorusPolicy:
         from nhx.common.config import get_service_config
         from nhx.core.auth.config import AuthServiceConfig
 
         cfg = get_service_config(AuthServiceConfig)
+        if uses_regorus(cfg.embedded_pdp_backend):
+            return RegorusPolicy(
+                load_program(),
+                time_limit_ms=cfg.embedded_pdp_regorus_timeout_ms,
+                memory_limit_mb=cfg.embedded_pdp_memory_limit_mb,
+            )
         path = ensure_embedded_policy_wasm(auto_build=cfg.embedded_pdp_auto_build_wasm)
         return OPAPolicy(
             str(path),
@@ -225,10 +271,10 @@ class _PolicyRuntimeManager:
         with self._lock:
             return self._generation
 
-    def _get_thread_policy(self) -> Optional[OPAPolicy]:
-        return cast(Optional[OPAPolicy], getattr(self._local, "policy", None))
+    def _get_thread_policy(self) -> OPAPolicy | RegorusPolicy | None:
+        return cast(OPAPolicy | RegorusPolicy | None, getattr(self._local, "policy", None))
 
-    def _sync_data_if_needed(self, policy: OPAPolicy) -> None:
+    def _sync_data_if_needed(self, policy: OPAPolicy | RegorusPolicy) -> None:
         while True:
             local_version = cast(int, getattr(self._local, "policy_data_version", -1))
             data, data_version, data_loaded = self._data_snapshot()
@@ -243,7 +289,7 @@ class _PolicyRuntimeManager:
                 self._local.policy_data_version = data_version
                 return
 
-    def get_policy(self) -> OPAPolicy:
+    def get_policy(self) -> OPAPolicy | RegorusPolicy:
         """Get or create the current thread's policy runtime."""
         while True:
             generation = self._generation_snapshot()
@@ -268,37 +314,47 @@ class _PolicyRuntimeManager:
         data, data_version, data_loaded = self._data_snapshot()
         return (data, data_version) if data_loaded else None
 
-    def set_data(self, data: Dict[str, Any]) -> None:
-        """Set policy data (principals, roles, etc.)."""
+    def data_version(self) -> int:
+        return self._data_snapshot()[1]
+
+    def evaluated_version(self) -> int:
+        return cast(int, self._local.policy_data_version)
+
+    def set_data(self, data: dict[str, Any], expected_version: int) -> bool:
+        """Install a candidate before publishing it to other threads."""
         validate_static_authz_data(data)
+        generation = self._generation_snapshot()
+        candidate = self._create_policy()
+        candidate.set_data(data)
         with self._lock:
+            if generation != self._generation:
+                raise PolicyEngineError("Policy changed while refreshing authorization data")
+            if self._data_version != expected_version:
+                return False
             self._data = data
             self._data_loaded = True
             self._data_version += 1
-        self._sync_current_thread()
-
-    def set_data_if_version(self, data: Dict[str, Any], expected_version: int) -> bool:
-        """Publish ``data`` only if nothing has been published since ``expected_version``."""
-        validate_static_authz_data(data)
-        with self._lock:
-            if not self._data_loaded or self._data_version != expected_version:
-                return False
-            self._data = data
-            self._data_version += 1
-        self._sync_current_thread()
-        return True
-
-    def _sync_current_thread(self) -> None:
-        policy = self._get_thread_policy()
-        if policy is not None and getattr(self._local, "policy_generation", -1) == self._generation_snapshot():
-            self._sync_data_if_needed(policy)
+            self._local.policy = candidate
+            self._local.policy_generation = generation
+            self._local.policy_data_version = self._data_version
+            return True
 
     def reload(self) -> None:
-        """Force each thread to rebuild its policy runtime on next access."""
-        with self._lock:
-            self._generation += 1
-        self._clear_thread_policy()
-        self.get_policy()
+        """Validate the replacement before invalidating the active runtime."""
+        while True:
+            generation = self._generation_snapshot()
+            data, version, loaded = self._data_snapshot()
+            candidate = self._create_policy()
+            if loaded:
+                candidate.set_data(data)
+            with self._lock:
+                if generation != self._generation or version != self._data_version:
+                    continue
+                self._generation += 1
+                self._local.policy = candidate
+                self._local.policy_generation = self._generation
+                self._local.policy_data_version = version
+                return
 
     def reset_for_testing(self) -> None:
         """Reset policy runtime state between tests."""
@@ -313,14 +369,15 @@ class _PolicyRuntimeManager:
 _policy_runtime = _PolicyRuntimeManager()
 
 
-def get_policy() -> OPAPolicy:
+def get_policy() -> OPAPolicy | RegorusPolicy:
     """Get or create the current thread's policy runtime."""
     return _policy_runtime.get_policy()
 
 
 def set_policy_data(data: Dict[str, Any]) -> None:
     """Set policy data (principals, roles, etc.), deriving ``authz.scope_families`` for scopes.rego."""
-    _policy_runtime.set_data(with_scope_families(data))
+    if not set_policy_data_if_version(data, get_policy_data_revision()):
+        raise PolicyEngineError("Authorization data changed during policy refresh")
 
 
 def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
@@ -329,14 +386,19 @@ def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
 
 
 def get_published_policy_version() -> int:
-    """Return the current published policy version, or 0 before the first publication."""
+    """Return the published policy version, or zero before publication."""
     published = _policy_runtime.published_data()
     return published[1] if published is not None else 0
 
 
+def get_policy_data_revision() -> int:
+    """Return the revision used for compare-and-swap, including before publication."""
+    return _policy_runtime.data_version()
+
+
 def set_policy_data_if_version(data: Dict[str, Any], expected_version: int) -> bool:
     """Like ``set_policy_data``, but only if the published version is still ``expected_version``."""
-    return _policy_runtime.set_data_if_version(with_scope_families(data), expected_version)
+    return _policy_runtime.set_data(with_scope_families(data), expected_version)
 
 
 def has_policy_data() -> bool:
@@ -354,35 +416,32 @@ def _reset_policy_state_for_testing() -> None:
     _policy_runtime.reset_for_testing()
 
 
-def evaluate(entrypoint: str, input_data: Dict[str, Any]) -> Dict[str, Any]:
+def evaluate(entrypoint: str, input_data: dict[str, Any]) -> dict[str, Any]:
     """Evaluate a policy entrypoint."""
+    return evaluate_with_version(entrypoint, input_data)[0]
+
+
+def evaluate_with_version(entrypoint: str, input_data: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Return the decision and the data version used to compute it."""
     if entrypoint not in ENTRYPOINT_MAP:
         raise PolicyEngineError(f"Invalid entrypoint: {entrypoint}. Valid: {list(ENTRYPOINT_MAP.keys())}")
 
     try:
-        result = get_policy().evaluate(input_data, ENTRYPOINT_MAP[entrypoint])
+        policy = get_policy()
+        result = policy.decision(entrypoint, input_data)
+    except PolicyEngineError:
+        raise
     except Exception as exc:
-        msg = str(exc)
-        if "all fuel consumed" in msg:
-            raise PolicyEngineError(f"Policy evaluation exceeded fuel limit for entrypoint '{entrypoint}'") from exc
-        if "memory" in msg.lower():
-            raise PolicyEngineError(f"Policy evaluation exceeded memory limit for entrypoint '{entrypoint}'") from exc
-        raise PolicyEngineError(f"WASM execution error: {msg}") from exc
-
-    # OPA returns [[{result: ...}]] - unwrap it
-    if isinstance(result, list) and result:
-        result = result[0]
-    if isinstance(result, dict) and "result" in result:
-        result = result["result"]
+        logger.error("Embedded evaluator failed for %s (%s)", entrypoint, type(exc).__name__)
+        raise PolicyEngineError(f"Policy evaluation failed for entrypoint '{entrypoint}'") from exc
 
     if not result:
-        return {
+        result = {
             "allow": {"allowed": False, "headers": {"X-NHX-Authorized": "false"}},
             "has_permissions": {"allowed": False},
             "has_role": {"has_role": False},
-        }.get(entrypoint, {})
-
-    return result
+        }[entrypoint]
+    return result, _policy_runtime.evaluated_version()
 
 
 def validate_entrypoint(entrypoint: str) -> bool:

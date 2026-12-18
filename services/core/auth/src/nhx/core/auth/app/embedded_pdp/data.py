@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authoritative policy data loading for the embedded WASM policy engine."""
+"""Authoritative policy data loading for the embedded policy evaluator."""
 
 import asyncio
 import logging
@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..bundle import build_authorization_data
-from .engine import get_published_policy_data, set_policy_data, set_policy_data_if_version
+from .engine import PolicyEngineError, get_policy_data_revision, get_published_policy_data, set_policy_data_if_version
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ _MAX_TRACKED_WORKSPACE_REFRESHES = 1024
 # Bounds new workspace reads in flight on this loop. Denials past the bound keep the deny
 # and wait for the next periodic refresh.
 _MAX_PENDING_WORKSPACE_REFRESHES = 32
-_MAX_PATCH_ATTEMPTS = 3
+_MAX_PUBLICATION_ATTEMPTS = 3
 
 
 # Each service worker has one serving event loop, as do its database sessions.
@@ -143,12 +143,15 @@ async def apply_embedded_policy_document() -> dict[str, Any]:
         if state.published > started_at_arrival and state.document is not None:
             return state.document
         state.started += 1
-        bindings = await _read_role_bindings()
-        data = await build_authorization_data(role_bindings=bindings)
-        set_policy_data(data)
-        state.document = data
-        state.published = state.started
-        return data
+        for _ in range(_MAX_PUBLICATION_ATTEMPTS):
+            version = get_policy_data_revision()
+            bindings = await _read_role_bindings()
+            data = await build_authorization_data(role_bindings=bindings)
+            if set_policy_data_if_version(data, version):
+                state.document = data
+                state.published = state.started
+                return data
+        raise PolicyEngineError("Authorization data changed during policy refresh")
 
 
 async def load_policy_data() -> bool:
@@ -167,7 +170,7 @@ async def _apply_workspace_role_bindings(workspace: str, state: _RefreshState) -
     # concurrent workspace patches do not race on the same policy version.
     async with state.lock:
         initial_version: int | None = None
-        for _ in range(_MAX_PATCH_ATTEMPTS):
+        for _ in range(_MAX_PUBLICATION_ATTEMPTS):
             # Patch whatever is published process-wide: another event loop or thread
             # may have published a newer document than this loop's last full refresh.
             published = get_published_policy_data()

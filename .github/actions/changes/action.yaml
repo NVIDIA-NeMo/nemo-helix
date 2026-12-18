@@ -327,6 +327,8 @@ runs:
             - 'script/build-plugin-web.sh'
             - 'docker/base/Dockerfile.nhx-jobs-launcher'
             - 'docker/base/Dockerfile.policy-wasm'
+            - 'docker/base/Dockerfile.regorus-pdp'
+            - 'native/regorus-pdp/**'
             - 'docker/fastembed-cache-empty/**'
             - 'skills/**'
             - 'README.md'

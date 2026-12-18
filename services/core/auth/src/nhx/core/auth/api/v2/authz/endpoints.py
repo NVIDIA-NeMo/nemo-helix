@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authorization API endpoints using embedded WASM policy evaluation."""
+"""Authorization API endpoints for the embedded policy evaluator."""
 
 import logging
 import re
@@ -19,6 +19,7 @@ from nhx.core.auth.app.account_resolution import (
 from nhx.core.auth.app.embedded_pdp import (
     PolicyEngineError,
     evaluate,
+    evaluate_with_version,
     get_published_policy_version,
     get_valid_entrypoints,
     load_policy_data,
@@ -127,8 +128,7 @@ async def evaluate_policy(
         account_context = await resolve_authz_account_context(request.input, config)
         enriched_input = {**request.input, **account_context.to_policy_fields()}
 
-        evaluated_version = get_published_policy_version()
-        result = evaluate(entrypoint, enriched_input)
+        result, evaluated_version = evaluate_with_version(entrypoint, enriched_input)
         if config.deny_refresh_enabled and config.bundle_cache_seconds != 0:
             workspace = _denied_workspace(entrypoint, request.input, result)
             if workspace is not None:

@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "helix-regorus-pdp"
+version = "0.1.0"
+description = "Native Regorus policy evaluator for NeMo Helix"
+requires-python = ">=3.11"
+
+[tool.maturin]
+include = ["helix_regorus_pdp.pyi"]

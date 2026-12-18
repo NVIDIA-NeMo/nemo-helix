@@ -5,6 +5,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from typing import Literal
 
 import httpx
 import pytest
@@ -101,8 +102,14 @@ async def allowed(client, workspace="new", principal="creator@example.com", meth
     return response.json()["result"]["allowed"]
 
 
+@pytest.mark.parametrize("backend", ["wasmtime", "regorus"])
 @pytest.mark.asyncio
-async def test_deny_picks_up_binding_written_by_another_replica(policy_store, client, workspace_reads):
+async def test_deny_picks_up_binding_written_by_another_replica(
+    policy_store, client, workspace_reads, backend: Literal["wasmtime", "regorus"]
+):
+    if backend == "regorus":
+        pytest.importorskip("helix_regorus_pdp")
+    configure(embedded_pdp_backend=backend, deny_refresh_min_interval_seconds=0)
     await add_binding(policy_store, name="other-ws", workspace="default", principal="other@example.com")
     await policy_data.apply_embedded_policy_document()
     # Written after this replica's last full refresh, as by a create on another replica.
@@ -115,8 +122,14 @@ async def test_deny_picks_up_binding_written_by_another_replica(policy_store, cl
     assert await allowed(client, workspace="default", principal="other@example.com")
 
 
+@pytest.mark.parametrize("backend", ["wasmtime", "regorus"])
 @pytest.mark.asyncio
-async def test_has_role_deny_uses_input_workspace(policy_store, client, workspace_reads):
+async def test_has_role_deny_uses_input_workspace(
+    policy_store, client, workspace_reads, backend: Literal["wasmtime", "regorus"]
+):
+    if backend == "regorus":
+        pytest.importorskip("helix_regorus_pdp")
+    configure(embedded_pdp_backend=backend, deny_refresh_min_interval_seconds=0)
     await policy_data.apply_embedded_policy_document()
     await add_binding(policy_store, name="creator", role="Editor")
 
@@ -128,8 +141,14 @@ async def test_has_role_deny_uses_input_workspace(policy_store, client, workspac
     assert workspace_reads == ["new"]
 
 
+@pytest.mark.parametrize("backend", ["wasmtime", "regorus"])
 @pytest.mark.asyncio
-async def test_unchanged_workspace_keeps_deny(policy_store, client, workspace_reads):
+async def test_unchanged_workspace_keeps_deny(
+    policy_store, client, workspace_reads, backend: Literal["wasmtime", "regorus"]
+):
+    if backend == "regorus":
+        pytest.importorskip("helix_regorus_pdp")
+    configure(embedded_pdp_backend=backend, deny_refresh_min_interval_seconds=0)
     await add_binding(policy_store, name="creator")
     await policy_data.apply_embedded_policy_document()
 

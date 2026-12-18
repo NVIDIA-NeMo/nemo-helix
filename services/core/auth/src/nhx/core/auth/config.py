@@ -82,6 +82,11 @@ class AuthServiceConfig(SharedAuthConfig):
     )
 
     # Embedded PDP resource limits
+    embedded_pdp_regorus_timeout_ms: int = Field(
+        default=1000,
+        gt=0,
+        description="Cooperative execution timeout in milliseconds for a Regorus decision.",
+    )
     embedded_pdp_cpu_limit: int = Field(
         default=1500,
         description="CPU budget for embedded PDP policy evaluation, in millions of WASM fuel units. "
@@ -90,9 +95,9 @@ class AuthServiceConfig(SharedAuthConfig):
     )
     embedded_pdp_memory_limit_mb: int = Field(
         default=256,
-        description="Maximum linear memory (MB) the embedded PDP WASM runtime can consume. "
-        "Default of 256 accommodates the allocation the scope-family scan makes over a "
-        "production-sized authorization-data document.",
+        gt=0,
+        description="Memory budget in MiB. Wasmtime limits linear memory per store. "
+        "Regorus uses a cooperative process-wide limit on allocations tracked by the native extension.",
     )
 
     # Plugin HTTP authz fail-mode: what to do when a plugin contributes invalid authz
