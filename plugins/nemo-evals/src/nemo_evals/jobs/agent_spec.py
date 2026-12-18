@@ -36,7 +36,7 @@ from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSo
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymHydraParams, GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -728,7 +728,7 @@ class GymRunnerTarget(_EvalTarget):
         "Requires sandboxed Gym and the deployment's `sandbox_docker_profile`; a deployment without them "
         "refuses the job at submit.",
     )
-    hydra_params: dict[str, Any] = Field(
+    hydra_params: GymHydraParams = Field(
         default_factory=dict,
         description="Parameters merged into Gym's Hydra config, as nested data — {'model': {'temperature': 0.7}} "
         "rather than pre-serialized Hydra strings — so a spec survives being sent as JSON. Flattened to "

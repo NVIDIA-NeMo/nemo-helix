@@ -69,6 +69,14 @@ def target(**overrides: Any) -> GymRunnerTarget:
     return GymRunnerTarget(source=source, **fields)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"), [("count_failure_classes_as_zero", ["agent_error"]), ("count_missing_rollouts_as_zero", True)]
+)
+def test_gym_target_rejects_aggregate_only_scoring_options(key, value) -> None:
+    with pytest.raises(ValueError, match=key):
+        target(hydra_params={key: value})
+
+
 def capable_config(**overrides: Any) -> EvaluatorConfig:
     fields: dict[str, Any] = {
         "sandboxed_gym_default": True,
