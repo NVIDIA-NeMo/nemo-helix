@@ -1,0 +1,35 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "Run:ai Deployments"
+description: "Serve platform deployments as Run:ai Inference workloads."
+---
+
+The `runai` executor serves `restart_policy: Always` deployments, such as model endpoints, as Run:ai
+Inference workloads. Jobs and volumes use the Kubernetes backend. It needs Run:ai 3.0 or later, Knative
+Serving 1.21 to 1.23, and a service account with the ML engineer role on the project. Store its credentials
+as `client-id` and `client-secret` in the Secret `runai-deployments-credentials` in the project's namespace.
+
+```yaml
+platformConfig:
+  deployments:
+    executors: # replaces the defaults: keep your existing executors
+      - name: runai
+        backend: runai
+        config:
+          default_namespace: <project-namespace>
+          base_url: https://runai.example.com
+          cluster_id: <cluster-uuid>
+          project: <project>
+          access: cluster_local # or external
+```
+
+`cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
+also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
+requires a Run:ai token from callers, which the gateway does not send yet.
+
+Limits: one container, no init containers, sidecars or LoRA adapters (set `security_context.run_as_user` on
+models to skip the weights-permissions init container). Deleting a deployment while vLLM is still starting
+can hold its GPU for up to 5 minutes, because Knative waits out its grace period. Remove an executor only after deleting its deployments, or their
+Run:ai workloads are orphaned.

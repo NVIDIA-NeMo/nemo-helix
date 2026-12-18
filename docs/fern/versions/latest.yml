@@ -521,6 +521,9 @@ navigation:
                   - page: OpenShell
                     slug: openshell
                     path: ../../set-up/helm/openshell.mdx
+                  - page: Run:ai Deployments
+                    slug: runai
+                    path: ../../set-up/helm/runai.mdx
                   - page: OpenSandbox with Kata
                     slug: opensandbox-kata
                     path: ../../set-up/helm/opensandbox-kata.mdx
