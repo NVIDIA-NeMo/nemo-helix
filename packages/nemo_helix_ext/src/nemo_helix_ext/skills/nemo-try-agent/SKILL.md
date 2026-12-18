@@ -106,20 +106,24 @@ RC=$?
 
 ## Verification
 
-A "successful" invocation requires all of: (a) the CLI returns exit code 0, (b) a JSON body reports no `error` and no `status` other than `succeeded`, and (c) the answer itself (`choices[0].message.content` or `response`) is a non-blank string. A non-empty JSON body wrapping an empty answer is a quality signal, not a success. Plain-text output from a legacy NAT config passes when it has non-blank content. Requires `jq`.
+A "successful" invocation requires all of: (a) the CLI returns exit code 0, (b) a JSON body reports no `error` and no `status` other than `succeeded`, and (c) the answer itself (`choices[0].message.content` or `response`) is a non-blank string. A non-empty JSON body wrapping an empty answer is a quality signal, not a success. Unparseable or unexpectedly shaped JSON fails closed. Plain-text output from a legacy NAT config passes when it has non-blank content, so an empty workflow result surrounded by log text is not detected. Requires `jq`.
 
 ```bash
-CHECK='if type != "object" then (if . == null or (type == "string" and (test("\\S") | not)) then "EMPTY_RESPONSE" else "OK" end)
-  elif (.error // null) != null or (.status // "succeeded") != "succeeded" then "INVOKE_ERROR"
-  elif (.choices[0].message.content // .response // "") | (type == "string" and test("\\S")) then "OK"
-  else "EMPTY_RESPONSE" end'
-if [ $RC -ne 0 ]; then
+CHECK='def verdict: if type != "object" then (if . == null or (type == "string" and (test("\\S") | not)) then "EMPTY_RESPONSE" else "OK" end)
+    elif (.error // null) != null or (.status // "succeeded") != "succeeded" then "INVOKE_ERROR"
+    elif (.choices[0].message.content // .response // "") | (type == "string" and test("\\S")) then "OK"
+    else "EMPTY_RESPONSE" end;
+  [inputs | try verdict catch "INVOKE_ERROR"] | map(select(. != "OK")) | first // "OK"'
+if [ "$RC" -ne 0 ]; then
   echo "INVOKE_FAILED (exit $RC)"
 elif [ -z "${RESP//[[:space:]]/}" ]; then
   echo "EMPTY_RESPONSE"
+elif ! command -v jq >/dev/null 2>&1; then
+  echo "VERIFY_UNAVAILABLE (install jq)"
 elif printf '%s' "$RESP" | jq empty 2>/dev/null; then
-  VERDICT=$(printf '%s' "$RESP" | jq -r "$CHECK" | grep -vx OK | head -n 1)
-  echo "${VERDICT:-OK}"
+  printf '%s' "$RESP" | jq -nr "$CHECK" || echo "INVOKE_ERROR"
+elif [[ $RESP =~ ^[[:space:]]*[\{\[] ]]; then
+  echo "INVOKE_ERROR"
 else
   echo "OK"
 fi
@@ -127,7 +131,7 @@ fi
 
 Do not switch targets for verification.
 
-If `INVOKE_FAILED`, `INVOKE_ERROR`, or `EMPTY_RESPONSE`: surface that to the user and stop. Do not claim the invocation succeeded.
+If `INVOKE_FAILED`, `INVOKE_ERROR`, `EMPTY_RESPONSE`, or `VERIFY_UNAVAILABLE`: surface that to the user and stop. Do not claim the invocation succeeded.
 
 ## If verification fails
 
@@ -138,7 +142,8 @@ If `INVOKE_FAILED`, `INVOKE_ERROR`, or `EMPTY_RESPONSE`: surface that to the use
 | Config validation error | Local YAML is invalid or references missing artifacts | Surface the validation details; route local YAML fixes or migrations to `nemo-agent-config`; use `nemo-build-agent` only when the user explicitly requests redeployment |
 | Adapter or runtime error | Required harness package or runtime dependency is unavailable | Surface the structured invocation error and required dependency; do not substitute model chat |
 | 5xx or platform error | Platform or deployed runtime is unhealthy | Route to `nemo-status` to surface the underlying error |
-| `INVOKE_ERROR` | Response JSON carries an `error` or a non-`succeeded` `status` despite exit code 0 | Surface the `error` details from `RESP`; do not treat the call as an answer |
+| `INVOKE_ERROR` | Response JSON carries an `error`, a non-`succeeded` `status`, or an unexpected or truncated shape despite exit code 0 | Surface the `error` details from `RESP`; do not treat the call as an answer |
+| `VERIFY_UNAVAILABLE` | `jq` is not installed, so the answer cannot be checked | Install `jq` and rerun the verification on the same `RESP`; do not report success |
 | Empty response on a spec-handled question | Quality issue, not invocation issue | Stop and report; do not loop until the user decides next step |
 | "I cannot help" on every question | System prompt or tool wiring wrong in YAML | Route to `nemo-build-agent` to inspect and redeploy |
 | `agents plugin unavailable` | Plugin not installed | Route to `nemo-setup` Step 3 |

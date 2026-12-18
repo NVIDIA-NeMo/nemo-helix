@@ -52,6 +52,18 @@ def setup_function() -> None:
     _discover_eps.cache_clear()
 
 
+def _run_try_agent_verification(resp: str, rc: int, path: str | None = None) -> str:
+    content = load_skills()["nemo-try-agent"].content
+    script = content.split("## Verification", maxsplit=1)[1].split("```bash\n", maxsplit=1)[1].split("```")[0]
+    env = {**os.environ, "RESP": resp, "RC": str(rc)}
+    if path is not None:
+        env["PATH"] = path
+    result = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script], env=env, capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
 class TestSkillDataclass:
     def test_skill_has_required_fields(self):
         skill = Skill(
@@ -239,22 +251,20 @@ class TestLoadHelixSkills:
             ('{"status": "failed", "response": "partial", "error": null}', 0, "INVOKE_ERROR"),
             ('{"status": "succeeded", "response": "ok", "error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
             ('{"error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
+            ('{"choices": "invalid"}', 0, "INVOKE_ERROR"),
+            ('{"choices": [{"message": {"content": "hi"', 0, "INVOKE_ERROR"),
+            ('{"status": "succeeded", "response": "ok"}\n{"status": "failed", "response": "x"}', 0, "INVOKE_ERROR"),
             ("", 0, "EMPTY_RESPONSE"),
             (" \n", 0, "EMPTY_RESPONSE"),
             ('{"choices": [{"message": {"content": "answer"}}]}', 1, "INVOKE_FAILED (exit 1)"),
         ],
     )
     def test_try_agent_verification_rejects_empty_answers_and_errors(self, resp: str, rc: int, verdict: str):
-        content = load_skills()["nemo-try-agent"].content
-        script = content.split("## Verification", maxsplit=1)[1].split("```bash\n", maxsplit=1)[1].split("```")[0]
-        result = subprocess.run(
-            ["bash", "-c", script],
-            env={**os.environ, "RESP": resp, "RC": str(rc)},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert result.stdout.strip() == verdict
+        assert _run_try_agent_verification(resp, rc) == verdict
+
+    def test_try_agent_verification_fails_closed_without_jq(self):
+        resp = '{"choices": [{"message": {"content": ""}}]}'
+        assert _run_try_agent_verification(resp, 0, path="") == "VERIFY_UNAVAILABLE (install jq)"
 
     def test_returns_new_dict_each_call(self):
         """Verify callers can't corrupt the cached data."""
