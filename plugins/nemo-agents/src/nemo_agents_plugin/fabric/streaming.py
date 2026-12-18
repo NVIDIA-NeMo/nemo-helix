@@ -126,8 +126,8 @@ def extract_output_reasoning(output: Any) -> str | None:
     for message in messages[turn_start:]:
         if not isinstance(message, Mapping) or message.get("role") not in _ASSISTANT_ROLES:
             continue
-        reasoning = _reasoning_from_message(message)
-        narration = _text_from_content(message.get("content")) if _requested_tools({}, message) else None
+        reasoning = reasoning_from_message(message)
+        narration = text_from_content(message.get("content")) if requested_tools({}, message) else None
         parts.extend(part for part in (reasoning, narration) if part)
     return "\n\n".join(parts) or None
 
@@ -345,7 +345,7 @@ def _step_error(record: Mapping[str, Any]) -> dict[str, Any]:
     metadata, data = record.get("metadata"), record.get("data")
     metadata = metadata if isinstance(metadata, Mapping) else {}
     output = (
-        _text_from_content(data.get("content"))
+        text_from_content(data.get("content"))
         if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA
         else None
     )
@@ -413,12 +413,12 @@ def _extract_payload_text_delta(value: Any) -> str | None:
 
     role = value.get("role")
     if role in _ASSISTANT_ROLES:
-        return _text_from_content(value.get("content"))
+        return text_from_content(value.get("content"))
 
     event_type = value.get("type") or value.get("name") or value.get("event")
     if event_type in _TEXT_EVENT_TYPES and _role_allows_assistant_text(value):
         for key in ("text", "content", "delta", "payload"):
-            text = _text_from_content(value.get(key))
+            text = text_from_content(value.get(key))
             if text is not None:
                 return text
 
@@ -458,13 +458,13 @@ def _extract_llm_output_delta(record: Mapping[str, Any]) -> ChatCompletionStream
         annotated = {}
     message = _find_assistant_message(data)
     if message is not None:
-        content = _text_from_content(message.get("content"))
+        content = text_from_content(message.get("content"))
     else:
         message = {}
         content = _extract_payload_text_delta(data)
-    content = content or _text_from_content(annotated.get("message"))
-    reasoning = _reasoning_from_message(message)
-    if content is not None and _requested_tools(annotated, message):
+    content = content or text_from_content(annotated.get("message"))
+    reasoning = reasoning_from_message(message)
+    if content is not None and requested_tools(annotated, message):
         reasoning = "\n\n".join(part.strip() for part in (reasoning, content) if part and part.strip()) or None
         content = None
     if content is None and reasoning is None:
@@ -495,7 +495,7 @@ def _find_assistant_message(value: Any) -> Mapping[str, Any] | None:
     return None
 
 
-def _requested_tools(annotated: Mapping[str, Any], message: Mapping[str, Any]) -> bool:
+def requested_tools(annotated: Mapping[str, Any], message: Mapping[str, Any]) -> bool:
     """Return true when an LLM step requested OpenAI/LangChain tool calls or Anthropic ``tool_use`` blocks."""
     if annotated.get("tool_calls") or message.get("tool_calls"):
         return True
@@ -505,7 +505,7 @@ def _requested_tools(annotated: Mapping[str, Any], message: Mapping[str, Any]) -
     )
 
 
-def _reasoning_from_message(message: Mapping[str, Any]) -> str | None:
+def reasoning_from_message(message: Mapping[str, Any]) -> str | None:
     """Return reasoning from message fields or reasoning/thinking content blocks."""
     for source in (message, message.get("additional_kwargs")):
         if not isinstance(source, Mapping):
@@ -538,12 +538,12 @@ def _extract_openai_choice_delta(value: Mapping[str, Any]) -> str | None:
             continue
         delta = choice.get("delta")
         if isinstance(delta, Mapping) and _role_allows_assistant_text(delta):
-            text = _text_from_content(delta.get("content"))
+            text = text_from_content(delta.get("content"))
             if text is not None:
                 return text
         message = choice.get("message")
         if isinstance(message, Mapping) and message.get("role") in _ASSISTANT_ROLES:
-            text = _text_from_content(message.get("content"))
+            text = text_from_content(message.get("content"))
             if text is not None:
                 return text
     return None
@@ -555,7 +555,7 @@ def _role_allows_assistant_text(value: Mapping[str, Any]) -> bool:
     return role is None or role in _ASSISTANT_ROLES
 
 
-def _text_from_content(content: Any) -> str | None:
+def text_from_content(content: Any) -> str | None:
     """Normalize string content or list-of-text-part content into one delta."""
     if isinstance(content, str):
         return content or None
