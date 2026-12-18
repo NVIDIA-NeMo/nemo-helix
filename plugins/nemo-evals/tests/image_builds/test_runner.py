@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Literal
 from unittest.mock import Mock
 
@@ -25,6 +25,7 @@ from nemo_evals.image_builds.models import (
     TaskImageBuildEntity,
     build_job_name,
 )
+from nemo_evals.image_builds.planning import builder_labels
 from nemo_evals.image_builds.runner import TaskImageBuildSpec, read_task_archive, run_task_image_build
 from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
@@ -97,6 +98,8 @@ class _Builder:
         self.submits: list[FileSetSource | ImageSource] = []
         #: The platform each submit named, by Builder name.
         self.platforms: dict[str, str | None] = {}
+        #: The labels each submit named, by Builder name.
+        self.labels: dict[str, dict[str, str]] = {}
 
     async def get_image(self, name: str) -> ContainerImage | None:
         context = self.images.get(name)
@@ -114,8 +117,10 @@ class _Builder:
         dockerfile: str | None,
         platform: str | None,
         mounts: Sequence[BuildMount] = (),
+        labels: Mapping[str, str] | None = None,
     ) -> SubmitBuildResponse:
         self.platforms[name] = platform
+        self.labels[name] = dict(labels or {})
         if self.refuse:
             raise PermissionDeniedError(httpx.Response(403, json={"detail": "not allowed to build"}))
         what = source.image if isinstance(source, ImageSource) else source.context_path
@@ -561,8 +566,38 @@ async def test_without_a_platform_builder_builds_for_its_default(
     build = await _run(job_runtime, spec, builder)
 
     assert builder.platforms == {
-        builder_name(context_digest=image.context_digest or "", dockerfile="Dockerfile"): None for image in build.images
+        builder_name(
+            context_digest=image.context_digest or "", dockerfile="Dockerfile", labels=builder_labels(image.type)
+        ): None
+        for image in build.images
     }
+
+
+async def test_each_image_is_labelled_with_what_it_is_in_the_task(
+    job_runtime, entity_store, store_task, archive
+) -> None:
+    """The labels tell a remote build service which container runs the image, and are part of the build's name: a
+    context built as `main` and as a separate verifier is two builds, which a service may build differently."""
+    spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
+    builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
+
+    build = await _run(job_runtime, spec, builder)
+
+    main, verifier = build.images
+    agent, verifying = {"harbor-image": "agent"}, {"harbor-image": "verifier"}
+    assert builder.labels == {
+        builder_name(context_digest=main.context_digest or "", dockerfile="Dockerfile", labels=agent): agent,
+        builder_name(
+            context_digest=verifier.context_digest or "", dockerfile="Dockerfile", labels=verifying
+        ): verifying,
+    }
+    assert builder_name(context_digest="d", dockerfile="Dockerfile", labels=agent) != builder_name(
+        context_digest="d", dockerfile="Dockerfile", labels=verifying
+    )
+    # An unlabelled build keeps the name it had before labels existed.
+    assert builder_name(context_digest="d", dockerfile="Dockerfile", labels={}) == builder_name(
+        context_digest="d", dockerfile="Dockerfile"
+    )
 
 
 async def test_a_dockerfile_pinned_platform_is_built_for(job_runtime, entity_store, store_task, pinned_archive) -> None:
@@ -597,7 +632,9 @@ async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(
     build = await _run(job_runtime, spec, builder)
 
     assert build.images[0].platform == "linux/arm64"
-    assert builder.platforms == {copy_builder_name(reference, "linux/arm64"): "linux/arm64"}
+    agent = {"harbor-image": "agent"}
+    assert builder.platforms == {copy_builder_name(reference, "linux/arm64", agent): "linux/arm64"}
+    assert builder.labels == {copy_builder_name(reference, "linux/arm64", agent): agent}
 
 
 async def test_a_prebuilt_image_published_for_several_platforms_follows_the_default(
@@ -609,7 +646,7 @@ async def test_a_prebuilt_image_published_for_several_platforms_follows_the_defa
 
     await _run(job_runtime, spec, builder)
 
-    assert builder.platforms == {copy_builder_name(reference): None}
+    assert builder.platforms == {copy_builder_name(reference, labels={"harbor-image": "agent"}): None}
 
 
 async def test_an_archive_read_for_its_listing_does_not_point_at_its_deleted_download(monkeypatch) -> None:
@@ -687,9 +724,10 @@ async def test_a_context_with_different_files_gets_its_own_build(
     assert first.images[0].context_digest != second.images[0].context_digest
 
 
-async def test_main_and_verifier_with_identical_contexts_share_one_build(
+async def test_main_and_verifier_with_identical_contexts_are_two_builds(
     job_runtime, entity_store, store_task, monkeypatch
 ) -> None:
+    """Their labels differ, and a remote build service may build a labelled image for the container that runs it."""
     _serve_archive(
         monkeypatch, {"environment/Dockerfile": b"FROM python:3.12\n", "tests/Dockerfile": b"FROM python:3.12\n"}
     )
@@ -698,8 +736,8 @@ async def test_main_and_verifier_with_identical_contexts_share_one_build(
     build = await _run(job_runtime, await _start(entity_store, store_task, config=_SEPARATE_VERIFIER), builder)
 
     assert build.status == "ready"
-    assert len(builder.submits) == 1
-    assert build.images[0].image_ref == build.images[1].image_ref
+    assert len(builder.submits) == 2
+    assert build.images[0].context_digest == build.images[1].context_digest
 
 
 # --- another writer: write-safety rules --------------------------------------------------------------------------

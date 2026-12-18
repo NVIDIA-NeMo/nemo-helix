@@ -12,9 +12,17 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from harbor.models.task.config import ArtifactConfig
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.parser import parse_compose
-from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, dockerfile_pin, plan_images
+from nemo_evals.image_builds.planning import (
+    ImagePlanError,
+    TaskArchive,
+    builder_labels,
+    dockerfile_pin,
+    plan_images,
+    task_artifacts,
+)
 
 
 def _archive(*paths: str, compose: str | None = None) -> TaskArchive:
@@ -506,6 +514,62 @@ def test_a_context_digest_changes_with_the_contexts_files(tmp_path, changed) -> 
     other = _archive_with(tmp_path, {**_CONTEXT, **changed}, "other.tar")
 
     assert base.context_digest("environment") != other.context_digest("environment")
+
+
+@pytest.mark.parametrize(
+    ("image_type", "labels"),
+    [
+        ("main", {"harbor-image": "agent"}),
+        ("verifier", {"harbor-image": "verifier"}),
+        # A service named `verifier` is still a helper: its type is prefixed.
+        ("service/verifier", {"role": "helper", "harbor-image": "service"}),
+    ],
+)
+def test_each_image_type_has_the_builder_labels_of_its_container(image_type: str, labels: dict[str, str]) -> None:
+    assert builder_labels(image_type) == labels
+
+
+@pytest.mark.parametrize(
+    ("image_type", "labels"),
+    [
+        ("main", {"harbor-image": "agent", "harbor-artifact-folders": "/app,/results"}),
+        ("verifier", {"harbor-image": "verifier", "harbor-artifact-folders": "/app,/results,/var/log/api"}),
+        ("service/api", {"role": "helper", "harbor-image": "service"}),
+    ],
+)
+def test_the_agent_and_verifier_images_list_the_artifact_folders(image_type: str, labels: dict[str, str]) -> None:
+    """The agent writes main's folders; Harbor writes every artifact, a helper's too, back into a separate verifier.
+    A folder whose name has a comma can't be listed, so it's left out."""
+    artifacts = [
+        "/app",
+        "/odd,name",
+        ArtifactConfig(source="/results", service="main"),
+        ArtifactConfig(source="/var/log/api/out.log", service="api"),
+    ]
+
+    assert builder_labels(image_type, artifacts) == labels
+
+
+def test_a_task_without_absolute_artifacts_keeps_the_labels_it_had() -> None:
+    assert builder_labels("main", []) == {"harbor-image": "agent"}
+
+
+def test_a_tasks_artifacts_include_its_steps() -> None:
+    config = {
+        "artifacts": ["/app/out.json", {"source": "/var/log/api", "service": "api"}],
+        "steps": [{"name": "one", "artifacts": ["/results/one.csv"]}],
+    }
+
+    assert task_artifacts(config) == [
+        "/app/out.json",
+        ArtifactConfig(source="/var/log/api", service="api"),
+        "/results/one.csv",
+    ]
+
+
+def test_an_unknown_image_type_has_no_labels() -> None:
+    with pytest.raises(ValueError, match="unknown Harbor image type"):
+        builder_labels("sidecar")
 
 
 def test_a_context_digest_is_none_without_the_archive(tmp_path) -> None:

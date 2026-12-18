@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar
 
+from harbor.models.task.config import ArtifactConfig
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.harbor.agent_setup_egress import (
     INNER_AGENT_KWARG,
@@ -30,10 +31,13 @@ from nemo_evals.harbor.agent_setup_egress import (
 )
 from nemo_evals.harbor.backend_sweep import delete_labelled_sandboxes
 from nemo_evals.harbor.compose.models import ComposeError
+from nemo_evals.harbor.compose.parser import parse_compose
+from nemo_evals.harbor.compose.sandbox_services import sandbox_services_kwarg, to_sandbox_services
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
 from nemo_evals.harbor.remote.network import agent_setup_hosts, trusted_hosts
 from nemo_evals.harbor.remote.profile import resource_defaults
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
+from nemo_evals.image_builds.planning import task_artifacts
 from nemo_evals.intake.mapping import session_id_for
 from nemo_evals.jobs.agent_compiler import _environment_stage_step, _secret_refs, _staged_fileset
 from nemo_evals.jobs.agent_evaluate import AsyncAgentEvalJob
@@ -59,6 +63,8 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
 from nhx_evals_sdk.agent_eval.runtimes.harbor.tasks import HARBOR_TASK_DIR_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_sandbox.compose_env import externalize_env
+from nhx_sandbox.core.backend import SandboxServices
+from nhx_sandbox.harbor_backend_environment import artifact_folders, helper_artifact_folders, main_artifact_folders
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -150,6 +156,8 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     # The task's ``compose_services`` with its env values as templates, set by ``_prepared_tasks`` for
     # ``_configure_harbor_runtime``.
     _compose_services: dict[str, Any] | None = None
+    # On a sandbox backend, the task's helpers instead, set the same way, their env values also templates.
+    _sandbox_services: SandboxServices | None = None
 
     def run(self, config: dict, *, ctx: JobContext, async_client: AsyncNemoClient) -> dict:
         """Run the task Job's one task and persist its result bundle.
@@ -207,6 +215,17 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
         verifier = environment.verifier.image_ref if environment.verifier is not None else None
         for task in tasks:
             task_dir = Path(str(task.metadata[HARBOR_TASK_DIR_KEY]))
+            if self._task_spec.sandbox_policy.backend is not None:
+                # Read before binding too, so the task's compose file is merged over the same base file as at submit.
+                helpers = prepared_sandbox_services(task_dir, environment)
+                # As below: the config Harbor persists keeps templates, and this process keeps the values.
+                self._sandbox_services = (
+                    SandboxServices.model_validate(externalize_env(helpers.model_dump(mode="json"), os.environ))
+                    if helpers is not None
+                    else None
+                )
+                bind_task_image(task_dir, environment.agent.image_ref, verifier_image_ref=verifier)
+                continue
             # Derive the services before binding: binding sets docker_image, which would make the parser drop
             # main's ENTRYPOINT when it has to guess it from the Dockerfile.
             services = prepared_compose_services(task_dir, environment)
@@ -216,7 +235,9 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
             bind_task_image(task_dir, environment.agent.image_ref, verifier_image_ref=verifier)
 
     def _configure_harbor_runtime(self, config: HarborRuntimeConfig, ctx: JobContext) -> HarborRuntimeConfig:
-        return configure_runtime(config, ctx, self._task_spec, self._compose_services)
+        return configure_runtime(
+            config, ctx, self._task_spec, self._compose_services, sandbox_services=self._sandbox_services
+        )
 
     def _trial_progress_scope(
         self, config: HarborRuntimeConfig, ctx: JobContext, async_client: AsyncNemoClient | None
@@ -298,6 +319,56 @@ def prepared_compose_services(task_dir: Path, environment: PreparedHarborEnviron
     return spec
 
 
+def prepared_sandbox_services(task_dir: Path, environment: PreparedHarborEnvironment) -> SandboxServices | None:
+    """The task's helpers for a sandbox backend, each service on the image the run prepared for it; None for a task
+    without a compose file.
+
+    Only an ``entrypoint`` the compose file sets on ``main`` counts, as at submit: a backend starts ``main`` idle
+    whatever its image's ``ENTRYPOINT``, as it does a single-container task.
+
+    Raises:
+        ComposeError: The task's compose file can't run on a sandbox backend.
+        ValueError: The prepared images are not for the task's services.
+    """
+    task = parse_compose(task_dir, read_entrypoint=False)
+    if task is None:
+        return None
+    images = {name: image.image_ref for name, image in environment.compose_images.items()}
+    services = to_sandbox_services(task, images)
+    if (names := {service.name for service in services.services}) != set(images):
+        raise ValueError(
+            f"the task's compose services {sorted(names)} are not the services the run prepared images for "
+            f"{sorted(images)}"
+        )
+    return services
+
+
+def trial_artifacts(config: HarborRuntimeConfig, spec: HarborTaskJobSpec) -> list[str | ArtifactConfig]:
+    """Every artifact entry Harbor collects in the task's trials: the run's, the task's and each step's."""
+    return [*run_artifacts(config), *own_artifacts(spec)]
+
+
+def run_artifacts(config: HarborRuntimeConfig) -> list[str | ArtifactConfig]:
+    """The artifact entries the run adds to every task: its ``trace_dir``, as Harbor's runtime adds it, and its
+    ``artifacts``. Both name paths in the main container."""
+    traces = [config.trace_dir] if config.trace_dir is not None else []
+    return [*traces, *config.artifacts]
+
+
+def own_artifacts(spec: HarborTaskJobSpec) -> list[str | ArtifactConfig]:
+    """The artifact entries of the task's ``task.toml``, its steps' included: what its images' build labels listed.
+
+    Read as the image build reads them (``task_artifacts``). The run's own artifacts (:func:`run_artifacts`) aren't
+    among them, because the images were built before any run named them.
+    """
+    return [
+        artifact
+        for task in spec.spec.tasks
+        if isinstance(task.spec, ResolvedHarborTaskDefinition)
+        for artifact in task_artifacts(task.spec.config)
+    ]
+
+
 def image_entrypoints(environment: PreparedHarborEnvironment) -> dict[str, list[str]]:
     """Each prepared sandbox image's own ``ENTRYPOINT``, by reference, for the images Builder recorded it for.
 
@@ -350,6 +421,8 @@ def configure_runtime(
     ctx: JobContext,
     spec: HarborTaskJobSpec,
     compose_services: dict[str, Any] | None = None,
+    *,
+    sandbox_services: SandboxServices | None = None,
 ) -> HarborRuntimeConfig:
     """Select the run's sandbox environment, with its frozen policy, labels and one trial at a time.
 
@@ -366,7 +439,8 @@ def configure_runtime(
     ``max_sandbox_lifetime_s``. TODO: the controller deletes them on stop.
 
     A compose task's services go to the environment as ``compose_services``, and each image's own ``ENTRYPOINT``
-    as ``image_entrypoints``.
+    as ``image_entrypoints``. On a backend they go as ``sandbox_services`` instead (see
+    :func:`prepared_sandbox_services`).
     """
     policy = spec.sandbox_policy
     deadline = spec.execution_deadline_at
@@ -376,7 +450,7 @@ def configure_runtime(
     # A backend run has no OpenSandbox connection, and everything below is OpenSandbox's.
     connection = policy.connection
     if connection is None:
-        return _backend_runtime(config, ctx, spec, deadline)
+        return _backend_runtime(config, ctx, spec, deadline, sandbox_services)
 
     # The profile's operator turned the egress check off: this cluster's sandboxes have no sidecar to ask.
     unenforced = policy.egress_verification == "off"
@@ -441,18 +515,25 @@ def configure_runtime(
 
 
 def _backend_runtime(
-    config: HarborRuntimeConfig, ctx: JobContext, spec: HarborTaskJobSpec, deadline: datetime
+    config: HarborRuntimeConfig,
+    ctx: JobContext,
+    spec: HarborTaskJobSpec,
+    deadline: datetime,
+    sandbox_services: SandboxServices | None = None,
 ) -> HarborRuntimeConfig:
     """Run the task's trials in ``AgentChannelBackendEnvironment`` on the policy's backend, one at a time.
 
     The sandboxes get what an OpenSandbox run's get: the same lifetime and deadline, labels, network rules, agent
-    channel, sizing and disk caps. Three things differ:
+    channel, sizing and disk caps. Four things differ:
 
     - Each sandbox also carries this attempt's label, so the Job's sweeps can tell attempts apart.
-    - Each image's recorded ``WORKDIR`` is passed on, so a backend that can't make it writable refuses the task
-      before creating its sandbox.
+    - Each image's recorded ``WORKDIR`` is passed on, and the folders of the task's and the run's artifacts are asked
+      for as writable, so a backend that can't make them writable refuses the task before creating its sandbox:
+      ``main``'s in every sandbox, the rest only in a separate verifier's.
     - There's no setup window opening extra hosts while the agent installs: the agent installs under the sandbox's
       own rules.
+    - A compose task's services go as ``services``, the generic spec's JSON text, not OpenSandbox's pod spec. Their
+      env values are templates, as in ``compose_services``.
 
     The skills directory is asked for only when the run gives the agent skills, because a backend that limits
     writes refuses a directory nothing will use.
@@ -485,9 +566,38 @@ def _backend_runtime(
     }
     if workdirs := image_workdirs(spec.environment):
         kwargs["image_workdirs"] = workdirs
+    # Asked for, so a backend whose images were made writable there when they were prepared (from their build
+    # labels) checks it, and one whose weren't refuses the task before it runs. The agent writes main's folders;
+    # Harbor writes every artifact, a helper's and the run's too, back into a separate verifier's sandbox. The run's
+    # artifacts aren't in the images' labels, so a backend that has to prepare a folder when it builds the image
+    # refuses a run that names one outside the task's folders, before any sandbox exists.
+    artifacts = trial_artifacts(config, spec)
+    if folders := main_artifact_folders(artifacts):
+        kwargs["extra_writable_paths"] = folders
+    if folders := artifact_folders(artifacts):
+        kwargs["verifier_writable_paths"] = folders
+    if sandbox_services is not None:
+        kwargs["services"] = sandbox_services_kwarg(sandbox_services)
+        # The environment never sees the task's artifacts, and a helper must be able to write the folders Harbor
+        # collects from it.
+        kwargs["helper_writable_paths"] = _helper_writable_paths(trial_artifacts(config, spec), sandbox_services)
 
     environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
     return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
+
+
+def _helper_writable_paths(artifacts: list[str | ArtifactConfig], services: SandboxServices) -> dict[str, list[str]]:
+    """The folders each of the task's helpers must write for the trial's ``artifacts``.
+
+    Harbor doesn't check an artifact's service against the compose file, and only reports an artifact it can't
+    collect. An entry naming a service this task doesn't have is left out here for the same reason: the environment
+    refuses folders for a helper it doesn't run, which would fail the whole trial over one artifact.
+    """
+    folders = helper_artifact_folders(artifacts)
+    helpers = {helper.name for helper in services.services}
+    if others := sorted(set(folders) - helpers):
+        logger.debug("Artifacts name services this task doesn't have, so no folders are asked for there: %s", others)
+    return {name: paths for name, paths in folders.items() if name in helpers}
 
 
 def bind_task_image(task_dir: Path, image_ref: str, *, verifier_image_ref: str | None = None) -> bool:
