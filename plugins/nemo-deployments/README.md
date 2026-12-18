@@ -27,6 +27,18 @@ names in the same workspace (bare name or `workspace/name`). The controller load
 terminal prerequisite deployments from the entity store when they are not in the
 active non-terminal list.
 
+## Secret-backed environment variables
+
+With authentication enabled, each executor reads referenced Secrets on behalf of
+the Deployment creator. That user or customer service account must retain access
+when the executor starts or replaces a workload. A denied read stops launch, even
+when the controller has an NGC key in its environment.
+
+OpenSandbox checks access before allocating a sandbox and again when starting
+the serve command. If the Deployment was recreated, allocate a new sandbox for
+the replacement. A pending sandbox without a recorded Deployment ID cannot
+start a Secret-dependent command after an upgrade.
+
 ## Docker executors
 
 Workload identity grants keep the audience assigned when they are created. After

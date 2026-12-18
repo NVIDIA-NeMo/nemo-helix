@@ -650,13 +650,14 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         env.update(platform_config.to_shared_envvars(loopback_address="localhost"))
 
+        principal = None
         if step.auth_context:
             auth_context = AuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
             principal = auth_context.to_principal()
             env.update(principal.get_env_var())
 
         # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
-        inject_secret_env_vars(env)
+        inject_secret_env_vars(env, principal=principal)
         # The controller sends authenticated log batches here. Step env and secrets must not select the destination.
         env.update(otlp_logs_endpoint.to_env())
         # The Job and attempt come from the step: its environment, applied above, can set NEMO_JOB_UID.

@@ -292,7 +292,7 @@ class DockerDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
-            config = await resolve_deployment_config_secrets(self._nemo_client, config)
+            config = await resolve_deployment_config_secrets(self._nemo_client, config, auth_context=auth_context)
             plan = build_docker_plan(config, auth_context=auth_context)
         except DeploymentConfigError as exc:
             return BackendStatusUpdate(status="FAILED", status_message=str(exc))

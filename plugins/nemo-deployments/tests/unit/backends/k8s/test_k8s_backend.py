@@ -10,6 +10,8 @@ from nemo_deployments_plugin.backends.base import BackendStatusUpdate
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.k8s.config import K8sExecutorConfig
 from nemo_deployments_plugin.entities import Container, DeploymentConfig
+from nemo_deployments_plugin.secrets import SecretResolutionError
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 
 
@@ -133,10 +135,12 @@ def test_effective_namespace_ignores_blank_pod_namespace(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [False, True])
 async def test_create_passes_secret_env_and_unmodified_config(
     k8s_backend: K8sDeploymentBackend,
     mock_entities: AsyncMock,
     mock_client: MagicMock,
+    denied: bool,
 ) -> None:
     # k8s keeps the stored config's secret_ref env vars intact and passes the
     # resolved secret values separately as secret_env (mounted via a managed
@@ -148,11 +152,13 @@ async def test_create_passes_secret_env_and_unmodified_config(
     )
     secret_env = {"APP_TOKEN": "app-token-value"}
     mock_entities.get.return_value = stored
+    creator = AuthContext(principal_id="creator")
+    access_error = SecretResolutionError("Platform secret access failed") if denied else None
 
     with (
         patch(
             "nemo_deployments_plugin.backends.k8s.backend.resolve_deployment_secret_env",
-            AsyncMock(return_value=secret_env),
+            AsyncMock(return_value=secret_env, side_effect=access_error),
         ) as resolve_mock,
         patch.object(
             k8s_backend._deployment_ops,
@@ -160,15 +166,21 @@ async def test_create_passes_secret_env_and_unmodified_config(
             AsyncMock(return_value=BackendStatusUpdate(status="STARTING")),
         ) as create_mock,
     ):
-        await k8s_backend.create_deployment(
+        update = await k8s_backend.create_deployment(
             workspace="default",
             name="server",
             config_name="cfg",
             labels={},
             backend_config={},
+            auth_context=creator,
         )
 
-    resolve_mock.assert_awaited_once_with(mock_client, stored)
+    resolve_mock.assert_awaited_once_with(mock_client, stored, auth_context=creator)
+    if denied:
+        assert update.status == "FAILED"
+        create_mock.assert_not_awaited()
+        return
+    assert update.status == "STARTING"
     assert create_mock.await_args is not None
     assert create_mock.await_args.kwargs["config"] is stored
     assert create_mock.await_args.kwargs["secret_env"] == secret_env

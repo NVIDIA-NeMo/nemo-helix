@@ -123,7 +123,7 @@ class K8sDeploymentBackend(DeploymentBackend):
             # k8s keeps secret_ref env vars intact and mounts their resolved
             # values through a single per-deployment Secret via envFrom, so the
             # plaintext never lands in the pod manifest.
-            secret_env = await resolve_deployment_secret_env(self._nemo_client, config)
+            secret_env = await resolve_deployment_secret_env(self._nemo_client, config, auth_context=auth_context)
         except NemoEntityNotFoundError:
             return BackendStatusUpdate(
                 status="FAILED",
