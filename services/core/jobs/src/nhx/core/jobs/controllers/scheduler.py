@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextvars
 import logging
 import threading
 import time
 import traceback
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import cast
 
@@ -25,6 +27,7 @@ from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.common.observability import create_observable_gauge, start_span_with_ctx
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.app.lifecycle import active_ttl_anchor
+from nhx.core.jobs.config import config as jobs_config
 from nhx.core.jobs.controllers.admission import AdmissionController, AlwaysAdmit
 from nhx.core.jobs.controllers.backends import JobUpdate, extract_provider_profile
 from nhx.core.jobs.controllers.backends.base import STOPPED_STEP_STATUSES
@@ -74,10 +77,18 @@ class JobScheduler(HeartbeatMixin, Controller):
         stop_signal: threading.Event | None = None,
         admission: AdmissionController | None = None,
         group_admission: JobGroupAdmission | None = None,
+        max_concurrent_step_schedules: int | None = None,
     ) -> None:
         self._backend_registry = backend_registry
         self._admission = admission or AlwaysAdmit()
         self._group_admission = group_admission
+        self._max_concurrent_step_schedules = (
+            jobs_config.max_concurrent_step_schedules
+            if max_concurrent_step_schedules is None
+            else max_concurrent_step_schedules
+        )
+        # Dispatch workers release reservations concurrently and the counters are not atomic.
+        self._admission_lock = threading.Lock()
         self._nemo_client = nemo_client
         # Typed Jobs client sharing the platform client's transport; every call passes
         # ``workspace=`` explicitly (incl. cross-workspace "-"), so the client's
@@ -225,142 +236,206 @@ class JobScheduler(HeartbeatMixin, Controller):
         if len(steps) > 0 and callable(begin_pass):
             begin_pass()
         # Round-robin across users so one user's backlog cannot starve others when capacity is scarce.
-        for step in round_robin_by_user(steps):
-            with start_span_with_ctx(
-                tracer, "jobs_scheduler/schedule_step", JobContext(id=step.job, step_name=step.name)
-            ):
-                try:
-                    schedule_started_at = time.monotonic()
-                    try:
-                        decision = self._admission.check(step)
-                    except Exception:
-                        # Admission reads capacity state that can fail transiently; a step that is
-                        # only waiting must be retried, not failed.
-                        logger.exception(
-                            "Admission check failed; deferring step",
-                            extra={"job": step.job, "step": step.name, "workspace": step.workspace},
-                        )
-                        raise AdmissionDeferred("Admission check failed; will retry")
-                    if not decision.admitted:
-                        raise AdmissionDeferred(decision.reason or "Waiting for capacity")
-                    try:
-                        update = self.schedule_step(step)
-                    except JobGroupAdmissionDeferred:
-                        self._admission.release(step)
-                        raise
-                    logger.debug(
-                        "Scheduled job step",
-                        extra={
-                            "job": step.job,
-                            "step": step.name,
-                            "workspace": step.workspace,
-                            "duration_seconds": time.monotonic() - schedule_started_at,
-                            "status": update.status,
-                        },
-                    )
-                    try:
-                        self._update_step_status_with_timing(
-                            step=step,
-                            phase="schedule",
-                            status=update.status,
-                            status_details=update.status_details,
-                            error_details=update.error_details,
-                        )
-                    except NemoHTTPError as e:
-                        # Stopgap for a scheduler/reconciler race: by the time the scheduler persists
-                        # CREATED -> PENDING, another controller pass may already have advanced the
-                        # step to ACTIVE (or later). In that case, treating the stale PENDING write
-                        # as fatal incorrectly marks a healthy job as ERROR. The real fix is to
-                        # properly serialize step state transitions so stale controller writes do not
-                        # happen in the first place.
-                        if self._should_ignore_conflicting_pending_update(step, update, e):
-                            logger.info(
-                                "Ignoring stale pending update for job step that already advanced",
-                                extra={
-                                    "job": step.job,
-                                    "step": step.name,
-                                    "workspace": step.workspace,
-                                },
-                            )
-                            continue
-                        raise
+        ordered = round_robin_by_user(steps)
+        if self._max_concurrent_step_schedules > 1 and len(ordered) > 1:
+            self._schedule_steps_concurrently(ordered)
+            return
+        for step in ordered:
+            self._run_step(step, self._admit(step))
 
-                except ResourceAllocationError as e:
-                    logger.info(
-                        f"Could not schedule job '{step.job}' step '{step.name}' due to resource constraints: {e.message}. Marking step as error."
-                    )
-                    log_job_diagnostics_if_debug(
-                        self._nemo_client,
-                        step,
-                        logger=self._logger,
-                        context="resource allocation error during scheduling",
-                    )
-                    self._step_scheduling_errors.add(1, attributes={"error_type": "resource_allocation"})
-                    self._update_step_status_with_timing(
-                        step=step,
-                        phase="resource_allocation_error",
-                        status=HelixJobStatus.ERROR,
-                        status_details={"message": e.message},
-                        error_details={"message": e.message},
-                    )
-                except SchedulingDeferred as e:
-                    logger.debug(
-                        "Scheduling deferred for job step",
-                        extra={
-                            "job": step.job,
-                            "step": step.name,
-                            "workspace": step.workspace,
-                            "reason": e.message,
-                        },
-                    )
-                    deferred_status = self._deferred_status(step, e)
-                    if (
-                        HelixJobStatus(step.status) == deferred_status
-                        and deferred_status not in (HelixJobStatus.QUEUED, HelixJobStatus.RESUMING)
-                        and (step.status_details or {}).get("message") == e.message
-                    ):
-                        # Already recorded on an earlier pass; skip the write so API and DB load
-                        # does not grow with queue depth times poll frequency. Queued and resuming
-                        # steps are excluded: re-sending lets the dispatcher retry job and attempt
-                        # status propagation after a partial failure. The dispatcher treats the
-                        # unchanged step write as a no-op.
-                        continue
-                    try:
-                        self._update_step_status_with_timing(
-                            step=step,
-                            phase="scheduling_deferred",
-                            status=deferred_status,
-                            status_details={"message": e.message},
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Could not persist scheduling deferral details",
-                            extra={
-                                "job": step.job,
-                                "step": step.name,
-                                "workspace": step.workspace,
-                            },
-                        )
-                except Exception as e:
-                    logger.exception("Could not schedule job step", exc_info=True)
-                    log_job_diagnostics_if_debug(
-                        self._nemo_client,
-                        step,
-                        logger=self._logger,
-                        context="unexpected scheduling error",
-                    )
-                    self._step_scheduling_errors.add(1, attributes={"error_type": "unknown"})
-                    self._update_step_status_with_timing(
-                        step=step,
-                        phase="unexpected_error",
-                        status=HelixJobStatus.ERROR,
-                        status_details={"message": str(e)},
-                        error_details={"message": str(e), "error": traceback.format_exc()},
-                    )
-                finally:
-                    # Working through the queue is progress whether or not an
-                    # individual step could be scheduled.
-                    self.emit_heartbeat()
+    def _admit(self, step: HelixJobStepWithContext) -> AdmissionDeferred | None:
+        """Check admission for ``step``; return the deferral to record, or ``None`` if it is admitted."""
+        try:
+            with self._admission_lock:
+                decision = self._admission.check(step)
+        except Exception:
+            # Admission reads capacity state that can fail transiently; a step that is
+            # only waiting must be retried, not failed.
+            logger.exception(
+                "Admission check failed; deferring step",
+                extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+            )
+            return AdmissionDeferred("Admission check failed; will retry")
+        if not decision.admitted:
+            return AdmissionDeferred(decision.reason or "Waiting for capacity")
+        return None
+
+    def _schedule_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
+        """Admit steps serially, then dispatch them on a bounded pool.
+
+        Steps deferred by capacity are admitted again after dispatch if a JobGroup deferral freed a slot.
+        """
+        workers = min(self._max_concurrent_step_schedules, len(steps))
+        waiting = steps
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jobs-schedule-step") as pool:
+            while waiting:
+                decisions = [(step, self._admit(step)) for step in waiting]
+                released = self._dispatch(pool, [(step, d) for step, d in decisions if d is None])
+                deferred = [(step, d) for step, d in decisions if d is not None]
+                if not (released and deferred):
+                    self._dispatch(pool, deferred)
+                    return
+                waiting = [step for step, _ in deferred]
+
+    def _dispatch(
+        self,
+        pool: ThreadPoolExecutor,
+        work: list[tuple[HelixJobStepWithContext, AdmissionDeferred | None]],
+    ) -> bool:
+        """Run the steps on ``pool``, each in a copy of the caller's context; True if any released a slot."""
+        futures = [pool.submit(contextvars.copy_context().run, self._run_step, step, d) for step, d in work]
+        # Drain every future in this wave before re-admitting deferred steps so all slot releases settle.
+        results = [future.result() for future in futures]
+        return any(results)
+
+    def _run_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+        """Process one step; a failure in its own error handling must not stop the rest of the pass."""
+        try:
+            return self._process_step(step, deferral)
+        except Exception:
+            logger.exception(
+                "Job step scheduling failed",
+                extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+            )
+            return False
+
+    def _process_step(self, step: HelixJobStepWithContext, deferral: AdmissionDeferred | None) -> bool:
+        """Dispatch one step, or record ``deferral`` if admission did not admit it.
+
+        Returns True if a JobGroup deferral released the step's admission reservation.
+        """
+        released = False
+        with start_span_with_ctx(tracer, "jobs_scheduler/schedule_step", JobContext(id=step.job, step_name=step.name)):
+            try:
+                if deferral is not None:
+                    raise deferral
+                update = self._schedule_admitted_step(step)
+                self._persist_scheduled_step(step, update)
+            except ResourceAllocationError as error:
+                self._handle_resource_allocation_error(step, error)
+            except SchedulingDeferred as error:
+                released = isinstance(error, JobGroupAdmissionDeferred)
+                self._handle_scheduling_deferral(step, error)
+            except Exception as error:
+                self._handle_unexpected_scheduling_error(step, error)
+            finally:
+                # Completing any queue item is scheduler progress.
+                self.emit_heartbeat()
+        return released
+
+    def _schedule_admitted_step(self, step: HelixJobStepWithContext) -> JobUpdate:
+        started_at = time.monotonic()
+        try:
+            update = self.schedule_step(step)
+        except JobGroupAdmissionDeferred:
+            with self._admission_lock:
+                self._admission.release(step)
+            raise
+        logger.debug(
+            "Scheduled job step",
+            extra={
+                "job": step.job,
+                "step": step.name,
+                "workspace": step.workspace,
+                "duration_seconds": time.monotonic() - started_at,
+                "status": update.status,
+            },
+        )
+        return update
+
+    def _persist_scheduled_step(self, step: HelixJobStepWithContext, update: JobUpdate) -> None:
+        try:
+            self._update_step_status_with_timing(
+                step=step,
+                phase="schedule",
+                status=update.status,
+                status_details=update.status_details,
+                error_details=update.error_details,
+            )
+        except NemoHTTPError as error:
+            # Stopgap: a stale PENDING write must not mark a step that another controller already advanced as ERROR.
+            if not self._should_ignore_conflicting_pending_update(step, update, error):
+                raise
+            logger.info(
+                "Ignoring stale pending update for job step that already advanced",
+                extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+            )
+
+    def _handle_resource_allocation_error(
+        self,
+        step: HelixJobStepWithContext,
+        error: ResourceAllocationError,
+    ) -> None:
+        logger.info(
+            "Could not schedule job step due to resource constraints; marking it as error",
+            extra={"job": step.job, "step": step.name, "workspace": step.workspace, "reason": error.message},
+        )
+        log_job_diagnostics_if_debug(
+            self._nemo_client,
+            step,
+            logger=self._logger,
+            context="resource allocation error during scheduling",
+        )
+        self._step_scheduling_errors.add(1, attributes={"error_type": "resource_allocation"})
+        self._update_step_status_with_timing(
+            step=step,
+            phase="resource_allocation_error",
+            status=HelixJobStatus.ERROR,
+            status_details={"message": error.message},
+            error_details={"message": error.message},
+        )
+
+    def _handle_scheduling_deferral(
+        self,
+        step: HelixJobStepWithContext,
+        error: SchedulingDeferred,
+    ) -> None:
+        logger.debug(
+            "Scheduling deferred for job step",
+            extra={"job": step.job, "step": step.name, "workspace": step.workspace, "reason": error.message},
+        )
+        deferred_status = self._deferred_status(step, error)
+        # Skip a write already recorded so load does not scale with queue depth x poll rate; queued and
+        # resuming steps are re-sent so the dispatcher can retry job and attempt propagation.
+        if (
+            HelixJobStatus(step.status) == deferred_status
+            and deferred_status not in (HelixJobStatus.QUEUED, HelixJobStatus.RESUMING)
+            and (step.status_details or {}).get("message") == error.message
+        ):
+            return
+        try:
+            self._update_step_status_with_timing(
+                step=step,
+                phase="scheduling_deferred",
+                status=deferred_status,
+                status_details={"message": error.message},
+            )
+        except Exception:
+            logger.exception(
+                "Could not persist scheduling deferral details",
+                extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+            )
+
+    def _handle_unexpected_scheduling_error(
+        self,
+        step: HelixJobStepWithContext,
+        error: Exception,
+    ) -> None:
+        logger.exception("Could not schedule job step")
+        log_job_diagnostics_if_debug(
+            self._nemo_client,
+            step,
+            logger=self._logger,
+            context="unexpected scheduling error",
+        )
+        self._step_scheduling_errors.add(1, attributes={"error_type": "unknown"})
+        self._update_step_status_with_timing(
+            step=step,
+            phase="unexpected_error",
+            status=HelixJobStatus.ERROR,
+            status_details={"message": str(error)},
+            error_details={"message": str(error), "error": traceback.format_exc()},
+        )
 
     @staticmethod
     def _deferred_status(step: HelixJobStepWithContext, error: SchedulingDeferred) -> HelixJobStatus:
