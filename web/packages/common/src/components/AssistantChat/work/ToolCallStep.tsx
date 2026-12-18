@@ -22,9 +22,17 @@ import {
 import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/WorkCodeSnippet';
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
+import { CopyButton } from '@nemo/common/src/components/CopyButton';
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
-import { DocumentNew, Pencil } from '@nemo/icons/icons';
-import { Stack, Text } from '@nvidia/foundations-react-core';
+import { type TerminalLineData, toTerminalLines } from '@nemo/common/src/utils/terminalLines';
+import { CopyGeneric, DocumentNew, Pencil } from '@nemo/icons/icons';
+import {
+  Stack,
+  Terminal,
+  TerminalHeader,
+  TerminalLine,
+  Text,
+} from '@nvidia/foundations-react-core';
 
 const DETAIL_CLASS =
   'text-subtle group-hover/step:text-secondary group-data-[state=open]/step:text-secondary';
@@ -97,6 +105,16 @@ const getStepIcon = (toolName: string, fileChange: FileChangeSummary | undefined
   }
   return fileChange.action === 'Wrote' ? DocumentNew : Pencil;
 };
+
+/** Lays out a shell call as a transcript: the command, then its output or error lines. */
+const getCommandLines = (
+  command: string,
+  resultText: string | undefined,
+  isError: boolean | undefined
+): readonly TerminalLineData[] => [
+  { kind: 'command', text: command },
+  ...(resultText === undefined ? [] : toTerminalLines(resultText, isError ? 'danger' : 'output')),
+];
 
 export const ToolCallStep = ({
   args,
@@ -178,11 +196,42 @@ export const ToolCallStep = ({
       ) : (
         <Stack gap="density-md">
           {command ? (
-            <WorkCodeSnippet label="Command" language="bash" value={command} />
+            <Terminal
+              attributes={{
+                // Focusable so keyboard users can scroll long output.
+                TerminalBody: {
+                  'aria-label': 'Terminal',
+                  className: 'max-h-72 overflow-auto',
+                  role: 'log',
+                  tabIndex: 0,
+                },
+              }}
+              slotHeader={
+                <TerminalHeader
+                  slotEnd={
+                    <CopyButton
+                      aria-label="Copy command"
+                      color="neutral"
+                      kind="tertiary"
+                      size="small"
+                      text={command}
+                    >
+                      <CopyGeneric size="16" />
+                    </CopyButton>
+                  }
+                />
+              }
+            >
+              {getCommandLines(command, resultPayload?.text, isError).map((line, index) => (
+                <TerminalLine key={index} kind={line.kind}>
+                  {line.text}
+                </TerminalLine>
+              ))}
+            </Terminal>
           ) : (
             <WorkCodeSnippet label="Arguments" language={payload.language} value={payload.text} />
           )}
-          {resultPayload ? (
+          {resultPayload && !command ? (
             <WorkCodeSnippet
               label={isError ? 'Error' : 'Result'}
               labelClassName={isError ? 'text-feedback-danger' : undefined}
