@@ -53,7 +53,7 @@ export const markdownComponents: Components = {
   // `TextContent` does not style tables, so GFM tables render as KUI Table
   // primitives.
   table: ({ children }) => (
-    <TableRoot layout="auto" className="mb-density-md">
+    <TableRoot layout="auto" density="compact" cellHeight="dense" className="mb-density-md">
       {children}
     </TableRoot>
   ),
