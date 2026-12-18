@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 import grpc
 import httpx
+from nemo_helix_plugin.client.auth import AsyncClientTokenProviderAdapter, AsyncTokenProvider
 from nemo_helix_plugin.client.tls import httpx_tls_config_from_env
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
@@ -27,6 +28,7 @@ from .delegated_access import DelegatedAccessExchange
 from .owned import OwnedCredentials
 from .registry import BindingRegistry, require_private_directory
 from .service import CredentialDriver
+from .service_account import ServiceAccountTokenProvider
 from .tickets import RegistrationTickets
 from .workspace import DEFAULT_OWNED_SECRETS_WORKSPACE, ensure_owned_workspace
 
@@ -56,17 +58,11 @@ class FileTokenProvider:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def set_http_client(self, http_client: httpx.AsyncClient) -> None:
-        pass
-
     async def get_access_token_async(self) -> str:
         token = (await asyncio.to_thread(read_private_file, self.path)).decode().strip()
         if not token:
             raise ValueError("Empty NeMo token file.")
         return token
-
-    async def get_access_token_or_none_async(self) -> str:
-        return await self.get_access_token_async()
 
 
 @contextmanager
@@ -160,10 +156,15 @@ async def serve(args: argparse.Namespace) -> None:
     tickets = RegistrationTickets(read_private_file(args.registration_key_file), args.gateway_id)
     registry = BindingRegistry(args.state_path, tickets)
     await asyncio.to_thread(registry.require_owned_workspace, args.owned_secrets_workspace)
+    provider: AsyncTokenProvider | None = None
+    if args.service_account_token_file is not None:
+        provider = ServiceAccountTokenProvider(args.service_account_token_file, args.helix_url)
+    elif not args.auth_disabled:
+        provider = FileTokenProvider(args.helix_token_file)
     auth = None
-    if not args.auth_disabled:
-        auth = FileTokenProvider(args.helix_token_file)
-        await auth.get_access_token_async()
+    if provider is not None:
+        await provider.get_access_token_async()
+        auth = AsyncClientTokenProviderAdapter(provider)
     # Proof exchanges go out on their own client so they never carry the driver's token.
     async with (
         AsyncSecretsClient(base_url=args.helix_url, auth=auth) as secrets_client,
@@ -212,7 +213,12 @@ def main() -> None:
         help="Provider binding cache lifetime in OpenShell (1–3600 seconds; default: 300). Owned keys do not expire.",
     )
     auth = parser.add_mutually_exclusive_group(required=True)
-    auth.add_argument("--helix-token-file", type=Path)
+    auth.add_argument("--helix-token-file", type=Path, help="File holding a Helix service access token.")
+    auth.add_argument(
+        "--service-account-token-file",
+        type=Path,
+        help="Projected Kubernetes service-account token, exchanged at Helix for the driver's service token.",
+    )
     auth.add_argument(
         "--auth-disabled", action="store_true", help="Connect to a Helix installation with auth disabled."
     )
