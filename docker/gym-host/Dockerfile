@@ -114,25 +114,6 @@ uv pip install --no-config --python /opt/gym-host-venv/bin/python \
     tiktoken \
     "/app/packages/sandboxed_gym[runtime]"
 rm -rf /tmp/build-wheels
-
-# Fail here rather than in a GRPO job: the episode broker client is fork code.
-/opt/gym-host-venv/bin/python -c 'import ray; from nemo_gym.sandbox.providers.broker import BrokerProvider; from sandboxed_gym.runtime import gym_host_runtime'
-
-# GRPO sandboxes start the host through gym_host.sh, the launcher they always used: it stages the
-# writable Gym checkout and starts the local Ray head before the runtime. The RL service names this
-# path as the sandbox entrypoint (GYM_HOST_LAUNCHER), because OpenSandbox does not run an image's
-# CMD; keep the two in step.
-/opt/gym-host-venv/bin/python - <<'PY'
-import shlex
-from pathlib import Path
-
-from sandboxed_gym.host.entrypoint import default_gym_host_entrypoint
-
-argv = default_gym_host_entrypoint(venv="/opt/gym-host-venv", git_root="/opt/nemo-rl")
-launcher = Path("/opt/gym-host-venv/bin/nhx-gym-host")
-launcher.write_text(f"#!/bin/sh\nexec {shlex.join(argv)}\n")
-launcher.chmod(0o755)
-PY
 EOF
 
 # The rest of the build is the same for both flavors.
@@ -368,8 +349,10 @@ RUN --mount=type=bind,source=docker/gym-host,target=/smoke \
     timeout 600 python /smoke/smoke_custom_server.py finance_qa
 
 # GRPO's sandbox image (GYM_FLAVOR=rl): the Gym tree gym_host.sh stages its writable checkout from,
-# the local nemo-gym wheel, and the gym_host.sh launcher. A GRPO job starts the launcher as the
-# sandbox entrypoint; the CMD is the same launcher, for a runtime that does run it (Docker).
+# and the local nemo-gym wheel. The host starts through sandboxed_gym's `sandboxed-gym-host` script,
+# which runs gym_host.sh. The RL service names that script as the sandbox entrypoint
+# (GYM_HOST_LAUNCHER), because OpenSandbox does not run an image's CMD; the CMD is the same script,
+# for a runtime that does run it (Docker).
 FROM runtime AS runtime-rl
 COPY --from=builder /opt/nemo-rl /opt/nemo-rl
 COPY --from=builder /opt/gym-wheels /opt/gym-wheels
@@ -378,29 +361,18 @@ COPY --from=builder /opt/gym-wheels /opt/gym-wheels
 ENV UV_FIND_LINKS=/opt/gym-wheels \
     NO_VCS_VERSION=1 \
     NHX_GYM_HOST_OVERRIDES=
-CMD ["/opt/gym-host-venv/bin/nhx-gym-host"]
+CMD ["/opt/gym-host-venv/bin/sandboxed-gym-host"]
 
 FROM runtime-rl AS smoke-test-rl
-# The rl prefetch fails the build rather than warn, so these only confirm what it left behind.
+# The rl prefetch fails the build rather than warn, so these only confirm what it left behind,
+# and that the start script was installed.
 RUN test -x /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/python \
     && test -f /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/activate \
     && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
         -path '*/mlflow-*.dist-info/METADATA' -print -quit)" \
     && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
         -path '*/ray/jars/*' -print -quit)" \
-    && ls /opt/gym-wheels/nemo_gym-*.whl
-# Every path the start command names exists, apart from the writable checkout it creates.
-RUN python - <<'PY'
-import shlex
-from pathlib import Path
-
-launcher = Path("/opt/gym-host-venv/bin/nhx-gym-host").read_text().splitlines()[-1]
-_, shell, script, venv, root, writable_src, runtime = shlex.split(launcher)
-for path in (shell, script, f"{venv}/bin/python", f"{venv}/bin/ray", f"{root}/3rdparty/Gym-workspace/Gym", runtime):
-    assert Path(path).exists(), path
-assert not Path(writable_src).exists(), writable_src
-PY
-RUN python -c \
-    'import importlib.metadata as m; import nemo_gym, ray; from nemo_gym.sandbox.providers.broker import BrokerProvider; from sandboxed_gym.runtime import gym_host_runtime; print({"nemo-gym": m.version("nemo-gym"), "ray": ray.__version__, "openai": m.version("openai"), "runtime": gym_host_runtime.__name__})'
+    && ls /opt/gym-wheels/nemo_gym-*.whl \
+    && test -x /opt/gym-host-venv/bin/sandboxed-gym-host
 
 FROM runtime

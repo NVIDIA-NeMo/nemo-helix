@@ -9509,6 +9509,9 @@ integrations = [
     { name = "mlflow-skinny" },
     { name = "wandb" },
 ]
+training = [
+    { name = "peft" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -9524,6 +9527,7 @@ requires-dist = [
     { name = "nhx-common", editable = "packages/nhx_common" },
     { name = "nhx-customization-common", editable = "packages/nhx_customization_common" },
     { name = "packaging", specifier = ">=24.0" },
+    { name = "peft", marker = "extra == 'training'", specifier = ">=0.20.0" },
     { name = "pip", marker = "extra == 'conversion'", specifier = ">=25.0" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pydantic-settings", specifier = ">=2.6.1" },
@@ -9531,7 +9535,7 @@ requires-dist = [
     { name = "verifiers", marker = "extra == 'conversion'", git = "https://github.com/PrimeIntellect-ai/verifiers.git?rev=v0.1.14" },
     { name = "wandb", marker = "extra == 'integrations'", specifier = ">=0.31.2" },
 ]
-provides-extras = ["integrations", "conversion"]
+provides-extras = ["training", "integrations", "conversion"]
 
 [package.metadata.requires-dev]
 dev = [
