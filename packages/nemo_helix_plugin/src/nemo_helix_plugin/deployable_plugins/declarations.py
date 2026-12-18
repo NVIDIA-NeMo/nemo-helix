@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -103,10 +103,13 @@ class EndpointDeclaration(BaseModel):
             raise ValueError("Upstream parameters must come from the declared endpoint path")
 
 
+PluginName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", min_length=2, max_length=80)]
+
+
 class PluginIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: str = Field(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", min_length=2, max_length=80)
+    name: PluginName
     title: str = Field(min_length=1, max_length=160)
 
 

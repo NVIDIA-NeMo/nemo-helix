@@ -10,24 +10,17 @@ service:plugins directly, never on behalf of the admin.
 
 from typing import Self
 
-from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvName, EnvSetting
+from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvSetting
+from nemo_helix_plugin.deployable_plugins.management import InstallationView
 from nemo_helix_plugin.deployable_plugins.manifest import parse_manifest, review_manifest
 from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nhx.common.entities.constants import PLUGIN_INSTALLATION_ENTITY_TYPE, SYSTEM_WORKSPACE
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 
 class ConsentMismatch(ValueError):
     """The fetched document is not the snapshot the operator reviewed."""
-
-
-class InstallationView(BaseModel):
-    """Display only. Enabled describes operator intent, not workload readiness."""
-
-    manifest: DeploymentManifest[EnvName]
-    manifest_sha256: str
-    enabled: bool
 
 
 class _Installation(NemoEntity, entity_type=PLUGIN_INSTALLATION_ENTITY_TYPE):

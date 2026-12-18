@@ -5,7 +5,14 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import typer
+from nemo_helix_plugin.cli_codegen import handle_code_generation
+from nemo_helix_plugin.cli_options import EntityOutputFormatOption
+from nemo_helix_plugin.cli_state import cli_state, resolve_output_format
+from nemo_helix_plugin.deployable_plugins.client import DeployablePluginsClient
+from nemo_helix_plugin.deployable_plugins.management import EnableRequest, InstallRequest, ManifestSource
 
 from nemo_helix_ext.cli.core.context import CLIContext
 from nemo_helix_ext.cli.core.errors import handle_errors
@@ -99,3 +106,90 @@ def list_plugins(
         timestamp_format=state.get_timestamp_format(),
         stream=stream,
     )
+
+
+@app.command("preview")
+@collect_warnings
+@handle_errors
+def preview(ctx: typer.Context, url: str, output_format: EntityOutputFormatOption = None) -> None:
+    """Review a managed manifest from an approved publisher and print its consent digest."""
+    fmt = resolve_output_format(ctx, output_format)
+    state = cli_state(ctx)
+    body = ManifestSource(url=url)
+    if handle_code_generation(DeployablePluginsClient, "preview_manifest", {"body": body}, fmt, state):
+        return
+    format_output(
+        state.typed_client(DeployablePluginsClient).preview_manifest(body=body), output_format=fmt, no_truncate=True
+    )
+
+
+@app.command("install")
+@collect_warnings
+@handle_errors
+def install(
+    ctx: typer.Context,
+    url: str,
+    manifest_sha256: Annotated[str, typer.Option(help="Consent digest from plugins preview.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Explicitly consent to this reviewed manifest.")] = False,
+    output_format: EntityOutputFormatOption = None,
+) -> None:
+    """Register the approved snapshot. Does not start a workload."""
+    if not yes:
+        raise typer.BadParameter("Pass --yes and the digest from plugins preview to consent")
+    fmt = resolve_output_format(ctx, output_format)
+    state = cli_state(ctx)
+    body = InstallRequest(url=url, manifest_sha256=manifest_sha256, consent=True)
+    if handle_code_generation(DeployablePluginsClient, "install_plugin", {"body": body}, fmt, state):
+        return
+    format_output(state.typed_client(DeployablePluginsClient).install_plugin(body=body), output_format=fmt)
+
+
+@app.command("get")
+@collect_warnings
+@handle_errors
+def get_installation(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+    """Show the redacted server-side installation record."""
+    fmt = resolve_output_format(ctx, output_format)
+    state = cli_state(ctx)
+    if handle_code_generation(DeployablePluginsClient, "get_installation", {"name": name}, fmt, state):
+        return
+    format_output(state.typed_client(DeployablePluginsClient).get_installation(name=name), output_format=fmt)
+
+
+def _set_enabled(ctx: typer.Context, name: str, enabled: bool, output_format: EntityOutputFormatOption) -> None:
+    fmt = resolve_output_format(ctx, output_format)
+    state = cli_state(ctx)
+    body = EnableRequest(enabled=enabled)
+    if handle_code_generation(DeployablePluginsClient, "set_plugin_enabled", {"name": name, "body": body}, fmt, state):
+        return
+    format_output(
+        state.typed_client(DeployablePluginsClient).set_plugin_enabled(name=name, body=body), output_format=fmt
+    )
+
+
+@app.command("enable")
+@collect_warnings
+@handle_errors
+def enable(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+    """Mark a registered plugin enabled (intent, not readiness)."""
+    _set_enabled(ctx, name, True, output_format)
+
+
+@app.command("disable")
+@collect_warnings
+@handle_errors
+def disable(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+    """Mark a registered plugin disabled."""
+    _set_enabled(ctx, name, False, output_format)
+
+
+@app.command("uninstall")
+@collect_warnings
+@handle_errors
+def uninstall(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+    """Remove a registry record by name."""
+    fmt = resolve_output_format(ctx, output_format)
+    state = cli_state(ctx)
+    if handle_code_generation(DeployablePluginsClient, "uninstall_plugin", {"name": name}, fmt, state, result="none"):
+        return
+    state.typed_client(DeployablePluginsClient).uninstall_plugin(name=name)
