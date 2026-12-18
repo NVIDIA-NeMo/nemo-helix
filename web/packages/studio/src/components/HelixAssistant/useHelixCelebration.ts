@@ -20,6 +20,7 @@ interface UseHelixCelebrationOptions {
  *   so merely loading an old conversation or resetting the chat never triggers it.
  * - Failed or cancelled runs don't celebrate.
  * - A new run starting ends it straight away, so the launcher goes straight back to working without a leftover check.
+ * - A new chat clearing the finished reply ends it too, so the check never lingers.
  *
  * This relies on the runtime marking the reply `complete` and ending the run in the same tick
  * (useCustomAssistantChatRuntime does both in one continuation), which React batches into a single
@@ -40,7 +41,10 @@ export const useHelixCelebration = ({
       setIsCelebrating(false);
       return;
     }
+    // The effect only re-runs mid-celebration when the reply changed (a new chat clears it, a
+    // session load replaces it), which should end any celebration still showing.
     if (!justFinished || !lastReplySucceeded) {
+      setIsCelebrating(false);
       return;
     }
 

@@ -85,6 +85,19 @@ describe('useHelixCelebration', () => {
     expect(result.current).toBe(false);
   });
 
+  it('ends the celebration when the finished reply goes away, such as on a new chat', () => {
+    const { result, rerender } = renderCelebration({ isRunning: true, lastReplySucceeded: false });
+    rerender({ isRunning: false, lastReplySucceeded: true });
+    expect(result.current).toBe(true);
+
+    // Starting a new chat clears the thread without a run, so only the reply changes.
+    rerender({ isRunning: false, lastReplySucceeded: false });
+
+    expect(result.current).toBe(false);
+    advance(CELEBRATION_MS * 2);
+    expect(result.current).toBe(false);
+  });
+
   it('celebrates again after the next successful run', () => {
     const { result, rerender } = renderCelebration({ isRunning: true, lastReplySucceeded: false });
     rerender({ isRunning: false, lastReplySucceeded: true });
