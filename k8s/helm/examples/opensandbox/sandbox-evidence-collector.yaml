@@ -17,7 +17,10 @@
 #     --from-file=key=<32 random bytes> --from-file=token=<a random token>
 # The collector script is the `sandbox_evidence_collector.py` key of the nemo-opensandbox-ext ConfigMap, which
 # must also exist in this namespace. Tetragon must write its JSON export to /var/log/tetragon/tetragon.log and
-# serve metrics on the node's port 2112 (its Helm chart's defaults).
+# serve metrics on the node's port 2112 (its Helm chart's defaults). Set its chart's `tetragon.cri.enabled` and
+# `tetragon.cgidmap.enabled` (with `tetragon.cri.socketHostPath`), or many exec events reach the export without
+# their pod; and size `exportFileMaxSizeMB` x `exportFileMaxBackups` for minutes of events, not seconds: an
+# agent's events carry its full command lines, and the default 10 MB x 5 rotates out within a run.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
