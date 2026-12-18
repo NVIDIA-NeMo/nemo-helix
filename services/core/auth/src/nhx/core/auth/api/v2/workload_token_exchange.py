@@ -723,8 +723,6 @@ def _kubernetes_key_source(api_url: str, issuer: str, override: str | None) -> _
         return _KubernetesSubjectIssuer(api_url + _KUBERNETES_JWKS_PATH, issuer, "kubernetes_service_account")
 
     # The issuer comes from authenticated API discovery, never from the incoming token.
-    # Compare the origin and path boundary, not a common string prefix. Allow only plain
-    # path segments, so the key server cannot interpret encoded separators differently.
     error = "Kubernetes workload key URL must be an HTTPS endpoint beneath the discovered issuer"
     try:
         root, keys = httpx.URL(issuer), httpx.URL(override)
@@ -736,6 +734,8 @@ def _kubernetes_key_source(api_url: str, issuer: str, override: str | None) -> _
         and root.netloc == keys.netloc
         and not (root.userinfo or keys.userinfo or root.query or root.fragment or keys.fragment)
         and keys.path.startswith(root.path.rstrip("/") + "/")
+        # Check the wire path too: an encoded separator may be decoded differently by the
+        # key server. Only unescaped path segments (and no query string) are accepted.
         and re.fullmatch(rb"(?:/[A-Za-z0-9._~-]+)+", keys.raw_path)
     ):
         raise jwt.InvalidTokenError(error)
