@@ -42,7 +42,7 @@ spec:
       containers:
         - name: platform-seed
           securityContext:
-            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.platformSeedJob.securityContext) | nindent 12 }}
+            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.platformSeedJob.securityContext "defaultSeccomp" "RuntimeDefault") | nindent 12 }}
           image: {{ include "nhx-api.image" . | quote }}
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
           command:

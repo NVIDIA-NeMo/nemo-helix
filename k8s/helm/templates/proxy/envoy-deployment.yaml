@@ -47,7 +47,7 @@ spec:
       containers:
         - name: envoy
           securityContext:
-            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.envoyProxy.securityContext) | nindent 12 }}
+            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.envoyProxy.securityContext "defaultSeccomp" "RuntimeDefault") | nindent 12 }}
           image: {{ include "nhx-envoy.image" . | quote }}
           imagePullPolicy: {{ .Values.envoyProxy.image.pullPolicy }}
           args:

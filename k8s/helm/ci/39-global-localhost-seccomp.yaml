@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Test that a global Localhost seccomp profile does not leak its localhostProfile into the
-# RuntimeDefault profile the API, controller, Envoy, seed job and key generation hook set by default
+# Test that a global Localhost seccomp profile applies, as a unit, to the API, controller, Envoy, seed
+# job and key generation hook in place of their RuntimeDefault fallback. lint-helm.sh adds component
+# overrides on top: one with a type wins, one with only localhostProfile merges onto the global type
 
 securityContext:
   seccompProfile:

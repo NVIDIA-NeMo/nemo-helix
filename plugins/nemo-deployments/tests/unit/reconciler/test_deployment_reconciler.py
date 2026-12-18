@@ -1188,3 +1188,46 @@ async def test_volume_gate_follows_the_volume_backend_not_the_deployment_executo
     )
 
     assert len(docker_backend.create_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_volume_gate_does_not_hold_a_deployment_whose_executor_binds_on_first_consumer(
+    mock_entities: AsyncMock,
+    controller_config: ControllerConfig,
+) -> None:
+    # Volumes are created by the default executor (Docker here), but this deployment runs on a named
+    # k8s executor, which doesn't use that Docker setup. It decides on its own whether to proceed.
+    docker_backend = _InitializingVolumesBackend()
+    k8s_backend = MockDeploymentBackend()
+    registry = ExecutorRegistry({"docker": docker_backend, "k8s": k8s_backend}, default_executor="docker")
+    reconciler = DeploymentReconciler(mock_entities, registry, controller_config)
+    reconciler.set_config_cache({("default", "cfg1"): _config_mounting()})
+    dep = make_deployment()
+    dep.executor = "k8s"
+
+    await reconciler.reconcile_one(
+        dep, deployments_by_name={}, volumes_by_name={("default", "data"): _pending_init_chmod_volume()}
+    )
+
+    assert len(k8s_backend.create_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_volume_gate_lets_a_deployment_with_a_missing_executor_fail(
+    mock_entities: AsyncMock,
+    controller_config: ControllerConfig,
+) -> None:
+    # A deployment naming an executor that isn't registered fails instead of waiting on the volume gate.
+    docker_backend = _InitializingVolumesBackend()
+    registry = ExecutorRegistry({"docker": docker_backend}, default_executor="docker")
+    reconciler = DeploymentReconciler(mock_entities, registry, controller_config)
+    reconciler.set_config_cache({("default", "cfg1"): _config_mounting()})
+    dep = make_deployment()
+    dep.executor = "gone"
+
+    await reconciler.reconcile_one(
+        dep, deployments_by_name={}, volumes_by_name={("default", "data"): _pending_init_chmod_volume()}
+    )
+
+    assert docker_backend.create_calls == []
+    assert dep.status == "FAILED"

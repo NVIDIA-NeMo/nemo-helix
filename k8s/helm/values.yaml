@@ -60,7 +60,7 @@ secrets:
         runAsUser: 1000
         # -- Non-root GID for the hook.
         runAsGroup: 1000
-      # -- Container security context for the key generation hook.
+      # -- Container security context for the key generation hook. seccompProfile falls back to the global `securityContext.seccompProfile`, then RuntimeDefault.
       # @default -- This object has the following default values for the container security context.
       securityContext:
         # -- Refuse to start if the image resolves to UID 0.
@@ -71,9 +71,8 @@ secrets:
         capabilities:
           drop:
             - ALL
-        # -- Seccomp profile applied to the container.
-        seccompProfile:
-          type: RuntimeDefault
+        # seccompProfile is unset so a global `securityContext.seccompProfile` applies; with neither set
+        # the container gets RuntimeDefault. A seccompProfile with a type set here overrides both.
       # -- Optional resource limits/requests for the key generation hook.
       resources: {}
       # -- Node selector for the key generation hook.
@@ -1454,7 +1453,7 @@ api:
     runAsGroup: 1000
     # -- The file system group ID to use for all containers.
     fsGroup: 1000
-  # -- Container-level security context settings for the API service.
+  # -- Container-level security context settings for the API service. seccompProfile falls back to the global `securityContext.seccompProfile`, then RuntimeDefault.
   # @default -- This object has the following default values for the container security context.
   securityContext:
     # -- Refuse to start if the image resolves to UID 0.
@@ -1465,9 +1464,8 @@ api:
     capabilities:
       drop:
         - ALL
-    # -- Seccomp profile applied to the container.
-    seccompProfile:
-      type: RuntimeDefault
+    # seccompProfile is unset so a global `securityContext.seccompProfile` applies; with neither set
+    # the container gets RuntimeDefault. A seccompProfile with a type set here overrides both.
   # -- Service configuration for the API service.
   # @default -- This object has the following default values for the service configuration.
   service:
@@ -1597,7 +1595,7 @@ platformSeedJob:
     runAsUser: 1000
     # -- GID of the `nvs` user.
     runAsGroup: 1000
-  # -- Container-level security context for the platform-seed container.
+  # -- Container-level security context for the platform-seed container. seccompProfile falls back to the global `securityContext.seccompProfile`, then RuntimeDefault.
   # @default -- This object has the following default values for the container security context.
   securityContext:
     # -- Refuse to start if the image resolves to UID 0.
@@ -1608,9 +1606,8 @@ platformSeedJob:
     capabilities:
       drop:
         - ALL
-    # -- Seccomp profile applied to the container.
-    seccompProfile:
-      type: RuntimeDefault
+    # seccompProfile is unset so a global `securityContext.seccompProfile` applies; with neither set
+    # the container gets RuntimeDefault. A seccompProfile with a type set here overrides both.
   # -- Resource requests/limits for the platform-seed container.
   resources: {}
   # -- Extra environment variables for the platform-seed container (e.g. CONFIG_STORE_PATH, NHX_PLATFORM_SEED_*).
@@ -1728,7 +1725,7 @@ core:
       runAsGroup: 1000
       # -- The file system group ID to use for all containers.
       fsGroup: 1000
-    # -- Container-level security context settings for the controller service.
+    # -- Container-level security context settings for the controller service. seccompProfile falls back to the global `securityContext.seccompProfile`, then RuntimeDefault.
     # @default -- This object has the following default values for the container security context.
     securityContext:
       # -- Refuse to start if the image resolves to UID 0.
@@ -1739,9 +1736,8 @@ core:
       capabilities:
         drop:
           - ALL
-      # -- Seccomp profile applied to the container.
-      seccompProfile:
-        type: RuntimeDefault
+      # seccompProfile is unset so a global `securityContext.seccompProfile` applies; with neither set
+      # the container gets RuntimeDefault. A seccompProfile with a type set here overrides both.
     # -- Kubernetes deployment resources configuration for the controller service.
     resources: {}
 
@@ -1877,7 +1873,7 @@ envoyProxy:
     runAsGroup: 101
     # -- The file system group ID to use for all containers.
     fsGroup: 1000
-  # -- Container-level security context settings for the Envoy service.
+  # -- Container-level security context settings for the Envoy service. seccompProfile falls back to the global `securityContext.seccompProfile`, then RuntimeDefault.
   # @default -- This object has the following default values for the container security context.
   securityContext:
     # -- Refuse to start if the image resolves to UID 0.
@@ -1888,9 +1884,8 @@ envoyProxy:
     capabilities:
       drop:
         - ALL
-    # -- Seccomp profile applied to the container.
-    seccompProfile:
-      type: RuntimeDefault
+    # seccompProfile is unset so a global `securityContext.seccompProfile` applies; with neither set
+    # the container gets RuntimeDefault. A seccompProfile with a type set here overrides both.
   # -- Service configuration for the Envoy service.
   # @default -- This object has the following default values for the service configuration.
   service:
