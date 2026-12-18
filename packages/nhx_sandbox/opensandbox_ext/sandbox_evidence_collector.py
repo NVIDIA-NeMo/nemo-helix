@@ -9,7 +9,8 @@ Runs as a DaemonSet with ``python3`` on this file mounted from the extension Con
 * copies new lines from each such pod's audit sidecar log under ``/var/log/pods``, which the kubelet deletes with the
   pod,
 * reads new lines from the Tetragon JSON export, following it across rotation, and keeps the events of those pods,
-  each with its process's and parent's ``pod`` cut to the container name (the pod is described once, beside them),
+  each without ``node_labels`` and with its process's and parent's ``pod`` cut to the container name (the node and
+  the pod are described once, beside them),
 * samples Tetragon's event-loss counters when a pod is first seen and once it is gone, so a reader can tell whether
   the node lost kernel events while the pod ran.
 
@@ -306,6 +307,7 @@ class Collector:
                     if pod.get("namespace") != NAMESPACE or LABEL not in labels or not pod.get("uid"):
                         continue
                     uid = pod["uid"]
+                    event.pop("node_labels", None)
                     for process in (body.get("process"), body.get("parent")):
                         if process and process.get("pod"):
                             process["pod"] = {
