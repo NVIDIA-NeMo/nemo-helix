@@ -11,6 +11,7 @@ import threading
 import zipfile
 from contextlib import chdir
 from http.server import HTTPServer
+from importlib.metadata import distributions, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -36,11 +37,15 @@ def add_greeting_wheel(environment: Path) -> None:
 def main(server: str) -> None:
     assert os.geteuid() != 0
     work = Path.cwd()
-    environment = Path("/job/environment")
+    environment = shutil.copytree("/job/environment", work / "environment")
     if server == "greeting_verifier":
-        environment = shutil.copytree(environment, work / "environment")
         add_greeting_wheel(environment)
         os.environ[host.ENVIRONMENT_OFFLINE_ENV_KEY] = "true"
+    else:
+        # A legacy server's stale requirement must lose to the reviewed host pin.
+        requirements = environment / "resources_servers" / server / "requirements.txt"
+        with requirements.open("a") as file:
+            file.write(f"\ndatasets!={version('datasets')}\n")
 
     with HTTPServer(("127.0.0.1", 0), Handler) as model:
         threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -80,6 +85,9 @@ def main(server: str) -> None:
                 metadata = next(venv.glob("lib/python*/site-packages/nemo_gym-*.dist-info/direct_url.json"))
                 source = json.loads(metadata.read_text())
                 assert source["vcs_info"]["commit_id"] == host.image_gym_revision()
+                installed = {dist.name: dist.version for dist in distributions(path=[str(metadata.parent.parent)])}
+                for name in ("urllib3", "fsspec", "datasets", "aiohttp"):
+                    assert installed[name] == version(name), (name, installed[name], version(name))
             print(f"{server} ready with Gym {host.image_gym_revision()}", flush=True)
         finally:
             supervisor.shutdown()
