@@ -29,9 +29,9 @@ DEFAULT_HOST_READY_TIMEOUT_S = 15 * 60
 #: SDK request timeout for the sandbox create call: the server answers only once the pod is Running,
 #: so the request has to outlast the ready wait by enough for the response to arrive.
 SANDBOX_CREATE_REQUEST_TIMEOUT_S = DEFAULT_HOST_READY_TIMEOUT_S + 30
-#: Launcher that nhx-gym-host-rl ships (docker/gym-host/Dockerfile) and environment images inherit.
-#: It stages the writable Gym checkout and starts the loopback Ray head before the host runtime.
-GYM_HOST_LAUNCHER = "/opt/gym-host-venv/bin/nhx-gym-host"
+#: The sandboxed_gym console script in nhx-gym-host-rl, which environment images inherit. It starts
+#: the host through gym_host.sh: the writable Gym checkout and the loopback Ray head, then the runtime.
+GYM_HOST_LAUNCHER = "/opt/gym-host-venv/bin/sandboxed-gym-host"
 
 
 class SandboxNetworkPolicy(BaseModel):

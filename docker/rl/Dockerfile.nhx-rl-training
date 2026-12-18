@@ -41,7 +41,7 @@ RUN ln -sfn /opt/nemo_rl_venv /opt/venv
 RUN UV_CACHE_DIR=/root/.cache/uv \
     uv-glue pip freeze --python /opt/nemo_rl_venv/bin/python --exclude-editable > /tmp/base-python-freeze.txt
 
-# Editable platform glue WITH dependency resolution. The [integrations] extra is
+# Editable platform glue WITH dependency resolution. The [integrations] and [training] extras are
 # training-runtime only; nhx-api installs nhx-rl without extras. The from-source
 # base ships clean package metadata, so uv can resolve the glue's real deps
 # (typer, sniffio, ngcsdk, sqlalchemy, kubernetes, fastapi, ...) instead of us
@@ -83,7 +83,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     -e /app/packages/nhx_common \
     -e /app/packages/nhx_customization_common \
     -e "/app/packages/sandboxed_gym[server,ray]" \
-    -e "/app/services/rl[integrations]"
+    -e "/app/services/rl[integrations,training]"
 
 # Same package as the driver venv. These workers import sandboxed_gym.
 # --no-deps: the nemo_gym extra already installed fastapi, uvicorn, pyyaml,
