@@ -17,11 +17,12 @@ from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermi
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import FilesetOutput
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.types import HelixSecretResponse
 from nhx.common.auth import AuthClient
 from nhx.common.entities.utils import parse_entity_ref
 
 
-async def check_secret_access(secrets: AsyncSecretsClient, secret_name: str, workspace: str) -> None:
+async def check_secret_access(secrets: AsyncSecretsClient, secret_name: str, workspace: str) -> HelixSecretResponse:
     """Check that the current user can access the referenced secret.
 
     Raises:
@@ -29,7 +30,7 @@ async def check_secret_access(secrets: AsyncSecretsClient, secret_name: str, wor
         ValueError: If the secret doesn't exist.
     """
     try:
-        await secrets.get_secret(name=secret_name, workspace=workspace)
+        return (await secrets.get_secret(name=secret_name, workspace=workspace)).data()
     except ClientPermissionDeniedError:
         raise PermissionError(f"Access denied to secret '{secret_name}' in workspace '{workspace}'") from None
     except ClientNotFoundError:

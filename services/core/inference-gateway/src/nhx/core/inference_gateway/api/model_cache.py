@@ -7,9 +7,9 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Awaitable, Callable
 
-from fastapi import HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.inference_middleware import BackendFormat
@@ -17,13 +17,13 @@ from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import ModelEntity, ModelMetadata, ModelProvider, ServedModelMapping
 from nhx.common.entities.utils import parse_adapters_suffix, parse_model_entity_ref
 from nhx.common.observability import MARK_INTERNAL_REQUEST_HEADERS
-from nhx.core.inference_gateway.api.proxy import retrieve_secret_value
+from nhx.common.provider_credentials import ProviderCredentialError, resolve_provider_api_key
 from nhx.core.inference_gateway.api.virtual_model_cache import (
     VirtualModelCache,
     VirtualModelCacheRefreshError,
     refresh_virtual_model_cache,
 )
-from nhx.core.inference_gateway.config import SECRETS_TTL_SEC, DebugModelProvider
+from nhx.core.inference_gateway.config import REFRESH_MODEL_CACHE_INTERVAL_SEC, SECRETS_TTL_SEC, DebugModelProvider
 
 if TYPE_CHECKING:
     from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
@@ -45,11 +45,16 @@ class ModelProviderInfo:
     model_provider: ModelProvider
     """The model provider configuration"""
 
-    secret_value: str | None = None
+    secret_value: str | None = field(default=None, repr=False)
     """Cached authentication token for the provider"""
 
-    secret_value_updated_at: datetime = datetime.min
-    """Timestamp of last secret refresh"""
+    secret_expires_at: float | None = None
+
+    @property
+    def current_secret_value(self) -> str | None:
+        if self.secret_expires_at is not None and monotonic() >= self.secret_expires_at:
+            return None
+        return self.secret_value
 
     secret_refresh_failed_at: datetime | None = None
     """Timestamp of the last failed secret fetch, or ``None`` if the last attempt succeeded"""
@@ -104,6 +109,8 @@ class ModelCache:
     secret_value_ttl: int = SECRETS_TTL_SEC
     """Time-to-live in seconds for cached secrets (0 = always refresh)"""
 
+    refresh_interval: int = REFRESH_MODEL_CACHE_INTERVAL_SEC
+
     _entity_map_signature: frozenset[tuple[str, str, tuple[tuple[str, str], ...]]] | None = field(default=None)
     """Signature of the provider layer as of the last ``rebuild_model_entity_map`` run.
 
@@ -113,6 +120,10 @@ class ModelCache:
     rebuild).
     """
 
+    @property
+    def secret_reuse_seconds(self) -> int:
+        return self.secret_value_ttl if self.secret_value_ttl > 0 else self.refresh_interval
+
     def get_from_provider(self, workspace: str, provider_name: str) -> ModelProviderInfo | None:
         model_info = self.workspace_name_provider_map.get((workspace, provider_name))
         return model_info
@@ -120,7 +131,7 @@ class ModelCache:
     def router_keys(self) -> dict[str, str | None]:
         """The stored key of each provider that calls models back as its caller, by ``workspace/name``."""
         return {
-            f"{info.model_provider.workspace}/{info.model_provider.name}": info.secret_value
+            f"{info.model_provider.workspace}/{info.model_provider.name}": info.current_secret_value
             for info in self.workspace_name_provider_map.values()
             if info.model_provider.calls_back_as_caller
         }
@@ -358,22 +369,30 @@ async def refresh_model_cache(
     cached_provider_keys = set(model_cache.workspace_name_provider_map.keys())
     stale_provider_keys = cached_provider_keys - current_provider_keys
     for stale_key in stale_provider_keys:
-        del model_cache.workspace_name_provider_map[stale_key]
+        model_cache.workspace_name_provider_map.pop(stale_key).secret_value = None
         logger.debug(f"Removed stale provider from cache: {stale_key[0]}/{stale_key[1]}")
 
-    # Update or add providers from the fetched list
-    for model_provider in model_providers:
-        model_info = model_cache.get_from_provider(model_provider.workspace, model_provider.name)
+    for provider in model_providers:
+        model_info = model_cache.get_from_provider(provider.workspace, provider.name)
         if model_info is None:
-            model_info = ModelProviderInfo(model_provider=model_provider)
+            model_info = ModelProviderInfo(model_provider=provider)
+            model_cache.update_model_info(model_info)
         else:
-            # Update existing provider with fresh data from API (e.g., served_models may have changed)
-            model_info.model_provider = model_provider
-        await refresh_model_provider_info(
-            model_cache=model_cache,
-            model_info=model_info,
-            client=client,
-        )
+            previous = model_info.model_provider
+            if (
+                previous.id != provider.id
+                or previous.host_url != provider.host_url
+                or previous.api_key_secret_name != provider.api_key_secret_name
+                or previous.auth_header_format != provider.auth_header_format
+                or previous.updated_at != provider.updated_at
+            ):
+                model_info.secret_value = None
+                model_info.secret_expires_at = None
+                model_info.secret_refresh_failed_at = None
+            model_info.model_provider = provider
+
+    for model_info in model_cache.workspace_name_provider_map.values():
+        await refresh_model_provider_info(model_cache, model_info, client)
 
     # Rebuild the entity map only when the provider layer changed since the last cycle. ModelCache
     # owns the signature compute+compare (see rebuild_model_entity_map_if_changed); refresh no longer
@@ -401,67 +420,46 @@ async def refresh_model_provider_info(
     model_cache: ModelCache,
     model_info: ModelProviderInfo,
     client: AsyncNemoClient,
-):
+) -> None:
+    provider = model_info.model_provider
+    name = provider.api_key_secret_name
+    if not name:
+        return
     now = datetime.now()
-    model_provider = model_info.model_provider
+    if _in_secret_failure_backoff(model_info, name, now):
+        return
+    if model_cache.secret_value_ttl > 0 and model_info.secret_expires_at is not None and model_info.secret_value:
+        refresh_ahead = min(model_cache.refresh_interval * 2, model_cache.secret_value_ttl / 2)
+        if monotonic() < model_info.secret_expires_at - refresh_ahead:
+            return
 
-    api_key_secret_name = model_provider.api_key_secret_name
-    secret_value_diff = now - model_info.secret_value_updated_at
-    if (
-        api_key_secret_name
-        and (secret_value_diff.total_seconds() > model_cache.secret_value_ttl)
-        and not _in_secret_failure_backoff(model_info, api_key_secret_name, now)
-    ):
-        if await _refresh_secret_value(model_info, client, api_key_secret_name):
-            model_info.secret_value_updated_at = now
-            model_info.secret_refresh_failed_at = None
-            model_info.secret_refresh_failed_name = None
-        else:
-            # Only the backoff gates retries after a failure; the TTL applies to successful fetches.
-            model_info.secret_refresh_failed_at = now
-            model_info.secret_refresh_failed_name = api_key_secret_name
+    try:
+        model_info.secret_value = await resolve_provider_api_key(provider, client, service="inference-gateway")
+    except Exception as exc:
+        model_info.secret_value = None
+        model_info.secret_refresh_failed_at = now
+        model_info.secret_refresh_failed_name = name
+        reason = str(exc) if isinstance(exc, ProviderCredentialError) else type(exc).__name__
+        logger.warning(
+            "Failed to read Secret for model provider %s/%s (%s). Retrying in %ss.",
+            provider.workspace,
+            provider.name,
+            reason,
+            SECRET_REFRESH_FAILURE_BACKOFF_SEC,
+        )
+    else:
+        model_info.secret_expires_at = monotonic() + model_cache.secret_reuse_seconds
+        model_info.secret_refresh_failed_at = None
+        model_info.secret_refresh_failed_name = None
 
-    model_cache.update_model_info(model_info)
 
-
-def _in_secret_failure_backoff(model_info: ModelProviderInfo, api_key_secret_name: str, now: datetime) -> bool:
-    """Whether fetching this secret failed recently enough to skip retrying it."""
+def _in_secret_failure_backoff(model_info: ModelProviderInfo, name: str, now: datetime) -> bool:
     failed_at = model_info.secret_refresh_failed_at
     return (
         failed_at is not None
-        and model_info.secret_refresh_failed_name == api_key_secret_name
+        and model_info.secret_refresh_failed_name == name
         and (now - failed_at).total_seconds() < SECRET_REFRESH_FAILURE_BACKOFF_SEC
     )
-
-
-async def _refresh_secret_value(
-    model_info: ModelProviderInfo, client: AsyncNemoClient, api_key_secret_name: str
-) -> bool:
-    """
-    For a given model provider, update the cached secret value. This function
-    mutates the passed-in model_info. Returns whether the secret was fetched; on
-    failure the previously cached value is kept.
-    """
-    model_provider = model_info.model_provider
-    try:
-        model_info.secret_value = await retrieve_secret_value(
-            workspace=model_provider.workspace,
-            secret_name=api_key_secret_name,
-            client=client,
-        )
-        logger.debug(f"Updated secret cache for model provider: {model_provider.workspace}/{model_provider.name}")
-        return True
-    except HTTPException:
-        # retrieve_secret_value already logged the cause (e.g. missing secret); skip the traceback.
-        logger.warning(
-            f"Failed to update secret cache for model provider: {model_provider.workspace}/{model_provider.name}. "
-            f"Retrying in {SECRET_REFRESH_FAILURE_BACKOFF_SEC}s."
-        )
-    except Exception:
-        logger.exception(
-            f"Failed to update secret cache for model provider: {model_provider.workspace}/{model_provider.name}."
-        )
-    return False
 
 
 async def _async_pause(delay: float) -> None:
@@ -494,7 +492,10 @@ async def refresh_model_cache_task(
     consecutive_failures = 0
 
     while True:
-        await _async_pause(sleep_duration_s)
+        interval = sleep_duration_s
+        if any(info.model_provider.api_key_secret_name for info in model_cache.workspace_name_provider_map.values()):
+            interval = min(interval, model_cache.secret_reuse_seconds / 2)
+        await _async_pause(interval)
         logger.debug("Starting model provider cache refresh cycle")
         try:
             await refresh_model_cache(

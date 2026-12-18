@@ -230,6 +230,23 @@ class TestInferenceMiddlewareCacheAccessorImpl:
         assert target.missing_secret_name is None
         assert accessor.get_backend_format("ws/smart-router", "ws/llama") is BackendFormat.ANTHROPIC_MESSAGES
 
+    def test_middleware_target_never_returns_an_expired_provider_key(self):
+        model_cache = ModelCache()
+        provider_info = _make_model_provider_info("ws", "nim-provider")
+        provider_info.model_provider.api_key_secret_name = "registered-key"
+        provider_info.secret_value = "synthetic-key"
+        provider_info.secret_expires_at = 10
+        entity_info = ModelEntityInfo(workspace="ws", name="llama")
+        entity_info.model_providers.append(("llama-v1", provider_info))
+        model_cache.model_entity_info_map[("ws", "llama")] = entity_info
+
+        accessor = self._make_accessor(model_cache=model_cache)
+        with patch("nhx.core.inference_gateway.api.model_cache.monotonic", return_value=10):
+            target = accessor.get_inference_url_and_model("ws/llama")
+
+        assert target.missing_secret_name == "registered-key"
+        assert "Authorization" not in target.outbound_headers
+
     def test_get_inference_url_and_model_merges_headers_case_insensitively(self):
         model_cache = ModelCache()
         provider_info = _make_model_provider_info("ws", "nim-provider")

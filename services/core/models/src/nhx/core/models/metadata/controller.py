@@ -30,7 +30,7 @@ from nemo_helix_plugin.models.types import (
     ModelProvider,
     UpdateModelMetadataRequest,
 )
-from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nhx.common.provider_credentials import ProviderCredentialError, resolve_provider_api_key
 from nhx.core.models.config import MetadataControllerConfig
 from nhx.core.models.constants import MODEL_METADATA_TARGET_NOT_FOUND
 from nhx.core.models.entities import Model
@@ -110,7 +110,7 @@ class ModelMetadataController:
     ) -> None:
         self._config = config
         self._models_client = AsyncModelsClient.from_client(client)
-        self._secrets_client = AsyncSecretsClient.from_client(client)
+        self._client = client
         self._ctx = MetadataSourceContext(http=http, api_key_resolver=self._provider_api_key)
         self._plugin_sources = plugin_sources
         self._provider_source = ProviderModelsSource(client, request_timeout_seconds=config.request_timeout_seconds)
@@ -240,19 +240,14 @@ class ModelMetadataController:
         logger.info("Updated metadata for model %s from %s", model_key, result.metadata.sources)
 
     async def _provider_api_key(self, provider: ModelProvider) -> str | None:
-        if not provider.api_key_secret_name:
-            return None
         try:
-            secret = (
-                await self._secrets_client.access_secret(
-                    workspace=provider.workspace, name=provider.api_key_secret_name
-                )
-            ).data()
+            return await resolve_provider_api_key(provider, self._client, service="models")
+        except ProviderCredentialError as exc:
+            raise SourceUnavailableError(str(exc)) from exc
         except NemoClientError as exc:
             raise SourceUnavailableError(
-                f"Could not read the API key for provider {provider.workspace}/{provider.name}: {exc}"
+                f"Could not read the API key for provider {provider.workspace}/{provider.name}."
             ) from exc
-        return secret.value
 
     def _record_failure(self, model_key: str) -> float:
         failures = self._consecutive_failures.get(model_key, 0) + 1

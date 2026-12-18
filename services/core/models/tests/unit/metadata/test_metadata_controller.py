@@ -4,7 +4,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -455,34 +455,31 @@ async def test_reconcile_reports_progress_after_each_model():
     assert progress.call_count == 2
 
 
-def _secret_response(value: str) -> MagicMock:
-    return MagicMock(data=MagicMock(return_value=MagicMock(value=value)))
-
-
-async def test_provider_api_key_reads_only_the_providers_own_secret():
+async def test_provider_api_key_uses_models_as_the_resolver_actor():
     controller, _ = _controller([])
-    controller._secrets_client = MagicMock(access_secret=AsyncMock(return_value=_secret_response("sk-bedrock")))
     provider = _provider().model_copy(update={"api_key_secret_name": "bedrock-key"})
 
-    assert await controller._ctx.provider_api_key(provider) == "sk-bedrock"
-    controller._secrets_client.access_secret.assert_awaited_once_with(workspace="default", name="bedrock-key")
+    with patch("nhx.core.models.metadata.controller.resolve_provider_api_key", return_value="synthetic-key") as resolve:
+        assert await controller._ctx.provider_api_key(provider) == "synthetic-key"
+
+    resolve.assert_awaited_once_with(provider, controller._client, service="models")
 
 
 async def test_provider_api_key_is_none_without_a_secret():
     controller, _ = _controller([])
-    controller._secrets_client = MagicMock(access_secret=AsyncMock())
 
     assert await controller._ctx.provider_api_key(_provider()) is None
-    controller._secrets_client.access_secret.assert_not_awaited()
 
 
 async def test_provider_api_key_failure_makes_the_source_unavailable():
     controller, _ = _controller([])
     error = InternalServerError(httpx.Response(500, json={}))
-    controller._secrets_client = MagicMock(access_secret=AsyncMock(side_effect=error))
     provider = _provider().model_copy(update={"api_key_secret_name": "bedrock-key"})
 
-    with pytest.raises(SourceUnavailableError):
+    with (
+        patch("nhx.core.models.metadata.controller.resolve_provider_api_key", side_effect=error),
+        pytest.raises(SourceUnavailableError),
+    ):
         await controller._ctx.provider_api_key(provider)
 
 
