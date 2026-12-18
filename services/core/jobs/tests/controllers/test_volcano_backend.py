@@ -1401,6 +1401,31 @@ def test_cleanup_pending_by_ttl(volcano_job: VolcanoJobBackend, test_step_pendin
     assert call_args.kwargs["propagation_policy"] == "Foreground"
 
 
+@pytest.mark.parametrize(("running_pods", "timed_out"), [(1, True), (2, False)])
+def test_sync_past_the_pre_start_ttl_spares_a_pending_volcano_job_only_when_min_available_pods_run(
+    volcano_job: VolcanoJobBackend, test_step_pending: HelixJobStepWithContext, running_pods: int, timed_out: bool
+):
+    """A two-node Job whose worker pod is not listed yet still times out; with both pods running it is kept."""
+    ttl_seconds = volcano_job._execution_profile_config.ttl_seconds_before_active
+    old_timestamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ttl_seconds + 300)
+    test_step_pending.created_at = old_timestamp
+    test_step_pending.updated_at = old_timestamp
+    volcano_job._custom_v1.get_namespaced_custom_object.return_value = {  # ty: ignore[unresolved-attribute]
+        "spec": {"minAvailable": 2},
+        "status": {"state": {"phase": "Pending"}},
+        "metadata": {"name": "test-job-pending", "labels": {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}},
+    }
+    volcano_job._core_v1.list_namespaced_pod.return_value = client.V1PodList(  # ty: ignore[unresolved-attribute]
+        items=[_kubernetes_pod(f"pod-{i}") for i in range(running_pods)]
+    )
+
+    with patch("nhx.core.jobs.controllers.backends.kubernetes.volcano_job.update_all_tasks", return_value=False):
+        result = volcano_job.sync(test_step_pending)
+
+    deletes = volcano_job._custom_v1.delete_namespaced_custom_object.call_count  # ty: ignore[unresolved-attribute]
+    assert (result.status == HelixJobStatus.ERROR.value, deletes) == ((True, 1) if timed_out else (False, 0))
+
+
 @pytest.mark.parametrize(
     ("phase", "expected_status", "expected_message"),
     [

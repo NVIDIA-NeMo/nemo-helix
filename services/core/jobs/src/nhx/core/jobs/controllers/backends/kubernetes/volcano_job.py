@@ -67,6 +67,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     load_kubernetes_config,
     name_for_step,
     reclaim_job_persistent_storage,
+    step_pods_have_started,
     task_never_started,
     update_all_tasks,
     update_tasks_with_pause_outcome,
@@ -859,6 +860,15 @@ class VolcanoJobBackend(
             logger.info(
                 "Skipping TTL timeout for a Volcano Job that already finished",
                 extra={"job_name": name_for_step(step), "namespace": self.namespace, "phase": phase},
+            )
+            return None
+        expected_pods = volcano_job.get("spec", {}).get("minAvailable", 1)
+        if before_active and step_pods_have_started(self._core_v1, self.namespace, step, expected_pods):
+            # The record can still say PENDING after every pod started because the reconciler lags; the normal
+            # sync records ACTIVE instead.
+            logger.info(
+                "Skipping pre-active TTL timeout for a Volcano Job whose pods started",
+                extra={"job_name": name_for_step(step), "namespace": self.namespace},
             )
             return None
         return self.sync_remove_job_with_status(

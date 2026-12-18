@@ -3240,6 +3240,45 @@ def test_sync_past_ttl_times_out_a_failed_job_without_conditions(kubernetes_job,
     kubernetes_job._batch_v1.delete_namespaced_job.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("pod_reads", "timed_out"),
+    [
+        ([["Running"]], False),
+        ([["Pending"]], True),
+        ([["Failed"]], True),
+        ([["Running", "Pending"]], True),
+        ([["Pending"], ["Running"]], False),
+    ],
+)
+def test_sync_past_the_pre_start_ttl_spares_a_pending_step_whose_pods_started(
+    kubernetes_job, test_step_pending, pod_reads, timed_out
+):
+    """A lagging reconciler can reach a PENDING record after its pods started; the pods seen at teardown decide."""
+    ttl_seconds = kubernetes_job._execution_profile_config.ttl_seconds_before_active
+    old_timestamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=ttl_seconds + 300)
+    test_step_pending.created_at = old_timestamp
+    test_step_pending.updated_at = old_timestamp
+    kubernetes_job._batch_v1.read_namespaced_job.return_value = _kubernetes_job_for_step(test_step_pending)
+    reads = iter(pod_reads)
+    kubernetes_job._core_v1.list_namespaced_pod.side_effect = lambda **_: client.V1PodList(
+        items=[_kubernetes_pod(f"pod-{i}", phase=phase) for i, phase in enumerate(next(reads, pod_reads[-1]))]
+    )
+
+    with (
+        patch("nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job.update_all_tasks", return_value=False),
+        patch.object(kubernetes_job, "get_kube_job_events", return_value=[]),
+    ):
+        result = kubernetes_job.sync(test_step_pending)
+
+    if timed_out:
+        assert result.status == HelixJobStatus.ERROR.value
+        assert result.error_details == {"message": f"Job timed out after reaching max TTL of {ttl_seconds} seconds"}
+        kubernetes_job._batch_v1.delete_namespaced_job.assert_called_once()
+    else:
+        assert result.status == HelixJobStatus.ACTIVE.value
+        kubernetes_job._batch_v1.delete_namespaced_job.assert_not_called()
+
+
 def test_cleanup_active_by_the_step_ttl(kubernetes_job, test_step_active):
     """A TTL in the step's lifecycle replaces the execution profile's."""
     assert test_step_active.step_spec is not None
