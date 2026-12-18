@@ -120,6 +120,9 @@ class GymHostSpec(BaseModel):
     # Nameservers to keep out of the deny ranges. Defaults to the trusted process's own.
     resolver_addresses: tuple[str, ...] | None = None
     entrypoint: tuple[str, ...] | None = None
+    # The protocol the orchestrator will use to send rollouts. A provider whose connection to the host can drop
+    # mid-request, such as one reached through port connections, refuses ``sync``: a drop there loses the batch.
+    rollout_protocol: Literal["sync", "async"] = "sync"
 
     @field_validator("job_id")
     @classmethod
