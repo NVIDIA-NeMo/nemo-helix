@@ -133,8 +133,28 @@ def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixtur
             '-----END RSA PRIVATE KEY-----"}\n',
             "CAQEA7s1kQmV9dYxNq4w",
         ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----  \n"
+            "MC4C \t\n"
+            "MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\n"
+            "-----END RSA PRIVATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
+        (
+            '{"key": "-----BEGIN RSA PRIVATE KEY----- \\n'
+            "MC4C \\n"
+            "MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\\n"
+            '-----END RSA PRIVATE KEY-----"}\n',
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
     ],
-    ids=["indented-pem", "encrypted-pem-headers", "json-escaped-slash"],
+    ids=[
+        "indented-pem",
+        "encrypted-pem-headers",
+        "json-escaped-slash",
+        "trailing-whitespace-raw-nl",
+        "trailing-whitespace-escaped-nl",
+    ],
 )
 def test_private_key_variants_are_masked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: str, leaked_fragment: str
