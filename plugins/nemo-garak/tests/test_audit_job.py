@@ -1429,3 +1429,113 @@ class TestToSpec:
         )
         assert out.max_probe_retries == 3
         assert out.fail_job_on_retries_exhausted is False
+
+
+# ---------------------------------------------------------------------------
+# Job identity on protected Inference Gateway calls
+# ---------------------------------------------------------------------------
+
+_PLATFORM = "https://platform.example.invalid"
+_IGW_URI = f"{_PLATFORM}/apis/inference-gateway/v2/workspaces/ws/provider/prov/-/v1"
+_PROXY = "http://127.0.0.1:45678"
+
+
+class _FakeProxy:
+    def __init__(self, origin: str | None) -> None:
+        self.origin = origin
+        self.entered = 0
+        self.exited = 0
+
+    def __call__(self):
+        return self
+
+    def __enter__(self) -> str | None:
+        self.entered += 1
+        return self.origin
+
+    def __exit__(self, *exc) -> None:
+        self.exited += 1
+
+
+def _run_with_target_uri(tmp_path: Path, monkeypatch, uri: str, proxy: _FakeProxy) -> tuple[list[str], JobContext]:
+    monkeypatch.setenv("NHX_BASE_URL", _PLATFORM)
+    ctx = _make_ctx(tmp_path)
+    spec = _make_spec_dict(target=_make_target(options={"nim": {"uri": uri}}))
+    with (
+        patch("nemo_garak.jobs.audit.platform_auth_proxy", proxy),
+        patch("nemo_garak.jobs.audit.run_subprocess") as mock_run,
+    ):
+        mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+        AuditJob().run(spec, ctx=ctx)
+    return mock_run.call_args.args[0], ctx
+
+
+class TestGatewayJobIdentity:
+    @pytest.mark.parametrize("uri", [_IGW_URI, _IGW_URI.replace(_PLATFORM, f"{_PLATFORM}:443")])
+    def test_platform_gateway_target_is_routed_through_proxy(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch, uri: str
+    ) -> None:
+        proxy = _FakeProxy(_PROXY)
+        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, uri, proxy)
+
+        runtime_file = Path(argv[argv.index("--generator_option_file") + 1])
+        assert json.loads(runtime_file.read_text()) == {
+            "nim": {"uri": f"{_PROXY}/apis/inference-gateway/v2/workspaces/ws/provider/prov/-/v1"}
+        }
+        # The persisted file keeps the real URI: the proxy port is only valid for this run.
+        persisted = json.loads((ctx.storage.persistent / "target_options.json").read_text())
+        assert persisted == {"nim": {"uri": uri}}
+        assert (proxy.entered, proxy.exited) == (1, 1)
+
+    @pytest.mark.parametrize("origin", ["https://evil.example.invalid", f"{_PLATFORM}:444"])
+    def test_external_lookalike_gets_no_proxy_and_keeps_its_uri(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch, origin: str
+    ) -> None:
+        proxy = _FakeProxy(_PROXY)
+        lookalike = _IGW_URI.replace(_PLATFORM, origin)
+        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, lookalike, proxy)
+
+        assert proxy.entered == 0
+        opts = Path(argv[argv.index("--generator_option_file") + 1])
+        assert opts == ctx.storage.persistent / "target_options.json"
+        assert json.loads(opts.read_text()) == {"nim": {"uri": lookalike}}
+
+    def test_platform_origin_outside_gateway_path_is_not_routed(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+    ) -> None:
+        proxy = _FakeProxy(_PROXY)
+        _run_with_target_uri(tmp_path, monkeypatch, f"{_PLATFORM}/apis/secrets/v2/anything", proxy)
+        assert proxy.entered == 0
+
+    def test_auth_disabled_job_keeps_direct_uri(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+    ) -> None:
+        proxy = _FakeProxy(None)  # platform_auth_proxy yields None for an anonymous job
+        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, _IGW_URI, proxy)
+
+        opts = Path(argv[argv.index("--generator_option_file") + 1])
+        assert opts == ctx.storage.persistent / "target_options.json"
+        assert json.loads(opts.read_text()) == {"nim": {"uri": _IGW_URI}}
+
+    def test_proxy_is_closed_when_the_run_fails(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+    ) -> None:
+        proxy = _FakeProxy(_PROXY)
+        _run_with_target_uri(tmp_path, monkeypatch, _IGW_URI, proxy)  # probe fails: no report planted
+        assert proxy.exited == 1
+
+    def test_placeholder_key_is_not_replaced_by_platform_identity(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+    ) -> None:
+        monkeypatch.delenv("NIM_API_KEY", raising=False)
+        monkeypatch.setenv("NHX_BASE_URL", _PLATFORM)
+        ctx = _make_ctx(tmp_path)
+        spec = _make_spec_dict(target=_make_target(options={"nim": {"uri": _IGW_URI}}))
+        with (
+            patch("nemo_garak.jobs.audit.platform_auth_proxy", _FakeProxy(_PROXY)),
+            patch("nemo_garak.jobs.audit.run_subprocess") as mock_run,
+        ):
+            mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            AuditJob().run(spec, ctx=ctx)
+        # The identity lives in the proxy; the child's key is still the inert placeholder.
+        assert mock_run.call_args.kwargs["env"]["NIM_API_KEY"] == "NOT_SET"
