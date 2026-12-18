@@ -52,6 +52,23 @@ def _secret_ref(value: str | None) -> str | None:
     return value
 
 
+class SandboxCacheConfig(BaseModel):
+    """Each workspace's cache of base images, on the work volume.
+
+    Before any Dockerfile runs, kaniko's warmer fetches each Dockerfile's base images into it, by manifest digest, and
+    the build reads them from there. Builds mount it read-only. No layer a build makes is cached.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Cache base images. False pulls each base image in every build.")
+    ttl_hours: int = Field(
+        default=336,
+        gt=0,
+        description="How long a cached base image is used for after it was fetched: two weeks by default.",
+    )
+
+
 class SandboxConfig(BaseModel):
     """The pods a build's Dockerfiles run in.
 
@@ -82,6 +99,7 @@ class SandboxConfig(BaseModel):
             "Resolvers the sandbox uses instead of cluster DNS, so a network policy can block every cluster address."
         ),
     )
+    cache: SandboxCacheConfig = Field(default_factory=SandboxCacheConfig)
 
 
 class RemoteConfig(BaseModel):

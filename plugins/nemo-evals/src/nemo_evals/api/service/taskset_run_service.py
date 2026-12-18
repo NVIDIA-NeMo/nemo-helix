@@ -771,7 +771,12 @@ class TasksetRunService:
     def _image_builds(self, workspace: str) -> ImageBuildService:
         """The image build service for tasks in ``workspace``; the preparer only reads builds through it."""
         jobs = JobsServiceBuildJobs(AsyncJobsClient.from_client(self._async_client), workspace=workspace)
-        return ImageBuildService(self._entities, jobs, builder_authorizer(self._authorizer))
+        return ImageBuildService(
+            self._entities,
+            jobs,
+            builder_authorizer(self._authorizer),
+            job_profile=self._config.task_image_build_executor_profile,
+        )
 
     async def _resolve_publication(
         self, req: TasksetRunInput, workspace: str, spec: AgentEvalSpec, *, taskset_ref: str

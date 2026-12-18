@@ -535,6 +535,14 @@ class EvaluatorConfig(NemoConfig):
         min_length=1,
         description="Execution profile for colocated Gym jobs submitted without one.",
     )
+    task_image_build_executor_profile: str = Field(
+        default="default",
+        min_length=1,
+        description=(
+            "Execution profile of the task-builder Jobs that build a task's images, one per task. Give it a "
+            "`max_active_jobs` to limit how many of a taskset's builds run at once: Jobs queues the rest."
+        ),
+    )
     sandbox_cluster_capable: bool = Field(
         default=False,
         description="Assert that this cluster can actually provision sandboxes. A shared cluster fails "

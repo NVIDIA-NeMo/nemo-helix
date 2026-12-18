@@ -8,6 +8,7 @@ No config carries a credential: ``push`` gets the workspace's, from the platform
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -108,6 +109,27 @@ class FetchStepConfig(BaseModel):
         return self
 
 
+def workspace_bases_dir(workspace: str) -> PurePosixPath:
+    """The workspace's base-image cache, relative to the work volume's root, apart from every job's directory.
+
+    Hashed, since a workspace name may hold characters, such as ``..``, that a path must not.
+    """
+    return PurePosixPath("builder-cache") / f"ws-{hashlib.sha256(workspace.encode()).hexdigest()[:20]}" / "bases"
+
+
+class SandboxCache(BaseModel):
+    """The workspace's base-image cache, which ``supervise`` mounts into each sandbox."""
+
+    bases: str = Field(description="The cache's directory, relative to the work volume's root.")
+    pruner_image: str = Field(description="The image whose `nhx-build cache-prune` evicts expired base images.")
+    ttl_hours: int = Field(gt=0)
+
+    @field_validator("bases")
+    @classmethod
+    def _bases_is_relative(cls, value: str) -> str:
+        return str(_relative(value))
+
+
 class SandboxSpec(BaseModel):
     """How ``supervise`` builds the sandbox pod. All of it comes from operator config."""
 
@@ -121,6 +143,8 @@ class SandboxSpec(BaseModel):
     image_pull_secrets: list[str] = Field(default_factory=list)
     #: Unset in a spec from before it existed: neither requested nor limited.
     ephemeral_storage: str | None = None
+    #: Unset in a spec from before it existed, or with the cache turned off: kaniko pulls every base image.
+    cache: SandboxCache | None = None
 
 
 class SandboxMount(BaseModel):

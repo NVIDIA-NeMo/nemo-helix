@@ -64,6 +64,17 @@ chart-managed token signing wiring.
 {{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end }}{{ end -}}
+{{- with .Values.evals.taskImageBuildProfile }}{{ if .enabled }}
+{{- /* Copied from executor_defaults, as `cpu/gym` is. */ -}}
+{{- $buildConfig := deepCopy (dig "jobs" "executor_defaults" "kubernetes_job" dict $config) -}}
+{{- $_ := set $buildConfig "resources" (deepCopy .resources) -}}
+{{- $_ := set $buildConfig "max_active_jobs" (.maxActiveJobs | int) -}}
+{{- $build := dict "provider" "cpu" "profile" "task-image-build" "backend" "kubernetes_job" "config" $buildConfig -}}
+{{- $jobs := default (dict) $config.jobs -}}
+{{- $merge := dict "items" (default (list) $jobs.executors) "extra" (list $build) "keys" (list "provider" "profile") -}}
+{{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
+{{- $_ := set $config "jobs" $jobs -}}
+{{- end }}{{ end -}}
 {{- $deploymentExecutors := include "nemo-helix.openshell.deploymentExecutors" . | fromYamlArray -}}
 {{- if $deploymentExecutors }}
 {{- $deployments := default (dict) $config.deployments -}}
@@ -92,7 +103,7 @@ chart-managed token signing wiring.
 Calculate the config from structured and unrendered base platform, with overrides.
 
 The chart's own executors are added after the merge, which replaces lists: merged, a user's list would drop them.
-That covers its Jobs execution profiles (nemo-helix.chartExecutors and `cpu/gym`) and its OpenShell deployment executor
+That covers its Jobs execution profiles (nemo-helix.chartExecutors, `cpu/gym` and `cpu/task-image-build`) and its OpenShell deployment executor
 (nemo-helix.openshell.deploymentExecutors). A user's entry with the same key replaces the chart's.
 
 When chart-managed token signing is active, auth.token_signing.private_key_file is wired to the mounted Secret path.
