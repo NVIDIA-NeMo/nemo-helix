@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import time
 
 import httpx
 import pytest
@@ -10,6 +11,11 @@ from nemo_deployments_plugin.backends.runai import models as m
 from nemo_deployments_plugin.backends.runai.client import RunaiApiError, RunaiClient
 from nemo_deployments_plugin.backends.runai.compiler import compile_inference_spec
 from nemo_deployments_plugin.backends.runai.config import RunaiExecutorConfig
+
+
+async def _credentials() -> tuple[str, str]:
+    return "i", "s"
+
 
 SPEC = compile_inference_spec(
     make_config(), "default", {}, None, RunaiExecutorConfig.model_validate(EXECUTOR), None, set()
@@ -56,3 +62,13 @@ def test_responses_treat_null_as_absent() -> None:
         {"id": "1", "name": "n", "type": "Inference", "projectId": 1, "phase": None, "conditions": None}
     )
     assert (workload.phase, workload.conditions) == ("Unknown", [])
+
+
+@pytest.mark.asyncio
+async def test_token_is_reminted_when_less_than_min_ttl_is_left() -> None:
+    tokens = iter(["a", "b"])
+    body = lambda request: httpx.Response(200, json={"accessToken": next(tokens), "expiresIn": 1800})  # noqa: E731
+    client = RunaiClient("https://x", _credentials, transport=httpx.MockTransport(body))
+    tokens_seen = [(await client.token(60))[0], (await client.token(60))[0], (await client.token(3600))[0]]
+    assert tokens_seen == ["a", "a", "b"]
+    assert (await client.token(60))[1] > time.monotonic()

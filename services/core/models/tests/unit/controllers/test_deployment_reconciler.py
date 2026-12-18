@@ -394,6 +394,7 @@ async def test_ensure_model_provider_creates_when_not_exists(reconciler, make_de
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -430,6 +431,7 @@ async def test_ensure_model_provider_handles_name_collision(mock_uuid, reconcile
         "workspace": "test-ns",
         "name": "test-deployment_abcdef12",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -500,6 +502,7 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
     mock_provider = MagicMock()
     mock_provider.host_url = "http://old-host/test-deployment"
     mock_provider.http_config.host_url = mock_provider.host_url
+    mock_provider.http_config.api_key_secret_name = None
     mock_provider.backend_config = None
     mock_provider.description = "Existing provider"
     mock_provider.enabled_models = ["model1", "model2"]
@@ -534,6 +537,33 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
 
 
 @pytest.mark.asyncio
+async def test_ensure_model_provider_sets_the_backend_reported_api_key_secret(reconciler, make_deployment):
+    """A backend that fronts its host with auth reports the secret; new and existing providers both carry it."""
+    reconciler._models_client.get_provider = AsyncMock(side_effect=_status_error(404, "Not found"))
+    reconciler._models_client.create_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", project="test-project")
+    await reconciler._ensure_model_provider(deployment, "http://host", api_key_secret_name="token")
+    assert _request_body_call(reconciler._models_client.create_provider)["api_key_secret_name"] == "token"
+
+    existing = MagicMock()
+    existing.http_config.host_url = "http://host"
+    existing.http_config.api_key_secret_name = None
+    reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(existing))
+    reconciler._models_client.patch_provider = AsyncMock()
+    deployment = make_deployment(workspace="test-ns", model_provider_id="test-ns/existing")
+    await reconciler._ensure_model_provider(deployment, "http://host", api_key_secret_name="token")
+    assert _request_body_call(reconciler._models_client.patch_provider)["api_key_secret_name"] == "token"
+
+    # Same host, backend reports no secret: the provider keeps the key it has, and is not rewritten.
+    existing.http_config.api_key_secret_name = "token"
+    reconciler._models_client.patch_provider.reset_mock()
+    await reconciler._ensure_model_provider(deployment, "http://host")
+    reconciler._models_client.patch_provider.assert_not_called()
+    await reconciler._ensure_model_provider(deployment, "http://new-host")
+    assert "api_key_secret_name" not in _request_body_call(reconciler._models_client.patch_provider)  # kept as is
+
+
+@pytest.mark.asyncio
 async def test_ensure_model_provider_creates_new_when_existing_not_found(reconciler, make_deployment):
     """Test that ensure_model_provider creates new provider when existing provider_id points to non-existent provider."""
     # First retrieve (checking existing provider) fails, second retrieve (checking name collision) fails too
@@ -557,6 +587,7 @@ async def test_ensure_model_provider_creates_new_when_existing_not_found(reconci
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",
@@ -818,6 +849,7 @@ async def test_full_deployment_lifecycle_with_provider_management(reconciler, mo
         "workspace": "test-ns",
         "name": "test-deployment",
         "host_url": "http://test-ns/test-deployment",
+        "api_key_secret_name": None,
         "description": "Auto-created provider for deployment test-deployment",
         "project": "test-project",
         "model_deployment_id": "test-ns/test-deployment",

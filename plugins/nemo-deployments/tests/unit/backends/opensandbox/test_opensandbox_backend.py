@@ -202,7 +202,7 @@ async def test_deployment_reaches_ready_across_polls(osb: FakeOpenSandbox, monke
     osb.app_status = 200
     ready = await _read(backend)
     assert ready.status == "READY"
-    assert [endpoint.model_dump() for endpoint in ready.endpoints] == [
+    assert [endpoint.model_dump(exclude_none=True) for endpoint in ready.endpoints] == [
         {"name": "http", "url": f"http://{sandbox_id}-8000.osb.helix.internal", "protocol": "http"}
     ]
     assert osb.sandboxes[sandbox_id]["metadata"][SERVE_READY_KEY] == "true"

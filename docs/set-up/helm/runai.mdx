@@ -27,7 +27,11 @@ platformConfig:
 
 `cluster_local` serves `<name>.<namespace>.svc.cluster.local`, which the inference gateway uses. `external`
 also publishes the Knative wildcard domain (needs wildcard DNS and TLS). `authorization_type: authenticatedUsers`
-requires a Run:ai token from callers, which the gateway does not send yet.
+makes Run:ai require a token: the executor mints one with its service account, renews it in the secret
+`runai-token-<name>` in the deployment's workspace, and the model provider sends it as its API key.
+Direct callers of the external URL bring their own Run:ai token.
+The provider reaches the workload on its cluster-local `http://` Knative URL, so the token crosses the cluster
+network unencrypted unless your service mesh enforces mTLS (see the security model).
 
 With platform authentication enabled, the auth proxy sidecar and workload identity that the platform adds to other
 executors are not applied to Run:ai workloads, which have no platform identity of their own; callers are
