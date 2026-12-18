@@ -5,6 +5,14 @@
 
 A microservice for providing a generic job runner for NeMo Helix.
 
+## Secret access at launch
+
+The subprocess backend uses the recorded Job creator to read Secret-backed
+environment variables before it starts a child. Each retry checks access again.
+Revoking access prevents later launches and leaves already running processes
+unchanged. When authentication is enabled, resubmit a Job that lacks a recorded
+creator. Jobs without Secret references need no Secret lookup.
+
 ## Cancellation lifecycle
 
 Execution controllers report a step as `cancelled` only after execution teardown

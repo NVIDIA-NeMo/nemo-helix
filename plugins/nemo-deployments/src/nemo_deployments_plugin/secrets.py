@@ -6,10 +6,14 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from nemo_deployments_plugin.entities import DeploymentConfig, EnvVar, SecretRef
+from nemo_helix_plugin.auth import AuthContext, is_service_principal_id, platform_auth_enabled
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.config import get_platform_config
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 
@@ -27,78 +31,72 @@ def platform_ngc_secret_ref() -> SecretRef | None:
     return SecretRef(workspace=parts[0], name=parts[1])
 
 
-async def resolve_secret_ref(client: AsyncNemoClient, secret_ref: SecretRef) -> str | None:
-    """Resolve a Platform secret value without logging reference or value data."""
-    try:
-        secrets = AsyncSecretsClient.from_client(client)
-        response = (await secrets.access_secret(name=secret_ref.name, workspace=secret_ref.workspace)).data()
-        if response.value:
-            return response.value
-    except NotFoundError:
-        return None
-    except NemoClientError as exc:
-        raise SecretResolutionError("Platform secret access failed") from exc
-    return None
+def has_secret_references(config: DeploymentConfig) -> bool:
+    return any(
+        item.secret_ref is not None
+        for container in (*config.init_containers, *config.containers)
+        for item in container.env
+    )
 
 
-async def resolve_deployment_config_secrets(client: AsyncNemoClient, config: DeploymentConfig) -> DeploymentConfig:
-    """Return an execution-only copy whose secret references have plaintext values.
+@asynccontextmanager
+async def _secret_client(
+    client: AsyncNemoClient, auth_context: AuthContext | None
+) -> AsyncGenerator[AsyncSecretsClient]:
+    if not platform_auth_enabled():
+        yield AsyncSecretsClient.from_client(client)
+        return
+    if auth_context is None or not auth_context.principal_id:
+        raise SecretResolutionError("Platform secret access requires a captured user or service-account creator.")
+    if auth_context.principal_on_behalf_of and not is_service_principal_id(auth_context.principal_id):
+        raise SecretResolutionError("Platform secret access cannot forward a workload creator's grants.")
+    creator = auth_context.to_principal().effective_principal
+    if not creator.id or is_service_principal_id(creator.id):
+        raise SecretResolutionError("Platform secret access requires a captured user or service-account creator.")
+    async with get_async_nemo_client(as_service="deployments", internal=True, on_behalf_of=creator) as delegated_client:
+        yield AsyncSecretsClient.from_client(delegated_client)
 
-    Used by substrates that cannot mount a managed secret object (docker,
-    openshell): every ``secret_ref`` env var is resolved to a plaintext
-    ``EnvVar.value``. Vars that resolve to ``None`` (best-effort NGC only) are
-    omitted so mock/local images can still start.
-    """
+
+async def resolve_deployment_config_secrets(
+    client: AsyncNemoClient, config: DeploymentConfig, *, auth_context: AuthContext | None = None
+) -> DeploymentConfig:
+    """Return an execution-only copy whose Secret references have plaintext values."""
     resolved = config.model_copy(deep=True)
-    for container in (*resolved.init_containers, *resolved.containers):
-        env: list[EnvVar] = []
-        for item in container.env:
-            resolved_item = await _resolve_env_var(client, item)
-            if resolved_item is not None:
-                env.append(resolved_item)
-        container.env = env
+    if not has_secret_references(config):
+        return resolved
+
+    async with _secret_client(client, auth_context) as secrets_client:
+        for container in (*resolved.init_containers, *resolved.containers):
+            env: list[EnvVar] = []
+            for item in container.env:
+                if item.secret_ref is None:
+                    env.append(item)
+                elif (value := await _resolve_secret_value(secrets_client, item)) is not None:
+                    env.append(EnvVar(name=item.name, value=value))
+            container.env = env
     return resolved
 
 
-async def resolve_deployment_secret_env(client: AsyncNemoClient, config: DeploymentConfig) -> dict[str, str]:
-    """Collect resolved secret values for every ``secret_ref`` env var.
-
-    Used by the k8s substrate to materialize a single per-deployment ``Secret``
-    that is mounted via ``envFrom``, so plaintext never lands in the pod
-    manifest. The returned mapping is keyed by the env var name across all
-    containers. Later containers win on duplicate names, matching the
-    single-Secret-per-deployment projection.
-
-    Best-effort NGC semantics are preserved: a ``secret_ref`` that resolves to
-    ``None`` is omitted rather than raising. Unauthorized references and
-    secret-service access failures remain hard errors via ``_resolve_secret_value``.
-    """
+async def resolve_deployment_secret_env(
+    client: AsyncNemoClient, config: DeploymentConfig, *, auth_context: AuthContext | None = None
+) -> dict[str, str]:
+    """Collect Secret values for Kubernetes to mount without adding them to the pod manifest."""
     secret_env: dict[str, str] = {}
-    for container in (*config.init_containers, *config.containers):
-        for item in container.env:
-            if item.secret_ref is None:
-                continue
-            value = await _resolve_secret_value(client, item)
-            if value is not None:
-                secret_env[item.name] = value
+    if not has_secret_references(config):
+        return secret_env
+
+    async with _secret_client(client, auth_context) as secrets_client:
+        for container in (*config.init_containers, *config.containers):
+            for item in container.env:
+                if (
+                    item.secret_ref is not None
+                    and (value := await _resolve_secret_value(secrets_client, item)) is not None
+                ):
+                    secret_env[item.name] = value
     return secret_env
 
 
-async def _resolve_env_var(client: AsyncNemoClient, item: EnvVar) -> EnvVar | None:
-    """Resolve a secret-backed environment variable to a plaintext ``EnvVar``.
-
-    Non-secret vars pass through unchanged. Secret vars that resolve to ``None``
-    (best-effort NGC only) are omitted (returns ``None``).
-    """
-    if item.secret_ref is None:
-        return item
-    value = await _resolve_secret_value(client, item)
-    if value is None:
-        return None
-    return EnvVar(name=item.name, value=value)
-
-
-async def _resolve_secret_value(client: AsyncNemoClient, item: EnvVar) -> str | None:
+async def _resolve_secret_value(secrets_client: AsyncSecretsClient, item: EnvVar) -> str | None:
     """Resolve the plaintext value for a secret-backed env var.
 
     NGC credentials are best-effort: when neither the configured secret nor the
@@ -109,9 +107,14 @@ async def _resolve_secret_value(client: AsyncNemoClient, item: EnvVar) -> str | 
     """
     if item.secret_ref is None:
         raise SecretResolutionError(f"Environment variable {item.name!r} has no secret reference to resolve")
-    value = await resolve_secret_ref(client, item.secret_ref)
-    if value is not None:
-        return value
+    try:
+        response = await secrets_client.access_secret(name=item.secret_ref.name, workspace=item.secret_ref.workspace)
+        if value := response.data().value:
+            return value
+    except NotFoundError:
+        pass
+    except NemoClientError as exc:
+        raise SecretResolutionError("Platform secret access failed") from exc
 
     # Only reached when the Secrets service had no value: fall back to the NGC
     # process-env only for the platform NGC key, otherwise it is a hard error.

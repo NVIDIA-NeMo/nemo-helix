@@ -25,6 +25,7 @@ from nemo_deployments_plugin.entities import (
     ConfigFile,
     Container,
     ContainerPort,
+    Deployment,
     DeploymentConfig,
     EnvVar,
     ExecAction,
@@ -34,6 +35,7 @@ from nemo_deployments_plugin.entities import (
     TCPSocketAction,
     WorkloadIdentitySpec,
 )
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 
 pytest.importorskip("opensandbox")  # optional extra
@@ -92,7 +94,9 @@ def _backend(
     backend._entities = MagicMock()
     backend._entities.get = AsyncMock(return_value=config or _config())
 
-    async def resolve(client: Any, deployment_config: DeploymentConfig) -> DeploymentConfig:
+    async def resolve(
+        client: Any, deployment_config: DeploymentConfig, *, auth_context: AuthContext | None
+    ) -> DeploymentConfig:
         resolved = deployment_config.model_copy(deep=True)
         for var in resolved.containers[0].env:
             if var.secret_ref is not None:
@@ -457,7 +461,9 @@ async def test_a_rejected_endpoint_token_is_looked_up_again(
 async def test_an_unresolved_secret_fails_the_launch(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = _backend(osb, monkeypatch)
 
-    async def resolve(client: Any, deployment_config: DeploymentConfig) -> DeploymentConfig:
+    async def resolve(
+        client: Any, deployment_config: DeploymentConfig, *, auth_context: AuthContext | None
+    ) -> DeploymentConfig:
         raise backend_module.SecretResolutionError("secret default/token is missing")
 
     monkeypatch.setattr(backend_module, "resolve_deployment_config_secrets", resolve)
@@ -467,6 +473,84 @@ async def test_an_unresolved_secret_fails_the_launch(osb: FakeOpenSandbox, monke
 
     assert (update.status, update.status_message) == ("FAILED", "secret default/token is missing")
     assert osb.commands == {}
+
+
+@pytest.mark.parametrize("outcome", ["allowed", "revoked", "replacement"])
+async def test_deferred_secret_launch_uses_protected_creator_and_generation(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    config = _config()
+    creator = AuthContext(principal_id="service-account:creator")
+    deployment = Deployment(name=NAME, workspace=WORKSPACE, deployment_config=NAME).with_auth_context(creator)
+    deployment._id = "deployment-original"
+    backend = _backend(osb, monkeypatch, config)
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+
+    async def get(
+        entity_type: type[Deployment] | type[DeploymentConfig], name: str, *, workspace: str
+    ) -> Deployment | DeploymentConfig:
+        assert name == NAME
+        assert workspace == WORKSPACE
+        if entity_type is Deployment:
+            return deployment
+        assert entity_type is DeploymentConfig
+        return config
+
+    backend._entities.get = AsyncMock(side_effect=get)
+    allowed_resolver = backend_module.resolve_deployment_config_secrets
+    resolve = AsyncMock(side_effect=allowed_resolver)
+    monkeypatch.setattr(backend_module, "resolve_deployment_config_secrets", resolve)
+    osb.initial_state = "Allocated"
+
+    assert (await _create(backend)).status == "STARTING"
+    resolve.assert_awaited_once_with(backend._nemo_client, config, auth_context=creator)
+    assert osb.commands == {}
+    (sandbox,) = osb.sandboxes.values()
+    sandbox["status"]["state"] = "Running"
+
+    if outcome == "revoked":
+        resolve.side_effect = backend_module.SecretResolutionError("Platform secret access failed")
+    elif outcome == "replacement":
+        deployment = deployment.model_copy()
+        deployment._id = "deployment-replacement"
+        deployment.with_auth_context(AuthContext(principal_id="replacement"))
+
+    result = await _read(backend)
+    if outcome == "replacement":
+        assert result.status == "FAILED"
+        assert "another deployment generation" in result.status_message
+        assert resolve.await_count == 1
+    else:
+        assert resolve.await_count == 2
+        resolve.assert_awaited_with(backend._nemo_client, config, auth_context=creator)
+        if outcome == "revoked":
+            assert result.status == "FAILED"
+            assert result.status_message == "Platform secret access failed"
+        else:
+            assert result.status_message == "Serve command launched"
+            (command,) = osb.commands.values()
+            assert command.envs["API_TOKEN"] == "resolved-token"
+    if outcome != "allowed":
+        assert osb.commands == {}
+        assert osb.files == {}
+
+
+async def test_denied_secret_resolution_stops_before_sandbox_allocation(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config()
+    deployment = Deployment(name=NAME, workspace=WORKSPACE, deployment_config=NAME).with_auth_context(
+        AuthContext(principal_id="creator")
+    )
+    deployment._id = "deployment-original"
+    backend = _backend(osb, monkeypatch, config)
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+    backend._entities.get = AsyncMock(side_effect=[config, deployment])
+    resolve = AsyncMock(side_effect=backend_module.SecretResolutionError("Platform secret access failed"))
+    monkeypatch.setattr(backend_module, "resolve_deployment_config_secrets", resolve)
+
+    assert (await _create(backend)).status == "FAILED"
+    assert osb.create_bodies == []
 
 
 @pytest.mark.parametrize(

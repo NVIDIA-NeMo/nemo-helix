@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,6 +289,88 @@ func TestRunExecWithSecrets(t *testing.T) {
 			}
 			if !tc.expectError && err != nil {
 				t.Errorf("Expected no error but got: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunExecDelegatesSecretAccessAndRechecksOnRetry(t *testing.T) {
+	for _, mode := range []string{"trusted-headers", "workload-exchange"} {
+		t.Run(mode, func(t *testing.T) {
+			var accesses atomic.Int32
+			var exchanges atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/apis/auth/discovery":
+					fmt.Fprintf(w, `{"oidc":{"workload_token_exchange_enabled":true,"workload_client_id":"jobs","workload_token_endpoint":"http://%s/token"}}`, r.Host)
+				case "/token":
+					if err := r.ParseForm(); err != nil {
+						t.Error(err)
+					}
+					if r.Form.Get("subject_token") != "synthetic-creator-and-step-grant" {
+						t.Error("exchange did not use the step's workload proof")
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					exchanges.Add(1)
+					fmt.Fprint(w, `{"access_token":"synthetic-delegated-step-token","expires_in":100}`)
+				case "/apis/secrets/v2/workspaces/default/secrets/key/access":
+					allowed := r.Header.Get("Authorization") == "" &&
+						r.Header.Get("X-NHX-Principal-Id") == "service:jobs" &&
+						r.Header.Get("X-NHX-Principal-On-Behalf-Of") == "service-account:creator" &&
+						r.Header.Get("X-NHX-Principal-On-Behalf-Of-Groups") == "readers"
+					if mode == "workload-exchange" {
+						allowed = r.Header.Get("Authorization") == "Bearer synthetic-delegated-step-token" &&
+							r.Header.Get("X-NHX-Principal-Id") == "" &&
+							r.Header.Get("X-NHX-Principal-On-Behalf-Of") == ""
+					}
+					if !allowed {
+						t.Error("Secret request did not carry the expected delegated identity")
+					}
+					if accesses.Add(1) > 1 || !allowed {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					fmt.Fprint(w, `{"id":"key-id","value":"synthetic-value"}`)
+				default:
+					t.Errorf("unexpected launcher request %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("NHX_BASE_URL", server.URL)
+			t.Setenv("NHX_SECRETS_URL", server.URL)
+			t.Setenv("NHX_PRINCIPAL", `{"id":"service:submitter","on_behalf_of":"service-account:creator","on_behalf_of_groups":["readers"]}`)
+			t.Setenv("NHX_ACCESS_TOKEN_FILE", "")
+			t.Setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", "")
+			t.Setenv("NEMO_JOB_SECRETS", "TEST_SECRET=default/key#key-id")
+			if mode == "workload-exchange" {
+				proof := filepath.Join(t.TempDir(), "proof")
+				if err := os.WriteFile(proof, []byte("synthetic-creator-and-step-grant"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", proof)
+			}
+
+			code, err := runExec(context.Background(), []string{"sh", "-c", `test "$TEST_SECRET" = synthetic-value`}, nil)
+			if code != 0 || err != nil {
+				t.Fatalf("delegated launch failed: exit=%d err=%v", code, err)
+			}
+
+			marker := filepath.Join(t.TempDir(), "child-started")
+			code, err = runExec(context.Background(), []string{"touch", marker}, nil)
+			if code != 1 || err == nil || !strings.Contains(err.Error(), "status code 403") {
+				t.Fatalf("retry did not fail on the new authorization decision: exit=%d err=%v", code, err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("child ran after Secret denial: %v", err)
+			}
+			if accesses.Load() != 2 {
+				t.Fatalf("expected one Secret request per attempt, got %d", accesses.Load())
+			}
+			if (mode == "workload-exchange" && exchanges.Load() != 2) ||
+				(mode == "trusted-headers" && exchanges.Load() != 0) {
+				t.Fatalf("unexpected exchange count %d", exchanges.Load())
 			}
 		})
 	}

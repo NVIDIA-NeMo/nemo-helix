@@ -3,10 +3,9 @@
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from nemo_helix_plugin.auth import AuthContext as DeploymentAuthContext
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.deployments.types import (
     CreateDeploymentConfigRequest,
@@ -23,6 +22,8 @@ from nemo_helix_plugin.deployments.types import (
 from nemo_helix_plugin.deployments.types import (
     Volume as VolumeDTO,
 )
+from nemo_helix_plugin.models.types import AuthContext
+from nhx.common.auth import Principal
 from nhx.common.config import Runtime
 from nhx.core.models.app import ModelWeightsType
 from nhx.core.models.controllers.backends.backends import DeploymentStatusUpdate
@@ -30,6 +31,7 @@ from nhx.core.models.controllers.backends.common import DeploymentConfigView
 from nhx.core.models.controllers.backends.deployments_plugin.backend import DeploymentsPluginServiceBackend
 from nhx.core.models.controllers.backends.deployments_plugin.config import DeploymentsPluginConfig
 from nhx.core.models.controllers.backends.deployments_plugin.resolve import ResolvedPluginDeployment
+from nhx.core.models.controllers.context import ModelContext
 
 
 def _ctx() -> SimpleNamespace:
@@ -62,8 +64,7 @@ def _resolved() -> ResolvedPluginDeployment:
 # The models backend is a pure HTTP consumer of the deployments plugin, so tests
 # mock the AsyncDeploymentsClient. Single reads return an envelope whose .data()
 # yields the DTO (or the get raises NotFoundError); lists return an envelope whose
-# .items() is an async iterator. with_headers() returns the same client so the
-# on-behalf-of create chain works.
+# .items() is an async iterator.
 # ---------------------------------------------------------------------------
 
 
@@ -84,9 +85,7 @@ def _list_envelope(items: list[object]) -> Mock:
 
 
 def _client_mock() -> AsyncMock:
-    client = AsyncMock()
-    client.with_headers = Mock(return_value=client)
-    return client
+    return AsyncMock()
 
 
 def _install_empty_teardown(client: AsyncMock) -> None:
@@ -666,7 +665,12 @@ async def test_delete_stays_deleting_while_volume_teardown_pending() -> None:
 
 @pytest.mark.asyncio
 async def test_create_acts_on_behalf_of_requester() -> None:
-    auth_context = DeploymentAuthContext(principal_id="user:alice", principal_groups=["research"])
+    auth_context = AuthContext(
+        principal_id="service:submitter",
+        principal_on_behalf_of="service-account:creator",
+        principal_on_behalf_of_groups=["research"],
+        principal_on_behalf_of_account_id="account-creator",
+    )
     resolved = _resolved()
     resolved.deployment.auth_context = auth_context
     client = _client_mock()
@@ -676,7 +680,18 @@ async def test_create_acts_on_behalf_of_requester() -> None:
     _install_empty_teardown(client)
     backend = _backend_with_client(client)
 
+    scoped_client = AsyncMock()
+    scoped_context = MagicMock()
+    scoped_context.__aenter__.return_value = scoped_client
     with (
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.backend.get_async_nemo_client",
+            return_value=scoped_context,
+        ) as make_client,
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.backend.AsyncDeploymentsClient.from_client",
+            return_value=scoped_client,
+        ),
         patch(
             "nhx.core.models.controllers.backends.deployments_plugin.backend.resolve_plugin_deployment",
             return_value=resolved,
@@ -686,14 +701,18 @@ async def test_create_acts_on_behalf_of_requester() -> None:
             return_value="local-k8s",
         ),
     ):
-        result = await backend.create_model_deployment(_ctx())
+        result = await backend.create_model_deployment(ModelContext(model_deployment=resolved.deployment))
 
     assert result.status == "PENDING"
-    # Every create is issued on behalf of the requester (not the models service).
-    client.with_headers.assert_called_once()
-    headers = client.with_headers.call_args.args[0]
-    assert headers["X-NHX-Principal-On-Behalf-Of"] == "user:alice"
-    assert headers["X-NHX-Principal-On-Behalf-Of-Groups"] == "research"
+    make_client.assert_called_once_with(
+        as_service="models",
+        internal=True,
+        on_behalf_of=Principal(id="service-account:creator", groups=["research"], account_id="account-creator"),
+    )
+    scoped_client.create_deployment.assert_awaited()
+    scoped_client.create_deployment_config.assert_awaited()
+    client.create_deployment.assert_not_awaited()
+    scoped_context.__aexit__.assert_awaited_once()
 
 
 def _managed_config(workspace: str, name: str, *, role: str = "server", managed: bool = True) -> DeploymentConfigDTO:
