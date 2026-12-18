@@ -99,7 +99,16 @@ _ID_KEY_RE = re.compile(
     r"correlation_id|x-request-id|uuid)",
     re.IGNORECASE,
 )
-_ISO_TIMESTAMP_NEAR = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+# An ID key immediately before the match (`"trace_id": "<match>`), incl. JSON-escaped quotes.
+_ID_VALUE_PREFIX_RE = re.compile(_ID_KEY_RE.pattern + r"[\\\"']*\s*[:=]\s*[\\\"']*$", re.IGNORECASE)
+_ISO_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?")
+
+
+def _is_metadata_value(context: str, match: re.Match[str]) -> bool:
+    """True when the match itself is an ID value or part of an ISO timestamp."""
+    if _ID_VALUE_PREFIX_RE.search(context[: match.start()]):
+        return True
+    return any(ts.start() < match.end() and match.start() < ts.end() for ts in _ISO_TIMESTAMP_RE.finditer(context))
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -126,15 +135,11 @@ def _guard_ssn(context: str, match: re.Match[str]) -> bool:
     after = context[end : end + 1]
     if before.isdigit() or after.isdigit():
         return False
-    if _ID_KEY_RE.search(context):
-        return False
-    return True
+    return not _is_metadata_value(context, match)
 
 
 def _guard_phone(context: str, match: re.Match[str]) -> bool:
-    if _ID_KEY_RE.search(context):
-        return False
-    if _ISO_TIMESTAMP_NEAR.search(context):
+    if _is_metadata_value(context, match):
         return False
     # Drop if the run is embedded in a longer digit run (Unix epoch shape).
     start, end = match.span()
@@ -320,7 +325,7 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
             ctx_start = max(0, start - CONTEXT_WINDOW)
             ctx_end = min(len(text), end + CONTEXT_WINDOW)
             context = text[ctx_start:ctx_end]
-            local_match = re.search(re.escape(match.group(0)), context)
+            local_match = spec.regex.match(context, start - ctx_start)
             if spec.guard and local_match and not spec.guard(context, local_match):
                 continue
 
