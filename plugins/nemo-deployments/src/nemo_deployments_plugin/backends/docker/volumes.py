@@ -17,6 +17,10 @@ import docker
 logger = logging.getLogger(__name__)
 
 
+class VolumeOwnershipError(RuntimeError):
+    """An existing Docker volume with the expected name belongs to a different owner."""
+
+
 async def create_volume(
     client: docker.DockerClient,
     *,
@@ -30,17 +34,28 @@ async def create_volume(
     vol_name = docker_volume_name(workspace, name)
     labels = volume_identity_labels(workspace, name, resource_scope=resource_scope)
 
-    def _create() -> bool:
-        """Create the volume if missing. Returns True if newly created."""
+    def _create() -> None:
+        """Create the volume if missing; refuse to adopt one this platform scope does not own."""
         from docker.errors import NotFound
 
         try:
             existing = client.volumes.get(vol_name)
             existing.reload()
-            return False
         except NotFound:
             client.volumes.create(name=vol_name, driver=driver, labels=labels)
-            return True
+            return
+        if not init_chmod:
+            return
+        # The Docker volume name is derived from workspace and volume name only, so another
+        # platform instance on the same daemon can hold a volume with this name. Only chmod an
+        # existing volume whose identity labels, including the resource scope, match ours.
+        existing_labels = (existing.attrs or {}).get("Labels") or {}
+        mismatched = sorted(key for key, value in labels.items() if existing_labels.get(key) != value)
+        if mismatched:
+            raise VolumeOwnershipError(
+                f"Docker volume {vol_name} exists but is not owned by this platform scope "
+                f"(label mismatch: {', '.join(mismatched)})"
+            )
 
     def _init_permissions() -> None:
         # Docker named volumes are created root-owned (0755). Run an init
@@ -67,15 +82,23 @@ async def create_volume(
         )
 
     try:
-        created = await asyncio.to_thread(_create)
-        # Only initialize permissions on a fresh create; an already-initialized
-        # volume does not need the init container re-run on every reconcile.
-        if created and init_chmod:
+        await asyncio.to_thread(_create)
+        # Also initialize a volume that already exists: the reconciler calls this only for
+        # PENDING volumes (BOUND ones go through read_volume_status), so an existing one here
+        # may be left over from a controller that stopped before the chmod finished. chmod is
+        # idempotent, so re-running it is safe.
+        if init_chmod:
             await asyncio.to_thread(_init_permissions)
         return VolumeStatusUpdate(status="BOUND", status_message=f"Volume {vol_name} is bound")
+    except VolumeOwnershipError as exc:
+        logger.error("Refusing to adopt volume %s: %s", vol_name, exc)
+        return VolumeStatusUpdate(status="FAILED", status_message=str(exc))
     except Exception as exc:
-        logger.exception("Failed to create volume %s", vol_name)
-        return VolumeStatusUpdate(status="FAILED", status_message=f"Failed to create volume: {exc}")
+        # FAILED is terminal (never re-listed) and fails every deployment that mounts the volume,
+        # so a daemon blip or an init image pull error would need the volume recreated by hand.
+        # Stay PENDING instead: the reconciler retries create, and the chmod is idempotent.
+        logger.warning("Failed to create volume %s; will retry: %s", vol_name, exc)
+        return VolumeStatusUpdate(status="PENDING", status_message=f"Volume setup failed, retrying: {exc}")
 
 
 async def read_volume_status(client: docker.DockerClient, *, workspace: str, name: str) -> VolumeStatusUpdate:

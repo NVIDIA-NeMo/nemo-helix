@@ -49,7 +49,7 @@ spec:
       {{- if and .Values.api.fixVolumeOwnership (eq ( include "nhx-core.localStorageEnabled" . ) "true") }}
       {{- $podSecurityContext := include "nemo-common.podSecurityContext" (dict "global" .Values.podSecurityContext "local" .Values.api.podSecurityContext "globalIds" true) | fromYaml }}
       {{- /* The API container's own runAsUser/runAsGroup win over the pod's, so the files must be owned by those. */}}
-      {{- $containerSecurityContext := include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext) | fromYaml }}
+      {{- $containerSecurityContext := include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext "defaultSeccomp" "RuntimeDefault") | fromYaml }}
       {{- $ownerUser := ternary $podSecurityContext.runAsUser $containerSecurityContext.runAsUser (kindIs "invalid" $containerSecurityContext.runAsUser) }}
       {{- $ownerGroup := ternary $podSecurityContext.runAsGroup $containerSecurityContext.runAsGroup (kindIs "invalid" $containerSecurityContext.runAsGroup) }}
       initContainers:
@@ -79,7 +79,7 @@ spec:
       containers:
         - name: nhx-api
           securityContext:
-            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext) | nindent 12 }}
+            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext "defaultSeccomp" "RuntimeDefault") | nindent 12 }}
           image: {{ include "nhx-api.image" . | quote }}
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
           args:
