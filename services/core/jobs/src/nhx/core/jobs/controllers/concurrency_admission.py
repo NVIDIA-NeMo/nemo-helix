@@ -35,10 +35,9 @@ OVERRIDE_PAGE_SIZE = 1000
 def quota_key(step: HelixJobStepWithContext) -> str | None:
     """The per-user quota, round-robin and metric key: the user a service acts for when the Job carries a grant.
 
-    A Job with ``service_attributes`` was created by a platform service for a user, so it counts against
-    that user, not the service's shared identity; its child Jobs (submitted under the worker's identity)
-    then never share its bucket. Every other step keeps ``principal_id``. Computed from the Job's current
-    auth context on every pass: a PATCH, which drops the grant, moves the Job to its author's bucket.
+    An attempt with ``service_attributes`` counts against the user the platform service acts for.
+    Other steps use ``principal_id``. Editing a Job definition leaves the current attempt in its
+    original bucket.
     """
     context = step.auth_context
     if context is None:

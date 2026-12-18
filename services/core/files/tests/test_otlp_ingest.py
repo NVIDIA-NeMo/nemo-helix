@@ -10,20 +10,24 @@ updated to reflect this. Some older test cases may still use the previous patter
 but are being gradually updated.
 """
 
+from copy import deepcopy
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nhx.common.auth import AuthClient, get_auth_client
 from nhx.common.auth.models import Principal
+from nhx.common.auth.token_claims import ActorClaims, TokenClaims
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
 from nhx.common.entities.client import EntityClient, EntityNotFoundError
 from nhx.common.service.dependencies import get_entity_client, get_nemo_client
 from nhx.core.files.api.v2.otlp.endpoints import router
 from nhx.core.files.app.log_storage import LogEntry, LogStorage, dep_log_storage
-from nhx.core.files.entities import Fileset
+from nhx.core.files.entities import Fileset, JobArtifactOwner, JobLogAttempt
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 from opentelemetry.proto.logs.v1 import logs_pb2
 
@@ -197,6 +201,116 @@ def otlp_request_multiple_logs():
 # ============================================================================
 # Success Cases
 # ============================================================================
+
+
+@pytest.mark.parametrize(
+    ("change", "status_code"),
+    [
+        ("none", 200),
+        ("group_job", 200),
+        ("shared_fileset", 200),
+        ("other_workspace", 403),
+        ("other_fileset", 403),
+        ("replaced_fileset", 403),
+        ("other_folder", 403),
+        ("other_job", 403),
+        ("other_attempt", 403),
+        ("mixed_attempts", 403),
+    ],
+)
+def test_job_log_upload_uses_bound_destination_without_submitter_access(
+    test_client: TestClient,
+    mock_entity_client: AsyncMock,
+    mock_log_storage: AsyncMock,
+    mock_fileset: Fileset,
+    valid_otlp_request: dict,
+    change: str,
+    status_code: int,
+) -> None:
+    job_id = "job-immutable-id"
+    job_name = "test-job-123"
+    attempt_id = "attempt-1"
+    workspace = "test-workspace"
+    fileset_name = "test-logs-fileset"
+    mock_fileset._id = "fileset-immutable-id"
+    job = JobArtifactOwner(
+        name=job_name,
+        workspace=workspace,
+        fileset=fileset_name,
+        fileset_id=mock_fileset.id,
+    )
+    job._id = job_id
+    record_attributes = valid_otlp_request["resourceLogs"][0]["resource"]["attributes"]
+    query = {}
+    request_workspace, request_fileset = workspace, fileset_name
+    match change:
+        case "group_job":
+            job._parent = "job-group"
+            record_attributes[0]["value"]["stringValue"] = job_id
+        case "shared_fileset":
+            job.output_location = fileset_name
+            job.fileset_id = None
+            query = {"artifact_base_path": f"jobs/{job_name}"}
+        case "other_workspace":
+            request_workspace = "other-workspace"
+        case "other_fileset":
+            request_fileset = "other-fileset"
+        case "replaced_fileset":
+            mock_fileset._id = "replacement-fileset-id"
+        case "other_folder":
+            query = {"artifact_base_path": "jobs/another-job"}
+        case "other_job":
+            record_attributes[0]["value"]["stringValue"] = "another-job"
+        case "other_attempt":
+            record_attributes[1]["value"]["stringValue"] = "another-attempt"
+        case "mixed_attempts":
+            other_batch = deepcopy(valid_otlp_request["resourceLogs"][0])
+            other_batch["resource"]["attributes"][1]["value"]["stringValue"] = "another-attempt"
+            valid_otlp_request["resourceLogs"].append(other_batch)
+
+    client_as_files = AsyncMock(spec=EntityClient)
+    client_as_files.get_by_id.side_effect = [JobLogAttempt(workspace=workspace, job=job_id), job]
+    client_as_files.get.return_value = mock_fileset
+    mock_entity_client.as_service.return_value = client_as_files
+
+    token = ResolvedBearerToken(
+        token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN,
+        claims=TokenClaims(
+            subject="former-workspace-member",
+            email=None,
+            groups=[],
+            scopes=[],
+            actor=ActorClaims(subject="verified-job-workload", groups=[]),
+            raw_claims={
+                SERVICE_ATTRIBUTES_CLAIM: {"jobs": {"workspace": workspace}},
+                "nhx_workload_attempt_id": attempt_id,
+            },
+        ),
+    )
+    auth = AuthClient(principal=token.principal, config=AuthConfig(enabled=True), resolved_bearer_token=token)
+    app = test_client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[get_auth_client] = lambda: auth
+
+    def denied_submitter_lookup() -> EntityClient:
+        mock_entity_client.get = AsyncMock(side_effect=AssertionError("Submitter cannot read the fileset"))
+        return mock_entity_client
+
+    app.dependency_overrides[get_entity_client] = denied_submitter_lookup
+    response = test_client.post(
+        f"/v2/workspaces/{request_workspace}/filesets/{request_fileset}/otlp/v1/logs",
+        json=valid_otlp_request,
+        params=query,
+    )
+
+    assert response.status_code == status_code, response.text
+    mock_entity_client.get.assert_not_called()
+    if status_code == 200:
+        mock_entity_client.as_service.assert_called_once_with("files", internal=True)
+        client_as_files.get.assert_awaited_once_with(Fileset, workspace=workspace, name=fileset_name)
+        mock_log_storage.insert_logs.assert_awaited_once()
+    else:
+        mock_log_storage.insert_logs.assert_not_awaited()
 
 
 async def test_upload_otlp_logs_success(test_client, mock_log_storage, valid_otlp_request):

@@ -8,9 +8,10 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { ChatPlaygroundContent } from '@studio/routes/agents/AgentDetailRoute/ChatPlaygroundContent';
 import { mockAgentSessions } from '@studio/tests/util/mockAgentSessions';
-import { act, render, screen, waitFor } from '@studio/tests/util/render';
+import { act, renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
+import { Link } from 'react-router';
 
 const mocks = vi.hoisted(() => ({ createChatCompletion: vi.fn() }));
 
@@ -28,19 +29,36 @@ vi.mock('@nemo/sdk/generated/agents/agent-sessions', async (importOriginal) => {
 });
 
 const renderContent = (props: Partial<ComponentProps<typeof ChatPlaygroundContent>> = {}) =>
-  render(
-    <ChatPlaygroundContent
-      workspace="default"
-      agentName="react-agent"
-      hasHealthyDeployments={false}
-      isDeploymentsLoading={false}
-      isDeploying={false}
-      chatAreaRef={{ current: null }}
-      onDeploy={vi.fn()}
-      canDeploy
-      {...props}
-    />
-  );
+  renderRoute(undefined, {
+    routes: [
+      {
+        path: '/',
+        element: (
+          <>
+            <Link to="/elsewhere">Elsewhere</Link>
+            <ChatPlaygroundContent
+              workspace="default"
+              agentName="react-agent"
+              hasHealthyDeployments={false}
+              isDeploymentsLoading={false}
+              isDeploying={false}
+              chatAreaRef={{ current: null }}
+              onDeploy={vi.fn()}
+              canDeploy
+              {...props}
+            />
+          </>
+        ),
+      },
+      { path: '/elsewhere', element: 'Elsewhere page' },
+    ],
+  });
+
+const isUnloadBlocked = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
 
 const deployment = (status: AgentDeployment['status']) =>
   ({ name: 'react-agent-dep', agent: 'react-agent', status }) as AgentDeployment;
@@ -213,5 +231,41 @@ describe('ChatPlaygroundContent', () => {
 
     await waitFor(() => expect(requests.closed).toEqual(['session-1']));
     await waitFor(() => expect(requests.created).toHaveLength(2));
+  });
+
+  it('asks before leaving while the agent is running', async () => {
+    const user = userEvent.setup({ delay: null });
+    mockAgentSessions();
+    mocks.createChatCompletion.mockReturnValue(new Promise(() => {}));
+    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
+    expect(isUnloadBlocked()).toBe(false);
+
+    await sendMessage(user);
+    await waitFor(() => expect(isUnloadBlocked()).toBe(true));
+    await user.click(screen.getByRole('link', { name: 'Elsewhere' }));
+    expect(await screen.findByText('Leave while the agent is running?')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Stay' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Leave while the agent is running?')).not.toBeInTheDocument()
+    );
+    expect(screen.queryByText('Elsewhere page')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Elsewhere' }));
+    await user.click(await screen.findByRole('button', { name: 'Leave' }));
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
+  });
+
+  it('lets the user leave freely once the agent has answered', async () => {
+    const user = userEvent.setup({ delay: null });
+    mockAgentSessions();
+    mocks.createChatCompletion.mockRejectedValueOnce(new Error('boom'));
+    renderContent({ deployment: fabricDeployment(), hasHealthyDeployments: true });
+
+    await sendMessage(user);
+    await waitFor(() => expect(handleGenericError).toHaveBeenCalled());
+    expect(isUnloadBlocked()).toBe(false);
+    await user.click(screen.getByRole('link', { name: 'Elsewhere' }));
+    expect(await screen.findByText('Elsewhere page')).toBeInTheDocument();
   });
 });

@@ -95,6 +95,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
@@ -130,6 +136,8 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: &cpu-image-secrets
+      AIRE_DOCKERHUB_ACCESS_TOKEN: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
   build-task-images:
     name: Build task images
@@ -141,6 +149,7 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
   build-tooling-images:
     name: Build tooling images
@@ -152,6 +161,7 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
   build-gym-host-image:
     name: Build Gym host image
@@ -163,6 +173,7 @@ jobs:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       image_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || '' }}
       publish: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    secrets: *cpu-image-secrets
 
   kind-cpu-e2e:
     name: Kind CPU e2e
@@ -189,6 +200,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Pre-pull agent E2E image into Kind
         shell: bash
@@ -261,6 +274,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Pre-pull Gym task image
         shell: bash
@@ -348,6 +363,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           install-opensandbox: "true"
           helm-extra-args: -f e2e/k8s/values/gym-sandbox.yaml
 
@@ -424,6 +441,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           helm-extra-args: -f e2e/k8s/values/auth-overlay.yaml
 
       - name: Run customizer auth e2e tests
@@ -488,6 +507,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           helm-extra-args: >-
             -f e2e/k8s/values/builder.yaml
             --set-file builder.devRegistry.password=${{ runner.temp }}/builder-registry-password
@@ -585,6 +606,8 @@ jobs:
           image-tag: ${{ env.NHX_E2E_TAG }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           kind-enable-gateway: "false"
           kind-enable-network-policies: "true"
           wait-for-api: "false"
@@ -651,6 +674,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           kind-worker-nodes: "2"
           install-kai-scheduler: "true"
           helm-extra-args: -f e2e/k8s/values/kai-scheduler.yaml
@@ -716,6 +741,8 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
           kind-enable-gateway: "false"
           kind-enable-network-policies: "true"
           helm-extra-args: -f e2e/k8s/values/network-policies.yaml
@@ -826,6 +853,14 @@ jobs:
           image-tag: ${{ needs.build-api-images.outputs.image_tag }}
           kind-image-pull-token: ${{ github.token }}
           kind-image-pull-user: ${{ github.actor }}
+          dockerhub-username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          dockerhub-token: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
+      - name: Log in to Docker Hub
+        if: matrix.backend == 'compose' && vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Log in to GHCR
         if: matrix.backend == 'compose' && needs.build-api-images.outputs.publish_images == 'true'
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
@@ -927,6 +962,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Run e2e tests
         # Two workers, one services pool per worker (see register_services_pool_items).
         run: make test-e2e PYTEST_EXTRA='-m "not full_e2e" -n 2 --dist loadgroup --durations=25'
@@ -989,6 +1030,12 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Log in to Docker Hub
+        if: vars.AIRE_DOCKERHUB_USERNAME != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          username: ${{ vars.AIRE_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.AIRE_DOCKERHUB_ACCESS_TOKEN }}
       - name: Log in to GHCR
         shell: bash
         env:

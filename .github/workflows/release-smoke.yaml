@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       wheel_version: ${{ steps.resolve.outputs.wheel_version }}
-      wheel_index: ${{ steps.resolve.outputs.wheel_index }}
+      wheel_requirement: ${{ steps.resolve.outputs.wheel_requirement }}
       image_registry: ${{ steps.resolve.outputs.image_registry }}
       image_tag: ${{ steps.resolve.outputs.image_tag }}
       chart_repository: ${{ steps.resolve.outputs.chart_repository }}
@@ -74,7 +74,7 @@ jobs:
     timeout-minutes: 20
     env:
       WHEEL_VERSION: ${{ needs.prepare.outputs.wheel_version }}
-      WHEEL_INDEX: ${{ needs.prepare.outputs.wheel_index }}
+      WHEEL_REQUIREMENT: ${{ needs.prepare.outputs.wheel_requirement }}
       DO_NOT_TRACK: "1"
     steps:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
@@ -89,7 +89,7 @@ jobs:
           UV_TOOL_DIR: ${{ runner.temp }}/smoke-tools
           UV_TOOL_BIN_DIR: ${{ runner.temp }}/smoke-bin
         run: |
-          uv tool install --python "$PYTHON_VERSION" --index "$WHEEL_INDEX" "nemo-helix[all]==$WHEEL_VERSION"
+          uv tool install --python "$PYTHON_VERSION" --default-index https://pypi.org/simple "$WHEEL_REQUIREMENT"
           installed_version=$("$UV_TOOL_DIR/nemo-helix/bin/python" -c 'from importlib.metadata import version; print(version("nemo-helix"))')
           if [[ "$installed_version" != "$WHEEL_VERSION" ]]; then
             echo "::error::Expected nemo-helix $WHEEL_VERSION, installed $installed_version"
@@ -128,7 +128,7 @@ jobs:
           UV_TOOL_DIR: ${{ runner.temp }}/smoke-latest-tools
           UV_TOOL_BIN_DIR: ${{ runner.temp }}/smoke-latest-bin
         run: |
-          uv tool install --python "$PYTHON_VERSION" --index "$WHEEL_INDEX" "nemo-helix[all]"
+          uv tool install --python "$PYTHON_VERSION" --default-index https://pypi.org/simple "nemo-helix[all]"
           "$UV_TOOL_DIR/nemo-helix/bin/python" - <<'PYTHON'
           import os
           import re

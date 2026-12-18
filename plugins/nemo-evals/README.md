@@ -27,6 +27,17 @@ update external service-identity and job-source filters. Existing classes, types
 permissions, and entity kinds retain their names. Older jobs remain stored in the
 core Jobs service but do not appear in lists filtered by the new sources.
 
+For Intake publication, upgrade all Intake instances to support Evaluation
+PATCH with `expected_id` and `metadata_updates` before starting new publishers.
+Drain older publishers that target the same Evaluations, including queued
+retries, or give the new jobs separate Evaluations. Older publishers replace
+the entire metadata dictionary and can erase a newer job link.
+
+An older Intake server rejects the guarded update with HTTP 422. Trials
+remain available, but the publisher logs a warning and skips both the
+durations and the job link. Retrying with an unguarded write could modify
+a different Evaluation. Upgrading does not backfill missing metadata.
+
 ## Linking uploaded run logs to Intake
 
 After uploading a run's logs, you can pass `logs_fileset` directly to
@@ -74,6 +85,29 @@ filesets need no cleanup, and cleanup failures are logged.
 | Dataset job | `nemo.jobs:evals.evaluate` | Scores inline or Fileset-backed datasets |
 | Agent job | `nemo.jobs:evals.agent-evaluate` | Runs or rescores task-driven agent trials |
 | Skill | `nemo.skills:evals` | Publishes the evaluator agent skill |
+
+## Look up a candidate job for an agent evaluation
+
+Anyone who can edit an Intake Evaluation's metadata can change its job
+link. Use the link only as a lookup hint. It cannot prove who published
+the trials or authorize access to a job.
+
+1. Check that `metadata["agent_eval_run_id"]` matches the run you want.
+   Several `evals.agent-evaluate` jobs can publish to one Evaluation.
+2. Fetch `metadata["job_id"]` in the same workspace using your own Jobs API
+   permissions. Confirm the returned job's `id` matches. This ID stays the
+   same across retries, and the API also accepts job names.
+3. Before attributing results, check the job's publication target and compare
+   the trusted attempt's `agent-eval-results` bundle with the trial sessions.
+   Combine `run_id` from `run.json` and each `id` from `trials.jsonl` as
+   `<run_id>:<trial_id>`. If you cannot verify the match independently,
+   treat the association as unverified.
+
+The publisher updates the pair together. A retry can replace the pair,
+and a failed update leaves any previous pair in place. If the run ID
+is missing or differs, the Evaluation has no job link for your run. Local
+runs, dataset runs, and taskset subjobs do not set these fields. Published
+results remain available even if the metadata update fails.
 
 ## Developer setup
 

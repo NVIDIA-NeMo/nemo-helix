@@ -5663,7 +5663,8 @@ paths:
         '404':
           description: Evaluation not found
         '409':
-          description: Attempt to remove a baseline Evaluation from its Experiment
+          description: Evaluation ID or version mismatch, or attempt to remove a baseline
+            membership
         '422':
           description: Validation Error
           content:
@@ -6759,15 +6760,10 @@ paths:
       tags:
       - Sessions
       summary: Delete Session
-      description: 'Soft-delete a session''s current spans and traces, preserving
-        evaluator results and annotations.
+      description: 'Soft-delete a session''s current spans and traces.
 
 
         An evaluation association found before the deletion writes blocks the request.
-
-        Ingestion can continue during deletion. Concurrent telemetry may be deleted,
-
-        and later uploads can recreate the session. Evaluation records are preserved.
 
         Conflicting ownership of a root span''s trace-index key prevents deletion
         of the entire session.'
@@ -6845,6 +6841,44 @@ paths:
             , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
             \ ${response.status}`);\nconsole.log(response.status); // no response\
             \ body\n"
+  /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission:
+    get:
+      tags:
+      - Sessions
+      summary: Get Session Deletion Permission
+      description: 'Check deletion permission without requiring existing telemetry.
+
+
+        This is a UI hint; DELETE still enforces permissions, write scopes, and
+
+        evaluation protection. It remains available during partial-cleanup retries.'
+      operationId: get_session_deletion_permission_apis_intake_v2_workspaces__workspace__sessions__id__deletion_permission_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDeletionPermission'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/intake/v2/workspaces/{workspace}/spans:
     get:
       tags:
@@ -14883,17 +14917,16 @@ components:
           type: string
         service_attributes:
           title: Service Attributes
-          description: 'Facts the creating platform service vouches for, signed into
-            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
-            claim; backends that issue no workload token, such as OpenShell, carry
-            none. With auth on, only a platform service acting for a principal may
-            set them; with auth off, a valid value is ignored. A definition update
-            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
-            that starts afterwards, including later steps of an attempt already running;
-            a step already running keeps receiving tokens with them until it ends.
-            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
-            as a Scoped Access Key''s service_attributes, checked in every mode: an
-            invalid value, such as an empty object, gets 422 even with auth off.'
+          description: Facts the creating platform service vouches for, signed into
+            the initial attempt's workload access tokens under that service's name
+            in the nhx_service_attributes claim. Every step of that attempt keeps
+            them, even if the Job definition or controls change before the step starts.
+            Replacement definitions and reruns do not inherit them. Backends that
+            issue no workload token, such as OpenShell, carry none. With auth on,
+            only a platform service acting for a principal may set them. With auth
+            off, a valid value is ignored. The same limits as a Scoped Access Key's
+            service_attributes apply in every mode. An invalid value, such as an empty
+            object, gets 422 even with auth off.
           nullable: true
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -16410,6 +16443,11 @@ components:
       type: object
     EvaluationPatchRequest:
       properties:
+        expected_id:
+          title: Expected Id
+          description: Reject the patch with 409 if the name now refers to a different
+            Evaluation ID.
+          type: string
         experiment_ids:
           title: Experiment Ids
           description: Replace the Experiments this Evaluation belongs to. Must be
@@ -16426,7 +16464,14 @@ components:
           format: uri
         metadata:
           title: Metadata
-          description: Free-form producer metadata.
+          description: Replace all producer metadata. Null clears it.
+          additionalProperties:
+            type: string
+          type: object
+        metadata_updates:
+          title: Metadata Updates
+          description: Set only these metadata keys, preserving other keys. Cannot
+            be combined with metadata.
           additionalProperties:
             type: string
           type: object
@@ -20212,6 +20257,14 @@ components:
       type: object
     HelixSecretAccessResponse:
       properties:
+        id:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Id
+          description: The ID of the secret whose value this is. A secret deleted
+            and created again under the same name gets a new ID. Null for the platform's
+            default NGC API key, which is read from the environment.
         name:
           type: string
           title: Name
@@ -20226,6 +20279,7 @@ components:
           description: The payload of the secret
       type: object
       required:
+      - id
       - name
       - workspace
       - value
@@ -25416,6 +25470,17 @@ components:
       title: Session
       description: Aggregate telemetry for one Intake session; does not include traces
         or span payloads.
+    SessionDeletionPermission:
+      properties:
+        allowed:
+          type: boolean
+          title: Allowed
+      type: object
+      required:
+      - allowed
+      title: SessionDeletionPermission
+      description: Permission hint for session deletion; write scopes and protection
+        are checked on DELETE.
     SingleCallConfig:
       properties:
         enabled:

@@ -3,12 +3,12 @@
 
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
 import type { DatasetQualityReport } from '@nemo/common/src/utils/datasetQuality';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import {
   Flex,
-  Grid,
+  RadioGroupInput,
+  RadioGroupItem,
   RadioGroupRoot,
   Spinner,
   Stack,
@@ -105,21 +105,24 @@ export const CustomFilesetForm: FC<CustomFilesetFormProps> = ({
             name="purpose"
             render={({ field }) => (
               <RadioGroupRoot
+                kind="tile"
                 name={field.name}
-                className="w-full"
                 value={field.value}
                 onValueChange={(value) => field.onChange(value as FilesetPurpose)}
               >
-                <Grid gap="density-md" cols={1}>
-                  {PURPOSE_OPTIONS.map((option) => (
-                    <RadioCard
-                      key={option.value}
-                      value={option.value}
-                      label={option.label}
-                      description={option.description}
-                    />
-                  ))}
-                </Grid>
+                {PURPOSE_OPTIONS.map((option) => (
+                  <RadioGroupItem key={option.value}>
+                    <Stack gap="density-xs">
+                      <Flex align="center" gap="2">
+                        <RadioGroupInput value={option.value} />
+                        <Text kind="body/bold/lg">{option.label}</Text>
+                      </Flex>
+                      <Text kind="body/regular/md" color="secondary" className="pl-6">
+                        {option.description}
+                      </Text>
+                    </Stack>
+                  </RadioGroupItem>
+                ))}
               </RadioGroupRoot>
             )}
           />

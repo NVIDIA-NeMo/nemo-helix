@@ -21,9 +21,16 @@ export const Breadcrumbs: FC = () => {
       allItems.push(WORKSPACE_BREADCRUMB_ITEM);
     }
     return allItems.concat(
-      breadcrumbs.map(({ href = '#', slotLabel, preserveQuery }) => ({
-        children: <Link to={preserveQuery ? href : pathnameOnly(href)}>{slotLabel}</Link>,
-      }))
+      breadcrumbs.map(({ href, slotLabel, preserveQuery }, index) => {
+        // The last item is the current page (KUI marks it aria-current="page"), so it is a label even when it has an href.
+        const isCurrentPage = index === breadcrumbs.length - 1;
+        if (isCurrentPage || !href) {
+          return { children: slotLabel };
+        }
+        return {
+          children: <Link to={preserveQuery ? href : pathnameOnly(href)}>{slotLabel}</Link>,
+        };
+      })
     );
   }, [breadcrumbs, workspace]);
 

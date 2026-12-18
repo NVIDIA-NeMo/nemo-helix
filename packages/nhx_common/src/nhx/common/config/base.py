@@ -102,6 +102,14 @@ class OIDCPublicClientConfig(_NestedAuthConfig):
     device_authorization_requires_device_id: bool = False
     device_authorization_display_name: str | None = None
     device_token_request_includes_scope: bool = True
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_broker_token_endpoint(self) -> Self:
@@ -123,6 +131,14 @@ class OIDCConfidentialClientConfig(_NestedAuthConfig):
     bearer_token_source: OIDCTokenSource = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
 
     @field_validator("token_endpoint")
     @classmethod

@@ -5,8 +5,22 @@ SPDX-License-Identifier: Apache-2.0
 
 {{- if and .Values.api.enabled .Values.networkPolicies.enabled .Values.networkPolicies.api.enabled }}
 {{- $api := .Values.networkPolicies.api -}}
-{{- $modelPullers := $api.modelPullers | default (dict "enabled" true) -}}
-{{- $modelAdapters := $api.modelAdapters | default (dict "enabled" true) -}}
+{{- $workloadAuth := include "nemo-helix.workloadIdentityEnabled" . -}}
+{{- $envoyRule := $api.envoyProxy | default (dict "enabled" true) -}}
+{{- $envoyAllowed := and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled (ternary $envoyRule.enabled true (kindIs "bool" $envoyRule.enabled)) -}}
+{{- $managedJobs := $api.managedJobs | default dict -}}
+{{- $managedJobsAllowed := include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $managedJobs.enabled "workloadAuth" $workloadAuth) -}}
+{{- $modelPullers := $api.modelPullers | default dict -}}
+{{- $modelPullersAllowed := include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $modelPullers.enabled "workloadAuth" $workloadAuth) -}}
+{{- $modelAdapters := $api.modelAdapters | default dict -}}
+{{- $modelAdaptersAllowed := include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $modelAdapters.enabled "workloadAuth" $workloadAuth) -}}
+{{- $deployedAgents := $api.deployedAgents | default dict -}}
+{{- $deployedAgentsAllowed := include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $deployedAgents.enabled "workloadAuth" $workloadAuth) -}}
+{{- $builderSteps := $api.builderSteps | default dict -}}
+{{- $builderStepsAllowed := and .Values.builder.enabled (include "nemo-helix.resolveWorkloadDirectApiEnabled" (dict "explicit" $builderSteps.enabled "workloadAuth" $workloadAuth)) -}}
+{{- $jobsNamespaces := include "nemo-helix.networkPolicies.jobsNamespaces" . | fromYamlArray -}}
+{{- $deploymentNamespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" ((.Values.networkPolicies.deployments | default dict).extraNamespaces)) | fromYamlArray -}}
+{{- $apiPort := default .Values.api.service.port $api.port -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -21,7 +35,7 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-  {{- if or $api.sameReleasePods.enabled $api.managedJobs.enabled $modelPullers.enabled $modelAdapters.enabled $api.extraIngress .Values.builder.enabled }}
+  {{- if or $api.sameReleasePods.enabled $envoyAllowed $managedJobsAllowed $modelPullersAllowed $modelAdaptersAllowed $deployedAgentsAllowed $builderStepsAllowed $api.extraIngress }}
   ingress:
     {{- if $api.sameReleasePods.enabled }}
     - from:
@@ -30,51 +44,124 @@ spec:
               {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $api.port }}
+          port: {{ $apiPort }}
     {{- end }}
-    {{- if $api.managedJobs.enabled }}
+    {{- if $envoyAllowed }}
     - from:
         - podSelector:
-            {{- toYaml $api.managedJobs.podSelector | nindent 12 }}
+            matchLabels:
+              app.kubernetes.io/component: nhx-envoy
+              {{- include "nemo-helix.selectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $api.port }}
+          port: {{ $apiPort }}
     {{- end }}
-    {{- if $modelPullers.enabled }}
-    # Models-controller weight pullers need the Files API but lack Helm release labels.
-    # A podSelector alone restricts this allowance to the API policy's namespace.
+    {{- if $managedJobsAllowed }}
     - from:
+        {{- range $ns := $jobsNamespaces }}
+        {{- if eq $ns $.Release.Namespace }}
+        - podSelector:
+            {{- toYaml $managedJobs.podSelector | nindent 12 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            {{- toYaml $managedJobs.podSelector | nindent 12 }}
+        {{- end }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $apiPort }}
+    {{- end }}
+    {{- if $modelPullersAllowed }}
+    # Models-controller weight pullers need the Files API but lack Helm release labels.
+    # A podSelector alone restricts the release-namespace allowance to the API policy's namespace.
+    - from:
+        {{- range $ns := $deploymentNamespaces }}
+        {{- if eq $ns $.Release.Namespace }}
         - podSelector:
             matchLabels:
               nhx.nvidia.com/managed-by: models-controller
               nhx.nvidia.com/models-role: puller
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            matchLabels:
+              nhx.nvidia.com/managed-by: models-controller
+              nhx.nvidia.com/models-role: puller
+        {{- end }}
+        {{- end }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $api.port }}
+          port: {{ $apiPort }}
     {{- end }}
-    {{- if $modelAdapters.enabled }}
+    {{- if $modelAdaptersAllowed }}
     # LoRA sidecars use the Models and Files APIs from the serving pod.
     - from:
+        {{- range $ns := $deploymentNamespaces }}
+        {{- if eq $ns $.Release.Namespace }}
         - podSelector:
             matchLabels:
               nhx.nvidia.com/managed-by: models-controller
               nhx.nvidia.com/models-role: server
               nhx.nvidia.com/lora-adapters: "true"
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            matchLabels:
+              nhx.nvidia.com/managed-by: models-controller
+              nhx.nvidia.com/models-role: server
+              nhx.nvidia.com/lora-adapters: "true"
+        {{- end }}
+        {{- end }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $api.port }}
+          port: {{ $apiPort }}
     {{- end }}
-    {{- if .Values.builder.enabled }}
+    {{- if $deployedAgentsAllowed }}
+    # Deployed agents (NAT/Fabric) call the Platform API; scoping on nemo.agents/deployment
+    # keeps plain model servers and sandbox pods excluded from direct API ingress.
+    - from:
+        {{- range $ns := $deploymentNamespaces }}
+        {{- if eq $ns $.Release.Namespace }}
+        - podSelector:
+            matchLabels:
+              managed-by: nemo-deployments
+            matchExpressions:
+              - key: nemo.agents/deployment
+                operator: Exists
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            matchLabels:
+              managed-by: nemo-deployments
+            matchExpressions:
+              - key: nemo.agents/deployment
+                operator: Exists
+        {{- end }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $apiPort }}
+    {{- end }}
+    {{- if $builderStepsAllowed }}
     # The build steps, which run in the build namespace.
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ include "nemo-helix.builder.namespace" . }}
           podSelector:
-            {{- toYaml $api.managedJobs.podSelector | nindent 12 }}
+            {{- toYaml $managedJobs.podSelector | nindent 12 }}
       ports:
         - protocol: TCP
-          port: {{ default .Values.api.service.port $api.port }}
+          port: {{ $apiPort }}
     {{- end }}
     {{- with $api.extraIngress }}
     {{- toYaml . | nindent 4 }}

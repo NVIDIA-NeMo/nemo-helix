@@ -54,6 +54,17 @@ async def test_a_recreated_secret_gets_a_new_id_and_rotation_keeps_it(test_clien
     assert recreated["id"] != created["id"]
 
 
+async def test_access_returns_the_id_of_the_secret_it_read(test_client):
+    """A job launcher checks this ID against the one its step was authorized with, in the same request as the value."""
+    base = "/apis/secrets/v2/workspaces/default/secrets"
+    created = test_client.post(base, json={"name": "read-with-id", "value": "v1"}).json()
+
+    access = test_client.get(f"{base}/read-with-id/access").json()
+
+    assert access["id"] == created["id"]
+    assert access["value"] == "v1"
+
+
 async def test_create_and_list_secrets(test_client):
     secret_name_1 = "test-secret-1"
     secret_name_2 = "test-secret-2"

@@ -184,7 +184,7 @@ Empty required fields, invalid values, and duplicate or invalid names are all ca
 
 ### Person Sampler prerequisites
 
-The **Person** sampler draws people from a Nemotron Personas dataset for the column's **Locale**. If you leave **Locale** empty, Data Designer uses `en_US`. Supported locales are `en_US`, `en_GB`, `en_IN`, `en_SG`, `de_DE`, `fr_FR`, `hi_Deva_IN`, `hi_Latn_IN`, `ja_JP`, `ko_KR`, and `pt_BR`. For any other locale, the config pane warns that no Nemotron Personas dataset exists for it.
+The **Person** sampler draws people from a Nemotron Personas dataset for the column's **Locale**. If you leave **Locale** empty, Data Designer uses `en_US`. Supported locales are `en_US`, `en_GB`, `en_IN`, `en_SG`, `de_DE`, `es_SV`, `fr_FR`, `hi_Deva_IN`, `hi_Latn_IN`, `ja_JP`, `ko_KR`, `pt_BR`, and `vi_VN`. For any other locale, the config pane warns that no Nemotron Personas dataset exists for it.
 
 Each locale's dataset must be registered once, as the `system/nemotron-personas-dataset-<locale>` fileset. For example, `en_US` uses `system/nemotron-personas-dataset-en_us`. The fileset lives in the `system` workspace, so a single registration serves every workspace on the platform. When the dataset for the selected locale is missing, the config pane shows a warning such as **Nemotron Personas for en_US isn't set up**. To register it:
 

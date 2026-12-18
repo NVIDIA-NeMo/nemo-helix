@@ -469,6 +469,7 @@ async def test_get_reads_stored_state_without_plan_or_source_resolution(
         result_state=ResultState.READY,
         cancel_requested_at=NOW,
         error="execution expired",
+        frozen_tasks_digest="d" * 64,
         idempotency_key="original-key",
     )
     find = AsyncMock(wraps=run_store.find)
@@ -480,6 +481,7 @@ async def test_get_reads_stored_state_without_plan_or_source_resolution(
         "run_id": "run-selected",
         "workspace": "default",
         "taskset_ref": "default/suite#" + "a" * 64,
+        "frozen_tasks_digest": "d" * 64,
         "phase": "expired",
         "result_state": "ready",
         "accepted_at": "2026-10-14T12:00:00Z",

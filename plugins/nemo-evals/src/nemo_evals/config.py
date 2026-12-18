@@ -552,6 +552,13 @@ class EvaluatorConfig(NemoConfig):
         "`work` directories. The `sandbox-backend` provider copies these in rather than mounting them, so on a "
         "sandbox whose image filesystem is read-only, set this to a writable directory such as `/workspace/job`.",
     )
+    sandbox_rollout_protocol: Literal["sync", "async"] = Field(
+        default="sync",
+        description="How a sandboxed Gym job sends rollouts to its Gym host. `sync` holds one request open per "
+        "chunk until it finishes. `async` submits each chunk under an id and collects its results in short "
+        "requests, so a dropped connection costs a retry instead of the chunk; it needs a Gym host image that "
+        "supports it.",
+    )
     sandbox_runtime_image: str | None = Field(
         default=None,
         description="Optional fully qualified image for the sandboxed Gym host. When unset, the deployment "
