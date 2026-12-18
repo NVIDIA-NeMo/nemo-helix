@@ -155,6 +155,7 @@ class BrokerClient:
     authorization_scopes: str
     bearer_token_source: OIDCTokenSource
     client_secret_env_var: str | None = None
+    refresh_token_includes_scope: bool = False
 
 
 def _require_confidential() -> OIDCConfidentialClientConfig:
@@ -189,6 +190,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
             redirect_uri=f"{advertised_base_url}/apis/auth/v2/login/callback",
             authorization_scopes=build_effective_scope(public.default_scopes, public.scope_prefix),
             bearer_token_source=public.bearer_token_source,
+            refresh_token_includes_scope=public.refresh_token_includes_scope,
         )
 
     confidential = _require_confidential()
@@ -202,6 +204,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
         authorization_scopes=build_effective_scope(confidential.default_scopes, confidential.scope_prefix),
         bearer_token_source=confidential.bearer_token_source,
         client_secret_env_var=confidential.client_secret_env_var,
+        refresh_token_includes_scope=confidential.refresh_token_includes_scope,
     )
 
 
@@ -319,7 +322,9 @@ async def _provider_grant_metadata(
     if expiry <= now:
         raise HTTPException(status_code=401, detail="Identity provider access token has expired")
     scopes = claims.scopes
+    provider_scopes: list[str] = []
     if "scope" in tokens:
+        provider_scopes = scopes_from_claim(tokens.get("scope"))
         reported = _provider_response_scopes(tokens)
         if scopes or {"scope", "scp"}.intersection(claims.raw_claims):
             reported_set = set(reported)
@@ -333,7 +338,10 @@ async def _provider_grant_metadata(
             scopes = reconciled
         else:
             scopes = reported
-    return {"provider_grant_expires_at": expiry, "scopes": scopes}
+    metadata: dict[str, object] = {"provider_grant_expires_at": expiry, "scopes": scopes}
+    if provider_scopes:
+        metadata["provider_scopes"] = provider_scopes
+    return metadata
 
 
 def _provider_response_scopes(tokens: dict[str, object]) -> list[str]:
@@ -999,6 +1007,9 @@ async def _dropped_api_scope_restriction(previous_scopes: list[str], renewed_sco
     )
 
 
+_STANDARD_OIDC_REFRESH_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
+
+
 def _refresh_scope_name(scope: str, prefix: str | None) -> str:
     """Return the unqualified scope name used for ``area:action`` matching."""
     short = strip_scope_prefix(scope, prefix)
@@ -1012,21 +1023,36 @@ def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord
 
     Multi-resource v2.0 providers such as Microsoft Entra ID require ``scope`` on
     refresh requests to target the configured API audience and rotate refresh
-    tokens (``offline_access``). Keep protocol scopes and resource selectors from
-    ``client.authorization_scopes`` while filtering ``area:action`` API scopes to
-    those already authorized on the session.
+    tokens (``offline_access``). Keep standard OIDC protocol scopes and
+    ``.default`` resource selectors from ``client.authorization_scopes``, filter
+    ``area:action`` API scopes to those already authorized on the session, and
+    filter other non-standard scopes against the scopes the provider reported
+    granting when available.
     """
     configured_scopes = client.authorization_scopes.split()
     if not configured_scopes:
         return ""
     granted_scopes = set(scopes_from_claim(record.public_metadata.get("scopes")))
-    if not granted_scopes:
-        return " ".join(configured_scopes)
+    raw_provider_scopes = scopes_from_claim(record.public_metadata.get("provider_scopes"))
+    provider_scopes = set(raw_provider_scopes)
     prefix = get_auth_config().oidc.effective_scope_prefix
+    provider_stripped = {strip_scope_prefix(scope, prefix) for scope in raw_provider_scopes}
     requested: list[str] = []
     for scope in configured_scopes:
         short = _refresh_scope_name(scope, prefix)
-        if scope_family(short) is not None and scope not in granted_scopes and short not in granted_scopes:
+        if scope_family(short) is not None:
+            if granted_scopes and scope not in granted_scopes and short not in granted_scopes:
+                continue
+            requested.append(scope)
+            continue
+        if scope in _STANDARD_OIDC_REFRESH_SCOPES or short == ".default":
+            requested.append(scope)
+            continue
+        if provider_scopes and (
+            scope not in provider_scopes
+            and short not in provider_scopes
+            and strip_scope_prefix(scope, prefix) not in provider_stripped
+        ):
             continue
         requested.append(scope)
     return " ".join(requested)
@@ -1039,9 +1065,10 @@ async def _renew_provider_grant(
     if not isinstance(provider_refresh, str) or not provider_refresh:
         raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable")
     form: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": provider_refresh}
-    refresh_scope = _refresh_request_scope(client, record)
-    if refresh_scope:
-        form["scope"] = refresh_scope
+    if client.refresh_token_includes_scope:
+        refresh_scope = _refresh_request_scope(client, record)
+        if refresh_scope:
+            form["scope"] = refresh_scope
     provider_request = _prepare_token_request(client, form)
     record = await _claim_provider_refresh(record, credential_store)
     # The version check fences off workers whose claim expired before they sent a request.
