@@ -140,6 +140,7 @@ COMPONENT_VENV_DIRNAME = ".venv"
 COMPONENT_VENV_ROOT_SUBDIR = "gym_venvs"
 UV_CACHE_FALLBACK_PREFIX = "uv_cache-"
 UV_OFFLINE_ENV_KEY = "UV_OFFLINE"
+UV_NO_VERIFY_HASHES_ENV_KEY = "UV_NO_VERIFY_HASHES"
 #: Set by an evaluation that wants each failed rollout back as Gym's failure row (``_ng_failure_class`` and
 #: the ``_ng_failure_*`` fields) instead of an error that fails every rollout in the batch. Off unless
 #: set: GRPO shares this host, and its consumers haven't been checked against failure rows.
@@ -796,6 +797,13 @@ def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_pat
         )
     else:
         os.environ[UV_OFFLINE_ENV_KEY] = "1"
+
+    # Gym installs each server from the pools with its lock exported as hash-pinned requirements. Offline,
+    # the pools cannot satisfy those hashes: a wheel built from a source-only pin (antlr4-python3-runtime)
+    # has a hash the lock never saw, and for a hash it does know, uv picks the warm cache's index entry
+    # and then cannot download it. The pools ship in this environment package, so trust them instead.
+    if server_wheelhouse is not None and os.environ[UV_OFFLINE_ENV_KEY].strip().lower() in {"1", "true", "yes"}:
+        os.environ.setdefault(UV_NO_VERIFY_HASHES_ENV_KEY, "1")
 
     # Gym starts agent and resource servers as child Python processes. Prepend the wheel target so
     # those processes can import the environment's vendored dependencies.
