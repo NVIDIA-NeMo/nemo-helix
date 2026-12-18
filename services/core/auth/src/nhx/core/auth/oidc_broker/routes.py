@@ -1007,7 +1007,9 @@ async def _dropped_api_scope_restriction(previous_scopes: list[str], renewed_sco
     )
 
 
-_STANDARD_OIDC_REFRESH_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
+_ALWAYS_PRESERVED_REFRESH_SCOPES = frozenset({"openid", "offline_access"})
+_OIDC_IDENTITY_REFRESH_SCOPES = frozenset({"profile", "email"})
+_OIDC_PROTOCOL_REPORT_SCOPES = _OIDC_IDENTITY_REFRESH_SCOPES | {"openid"}
 
 
 def _refresh_scope_name(scope: str, prefix: str | None) -> str:
@@ -1023,11 +1025,12 @@ def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord
 
     Multi-resource v2.0 providers such as Microsoft Entra ID require ``scope`` on
     refresh requests to target the configured API audience and rotate refresh
-    tokens (``offline_access``). Keep standard OIDC protocol scopes and
+    tokens (``offline_access``). Preserve ``openid``, ``offline_access``, and
     ``.default`` resource selectors from ``client.authorization_scopes``, filter
-    ``area:action`` API scopes to those already authorized on the session, and
-    filter other non-standard scopes against the scopes the provider reported
-    granting when available.
+    ``area:action`` API scopes to those already authorized on the session, filter
+    ``profile``/``email`` against provider-reported scopes when the provider
+    reports OIDC protocol scopes, and filter other non-standard scopes against
+    provider-reported scopes when available.
     """
     configured_scopes = client.authorization_scopes.split()
     if not configured_scopes:
@@ -1035,6 +1038,7 @@ def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord
     granted_scopes = set(scopes_from_claim(record.public_metadata.get("scopes")))
     raw_provider_scopes = scopes_from_claim(record.public_metadata.get("provider_scopes"))
     provider_scopes = set(raw_provider_scopes)
+    provider_reports_oidc_scopes = bool(provider_scopes.intersection(_OIDC_PROTOCOL_REPORT_SCOPES))
     prefix = get_auth_config().oidc.effective_scope_prefix
     provider_stripped = {strip_scope_prefix(scope, prefix) for scope in raw_provider_scopes}
     requested: list[str] = []
@@ -1045,7 +1049,12 @@ def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord
                 continue
             requested.append(scope)
             continue
-        if scope in _STANDARD_OIDC_REFRESH_SCOPES or short == ".default":
+        if scope in _ALWAYS_PRESERVED_REFRESH_SCOPES or short == ".default":
+            requested.append(scope)
+            continue
+        if scope in _OIDC_IDENTITY_REFRESH_SCOPES:
+            if provider_reports_oidc_scopes and scope not in provider_scopes:
+                continue
             requested.append(scope)
             continue
         if provider_scopes and (

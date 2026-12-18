@@ -2162,6 +2162,22 @@ def test_broker_redirects_advertise_302_location_responses(broker_app) -> None:
             "api://nemo-helix/access_as_user openid profile email offline_access",
             id="keeps-granted-custom-scope-and-drops-ungranted-custom-scope",
         ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read openid profile email offline_access",
+            ["platform:read"],
+            ["openid", "email", "api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid email offline_access",
+            id="drops-ungranted-profile-when-provider-reports-oidc-scopes",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read openid profile email offline_access",
+            ["platform:read"],
+            ["api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="preserves-oidc-scopes-when-provider-report-omits-protocol-scopes",
+        ),
     ],
 )
 @pytest.mark.asyncio
