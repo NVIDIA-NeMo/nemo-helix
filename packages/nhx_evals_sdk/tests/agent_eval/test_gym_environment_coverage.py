@@ -244,6 +244,16 @@ CASES: tuple[GymEnvironmentCase, ...] = (
         answer_format=lambda letter: f"\\boxed{{{letter}}}",
     ),
     GymEnvironmentCase(
+        resources_server="mcqa",
+        category="bundled",
+        rationale="Exercise single_agent_turn_legacy alongside the baseline's generated legacy relay.",
+        agent="mcqa_simple_agent",
+        agent_config="resources_servers/mcqa/configs/mcqa.yaml",
+        bind_resources_server=False,
+        answer_key="expected_answer",
+        answer_format=lambda letter: f"\\boxed{{{letter}}}",
+    ),
+    GymEnvironmentCase(
         resources_server="gpqa_diamond",
         category="tiny",
         rationale=(
@@ -586,6 +596,12 @@ async def test_gym_environment_runs_end_to_end(case: GymEnvironmentCase, tmp_pat
 
     failed = [trial for trial in result.trials if trial.status is not AgentEvalTrialStatus.COMPLETED]
     assert not failed, f"{case.resources_server}: trials did not complete: {[(t.task_id, t.status) for t in failed]}"
+
+    if case.resources_server == "mcqa":
+        # Both routes can score the same answer. Check which agent actually handled the row.
+        for trial in result.trials:
+            assert trial.output is not None
+            assert trial.output.metadata["agent_ref"]["name"] == case.agent
 
     assert runner.runner_info().name == "gym"
     assert result.scores, f"{case.resources_server}: no metric scores were produced"

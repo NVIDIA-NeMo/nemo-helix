@@ -22,6 +22,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from nhx_evals_sdk.agent_eval.runtimes.gym import (
     GymAgentTaskRunner,
@@ -1512,6 +1513,19 @@ def _config(**kwargs: Any) -> GymRuntimeConfig:
     return GymRuntimeConfig(agent="simple_agent", agent_config="cfg.yaml", resources_server="mcqa", **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("key", "value"), [("count_failure_classes_as_zero", ["agent_error"]), ("count_missing_rollouts_as_zero", True)]
+)
+def test_rejects_aggregate_only_scoring_options(key, value) -> None:
+    with pytest.raises(ValueError, match=key):
+        _config(hydra_params={key: value})
+
+
+def test_allows_disabled_aggregate_options() -> None:
+    params = {"count_failure_classes_as_zero": [], "count_missing_rollouts_as_zero": False}
+    assert _config(hydra_params=params).hydra_params == params
+
+
 def test_selection_without_resources_server(tmp_path: Path) -> None:
     config = GymRuntimeConfig(agent="self_scoring", agent_config="self_scoring.yaml")
     args = selection_args(config, tmp_path)
@@ -2413,19 +2427,66 @@ async def test_collection_failure_points_at_the_server_log_too(tmp_path: Path) -
     assert str(tmp_path / "gym_eval.stdout.log") in message
 
 
+def test_bound_head_ignores_component_ports_and_incomplete_startup() -> None:
+    component = "(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)\n"
+    ready = "All 1 / 1 servers ready!\n"
+    head = "INFO:     Uvicorn running on http://0.0.0.0:14016 (Press CTRL+C to quit)\n"
+    assert gym_process.bound_head(head + component) is None
+    with pytest.raises(RuntimeError, match="head server address"):
+        gym_process.bound_head(component + ready)
+    assert gym_process.bound_head(head + component + ready) == ("127.0.0.1", 14016)
+
+
 @pytest.mark.asyncio
-async def test_two_step_uses_the_same_selection_for_all_commands(
+async def test_head_probe_is_bounded_by_startup_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.gym import runtime as gym_runtime
+
+    async def stalled_probe(host: str, port: int) -> bool:
+        await asyncio.sleep(10)
+        return True
+
+    monkeypatch.setattr(gym_runtime, "head_ready", stalled_probe)
+    env_log = tmp_path / "gym_env.log"
+    env_log.write_text(
+        "INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)\nAll 1 / 1 servers ready!\n"
+    )
+    runner = GymAgentTaskRunner(config=_config(startup_timeout_s=0.1))
+    proc = await asyncio.create_subprocess_exec("sleep", "30")
+    try:
+        with pytest.raises(TimeoutError, match="14016.*readyz"):
+            await runner._wait_for_servers(env_log, proc, asyncio.create_task(asyncio.sleep(0)))
+    finally:
+        proc.terminate()
+        await proc.wait()
+
+
+@pytest.mark.asyncio
+async def test_two_step_waits_for_model_readiness_and_collects_on_the_bound_port(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = _config(hydra_params={"mcqa": {"port": 8123}}, startup_timeout_s=10, shutdown_grace_s=1)
+    config = _config(
+        hydra_params={"mcqa": {"port": 8123}, "head_server": {"port": 11000}}, startup_timeout_s=10, shutdown_grace_s=1
+    )
     gym = tmp_path / "gym"
     invocations = tmp_path / "invocations.jsonl"
+    responses = iter([httpx.Response(503, json={"status": "starting"}), httpx.Response(200, json={"status": "ok"})])
+
+    def probe(request: httpx.Request) -> httpx.Response:
+        with invocations.open("a") as log:
+            log.write(json.dumps(str(request.url)) + "\n")
+        return next(responses)
+
+    monkeypatch.setattr(
+        gym_process, "AsyncClient", lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(probe), **kw)
+    )
     gym.write_text(
         "#!/usr/bin/env python3\n"
         "import json, pathlib, sys, time\n"
         f"with pathlib.Path({str(invocations)!r}).open('a') as log:\n"
         "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "if sys.argv[1:3] == ['env', 'start']:\n"
+        "    print('INFO:     Uvicorn running on http://127.0.0.1:14016 (Press CTRL+C to quit)')\n"
+        "    print('(mcqa) INFO:     Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)')\n"
         "    print('All 1 / 1 servers ready!', flush=True)\n"
         "    time.sleep(60)\n",
         encoding="utf-8",
@@ -2435,12 +2496,16 @@ async def test_two_step_uses_the_same_selection_for_all_commands(
 
     await GymAgentTaskRunner(config=config)._run_two_step(tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path, {})
 
-    validate, start, collect = [json.loads(line) for line in invocations.read_text(encoding="utf-8").splitlines()]
+    validate, start, first, second, collect = [json.loads(line) for line in invocations.read_text().splitlines()]
+    assert first == second == "http://127.0.0.1:14016/readyz"
     assert validate[:2] == ["env", "validate"]
     assert start[:2] == ["env", "start"]
     assert collect[:3] == ["eval", "run", "--no-serve"]
+    assert collect[collect.index("--agent") + 1] == config.agent
     selection = selection_args(config, tmp_path)
-    assert validate[2:] == start[2:] == collect[-len(selection) :] == selection
+    assert validate[2:] == start[2:] == selection
+    selection.remove("++head_server.port=11000")
+    assert collect[collect.index("--config") :] == [*selection, "++head_server.port=14016"]
 
 
 @pytest.mark.asyncio
