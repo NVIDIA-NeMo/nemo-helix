@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
 from nhx.common.auth.workload_tokens import issue_service_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
-from nhx.common.observability.otel import otel_headers_context
+from nhx.common.observability.otel import INTERNAL_REQUEST_HEADER, otel_headers_context
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.service import AuthService
 from nhx.platform_runner import server
@@ -102,7 +102,10 @@ def test_instrumented_direct_runner_logs_allowed_and_rejected_requests_as_extern
 
     @app.get(path)
     async def echo(request: Request):
-        return [request.headers.get("x-nhx-internal"), (otel_headers_context.get() or {}).get("x-nhx-internal")]
+        return [
+            request.headers.get(INTERNAL_REQUEST_HEADER),
+            (otel_headers_context.get() or {}).get(INTERNAL_REQUEST_HEADER),
+        ]
 
     client = TestClient(app)
     with caplog.at_level(logging.INFO, logger="nhx.request"):
