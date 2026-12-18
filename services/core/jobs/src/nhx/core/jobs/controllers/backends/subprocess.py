@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import datetime
 import json
 import logging
@@ -63,6 +62,7 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     start_log_capture,
     task_access_token_refresh_interval,
 )
+from nhx.core.jobs.controllers.backends.workload_tokens import step_service_attributes
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
@@ -227,7 +227,7 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             )
 
         # One copy of the step's grant for the first mint and every refresh.
-        service_attributes = _service_attributes(step)
+        service_attributes = step_service_attributes(step)
         env, task_id, work_dir, log_path, persistent_dir = self._prepare_runtime(step, service_attributes)
         command = self._build_command(executor_config, env.get("VIRTUAL_ENV"))
         log_extra = {
@@ -628,7 +628,6 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 NEMO_JOB_SECRETS_ENVVAR: self.get_secrets_environment_variable_for_injection(step),
             }
         )
-        env.update(otlp_logs_endpoint.to_env())
 
         if spec and spec.environment:
             for envvar in spec.environment:
@@ -658,6 +657,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
         inject_secret_env_vars(env)
+        # The controller sends authenticated log batches here. Step env and secrets must not select the destination.
+        env.update(otlp_logs_endpoint.to_env())
         # The Job and attempt come from the step: its environment, applied above, can set NEMO_JOB_UID.
         inject_subprocess_task_auth(
             env,
@@ -860,8 +861,3 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if len(text) <= max_chars:
             return text
         return text[-max_chars:]
-
-
-def _service_attributes(step: HelixJobStepWithContext) -> ServiceAttributes:
-    """The step's grant, from the auth context the controller built the step with."""
-    return copy.deepcopy(step.auth_context.service_attributes) if step.auth_context is not None else {}

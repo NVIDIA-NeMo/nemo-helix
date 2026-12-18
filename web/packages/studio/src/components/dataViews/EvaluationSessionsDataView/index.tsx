@@ -141,14 +141,14 @@ export const EvaluationSessionsDataView: FC<EvaluationSessionsDataViewProps> = (
       ...(sort && { sort }),
       filter: {
         ...dataViewState.apiFilter.filter,
-        ...(dataViewState.debouncedSearchBar && {
-          test_case_name: dataViewState.debouncedSearchBar,
+        ...(dataViewState.searchBar.state && {
+          test_case_name: dataViewState.searchBar.state,
         }),
       },
     };
   }, [
     dataViewState.apiFilter.filter,
-    dataViewState.debouncedSearchBar,
+    dataViewState.searchBar.state,
     dataViewState.sorting.state,
     page,
     pageSize,

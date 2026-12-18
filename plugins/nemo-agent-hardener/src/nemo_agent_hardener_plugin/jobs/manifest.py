@@ -286,12 +286,18 @@ def _materialize_manifest(
     return str(manifest_path)
 
 
-def _manifest_secret_values(sdk: Any, manifest_id: str, ctx: JobContext) -> dict[str, str]:
-    """Read the manifest's Secrets-store refs (deployment's, then the operator's explicit ones) into values."""
-    record = _read_saved_manifest(sdk, manifest_id, ctx.workspace)
-    data = record.model_dump(mode="json", exclude_unset=True)
-    refs = {**(data.get("deployed_secret_refs") or {}), **(data.get("secret_refs") or {})}
-    return _common.resolve_secret_refs(sdk, refs, ctx.workspace)
+def _manifest_secret_values(
+    sdk: Any, manifest_id: str, ctx: JobContext, pinned_refs: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Read the manifest's Secrets-store refs (deployment's, then the operator's explicit ones) into values.
+
+    A step compiled with *pinned_refs* reads those instead of the manifest's current refs.
+    """
+    if pinned_refs is None:
+        record = _read_saved_manifest(sdk, manifest_id, ctx.workspace)
+        data = record.model_dump(mode="json", exclude_unset=True)
+        pinned_refs = {**(data.get("deployed_secret_refs") or {}), **(data.get("secret_refs") or {})}
+    return _common.resolve_secret_refs(sdk, pinned_refs, ctx.workspace)
 
 
 def _agent_staleness_warning(sdk: Any, manifest_id: str, ctx: JobContext) -> str | None:

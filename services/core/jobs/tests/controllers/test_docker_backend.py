@@ -1062,6 +1062,7 @@ def test_docker_job_schedule_with_secrets(docker_job, docker_client_mock):
                     ),
                 ),
             ],
+            secret_ids={"default/test-secret": "secret-test"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -1087,14 +1088,14 @@ def test_docker_job_schedule_with_secrets(docker_job, docker_client_mock):
     # Ensure environment variables include the secret content
     env_vars = container_args.get("environment", {})
     assert "NEMO_JOB_SECRETS" in env_vars
-    assert "SECRET_ENV_VAR=default/test-secret" in env_vars["NEMO_JOB_SECRETS"]
+    assert env_vars["NEMO_JOB_SECRETS"] == "SECRET_ENV_VAR=default/test-secret#secret-test"
 
 
 def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job, docker_client_mock):
     """NEMO_JOB_SECRETS is correctly formatted for same-workspace and cross-workspace secret refs.
 
     Jobs can reference secrets from other workspaces when the user has permissions.
-    Format must be ENV_VAR=workspace/secret_name per SECRETS.md; cross-workspace refs
+    Format must be ENV_VAR=workspace/secret_name#secret_id per SECRETS.md; cross-workspace refs
     use the explicit workspace/secret_name from from_secret.name.
     """
     provider = CPUExecutionProvider(container=ContainerSpec(image="test-image:latest"))
@@ -1124,6 +1125,7 @@ def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job,
                     from_secret=HelixJobSecretEnvironmentVariableRef(name="other-ws/shared-secret"),
                 ),
             ],
+            secret_ids={"default/local-secret": "secret-local", "other-ws/shared-secret": "secret-shared"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -1140,15 +1142,15 @@ def test_docker_job_nemo_job_secrets_format_same_and_cross_workspace(docker_job,
     nemo_secrets = env_vars.get("NEMO_JOB_SECRETS", "")
 
     # Same-workspace ref (no "/" in name) uses step workspace: default/local-secret
-    assert "LOCAL_SECRET=default/local-secret" in nemo_secrets
+    assert "LOCAL_SECRET=default/local-secret#secret-local" in nemo_secrets
     # Cross-workspace ref ("other-ws/shared-secret") is passed through as other-ws/shared-secret
-    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret" in nemo_secrets
+    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared" in nemo_secrets
     # Comma-separated, order may vary
     parts = [p.strip() for p in nemo_secrets.split(",")]
     assert len(parts) == 2
     assert set(parts) == {
-        "LOCAL_SECRET=default/local-secret",
-        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret",
+        "LOCAL_SECRET=default/local-secret#secret-local",
+        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared",
     }
 
 
@@ -1288,6 +1290,13 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
     workload_delegation_store = workload_delegation_store_mock()
     docker_job._workload_delegation_store = workload_delegation_store
 
+    test_job_step_with_auth_context.step_spec.environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="team/shared"))
+    ]
+    test_job_step_with_auth_context.step_spec.secret_refs = ["key"]
+    test_job_step_with_auth_context.step_spec.secret_ids = {"team/shared": "secret-shared", "default/key": "secret-key"}
+    test_job_step_with_auth_context.auth_context.service_attributes = {"secrets": {"readable": {"other/forged": None}}}
+
     with (
         patch("nhx.common.config.get_auth_config", return_value=auth_config),
         patch.object(
@@ -1314,6 +1323,9 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
     )
     assert delegation.job_id == test_job_step_with_auth_context.job
     assert delegation.job_uid == test_job_step_with_auth_context.job_id  # the Job's immutable ID, as on Kubernetes
+    assert delegation.auth_context.service_attributes == {
+        "secrets": {"readable": {"default/key": "secret-key", "team/shared": "secret-shared"}}
+    }
     assert delegation.attempt_id == test_job_step_with_auth_context.attempt_id
     assert delegation.step_id == test_job_step_with_auth_context.id
     assert delegation.auth_context.principal_id == "creator@example.com"

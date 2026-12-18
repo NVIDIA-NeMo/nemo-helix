@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlparse
 
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nhx.intake.config import DEFAULT_SPAN_RETENTION_DAYS
 from nhx.intake.spans.span_attribute_catalog import SpanAttributeField, bag_keys, spec_for_field
 
@@ -257,6 +258,41 @@ def _add_evaluator_results_skip_indexes(client, settings: ClickHouseMigrationSet
     client.command(f"ALTER TABLE {table} MATERIALIZE INDEX idx_created_at")
 
 
+def _trace_index_select_sql(settings: ClickHouseMigrationSettings) -> str:
+    """The root-span projection that feeds trace_index, from its MV and from backfills."""
+    project_key = spec_for_field(SpanAttributeField.PROJECT).bag_key
+    # Ingest writes canonical keys, while the backfill must preserve associations on historical rows.
+    evaluation_name_expr = _coalesced_string_attribute(SpanAttributeField.EVALUATION_NAME)
+    test_case_name_expr = _coalesced_string_attribute(SpanAttributeField.TEST_CASE_NAME)
+    agent_name_key = spec_for_field(SpanAttributeField.AGENT_NAME).bag_key
+    agent_version_key = spec_for_field(SpanAttributeField.AGENT_VERSION).bag_key
+    return f"""
+        SELECT
+            workspace,
+            source_format,
+            trace_id,
+            session_id,
+            external_span_id AS root_span_id,
+            name AS root_name,
+            status AS root_status,
+            input AS root_input,
+            output AS root_output,
+            attributes_string['{project_key}'] AS project,
+            {evaluation_name_expr} AS evaluation_name,
+            {test_case_name_expr} AS test_case_name,
+            attributes_string['{agent_name_key}'] AS agent_name,
+            attributes_string['{agent_version_key}'] AS agent_version,
+            attributes_string['{EVAL_SESSION_ATTRIBUTE}'] AS eval_session_id,
+            start_time AS root_started_at,
+            nullIf(end_time, toDateTime64(0, 6)) AS root_ended_at,
+            if(end_time = toDateTime64(0, 6), NULL, dateDiff('millisecond', start_time, end_time)) AS latency_ms,
+            event_ts,
+            is_deleted
+        FROM {_table(settings, "spans")}
+        WHERE external_parent_span_id = ''
+        """
+
+
 def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) -> None:
     """Create the root-span trace index and insert-time projection."""
 
@@ -266,13 +302,6 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
     client.command(f"DROP TABLE IF EXISTS {_table(settings, 'evaluation_sessions')}")
     client.command(f"DROP TABLE IF EXISTS {view}")
     client.command(f"DROP TABLE IF EXISTS {table}")
-
-    project_key = spec_for_field(SpanAttributeField.PROJECT).bag_key
-    # Ingest writes canonical keys, while the backfill must preserve associations on historical rows.
-    evaluation_name_expr = _coalesced_string_attribute(SpanAttributeField.EVALUATION_NAME)
-    test_case_name_expr = _coalesced_string_attribute(SpanAttributeField.TEST_CASE_NAME)
-    agent_name_key = spec_for_field(SpanAttributeField.AGENT_NAME).bag_key
-    agent_version_key = spec_for_field(SpanAttributeField.AGENT_VERSION).bag_key
 
     # Note this is logically a single table. CH requires creating an underlying table and then a view that writes to that table.
     client.command(
@@ -295,6 +324,7 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
 
             agent_name String DEFAULT '',
             agent_version String DEFAULT '',
+            eval_session_id String DEFAULT '',
 
             root_started_at DateTime64(6) CODEC(Delta(8), ZSTD(1)),
             root_ended_at Nullable(DateTime64(6)) CODEC(Delta(8), ZSTD(1)),
@@ -321,30 +351,7 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
             ttl_only_drop_parts = 1
         """
     )
-    trace_index_select_sql = f"""
-        SELECT
-            workspace,
-            source_format,
-            trace_id,
-            session_id,
-            external_span_id AS root_span_id,
-            name AS root_name,
-            status AS root_status,
-            input AS root_input,
-            output AS root_output,
-            attributes_string['{project_key}'] AS project,
-            {evaluation_name_expr} AS evaluation_name,
-            {test_case_name_expr} AS test_case_name,
-            attributes_string['{agent_name_key}'] AS agent_name,
-            attributes_string['{agent_version_key}'] AS agent_version,
-            start_time AS root_started_at,
-            nullIf(end_time, toDateTime64(0, 6)) AS root_ended_at,
-            if(end_time = toDateTime64(0, 6), NULL, dateDiff('millisecond', start_time, end_time)) AS latency_ms,
-            event_ts,
-            is_deleted
-        FROM {_table(settings, "spans")}
-        WHERE external_parent_span_id = ''
-        """
+    trace_index_select_sql = _trace_index_select_sql(settings)
     client.command(
         f"""
         CREATE MATERIALIZED VIEW {view}
@@ -359,6 +366,15 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
         {trace_index_select_sql}
         """
     )
+
+
+def _add_trace_index_eval_session(client, settings: ClickHouseMigrationSettings) -> None:
+    # Existing roots carry no eval session tag, so the default is what a backfill would write; new roots get it
+    # through the MV. Fresh installs get the column and query from the CREATEs above, making both no-ops.
+    client.command(
+        f"ALTER TABLE {_table(settings, 'trace_index')} ADD COLUMN IF NOT EXISTS eval_session_id String DEFAULT ''"
+    )
+    client.command(f"ALTER TABLE {_table(settings, 'trace_index_mv')} MODIFY QUERY {_trace_index_select_sql(settings)}")
 
 
 _MIGRATIONS: list[tuple[str, Callable[..., None]]] = [
@@ -398,6 +414,10 @@ _MIGRATIONS: list[tuple[str, Callable[..., None]]] = [
     # as an implicit zero. ``status`` makes it an explicit, countable row; existing rows default to
     # SCORED, and fresh installs get the column from the CREATE above.
     ("ch_evaluator_results_0003_status", _add_evaluator_results_status),
+    # trace_index gained ``eval_session_id``, the eval session an agent tagged its root with, so
+    # Evaluation reads join a row's agent trace to the eval job's copy from the current root alone.
+    # Added in place rather than rebuilt: no existing root carries the tag, so there is nothing to backfill.
+    ("ch_trace_index_0009_eval_session", _add_trace_index_eval_session),
 ]
 CURRENT_SCHEMA_VERSION = _MIGRATIONS[-1][0]
 

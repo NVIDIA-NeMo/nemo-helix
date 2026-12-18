@@ -27,9 +27,11 @@ from e2e.customizer.generate_grpo_assets import (
     ADAPTER_ENV_FORMAT,
     ADAPTER_SMOKE_FORMAT,
     ENV_FORMAT,
+    GYM_SUBMODULE,
     NATIVE_ENV_FORMAT,
     NATIVE_REF_ENV_FORMAT,
     _bake_default,
+    _prepare_image_gym,
 )
 from e2e.customizer.mine_embedding_data import _download_resumable, _write_subsampled, _write_training_sample
 
@@ -305,6 +307,24 @@ GRPO_BUILT_FORMATS = {
 
 def test_grpo_envs_are_built_locally_not_synced_from_s3() -> None:
     assert GRPO_BUILT_FORMATS <= local_only_formats(load())
+
+
+@pytest.mark.parametrize("reuse_checkout", [False, True])
+def test_grpo_build_uses_image_patch_without_changing_reused_checkout(tmp_path: Path, reuse_checkout: bool) -> None:
+    build = tmp_path / "build"
+    source = tmp_path / "local" if reuse_checkout else build
+    agent_lock = Path(GYM_SUBMODULE) / "responses_api_agents/verifiers_agent/uv.lock"
+    (source / agent_lock).parent.mkdir(parents=True)
+    (source / agent_lock).write_text("git pin\n")
+    patch_file = tmp_path / "docker/rl/patches/nemo-rl-verifiers-pin.patch"
+    patch_file.parent.mkdir(parents=True)
+    patch_file.write_text(f"--- a/{agent_lock}\n+++ b/{agent_lock}\n@@ -1 +1 @@\n-git pin\n+registry pin\n")
+
+    gym = _prepare_image_gym(tmp_path, source, build)
+
+    assert (gym / "responses_api_agents/verifiers_agent/uv.lock").read_text() == "registry pin\n"
+    if reuse_checkout:
+        assert (source / agent_lock).read_text() == "git pin\n"
 
 
 def test_generator_writes_every_built_grpo_format() -> None:

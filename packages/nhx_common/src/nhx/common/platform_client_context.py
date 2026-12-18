@@ -317,7 +317,8 @@ def current_principal_auth_headers() -> dict[str, str]:
         return {}
     resolved = auth_client.resolved_bearer_token
     if auth_client.config.enabled and (
-        auth_client.config.oidc.workload is not None or (resolved is not None and resolved.require_api_scope)
+        auth_client.config.oidc.workload is not None
+        or (resolved is not None and (resolved.require_api_scope or resolved.access_key_resources is not None))
     ):
         if auth_client.bearer_token:
             return {AUTHORIZATION_HEADER: f"Bearer {auth_client.bearer_token}"}

@@ -124,6 +124,8 @@ def _normalize_job_status_lists(operation: FilterOperation) -> FilterOperation:
 class HelixJobsListFilter(Filter):
     """Filter options for listing platform jobs."""
 
+    created_by: StringFilter | str | None = Field(None, description="Authenticated principal that created the job.")
+
     @classmethod
     def translate_operation(cls, operation: FilterOperation) -> FilterOperation:
         return super().translate_operation(_normalize_job_status_lists(operation))

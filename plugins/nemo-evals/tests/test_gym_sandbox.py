@@ -1094,7 +1094,7 @@ def test_the_default_startup_timeout_survives_the_job_spec_round_trip() -> None:
         serve_config(round_tripped, capable_plan(), job_id="job-1", sandbox_id="job-1")["sandbox"][
             "bootstrap_timeout_s"
         ]
-        == 240
+        == 600
     )
 
 
@@ -1630,6 +1630,30 @@ def test_a_plan_with_container_storage_settings_round_trips() -> None:
     plan = docker_plan({"container_storage_size": "64Gi", "container_storage_discard": True})
 
     assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+
+
+def test_the_rollout_protocol_defaults_to_sync_and_stays_out_of_the_plan() -> None:
+    """A worker from before the setting forbids unknown plan keys, so the default must not appear."""
+    plan = capable_plan()
+
+    assert plan.rollout_protocol == "sync"
+    assert "rollout_protocol" not in plan.serialized()
+    assert serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")["sandbox"]["rollout_protocol"] == "sync"
+
+
+def test_an_async_rollout_protocol_reaches_the_jobs_gym_session() -> None:
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    plan = capable_plan(sandbox_rollout_protocol="async")
+
+    assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+    payload = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
+    assert SandboxedGymServeConfig.model_validate(payload).sandbox.rollout_protocol == "async"
+
+
+def test_an_unknown_rollout_protocol_is_a_config_error() -> None:
+    with pytest.raises(ValueError, match="sandbox_rollout_protocol"):
+        EvaluatorConfig.model_validate({"sandbox_rollout_protocol": "fast"})
 
 
 @pytest.mark.parametrize("size", ["30", "512Mi", "40 Gi", "40gb"])

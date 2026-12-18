@@ -151,7 +151,8 @@ async def test_evaluation_rollups_anchor_on_root_session_membership():
     assert "sum(failed_sessions) AS failed_count" in statements[1]
     assert statements[1].count("FROM evaluator_results FINAL") == 2
     assert "AND (workspace, session_id) IN (" in statements[1]
-    assert "sessions.session_id = results.session_id" in statements[1]
+    # A result counts for the displayed session that owns it: a row's agent trace owns the scores on the row's copy.
+    assert "owners.session_id = results.session_id" in statements[1]
     # Scores are reduced to one value per (session, evaluator), then averaged per test case before the
     # distribution rollup, so the mean is test-case-weighted and count tracks test cases.
     assert (

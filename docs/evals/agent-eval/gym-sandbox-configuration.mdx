@@ -87,11 +87,13 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 |---|---|---|
 | `sandboxed_gym_default` | `false` | Default to a separate Gym host. Custom environment FileSets require sandboxing on the selected profile. |
 | `sandboxed_gym_profiles` | `{}` | Override the deployment default by execution profile name, for example `{"isolated": true}`. An omitted profile uses `default`; unlisted profiles inherit `sandboxed_gym_default`. |
+| `gym_job_executor_profile` | `default` (`gym` with the Helm chart) | Execution profile for a colocated Gym job submitted without one. Must run Gym in the same sandbox mode as `default`: sandboxed only if `default` is. See [Size the colocated Gym job](/documentation/evaluate-models/agent-eval/gym-runner#size-the-colocated-gym-job). |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
 | `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. The `sandbox-backend` provider doesn't use it. |
 | `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. `sandbox-backend` runs the host on a registered sandbox backend. See [Sandbox backend provider](#sandbox-backend-provider). |
 | `sandbox_job_mount_root` | `/job` | Directory in the Gym host's sandbox that holds the job's `environment`, `dataset` and `work` directories, for every provider. An absolute path other than `/`. |
+| `sandbox_rollout_protocol` | `sync` | How the job sends rollouts to the Gym host. `sync` holds one request open per chunk until it finishes. `async` submits each chunk under an ID and collects its results in short requests, so a dropped connection costs a retry rather than the chunk. `async` needs a Gym host image that supports it: both `sandbox_runtime_image` and, for `docker: true` jobs, `sandbox_docker_profile.runtime_image`. |
 | `sandbox_host_provider_options` | `{}` | Provider-specific connection options. Helm supplies the OpenSandbox protocol separately. |
 | `sandbox_environment_sub_path` | `environment` | Read-only environment location within job storage. |
 | `sandbox_workspace_sub_path` | `workspace` | Read-write Gym workspace location within job storage. |
@@ -187,7 +189,7 @@ credential-shaped `env_vars` for sandboxed jobs because environment code can rea
 
 The job's own `startup_timeout_s` and `collection_timeout_s` apply to sandboxed runs too:
 
-- `startup_timeout_s` (default 240s) bounds how long the Gym host may take to report ready once its
+- `startup_timeout_s` (default 600s) bounds how long the Gym host may take to report ready once its
   sandbox is running. Pulling the `nhx-gym-host` image is not counted against it.
 - `collection_timeout_s` bounds the whole collection, from the first rollout request to the last,
   however many requests the rollouts are split across. When it is exceeded, the job fails with a

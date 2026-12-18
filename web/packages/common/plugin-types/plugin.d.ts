@@ -11101,8 +11101,9 @@ interface WorkspaceModelSelectCoreProps extends Omit<ModelSelectProps, keyof Mod
 declare const WorkspaceModelSelectCore: FC<WorkspaceModelSelectCoreProps>;
 //#endregion
 //#region src/components/RadioCard/index.d.ts
+/** @deprecated Use KUI's tile radio group instead; see {@link RadioCard}. */
 interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupItem>, 'children'> {
-  /** The radio value (forwarded to RadioGroupInput) */
+  /** The radio value. */
   value: string;
   /** Primary label (e.g. "Radio Label") */
   label: ReactNode;
@@ -11113,35 +11114,56 @@ interface RadioCardProps extends Omit<ComponentProps<typeof RadioGroupItem>, 'ch
   /** Type scale for the label and description. Defaults suit a full-size card. */
   labelKind?: ComponentProps<typeof Text>['kind'];
   descriptionKind?: ComponentProps<typeof Text>['kind'];
-  /** Rendered at the end of the label row, pushed right — a status or metadata Badge. */
+  /** Rendered at the end of the label row, pushed right — a status or metadata Badge. Must not be interactive. */
   slotEnd?: ReactNode;
   /** Optional icon or element shown between the radio indicator and the label */
   icon?: ReactNode;
-  /** Id for the label element (used for aria-labelledby). Defaults to `${value}-label` */
+  /** Id for the label text element. Defaults to a generated id unique on the page. */
   labelId?: string;
-  /** Which side of the card the radio input renders on. @default "right" */
+  /** Which side of the card the radio indicator renders on. @default "right" */
   labelSide?: 'left' | 'right';
-  /** Shows the radio indicator dot; when false the input is only visually hidden and the selected border conveys state. @default true */
+  /** Shows the radio indicator dot; when false the selected border alone conveys state. @default true */
   showIndicator?: boolean;
-  /** When true, shows the card as selected. When used inside RadioGroupRoot, the group's value controls this; pass checked so the card reflects the active state (e.g. checked={value === 'this-option'}). */
+  /**
+   * Overrides the checked state read from the enclosing RadioGroupRoot.
+   * @deprecated The group's `value` drives the checked state; this prop is no longer needed.
+   */
   checked?: boolean;
-  /** Whether the underlying radio input is disabled */
+  /** Whether the radio is disabled. Defaults to the group's `disabled`. */
   disabled?: boolean;
-  /** Additional attributes to pass to the Panel or RadioGroupItem components */
+  /** Additional attributes for the inner components. */
   attributes?: {
     Card?: Partial<ComponentProps<typeof Card$1>>;
+    /** @deprecated Forwarded to the card's `<label>` element. */
     RadioGroupItem?: Partial<ComponentProps<typeof RadioGroupItem>>;
+    /** @deprecated Forwarded to the card's native radio input. */
     RadioGroupInput?: Partial<ComponentProps<typeof RadioGroupInput>>;
   };
 }
 /**
- * A card-style radio option with optional icon, primary label, and description.
- * Use inside RadioGroupRoot for single-selection from a list of options.
+ * A selectable card for one option of a radio group, with an optional icon, label and description.
+ * The whole card is a `<label>` around KUI's `CardControl`, so clicking anywhere on it selects the
+ * option, and the card takes its selected, focus and disabled styling from the native radio.
+ * Use inside RadioGroupRoot; give the group a `name` so arrow keys move between cards.
+ *
+ * Do not put interactive elements (links, buttons, inputs) inside the card.
+ *
+ * @deprecated Use KUI's tile radio group instead: `RadioGroupRoot kind="tile"` with a
+ * `RadioGroupItem` and `RadioGroupInput` per option. KUI then draws the tile, the radio dot and
+ * every state. Put the dot in the title row so it stays centred on the title. This component
+ * stays exported only so existing plugins keep working, and will be removed in a later release.
  *
  * @example
- * <RadioGroupRoot value={value} onValueChange={setValue}>
- *   <RadioCard value="a" label="Option A" description="First option" icon={<Cube />} />
- *   <RadioCard value="b" label="Option B" description="Second option" />
+ * <RadioGroupRoot kind="tile" name="choice" value={value} onValueChange={setValue}>
+ *   <RadioGroupItem>
+ *     <Stack gap="density-xs" className="flex-1">
+ *       <Flex align="center" justify="between" gap="density-md">
+ *         <Text kind="body/bold/md">Option A</Text>
+ *         <RadioGroupInput value="a" />
+ *       </Flex>
+ *       <Text kind="body/regular/sm" color="secondary">First option</Text>
+ *     </Stack>
+ *   </RadioGroupItem>
  * </RadioGroupRoot>
  */
 export declare const RadioCard: FC<RadioCardProps>;
@@ -12224,7 +12246,7 @@ export declare const ControlledTextInput: ({ useControllerProps, label, 'aria-la
 type DataViewStateOptions = NonNullable<Parameters<typeof useDataViewState>[0]>;
 /**
  * Options for useStudioDataViewState hook.
- * Accepts the same options as DataView.useDataViewState, plus URL sync defaults.
+ * Accepts the same options as DataView.useDataViewState, plus URL defaults.
  * Note: `pagination` and `sorting` are read from URL params, not from options.
  */
 interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagination' | 'sorting'> {
@@ -12238,6 +12260,8 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
    * Example: [{ id: 'created_at', desc: true }] for descending by created_at.
    */
   defaultSort?: SortEntry[];
+  /** Column filters used when the URL has no `filters` param; an empty param keeps them off. */
+  defaultColumnFilters?: ColumnFiltersState;
   /**
    * Enable multi-column sort. When true, the `sort` URL param and the sorting state round-trip an
    * ordered, comma-separated list of fields (e.g. shift-click a second column header). Defaults to
@@ -12247,6 +12271,7 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
+  /** Default tab. When set, the active tab lives in the URL `tab` param. */
   defaultTab?: string;
 }
 interface SortEntry {
@@ -12273,12 +12298,8 @@ interface StudioDataViewState<FilterType = Record<string, unknown>> extends Data
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Debounced search bar value (300ms). Use this for API queries. */
-  debouncedSearchBar: string;
-  /** Debounced column filters (300ms). Use this for API queries. */
-  debouncedColumnFilters: ColumnFiltersState;
   /**
-   * Convention-mapped API filter object built from debounced columnFilters and searchBar.
+   * Convention-mapped API filter object built from columnFilters and searchBar.
    * - `columnFilters` entries map to `filter` keys: `{id, value}` → `filter[id] = value`,
    *   unless a `filterFieldMap` entry remaps the id to a different API key.
    * - `searchBar` is exposed as `searchText` when non-empty. Consumers are responsible for
@@ -12290,26 +12311,10 @@ interface StudioDataViewState<FilterType = Record<string, unknown>> extends Data
   resetFilters: () => void;
 }
 /**
- * Opinionated React hook that wraps {@link DataView.useDataViewState} to synchronize
- * table state (pagination and sorting) with URL search parameters.
+ * Derives DataView table state (pagination, sorting, search, column filters, tab) from the URL
+ * search params. Setters write the URL; there are no Effects mirroring DataView state.
  *
- * Ensures DataView's pagination and sorting state and the URL's query params are always in sync,
- * so that users can share/bookmark current view state, and can use browser navigation
- * controls (back/forward) seamlessly.
- *
- * @param {UseStudioDataViewStateOptions} [options] - Accepts all options for DataView's useDataViewState
- *   except `pagination` and `sorting`, plus `defaultPage`, `defaultPageSize`, and `defaultSort`
- *   for setting fallback URL values.
- *
- * @returns {StudioDataViewState} - Extended DataView state object with URL sync and helper functions.
- *
- * @remarks
- * - Page numbers in the URL are 1-based, while DataView expects 0-based pageIndex.
- * - Sort in URL uses string format: "field" for ascending, "-field" for descending.
- * - defaultSort uses DataView's object format: { id: 'field', desc: boolean }.
- * - Pagination automatically resets to page 1 when sorting changes.
- * - Use `resetPagination()` when search/filter criteria change.
- * - Intended for table/data grid views where browser-driven navigation is desirable.
+ * Sort, search and filter changes reset the page in the same write.
  */
 export declare const useStudioDataViewState: <FilterType = Record<string, unknown>>(options?: UseStudioDataViewStateOptions) => StudioDataViewState<FilterType>;
 //#endregion

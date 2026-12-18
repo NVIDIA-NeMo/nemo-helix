@@ -78,14 +78,12 @@ describe('StartPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('ties an option tag to the choice it qualifies', () => {
+  it('reads an option tag out as part of the choice it qualifies', () => {
     renderPage();
 
-    // The tag is not part of the radio's name, so without this it is never read out
-    // against the option it belongs to.
-    expect(screen.getByRole('radio', { name: 'Build from scratch' })).toHaveAttribute(
-      'aria-describedby',
-      'scratch-tag'
+    // The whole tile is the radio's label, so the tag is part of its name.
+    expect(screen.getByRole('radio', { name: /^Build from scratch/ })).toHaveAccessibleName(
+      expect.stringContaining('Advanced')
     );
   });
 
@@ -95,11 +93,18 @@ describe('StartPage', () => {
     expect(screen.getByText('Recipe list')).toBeInTheDocument();
   });
 
+  it('leaves its header out when given no heading, for a page under a header of its own', () => {
+    renderPage({ heading: undefined, headingDescription: undefined });
+
+    expect(screen.queryByText('Page Title')).not.toBeInTheDocument();
+    expect(screen.getByText('Build from scratch')).toBeInTheDocument();
+  });
+
   it('reports a card click to the caller, with no Continue step', async () => {
     const onChange = vi.fn();
     renderPage({ onChange });
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Describe with AI' }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Describe with AI/ }));
 
     expect(onChange).toHaveBeenCalledWith('ai');
     expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
@@ -109,7 +114,7 @@ describe('StartPage', () => {
     const onChange = vi.fn();
     renderPage({ onChange, disabled: true });
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Describe with AI' }));
+    await userEvent.click(screen.getByRole('radio', { name: /^Describe with AI/ }));
 
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -155,7 +160,7 @@ describe('TemplateGroups', () => {
     const onSelect = vi.fn();
     renderGroups({ onSelect });
 
-    await userEvent.click(screen.getByRole('radio', { name: 'SFT recipe' }));
+    await userEvent.click(screen.getByRole('radio', { name: /^SFT recipe/ }));
 
     expect(onSelect).toHaveBeenCalledWith('sft');
   });
@@ -164,6 +169,6 @@ describe('TemplateGroups', () => {
     renderGroups({ pendingId: 'sft', pendingLabel: 'Registering model…', disabled: true });
 
     expect(screen.getByRole('status')).toHaveTextContent('Registering model…');
-    expect(screen.getByRole('radio', { name: 'My recipe' })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /^My recipe/ })).toBeDisabled();
   });
 });

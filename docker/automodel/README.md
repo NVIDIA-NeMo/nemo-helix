@@ -9,7 +9,7 @@ Two images for the **nhx-automodel** customization backend, plus the shared **`n
 
 | Image | Dockerfile | Role |
 |-------|------------|------|
-| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.09 + Automodel main (plus `docker/automodel/patches/`) + cu13.4 `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels |
+| `nhx-automodel-base` | `docker/automodel/Dockerfile.nhx-automodel-base` | PyTorch 26.09 + Automodel main (plus `docker/automodel/patches/`) + cu13.4 `mamba-ssm` / `causal-conv1d` / `magi-attention` wheels + DeepEP (built in the image) |
 | `nhx-customizer-tasks` | `docker/Dockerfile.nhx-customizer-tasks` | Shared CPU tasks (`file_io`, `model_entity`, `model_spec`, LoRA sidecar) |
 | `nhx-automodel-training` | `docker/automodel/Dockerfile.nhx-automodel-training` | Training (`nhx.automodel.tasks.training`) and retrieval mining (`nhx.automodel.tasks.retrieval_mine`) |
 
@@ -83,6 +83,8 @@ Override registry: `export WHEELS_REGISTRY=...` and `export IMAGE_REGISTRY=...` 
 ## Tasks / training runtime (platform glue)
 
 **Base (`nhx-automodel-base`):** NGC PyTorch 26.09, Automodel main (patched) `uv sync --locked`, pinned `transformers`/`torch`.
+
+**DeepEP (`deepep` and `hybridep` MoE dispatchers):** One `deep_ep` package provides both (`deep_ep.Buffer` and `deep_ep.HybridEPBuffer`). The `deep-ep-builder` stage builds it the way Automodel's `docker/Dockerfile` does at the pinned commit: the revision comes from Automodel's `[tool.uv.sources]` and the patch from its `docker/common/deepep.patch`, so a re-pin follows upstream. It targets archs 9.0, 10.0 and 12.0 (Hopper and Blackwell; DeepEP needs SM90 features, so not A100), with HybridEP's inter-node path enabled. It links the same `nvidia-nvshmem-cu13` as `magi-attention` (`NVSHMEM_VERSION`). HybridEP JIT-compiles its kernels at runtime with `$CUDA_HOME/bin/nvcc` into `HYBRID_EP_CACHE_DIR`, or the user's home, or `/tmp`; inter-node kernels also link against `RDMA_CORE_HOME`, which `install-rdma-core.sh` sets up in both the build stage and the published image.
 
 **Media dependencies:** The base syncs only the Automodel extras training needs (`extra`, `delta-databricks`, `vlm`, and `tracking` for W&B and MLflow, which are optional extras since v0.7.0). Since r0.6.0, Automodel keeps `opencv-python-headless` and FFmpeg-bearing wheels (`av`, `imageio-ffmpeg`, `decord`) in the opt-in `vlm-media` / `diffusion-media` extras, so they are not installed. Earlier releases needed a local cherry-pick (`3d98f6e3.diff`) to get the same result.
 

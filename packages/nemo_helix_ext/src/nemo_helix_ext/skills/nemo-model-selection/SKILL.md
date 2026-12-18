@@ -3,17 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-model-selection
-description: Recommends an LLM for a NeMo Helix agent
-triggers:
-  - which model should I use
-  - what model is best for this
-  - help me pick a model
-  - recommend a model
-  - I don't know what model to use
-  - model selection
-  - which LLM
-not-for:
-  - nemo-build-agent (use to scaffold the YAML once requirements are confirmed)
+description: Help choose a language model for a NeMo Helix agent. Compare LLM tradeoffs for the workload, provider and GPU budget, check model compatibility with the harness and its API, and recommend an agent default or a harness-specific override. Use for model choice rather than editing or deploying the config.
 compatibility: nemo-helix >= 0.1.0; read-only; loads references/benchmark_cache.json if present; works offline; safe under any sandbox.
 maturity: active
 license: Apache-2.0
@@ -148,18 +138,20 @@ against the selected harness's actual model contract:
 | Harness | Required model contract | Compatibility check |
 |---|---|---|
 | `codex` | OpenAI Responses API | Valid `v1/responses` inference request |
-| `hermes` | OpenAI-compatible chat completions | Valid `v1/chat/completions` inference request |
-| `deepagents` | Provider-specific; `nvidia`, `openai`, and `openai-compatible` use chat completions | Valid request for the selected provider path; use `v1/chat/completions` for an OpenAI-compatible route |
+| `hermes` | OpenAI-compatible chat completions | Tool round trip over `v1/chat/completions` |
+| `deepagents` | Provider-specific; `nvidia`, `openai`, and `openai-compatible` use chat completions | Tool round trip on the selected provider path; use `v1/chat/completions` for an OpenAI-compatible route |
 | `claude` | Native Anthropic provider | Require `provider: anthropic` and validate the configured credentials/model with native Anthropic tooling; do not route it through Platform IGW |
 
 Before making any inference requests, show the user the candidate names and
-explain that the checks make real, potentially billable model calls. Ask for
+explain that the checks make real, potentially billable model calls: two per
+candidate for a tool round trip, more when the CLI resends a request that
+timed out or was rate limited. Ask for
 explicit confirmation and wait. The original request to select a model or
 write a config is not confirmation for these calls. For native-provider
 harnesses, use the provider's native validation path instead of forcing the
 request through Platform IGW.
 
-For a Platform-routed candidate, use the context-aware CLI (`nemo inference gateway model post v1/responses` for Codex, `v1/chat/completions` for Hermes or an OpenAI-compatible DeepAgents setup) with the `id` returned by `nemo inference models list`, split into workspace and name as shown in `references/harness-compat-check.md` (copy-paste commands).
+For a Platform-routed candidate, run the commands in `references/harness-compat-check.md` with the `id` returned by `nemo inference models list`: a `v1/responses` request for Codex, a tool round trip for Hermes or an OpenAI-compatible DeepAgents setup. In the round trip the model must call a tool, accept its result, and answer from it. A model that answers a plain chat request can still fail it.
 
 A successful model list lookup, schema validation, Fabric planning, deployment
 readiness, empty request, or `GET` does not establish compatibility for a

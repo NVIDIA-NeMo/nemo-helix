@@ -13,20 +13,14 @@ import {
 } from '@studio/routes/agents/AssistantChatRoute/toolParts';
 import type { AssistantSessionHistory } from '@studio/routes/agents/AssistantChatRoute/types';
 import {
-  getAssistantChatRouteForSession,
   getAssistantHistoryMessages,
   getSelectedAssistantSessionId,
 } from '@studio/routes/agents/AssistantChatRoute/util';
-import { getAssistantChatRoute } from '@studio/routes/utils';
 
 describe('Assistant utilities', () => {
   it('builds and reads selected session URLs', () => {
-    const workspace = 'default';
     const sessionId = '2dc6e5a6-acd7-43bf-b128-c9fd5cf6eb9a';
 
-    expect(getAssistantChatRouteForSession(workspace, sessionId)).toBe(
-      `${getAssistantChatRoute(workspace)}?session=${sessionId}`
-    );
     expect(getSelectedAssistantSessionId(`?session=${sessionId}`)).toBe(sessionId);
     expect(getSelectedAssistantSessionId('?session=')).toBeUndefined();
   });

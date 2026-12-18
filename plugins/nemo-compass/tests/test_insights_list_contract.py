@@ -235,10 +235,16 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     response = TestClient(app).get("/v2/workspaces/default/insights")
 
     assert response.status_code == 200
-    assert [(item["id"], item["experiment_group_count"], item["last_seen_at"]) for item in response.json()["data"]] == [
+    assert [(item["id"], item["experiment_count"], item["last_seen_at"]) for item in response.json()["data"]] == [
         ("insight-a", 3, "2026-01-02T00:00:00Z"),
         ("insight-b", 0, None),
         ("insight-c", 0, None),
+    ]
+    # The pre-rename field name stays in the response, mirroring experiment_count, for older clients.
+    assert [(item["id"], item["experiment_group_count"]) for item in response.json()["data"]] == [
+        ("insight-a", 3),
+        ("insight-b", 0),
+        ("insight-c", 0),
     ]
     # Intake's insight_id filter is exact-match, so each insight on the page gets its own request.
     assert sorted(_insight_id_filter(request) for request in requests) == [
@@ -278,6 +284,7 @@ def test_list_insights_can_skip_the_experiment_counts() -> None:
 
     assert response.status_code == 200
     [item] = response.json()["data"]
+    assert item["experiment_count"] is None
     assert item["experiment_group_count"] is None
     assert item["last_seen_at"] == "2026-01-02T00:00:00Z"  # the rest of the enrichment still runs
     assert requests == []
@@ -312,6 +319,7 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_sta
     # The page still succeeds, with all counts or none: a partial set would read as zero for the insights
     # that failed.
     assert response.status_code == 200
+    assert [item["experiment_count"] for item in response.json()["data"]] == [None, None]
     assert [item["experiment_group_count"] for item in response.json()["data"]] == [None, None]
     failed = [record for record in caplog.records if "Failed to count experiments" in record.message]
     assert bool(failed) is expect_error_log

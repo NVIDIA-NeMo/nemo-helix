@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
 import { Anchor } from '@nvidia/foundations-react-core';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { EMPTY_VALUE } from '@studio/util/intakeTelemetry';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 interface TraceAgentLinkProps {
   workspace: string;

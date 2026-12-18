@@ -338,7 +338,7 @@ describe('template dataset sources', () => {
       expect(spec.schedule?.seed).toBe(1111);
     });
 
-    it('sends no backend block — deepep would fail on a node without the library', () => {
+    it('sends no backend block — deepep would fail on GPUs older than Hopper', () => {
       for (const template of CUSTOMIZATION_TEMPLATES) {
         expect(template.buildFormSpec(WORKSPACE, DATASET_REF).automodel.training.backend).toBe(
           undefined

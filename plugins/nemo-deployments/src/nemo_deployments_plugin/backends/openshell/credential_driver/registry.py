@@ -49,8 +49,12 @@ class Binding(BaseModel):
     claims: RegistrationClaims
 
 
+# Stands in for the proof of a revoked binding, which must still name one credential source.
+REVOKED_PROOF = "revoked"
+
+
 class RegistryModel(DeclarativeBase):
-    """Gateway-local metadata; never credential values."""
+    """Gateway-local metadata. The one credential stored is a binding's workload delegation proof."""
 
 
 class BindingRecord(RegistryModel):
@@ -131,6 +135,9 @@ class BindingRegistry:
     when OpenShell asks for credentials. Matching registration retries reuse a
     handle; revoked records remain stored so retries cannot restore access.
     Secret values are fetched separately by the driver and are never stored here.
+    A workload delegation proof is the exception: it arrives in the signed request
+    and is kept until its binding is revoked, because the driver exchanges it on
+    every resolution.
     """
 
     def __init__(self, path: Path, tickets: RegistrationTickets, *, clock: Callable[[], float] = time.time) -> None:
@@ -165,6 +172,10 @@ class BindingRegistry:
             # Lock before reading on writes: concurrent ticket retries must
             # not both observe an absent registration and create two handles.
             # Explicit BEGIN also avoids sqlite3's legacy SELECT/DDL autocommit.
+            if write:
+                # SQLite builds differ on this default. Zero replaced content so a dropped proof is not
+                # left in freed space.
+                connection.exec_driver_sql("PRAGMA secure_delete = ON")
             connection.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
             with Session(connection, join_transaction_mode="rollback_only") as session, session.begin():
                 yield session
@@ -247,6 +258,10 @@ class BindingRegistry:
             if row.owner != owner:
                 raise RegistrationDenied("Credential binding belongs to another provider.")
             row.revoked = True
+            claims = row.claims
+            if claims.workload_proof is not None:
+                # A revoked record only blocks retries. Drop the proof it no longer needs.
+                row.claims_json = claims.model_copy(update={"workload_proof": REVOKED_PROOF}).model_dump_json()
 
     def revoke_job(self, job_id: str) -> None:
         with self._session(write=True) as session:

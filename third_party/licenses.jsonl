@@ -296,7 +296,9 @@
 {"name": "openshell", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-api", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-distro", "license": "APACHE-2.0", "compatible": true}
+{"name": "opentelemetry-exporter-http-transport", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-exporter-otlp", "license": "APACHE-2.0", "compatible": true}
+{"name": "opentelemetry-exporter-otlp-common", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-exporter-otlp-proto-common", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-exporter-otlp-proto-grpc", "license": "APACHE-2.0", "compatible": true}
 {"name": "opentelemetry-exporter-otlp-proto-http", "license": "APACHE-2.0", "compatible": true}

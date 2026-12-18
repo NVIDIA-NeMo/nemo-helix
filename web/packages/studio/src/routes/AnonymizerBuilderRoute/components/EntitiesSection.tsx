@@ -77,7 +77,8 @@ export const EntitiesSection: FC = () => {
             onInputValueChange={setInputValue}
             onChange={() => setInputValue('')}
             placeholder="Select labels..."
-            emptyStateMessage={isLoading ? 'Loading labels...' : 'No matching labels.'}
+            loading={isLoading}
+            emptyStateMessage="No matching labels."
             multipleMode="count"
             formatSummaryLabel={(count) => `${count} selected`}
             useControllerProps={{ name: 'entityLabels', control }}

@@ -31,11 +31,6 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
         aliases=("workspace_home", "workspace_index"),
     ),
     "dashboard": StudioLinkDestination("Workspace dashboard", "/workspaces/{workspace}/dashboard"),
-    "assistant": StudioLinkDestination(
-        "NeMo Assistant",
-        "/workspaces/{workspace}/dashboard/assistant",
-        aliases=("claude_code", "claude_code_chat", "assistant_chat"),
-    ),
     "agents": StudioLinkDestination(
         "Agents",
         "/workspaces/{workspace}/agents",
@@ -94,7 +89,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "base_model_chat": StudioLinkDestination(
         "Chat with base model {name}",
-        "/workspaces/{workspace}/base-models/{name}?tab=chat-playground",
+        "/workspaces/{workspace}/base-models/{name}/chat",
         aliases=("base_model_playground", "base_model_chat_playground", "chat_with_base_model"),
         requires_name=True,
     ),
@@ -267,7 +262,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer": StudioLinkDestination(
         "Data Designer",
-        "/workspaces/{workspace}/data-designer",
+        "/workspaces/{workspace}/data-designer/jobs",
         aliases=("data_designer_jobs",),
     ),
     "data_designer_new": StudioLinkDestination(
@@ -277,7 +272,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "data_designer_job": StudioLinkDestination(
         "Data Designer job {name}",
-        "/workspaces/{workspace}/data-designer/{name}",
+        "/workspaces/{workspace}/data-designer/jobs/{name}",
         aliases=("data_designer_job_detail",),
         requires_name=True,
     ),
@@ -397,15 +392,14 @@ _STUDIO_LINK_DESTINATION_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
     "intake_span": ("intake_enabled",),
     "members": ("members_enabled",),
     "experiment": ("experiment",),
-    "assistant": ("assistant_studio_enabled",),
     "experiment_group": ("experiment",),
     "experiment_detail": ("experiment",),
 }
 
 # Mirrors Studio's own DASHBOARD_ROUTE_ENABLED in web/packages/studio/src/constants/environment.ts:
-# the /dashboard page exists if either variant behind it is enabled.
+# the /dashboard page exists when the sandbox dashboard is enabled.
 _STUDIO_LINK_DESTINATION_ANY_FEATURE_FLAGS: dict[str, tuple[str, ...]] = {
-    "dashboard": ("assistant_studio_enabled", "dashboard_sandbox_enabled"),
+    "dashboard": ("dashboard_sandbox_enabled",),
 }
 
 _STUDIO_FEATURE_FLAG_MAPPINGS = {

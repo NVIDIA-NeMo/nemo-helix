@@ -40,6 +40,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import (
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
 )
+from nhx.core.jobs.controllers.backends.kubernetes.common import build_resource_requirements
 from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey, BackendRegistry
 from nhx.core.jobs.controllers.backends.subprocess import (
     SubprocessJobExecutionProfile,
@@ -749,6 +750,24 @@ def test_merge_executor_profiles_can_override_default_volcano_with_kubernetes_jo
     assert profile.config.namespace == "authentik"
 
 
+@pytest.mark.parametrize(("scheduler", "backend"), [("volcano", "volcano_job"), ("kai", "kubernetes_job")])
+def test_distributed_scheduler_picks_the_gpu_distributed_backend(scheduler, backend):
+    defaults = DefaultExecutionProfileConfig(
+        kubernetes_job=KubernetesJobExecutionProfileConfig(scheduler_name="kai-scheduler", queue="helix")
+    )
+
+    profiles = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, defaults, distributed_scheduler=scheduler)
+
+    assert next(p for p in profiles if p.provider == "gpu_distributed").backend == backend
+
+
+def test_kai_distributed_scheduler_requires_scheduler_name():
+    from nhx.core.jobs.config import JobsServiceConfig
+
+    with pytest.raises(ValueError, match="scheduler_name"):
+        JobsServiceConfig(distributed_scheduler="kai")
+
+
 def test_merge_executor_profiles_skips_container_backends_for_none_runtime(caplog):
     defaults = get_default_executor_profiles_for_runtime(Runtime.NONE, DefaultExecutionProfileConfig())
     custom = [
@@ -1130,3 +1149,47 @@ def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob(
     assert JobsServiceConfig(max_concurrent_step_syncs=16).max_concurrent_step_syncs == 16
     with pytest.raises(ValidationError):
         JobsServiceConfig(max_concurrent_step_syncs=17)
+
+
+def test_a_configured_profile_keeps_its_ephemeral_storage_through_the_default_merge():
+    global_settings = {
+        "jobs": {
+            "executors": [
+                {
+                    "provider": "cpu",
+                    "profile": "default",
+                    "backend": "kubernetes_job",
+                    "config": {
+                        "resources": {
+                            "requests": {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi"},
+                            "limits": {"cpu": "8", "memory": "8Gi", "ephemeral-storage": "16Gi"},
+                        }
+                    },
+                }
+            ],
+            "executor_defaults": {"kubernetes_job": {"namespace": "jobs"}},
+        }
+    }
+    jobs = Configuration.global_settings_to_service_config(global_settings, JobsServiceConfig)
+    defaults = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, jobs.executor_defaults)
+    merged = next(
+        item
+        for item in merge_executor_profiles(jobs.executors, defaults)
+        if item.provider == "cpu" and item.profile == "default"
+    )
+
+    assert isinstance(merged, KubernetesJobExecutionProfile)
+    assert merged.config.namespace == "jobs", "the partial profile still inherits the chart defaults"
+    requirements = build_resource_requirements(merged.config.resources, num_gpus=None)
+    assert requirements.requests == {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi"}
+    assert requirements.limits == {"cpu": "8", "memory": "8Gi", "ephemeral-storage": "16Gi"}
+
+
+def test_ephemeral_storage_uses_the_kubernetes_name_on_the_wire():
+    resources = ComputeResources.model_validate({"requests": {"ephemeral-storage": "10Gi"}})
+
+    assert resources.requests.ephemeral_storage == "10Gi"
+    assert resources.model_dump(mode="json", by_alias=True, exclude_none=True)["requests"] == {
+        "ephemeral-storage": "10Gi"
+    }
+    assert ComputeResources(limits={"ephemeral_storage": "16Gi"}).limits.ephemeral_storage == "16Gi"

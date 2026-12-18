@@ -3,8 +3,15 @@
 
 """Unit tests for the NGC API key secret helpers."""
 
+from typing import cast
+
 import pytest
+from fastapi import HTTPException
+from nhx.common.auth import AuthClient
+from nhx.common.auth.models import Principal
 from nhx.common.config import HelixConfig
+from nhx.common.entities.client import EntityClient
+from nhx.core.secrets.api.v2.secrets.endpoints import access_secret
 from nhx.core.secrets.api.v2.secrets.ngc_api_key import (
     get_default_ngc_api_key,
     is_default_ngc_api_key,
@@ -94,3 +101,44 @@ class TestGetDefaultNgcApiKey:
         )
         secret = get_default_ngc_api_key(config)
         assert secret._data == "custom-key"
+
+
+class _UndeclaredJobAuth:
+    """A Job's workload token whose step declared no Secrets."""
+
+    principal = Principal(id="docker-runtime", verified_workload_delegation=True)
+
+    def workload_service_attributes(self, service: str) -> dict[str, object]:
+        return {}
+
+
+class TestDefaultNgcApiKeyForUndeclaredJob:
+    """A Job reading the default key it did not declare: missing is 404, present is 403."""
+
+    async def test_unconfigured_key_is_not_found(
+        self, platform_config: HelixConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("NGC_API_KEY", raising=False)
+        with pytest.raises(HTTPException) as exc:
+            await access_secret(
+                name="ngc-api-key",
+                workspace="system",
+                entity_store=cast(EntityClient, None),
+                auth_client=cast(AuthClient, _UndeclaredJobAuth()),
+                platform_config=platform_config,
+            )
+        assert exc.value.status_code == 404
+
+    async def test_configured_key_is_forbidden(
+        self, platform_config: HelixConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NGC_API_KEY", "test-ngc-key-value")
+        with pytest.raises(HTTPException) as exc:
+            await access_secret(
+                name="ngc-api-key",
+                workspace="system",
+                entity_store=cast(EntityClient, None),
+                auth_client=cast(AuthClient, _UndeclaredJobAuth()),
+                platform_config=platform_config,
+            )
+        assert exc.value.status_code == 403

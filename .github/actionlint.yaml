@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+paths:
+  .github/workflows/nightly-taskset-runs-e2e.yaml:
+    ignore:
+      # Remove when the pinned actionlint supports concurrency.queue (rhysd/actionlint#657).
+      - '^unexpected key "queue" for "concurrency" section\.'
