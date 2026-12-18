@@ -33,6 +33,8 @@ __all__ = [
     "ExecResult",
     "Isolation",
     "PlatformEgress",
+    "PortConnection",
+    "PortConnector",
     "Resources",
     "SandboxBackend",
     "SandboxInfo",
@@ -377,6 +379,13 @@ class Capabilities(BaseModel):
             "a time, so a call can wait behind a long command."
         )
     )
+    port_connections: bool = Field(
+        default=False,
+        description=(
+            "The backend can open a byte connection to a port inside a running sandbox (`PortConnector`), so a "
+            "caller can talk to a server in the sandbox without a route into its network."
+        ),
+    )
     confidential_exec_env: bool = Field(
         default=False,
         description=(
@@ -540,6 +549,55 @@ class EgressControl(Protocol):
             RevisionConflict: ``expected_revision`` is set and the sandbox's egress has changed since.
             UnsupportedOperation: The backend can't express ``policy``.
             SandboxBackendError: The backend refused or failed to apply the policy.
+        """
+        ...
+
+
+class PortConnection(Protocol):
+    """One TCP connection to a port inside a sandbox, as raw bytes.
+
+    The backend carries bytes and nothing else: it never parses what flows through, so any protocol works,
+    and the caller speaks it. There is no half-close; either side closing ends the connection.
+
+    Once the connection is open, a failure raises ``SandboxBackendError``. Bytes may or may not have reached
+    the server by then, so a request in flight has an unknown outcome and must not be replayed blindly.
+    """
+
+    async def read(self, max_bytes: int = 65536) -> bytes:
+        """Return up to ``max_bytes`` the server sent, waiting for at least one. ``b""`` once it has closed."""
+        ...
+
+    async def write(self, data: bytes) -> None:
+        """Send ``data`` to the server, all of it, in order."""
+        ...
+
+    async def aclose(self) -> None:
+        """Close the connection. Safe to call more than once.
+
+        Returns without waiting for the server to read what was written: a caller closes while tearing down, and
+        a server that stopped reading would otherwise hold that teardown up for good. Bytes not yet sent are dropped.
+        """
+        ...
+
+
+@runtime_checkable
+class PortConnector(Protocol):
+    """Opens connections to ports inside running sandboxes, on backends that set ``capabilities.port_connections``.
+
+    It gives a caller a route to a server in the sandbox, such as an HTTP service, on backends whose sandboxes
+    can't be reached over the network. The connection is made from inside the sandbox to its own loopback, so
+    the server can listen on ``127.0.0.1``.
+    """
+
+    async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        """Open one connection to ``port`` on the sandbox's loopback, once something there has accepted it.
+
+        Raises:
+            PortRefused: Nothing is listening on ``port`` yet. Nothing was sent, so retry later.
+            UnsupportedOperation: This sandbox can't take port connections, such as one whose profile
+                doesn't allow them.
+            SandboxNotFound: The sandbox is gone.
+            SandboxBackendError: The connection couldn't be opened.
         """
         ...
 
