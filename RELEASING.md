@@ -140,7 +140,8 @@ America/Los_Angeles.
    already match, creates the missing release when only the matching tag
    exists, and fails when the version tag points to a different SHA or a draft
    release exists. GitHub generates the release notes from the previous numeric
-   SemVer tag.
+   SemVer tag. Notes longer than GitHub's 125,000-character release body limit
+   are shortened at a line boundary with a link to the full compare view.
 8. After polling succeeds, releases that include the Helm chart dispatch a
    deployment signal to the configured internal release repository. The
    downstream workflow creates a pending GitHub Deployment, and the deployment
