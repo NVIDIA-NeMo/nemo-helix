@@ -142,12 +142,18 @@ export const FormModal: FC<PropsWithChildren<FormModalProps>> = ({
                   <Button
                     color="brand"
                     type="submit"
-                    disabled={disabled || submitDisabled || loading}
                     onClick={(e) => {
                       e.stopPropagation();
                     }}
                     loading={loading}
                     {...attributes?.SubmitButton}
+                    disabled={Boolean(
+                      disabled ||
+                      submitDisabled ||
+                      loading ||
+                      attributes?.SubmitButton?.loading ||
+                      attributes?.SubmitButton?.disabled
+                    )}
                   >
                     {submitButtonText}
                   </Button>
