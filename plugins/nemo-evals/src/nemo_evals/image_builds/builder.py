@@ -111,7 +111,7 @@ async def ensure_build(
     A pending revision whose job has ended, or has none, counts as failed: Builder leaves it pending for good.
     So does one Builder refuses as another request's: the same name can mean another platform once the
     deployment's default changes. A submit that loses the race for a revision reads it again, as
-    :func:`adopt_or_build` does, and uses it as it is while the submit that wrote it creates its job.
+    :func:`adopt_or_build` does, and waits a few seconds for the job of a revision that has none yet.
     """
     for attempt in range(_ADOPT_ATTEMPTS):
         newest, revision = await _newest(builder, name)
@@ -121,13 +121,16 @@ async def ensure_build(
                     name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
                 )
             except ConflictError:
-                job = newest.provenance.job.rpartition("/")[2]
-                if newest.status == "pending" and await builder.job_status(job) is None:
-                    # Within JOB_GRACE, so the submit that wrote it is creating its job, and Builder refuses this
-                    # one until then: use it rather than build the image again. If the job never appears, the
-                    # image fails when JOB_GRACE is up, as one adopt_or_build uses does.
-                    logger.info("%s-%d is waiting on another request's job; using it", name, revision - 1)
-                    return SubmitBuildResponse(job=job, images=[newest])
+                # Builder refuses another member's revision until its job exists. Pending with no job yet, it may be
+                # their submit creating the job: wait for it, then submit again, which joins their build or is
+                # refused as another request's. A job that never comes won't build it: move on.
+                if newest.status == "pending" and await _job_appears(builder, newest):
+                    try:
+                        return await builder.submit(
+                            name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
+                        )
+                    except ConflictError:
+                        pass
                 logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
         try:
             return await builder.submit(
@@ -141,6 +144,24 @@ async def ensure_build(
             logger.info("Another request submitted %s-%d first; reading it again", name, revision)
     raise AssertionError("unreachable")
 
+
+async def _job_appears(builder: ImageBuilder, image: ContainerImage) -> bool:
+    """Whether ``image``'s job, missing now, appears within a few seconds: a submit creates it just after the rows.
+
+    False when it was already there: Builder refused this request with the job in place.
+    """
+    job = image.provenance.job.rpartition("/")[2]
+    if await builder.job_status(job) is not None:
+        return False
+    for delay in _JOB_WAITS:
+        await asyncio.sleep(delay)
+        if await builder.job_status(job) is not None:
+            return True
+    return False
+
+
+#: Seconds to wait between reads of a job its submit is creating.
+_JOB_WAITS = (0.5, 1.0, 2.0)
 
 #: Submits that may each lose a race for the next revision before :func:`adopt_or_build` gives up.
 _ADOPT_ATTEMPTS = 3
