@@ -24,7 +24,11 @@ import jwt
 import pytest
 import time_machine
 from nemo_deployments_plugin.backends.openshell.credential_driver.owned import OwnedCredentials
-from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
+from nemo_deployments_plugin.backends.openshell.credential_driver.registry import (
+    BindingRecord,
+    BindingRegistry,
+    ProviderOwner,
+)
 from nemo_deployments_plugin.backends.openshell.credential_driver.server import read_private_file, running_server
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver, UnsupportedOwnerKind
 from nemo_deployments_plugin.backends.openshell.credential_driver.sidecar import (
@@ -43,7 +47,9 @@ from nemo_deployments_plugin.backends.openshell.credential_driver.tickets import
 )
 from nemo_helix_plugin.openshell.types import GatewayWorkload
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from nemo_helix_plugin.secrets.owned import BINDING_ACCESS_PATH, OpenShellBindingRead
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 KEY = b"test-only-registration-key-32-bytes"
@@ -70,6 +76,7 @@ class Harness:
         self.calls: list[httpx.Request] = []
         self.secret = "real-secret-never-persist-this"
         self.status = 200
+        self.creator_allowed = True
         self.job_status = "active"
         self.step_status = "active"
         self.attempt = "attempt-1"
@@ -92,7 +99,7 @@ class Harness:
                 "workspace": "helix-team",
                 "permissions": ["secrets.read"],
             }
-            return httpx.Response(200, json={"result": {"allowed": True}})
+            return httpx.Response(200, json={"result": {"allowed": self.creator_allowed}})
         if "/apis/jobs/" in request.url.path:
             if request.url.path.endswith("/steps/run"):
                 return httpx.Response(
@@ -122,11 +129,19 @@ class Harness:
                     "status": self.job_status,
                 },
             )
-        assert "/workspaces/helix-team/secrets/service-token" in request.url.path
         payload = {"id": "secret-id", "name": "service-token", "workspace": "helix-team"}
-        if request.url.path.endswith("/access"):
-            assert "X-NHX-Principal-On-Behalf-Of" not in request.headers
+        if request.url.path == "/apis/secrets" + BINDING_ACCESS_PATH:
+            body = OpenShellBindingRead.model_validate_json(request.content)
+            assert body.gateway == self.tickets.gateway_id
+            claims = self.tickets.verify_binding(body.ticket)
+            assert claims.principal_id == self.scope.principal_id
+            assert (claims.secret_workspace, claims.secret_name) == ("helix-team", "service-token")
             payload["value"] = self.secret
+        else:
+            assert self.scope.principal_id is None
+            assert "/workspaces/helix-team/secrets/service-token" in request.url.path
+            if request.url.path.endswith("/access"):
+                payload["value"] = self.secret
         return httpx.Response(200, json=payload)
 
     async def issue(self) -> SecretStr:
@@ -749,7 +764,20 @@ async def test_real_grpc_registration_resolution_and_delete(
     from nemo_deployments_plugin.backends.openshell.credential_driver.server import running_server
     from nemo_deployments_plugin.backends.openshell.credential_driver.service import CAPABILITY, CredentialDriver
 
-    if not auth_enabled:
+    if auth_enabled:
+        harness.scope = harness.scope.model_copy(
+            update={
+                "workload": GatewayWorkload(
+                    kind="job",
+                    workspace="helix-team",
+                    name="job-1",
+                    id="step-1",
+                    attempt_id="attempt-1",
+                    step_name="run",
+                )
+            }
+        )
+    else:
         harness.scope = harness.scope.model_copy(update={"principal_id": None})
     driver = CredentialDriver(harness.registry, harness.client, auth_enabled=auth_enabled)
     socket = socket_directory / "driver.sock"
@@ -838,24 +866,26 @@ async def test_real_grpc_registration_resolution_and_delete(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["revoke", "slow-read"])
+@pytest.mark.parametrize("change", ["revoke", "slow-read", "permission"])
 async def test_revoke_or_expiry_during_secret_read_wins(harness: Harness, change: str) -> None:
     pytest.importorskip("grpc")
     from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
 
     handle = harness.registry.register(harness.owner, await harness.issue())
-    original = harness.client.access_secret
+    driver = CredentialDriver(harness.registry, harness.client, cache_lifetime=30)
+    original = driver.openshell_secrets_client.access_bound_secret
 
-    async def access(**kwargs):
-        response = await original(**kwargs)
+    async def access(*, body: OpenShellBindingRead):
+        response = await original(body=body)
         if change == "revoke":
             harness.registry.revoke_job("job-1")
+        elif change == "permission":
+            harness.creator_allowed = False
         else:
             harness.traveller.shift(31)
         return response
 
-    harness.client.access_secret = AsyncMock(side_effect=access)
-    driver = CredentialDriver(harness.registry, harness.client, cache_lifetime=30)
+    driver.openshell_secrets_client.access_bound_secret = AsyncMock(side_effect=access)
     with pytest.raises(RegistrationDenied):
         await driver._dispatch(
             "ResolveCredentials",
@@ -1000,7 +1030,7 @@ async def test_standalone_expiry_after_final_registry_check_denies_response(harn
             harness.traveller.shift(2)
 
     with patch.object(driver, "_require_active_workload", side_effect=advance):
-        with pytest.raises(RegistrationDenied, match="cache lifetime"):
+        with pytest.raises(RegistrationDenied, match="not active"):
             await driver._dispatch(
                 "ResolveCredentials",
                 {
@@ -1013,3 +1043,23 @@ async def test_standalone_expiry_after_final_registry_check_denies_response(harn
                     ]
                 },
             )
+
+
+@pytest.mark.asyncio
+async def test_persisted_claims_cannot_change_creator(harness: Harness) -> None:
+    handle = harness.registry.register(harness.owner, await harness.issue())
+    with harness.registry._session(write=True) as session:
+        row = session.scalar(select(BindingRecord).where(BindingRecord.handle == handle))
+        assert row is not None
+        row.claims_json = row.claims.model_copy(update={"principal_id": "foreign"}).model_dump_json()
+    with pytest.raises(RegistrationDenied, match="signed ticket"):
+        harness.registry.resolve(harness.owner, handle)
+
+
+@pytest.mark.asyncio
+async def test_authenticated_standalone_ticket_is_rejected_at_registration(harness: Harness) -> None:
+    driver = CredentialDriver(harness.registry, harness.client)
+    ticket = await harness.issue()
+    with pytest.raises(RegistrationDenied, match="requires a live workload"):
+        await driver._dispatch("StoreCredential", {**harness.owner.model_dump(), "value": ticket.get_secret_value()})
+    assert not harness.calls

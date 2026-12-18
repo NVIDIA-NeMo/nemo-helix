@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -266,6 +267,7 @@ class Volume(_EntityEnvelope):
 class DeploymentConfig(_EntityEnvelope):
     """Immutable PodSpec-shaped deployment template (response DTO)."""
 
+    gateway_providers: dict[str, GatewayProviderBinding] = Field(default_factory=dict)
     containers: list[Container] = Field(default_factory=list)
     init_containers: list[Container] = Field(default_factory=list, alias="initContainers")
     volume_mounts: list[VolumeMount] = Field(default_factory=list, alias="volumeMounts")

@@ -6,6 +6,7 @@
 authz:
   entity_mutation_owners:
     platform_job_group: "service:jobs"
+    openshell_owned_credential: "service:secrets"
 
   # Permission registry — single source of truth for all permissions
   # Each permission has has_endpoint: true by default. Set to false for permissions
@@ -3200,5 +3201,41 @@ authz:
         scopes:
         - platform:read
         - secrets:read
+    /apis/secrets/v2/internal/openshell/bindings/access:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:openshell-credential-driver]
+        callers: [service_principal]
+        direct:
+          actor_perms: [secrets.access]
+        scopes: [secrets:read, platform:read]
+    /apis/secrets/v2/workspaces/{workspace}/internal/openshell/credentials:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:openshell-credential-driver]
+        callers: [service_principal]
+        direct:
+          actor_perms: [secrets.create]
+        scopes: [secrets:write, platform:write]
+    /apis/secrets/v2/workspaces/{workspace}/internal/openshell/credentials/access:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:openshell-credential-driver]
+        callers: [service_principal]
+        direct:
+          actor_perms: [secrets.access]
+        scopes: [secrets:read, platform:read]
+    /apis/secrets/v2/workspaces/{workspace}/internal/openshell/credentials/delete:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:openshell-credential-driver]
+        callers: [service_principal]
+        direct:
+          actor_perms: [secrets.delete]
+        scopes: [secrets:write, platform:write]
   workspaces: {}
   principals: {}
