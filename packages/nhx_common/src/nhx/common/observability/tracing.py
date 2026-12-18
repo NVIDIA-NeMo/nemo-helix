@@ -108,7 +108,7 @@ def initialize_tracing(resource: Resource | None = None):
     trace.set_tracer_provider(provider)
 
 
-def setup_fastapi_instrumentations(app: FastAPI):
+def setup_fastapi_instrumentations(app: FastAPI, *, trust_internal_header: bool = True):
     """
     Setup FastAPI instrumentation with OpenTelemetry.
 
@@ -121,7 +121,7 @@ def setup_fastapi_instrumentations(app: FastAPI):
 
     from .middleware import OpenTelemetryRouteMiddleware, RequestLoggingMiddleware
 
-    app.add_middleware(RequestLoggingMiddleware)
+    app.add_middleware(RequestLoggingMiddleware, trust_internal_header=trust_internal_header)
 
     FastAPIInstrumentor.instrument_app(
         app,

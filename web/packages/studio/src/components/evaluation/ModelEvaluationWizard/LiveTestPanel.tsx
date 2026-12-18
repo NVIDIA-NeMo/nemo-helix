@@ -122,7 +122,7 @@ export const LiveTestPanel: FC = () => {
 
       {state.status === 'busy' ? (
         <Flex align="center" gap="density-sm">
-          <Spinner size="small" aria-label={state.label} />
+          <Spinner kind="ring" aria-label={state.label} />
           <Text kind="body/regular/md" className="text-secondary">
             {state.label}
           </Text>

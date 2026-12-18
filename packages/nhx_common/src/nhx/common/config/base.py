@@ -102,6 +102,14 @@ class OIDCPublicClientConfig(_NestedAuthConfig):
     device_authorization_requires_device_id: bool = False
     device_authorization_display_name: str | None = None
     device_token_request_includes_scope: bool = True
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_broker_token_endpoint(self) -> Self:
@@ -123,6 +131,14 @@ class OIDCConfidentialClientConfig(_NestedAuthConfig):
     bearer_token_source: OIDCTokenSource = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
+    refresh_token_includes_scope: bool = Field(
+        default=False,
+        description=(
+            "Include the scope parameter on brokered provider refresh_token requests. "
+            "Disabled by default per RFC 6749 section 6; enable for multi-resource v2.0 "
+            "providers such as Microsoft Entra ID that require scope on refresh."
+        ),
+    )
 
     @field_validator("token_endpoint")
     @classmethod
@@ -629,6 +645,12 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         description="Master switch for authorization. If False, all requests are allowed.",
     )
 
+    direct_bearer_ingress: bool = Field(
+        default=False,
+        description="Use the platform API monolith as the bearer ingress. Reject unsigned identity headers "
+        "and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process.",
+    )
+
     policy_decision_point_base_url: str = Field(
         default="http://localhost:8080",
         description="Base URL for the Policy Decision Point (auth service or external OPA).",
@@ -690,6 +712,19 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         default_factory=AccessKeyConfig,
         description="Scoped Access Key configuration.",
     )
+
+    @model_validator(mode="after")
+    def validate_direct_bearer_ingress(self) -> Self:
+        if self.direct_bearer_ingress:
+            if not self.enabled or self.allow_unsigned_jwt or not self.oidc.enabled or self.oidc.workload is None:
+                raise ValueError(
+                    "auth.direct_bearer_ingress requires enabled auth, signed tokens and OIDC workload exchange"
+                )
+            if self.oidc.brokered_login_enabled and not self.token_signing.private_key_file:
+                raise ValueError(
+                    "auth.direct_bearer_ingress with web sessions requires auth.token_signing.private_key_file"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:

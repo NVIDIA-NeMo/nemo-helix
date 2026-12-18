@@ -68,6 +68,11 @@ class AuthService(Service[AuthServiceConfig]):
             ),
         ]
 
+        if not config.direct_bearer_ingress:
+            routers.append(
+                RouterConfig(authenticate.callout_router, tag="Authentication", description="Gateway callouts")
+            )
+
         # Only register authz routes when auth is enabled and using embedded policy engine
         if config.enabled and config.policy_decision_point_provider == "embedded":
             from nhx.core.auth.api.v2.authz import endpoints as authz

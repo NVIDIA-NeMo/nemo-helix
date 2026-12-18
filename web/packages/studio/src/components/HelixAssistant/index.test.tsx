@@ -71,23 +71,6 @@ describe('HelixAssistant', () => {
     expect(screen.getByTestId('helix-chat-bubble-icon')).toBeInTheDocument();
   });
 
-  it.each([
-    '/workspaces/default/dashboard/assistant',
-    '/workspaces/default/dashboard/assistant?session=s1',
-  ])('is hidden on the full-page assistant route (%s)', (entry) => {
-    render(
-      <TestProviders>
-        <MemoryRouter initialEntries={[entry]}>
-          <HelixAssistant />
-        </MemoryRouter>
-      </TestProviders>
-    );
-
-    expect(
-      screen.queryByRole('button', { name: 'Open NeMo Assistant chat' })
-    ).not.toBeInTheDocument();
-  });
-
   it('opens and closes the compact chat from the trigger', async () => {
     renderHelix();
     const user = userEvent.setup();

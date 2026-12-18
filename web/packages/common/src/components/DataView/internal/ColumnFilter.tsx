@@ -61,7 +61,7 @@ export function ColumnFilter({
   if (filter.loading) {
     return (
       <div className="p-3">
-        <Spinner description="Loading filters..." size="small" />
+        <Spinner description="Loading filters..." kind="ring" />
       </div>
     );
   }

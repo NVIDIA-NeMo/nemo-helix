@@ -18,8 +18,9 @@ import nemo_anonymizer_plugin.tasks.anonymizer.evaluate as evaluate_task_module
 import pandas as pd
 import pytest
 import yaml
-from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig, Rewrite
+from anonymizer.config.anonymizer_config import AnonymizerConfig, Detect, EvaluateConfig, Rewrite
 from anonymizer.config.models import EvaluateModelSelection, RewriteModelSelection
+from anonymizer.config.regex import RegexRule
 from anonymizer.config.replace_strategies import Redact, Substitute
 from anonymizer.engine.constants import (
     COL_DETECTION_VALID,
@@ -29,8 +30,8 @@ from anonymizer.engine.constants import (
     COL_TYPE_FIDELITY_VALID,
 )
 from anonymizer.engine.ndd.adapter import FailedRecord
+from anonymizer.interface.factory import GLINER_MODEL_ALIAS
 from anonymizer.interface.results import AnonymizerResult
-from anonymizer.notebooks._model_config import LOCAL_ALIAS
 from nemo_anonymizer_plugin.app import context as context_module
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
@@ -356,6 +357,21 @@ def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_
     assert saved.load_trace()[COL_JUDGE_EVALUATION].tolist() == [{}, None]
 
 
+def test_load_trace_reads_nested_struct_with_all_null_field(tmp_path: Path) -> None:
+    observations = [
+        {"observations": [{"value": "Alice", "native_score": None}, {"value": "EMP-482913", "native_score": None}]},
+        {"observations": [{"value": "Bob", "native_score": None}]},
+    ]
+    trace = pd.DataFrame({"bio": ["Alice EMP-482913", "Bob"], "_augmentation_detection_result": observations})
+    result = AnonymizerResult(dataframe=trace, trace_dataframe=trace, resolved_text_column="bio", failed_records=[])
+
+    write_result_artifacts(result, tmp_path, original_text_column="bio")
+
+    loaded = AnonymizerJobResults(tmp_path).load_trace()
+    assert loaded["_augmentation_detection_result"].tolist() == observations
+    assert loaded["bio"].tolist() == ["Alice EMP-482913", "Bob"]
+
+
 def _saved_run_archive(tmp_path: Path) -> bytes:
     run_dir = tmp_path / "run-job"
     write_result_artifacts(
@@ -460,7 +476,7 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
     jobs_client = cast(Mock, captured["jobs_client"])
     jobs_client.download_job_result.assert_called_once_with(workspace="team-a", job="anon-run-1", name="artifacts")
     model_configs = yaml.safe_load(cast(str, captured["model_configs"]))
-    assert model_configs["selected_models"]["detection"]["entity_detector"] == LOCAL_ALIAS
+    assert model_configs["selected_models"]["detection"]["entity_detector"] == GLINER_MODEL_ALIAS
     assert captured["config"] == EvaluateConfig(compute_detection_validity=True)
     source = captured["output"]
     assert isinstance(source, AnonymizerResult)
@@ -484,6 +500,27 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
         {"record_id": "1", "step": "entity_coverage_judge", "reason": "timeout"},
     ]
     assert saved.load_trace().attrs["original_text_column"] == "bio"
+
+
+def test_evaluate_step_config_passes_custom_regex_and_excluded_labels_to_judge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = AnonymizerConfig(
+        replace=Redact(),
+        detect=Detect(
+            regex_rules=[RegexRule(label="employee_id", pattern=r"EMP-\d{6}")],
+            excluded_entity_labels=["first_name"],
+        ),
+    )
+
+    captured = _evaluate_saved_run(tmp_path, monkeypatch, _run_request(config))
+
+    source = cast(AnonymizerResult, captured["output"])
+    assert source.entity_labels is None
+    assert source.effective_entity_labels is not None
+    assert "employee_id" in source.effective_entity_labels
+    assert "first_name" not in source.effective_entity_labels
 
 
 def test_evaluate_step_config_refuses_run_job_replaced_after_submit(

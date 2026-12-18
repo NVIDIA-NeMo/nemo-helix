@@ -6,9 +6,9 @@ vi.hoisted(() => {
 });
 
 import type { Trace } from '@nemo/sdk/generated/platform/schema';
+import { Breadcrumbs } from '@studio/components/Breadcrumbs';
 import { SessionDetailView } from '@studio/components/IntakeDetail/SessionDetailView';
 import { useSessionTrajectories } from '@studio/components/IntakeDetail/useSessionTrajectories';
-import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getAgentDetailRoute, getAgentsListRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
 
@@ -27,21 +27,6 @@ const mockTraces = (agentName?: string) => {
   } as unknown as ReturnType<typeof useSessionTrajectories>);
 };
 
-const BreadcrumbLinks = () => {
-  const { breadcrumbs } = useBreadcrumbs();
-  return (
-    <nav>
-      {breadcrumbs.map((item) =>
-        item.href ? (
-          <a key={item.href} href={item.href}>
-            {item.slotLabel}
-          </a>
-        ) : null
-      )}
-    </nav>
-  );
-};
-
 const renderSession = () =>
   renderRoute(undefined, {
     history: `/workspaces/${WORKSPACE}/intake/sessions/${SESSION_ID}`,
@@ -50,7 +35,7 @@ const renderSession = () =>
         path: '/workspaces/:workspace/intake/sessions/:sessionId',
         element: (
           <>
-            <BreadcrumbLinks />
+            <Breadcrumbs />
             <SessionDetailView workspace={WORKSPACE} sessionId={SESSION_ID} />
           </>
         ),

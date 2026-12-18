@@ -3,7 +3,6 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
 import { FolderOpen, InfoCircle } from '@nemo/icons/icons';
@@ -259,13 +258,14 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
           <Button onClick={handleClose} kind="tertiary" color="neutral" disabled={isPending}>
             Cancel
           </Button>
-          <LoadingButton
+          <Button
+            color="brand"
             onClick={handleSubmit(onSubmit)}
-            disabled={!selectedFolder || isLoading}
+            disabled={!selectedFolder || isLoading || isPending}
             loading={isPending}
           >
             Move
-          </LoadingButton>
+          </Button>
         </Flex>
       }
     >

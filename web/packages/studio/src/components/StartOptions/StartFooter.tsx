@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
-import { Flex, Text } from '@nvidia/foundations-react-core';
+import { Flex, Text, Button } from '@nvidia/foundations-react-core';
 import { CONTENT_WIDTH } from '@studio/components/StartOptions/tile';
 import type { StartFooterProps } from '@studio/components/StartOptions/types';
 import classNames from 'classnames';
@@ -37,15 +36,15 @@ export const StartFooter: FC<StartFooterProps> = ({
             {blockedHint}
           </Text>
         ) : null}
-        <LoadingButton
+        <Button
           color="brand"
           kind="primary"
           loading={continueLoading}
           onClick={onContinue}
-          disabled={!canContinue}
+          disabled={!canContinue || continueLoading}
         >
           {continueLabel}
-        </LoadingButton>
+        </Button>
       </Flex>
     </Flex>
   </Flex>

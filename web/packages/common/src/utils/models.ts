@@ -55,6 +55,8 @@ export const isBaseModel = (model: ModelEntity) => {
   return !model.base_model;
 };
 
+export const FINE_TUNABLE_MODEL_FILTER = { fileset: true };
+
 /**
  * Given a ModelEntity, return the base model URN
  * @param model - The model to get the base model for

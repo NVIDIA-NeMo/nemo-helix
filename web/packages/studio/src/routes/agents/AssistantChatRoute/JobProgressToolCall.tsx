@@ -83,7 +83,7 @@ export const JobProgressToolCall: FC<JobProgressToolCallProps> = ({ args }) => {
 
         {isLoading ? (
           <Flex align="center" gap="density-sm">
-            <Spinner size="small" aria-label="Loading job..." />
+            <Spinner kind="ring" aria-label="Loading job..." />
             <Text className="text-secondary" kind="body/regular/sm">
               Loading job...
             </Text>

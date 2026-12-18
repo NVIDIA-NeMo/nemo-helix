@@ -33,10 +33,12 @@ import logging
 import secrets
 from functools import partial
 from typing import Any, Final, NamedTuple
+from urllib.parse import quote
 
 from filesets import parse_fileset_ref
 from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec, AgentEvalSpec, FrozenTasksRef
 from nemo_evals.jobs.utils import run_with_isolated_async_client
+from nemo_evals.source_authorization import SourceReadAuthorizer
 from nemo_evals.taskset_runs.plan_storage import (
     PlanDigestMismatchError,
     delete_fileset_ref,
@@ -110,6 +112,11 @@ def frozen_tasks_bytes(spec: dict) -> bytes:
     return canonical.encode("utf-8")
 
 
+def snapshot_bytes(spec: AgentEvalSpec) -> bytes:
+    """Serialize the resolved inputs shared by agent-evaluate jobs and taskset runs."""
+    return frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS)))
+
+
 def frozen_tasks_digest(spec: dict) -> str:
     """The versioned digest of ``spec``'s ``tasks`` and ``trials``, as JSON (``model_dump(mode="json")``).
 
@@ -117,6 +124,16 @@ def frozen_tasks_digest(spec: dict) -> str:
     ``digest`` is that SHA-256.
     """
     return _DIGEST_PREFIX + hashlib.sha256(frozen_tasks_bytes(spec)).hexdigest()
+
+
+async def authorize_frozen_tasks_write(authorize: SourceReadAuthorizer | None, *, workspace: str) -> None:
+    """Check the caller's token for the tasks file, even when the job has an existing output fileset."""
+    if authorize is None:
+        return
+    filesets = f"/apis/files/v2/workspaces/{quote(workspace, safe='')}/filesets"
+    await authorize("POST", filesets)
+    # Files authorizes writes per workspace collection. The actual random suffix is chosen at storage time.
+    await authorize("PUT", f"{filesets}/{FROZEN_TASKS_FILESET_PREFIX}0000000000000000/-/{FROZEN_TASKS_PATH}")
 
 
 async def freeze_tasks_in_file(
@@ -152,7 +169,7 @@ async def freeze_tasks_in_file(
         name=f"{FROZEN_TASKS_FILESET_PREFIX}{secrets.token_hex(8)}",
         path=FROZEN_TASKS_PATH,
         # The same JSON the step config's digest was computed from, so the file's bytes match it.
-        body=frozen_tasks_bytes(spec.model_dump(mode="json", include=set(_FROZEN_KEYS))),
+        body=snapshot_bytes(spec),
         description=f"Tasks frozen for {job}.",
         what="frozen tasks",
     )
@@ -316,6 +333,7 @@ __all__ = [
     "AttemptTasksError",
     "FrozenTasks",
     "StoredAttemptSpec",
+    "authorize_frozen_tasks_write",
     "discard_frozen_tasks_file",
     "frozen_tasks_bytes",
     "freeze_tasks_in_file",

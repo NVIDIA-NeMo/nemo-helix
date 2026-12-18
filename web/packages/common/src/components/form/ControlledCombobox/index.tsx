@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import type { UseControllerComponentProps } from '@nemo/common/src/types';
 import { Combobox, type ComboboxProps, FormField } from '@nvidia/foundations-react-core';
 import { type KeyboardEvent, type ReactNode, useState } from 'react';
@@ -26,7 +25,6 @@ interface Props<T extends 'single' | 'multiple' = 'single'>
     >,
     UseControllerComponentProps {
   label?: string;
-  loading?: boolean;
   onChange?: (value: ComboboxValue<T>) => void;
   width?: string;
   hideError?: boolean;
@@ -48,7 +46,6 @@ interface Props<T extends 'single' | 'multiple' = 'single'>
 export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
   items = [],
   label,
-  loading,
   onChange,
   width,
   hideError = false,
@@ -142,7 +139,6 @@ export const ControlledCombobox = <T extends 'single' | 'multiple' = 'single'>({
           inputValue: resolvedInputValue,
           onInputValueChange: handleTempValueChange,
           onBlur,
-          slotEnd: loading && <TextInputSpinner />,
           resetValueOnBlur: !freeForm,
           renderValue,
           ...comboboxProps,

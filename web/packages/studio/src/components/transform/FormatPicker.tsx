@@ -1,8 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { Label, RadioGroupRoot, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  Label,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { OUTPUT_FORMATS } from '@studio/components/transform/formats';
 import type { TransformMapping } from '@studio/components/transform/useTransformMapping';
 import type { FC } from 'react';
@@ -17,24 +24,24 @@ export const FormatPicker: FC<Props> = ({ mapping, label = 'Target format' }) =>
   <Stack gap="density-sm">
     <Label className="font-bold">{label}</Label>
     <RadioGroupRoot
+      kind="tile"
       name="transform-format"
       value={mapping.format.id}
       onValueChange={mapping.setFormat}
-      className="w-full"
     >
       <div className="grid grid-cols-3 gap-density-md">
         {OUTPUT_FORMATS.map((option) => (
-          <RadioCard
-            key={option.id}
-            value={option.id}
-            label={<Text kind="body/bold/md">{option.label}</Text>}
-            description={
-              <Text className="text-secondary" kind="body/regular/sm">
+          <RadioGroupItem key={option.id}>
+            <Stack gap="density-xs" className="flex-1">
+              <Flex align="center" justify="between" gap="density-md">
+                <Text kind="body/bold/md">{option.label}</Text>
+                <RadioGroupInput value={option.id} />
+              </Flex>
+              <Text kind="body/regular/sm" color="secondary">
                 {option.description}
               </Text>
-            }
-            labelSide="left"
-          />
+            </Stack>
+          </RadioGroupItem>
         ))}
       </div>
     </RadioGroupRoot>

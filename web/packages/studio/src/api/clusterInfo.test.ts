@@ -23,6 +23,16 @@ describe('parseClusterInfo', () => {
     );
   });
 
+  it.each([
+    ['4fca016ac1', '4fca016ac1'],
+    ['d24f2a7718ecd7d9cf388edb749e562f4ce514bc', 'd24f2a7718ecd7d9cf388edb749e562f4ce514bc'],
+    ['dev', undefined],
+    ['abc', undefined],
+    ['', undefined],
+  ])('treats revision %j as commit %j', (revision, commit) => {
+    expect(parseClusterInfo({ revision }).revision).toBe(commit);
+  });
+
   it('passes the architecture through and tolerates servers that omit it', () => {
     expect(parseClusterInfo({ architecture: 'linux/arm64' }).architecture).toBe('linux/arm64');
     expect(parseClusterInfo({ platform_version: '0.10.0' }).architecture).toBeUndefined();

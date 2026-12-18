@@ -20,9 +20,11 @@ interface MultiForm {
 
 const SingleHarness = ({
   freeForm,
+  loading,
   onValues,
 }: {
   freeForm?: boolean;
+  loading?: boolean;
   onValues: (value: string) => void;
 }) => {
   const methods = useForm<SingleForm>({ defaultValues: { label: '' } });
@@ -33,6 +35,7 @@ const SingleHarness = ({
         aria-label="Label"
         items={ITEMS}
         freeForm={freeForm}
+        loading={loading}
         useControllerProps={{ name: 'label', control: methods.control }}
       />
     </FormProvider>
@@ -137,5 +140,24 @@ describe('ControlledCombobox', () => {
     await userEvent.click(await screen.findByRole('option', { name: 'email' }));
 
     await waitFor(() => expect(value).toEqual(['email']));
+  });
+
+  it('shows the loading row in the menu instead of a spinner in the input', async () => {
+    render(<SingleHarness loading onValues={() => undefined} />);
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Label' }));
+
+    expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+    expect(screen.queryByTestId('nv-spinner-spinner')).not.toBeInTheDocument();
+  });
+
+  it('hides the loading row once options have loaded', async () => {
+    render(<SingleHarness onValues={() => undefined} />);
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Label' }));
+
+    expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
   });
 });

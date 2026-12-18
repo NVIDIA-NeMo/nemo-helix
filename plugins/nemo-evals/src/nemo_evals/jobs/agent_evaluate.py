@@ -41,6 +41,7 @@ from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
 from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
 from nemo_evals.jobs.agent_compiler import (
     _compile_agent_eval_cpu_job,
     _secret_refs,
@@ -67,7 +68,12 @@ from nemo_evals.jobs.agent_spec import (
     registered_agent_config,
     validate_task_collection,
 )
-from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
+from nemo_evals.jobs.attempt_tasks import (
+    authorize_frozen_tasks_write,
+    discard_frozen_tasks_file,
+    freeze_tasks_in_file,
+    load_attempt_tasks,
+)
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
 from nemo_evals.jobs.fileset_tasks import authorize_snapshot_publish, load_task_inputs, publish_snapshot
 from nemo_evals.jobs.gateway_models import (
@@ -171,7 +177,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunn
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 logger = logging.getLogger(__name__)
 
@@ -307,13 +313,20 @@ class _AgentEvalJobBase(NemoJob):
     #: replaced; a changed evaluation is a new job.
     stored_spec_schema: ClassVar[type[BaseModel] | None] = AgentEvalOutputSpec
     job_collection_path: ClassVar[str | None] = "/agent-evaluate/jobs"
+
     adapters: ClassVar[Mapping[str, TaskKindAdapter]] = KIND_ADAPTERS
     #: Delete a registered agent's files snapshot after a successful run. A taskset run's task Jobs
     #: share one snapshot, so they keep it. TODO(M4 story 8): the run controller deletes it.
     discard_agent_files: ClassVar[bool] = True
-    #: Stamp the run's and the publish's durations onto the Evaluation after publishing. A taskset run's
-    #: task Jobs share one Evaluation, so they leave it to the run controller.
+    #: Record the job ID and durations after publishing. Taskset jobs share one Evaluation,
+    #: so only the run controller updates its metadata.
     record_publication_durations: ClassVar[bool] = True
+
+    @classmethod
+    def service_attributes(cls, spec: BaseModel, *, workspace: str, job_name: str | None) -> dict[str, JsonValue]:
+        """The grant that lets the Job publish its own agent-eval record (see :mod:`nemo_evals.job_grants`)."""
+        del spec, workspace, job_name
+        return encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL))
 
     @classmethod
     async def to_spec(
@@ -326,6 +339,7 @@ class _AgentEvalJobBase(NemoJob):
         is_local: bool,
         authorize: SourceReadAuthorizer | None = None,
         defer: DeferWrite | None = None,
+        for_taskset_run: bool = False,
     ) -> BaseModel:
         """Resolve each task's metric references into inline metrics for the canonical spec.
 
@@ -334,9 +348,9 @@ class _AgentEvalJobBase(NemoJob):
         agent's Ethos files, or a built-in Harbor agent's skills), then a FileSet source's snapshot
         publication. The job route runs them only once compilation has also passed, and a dry run never
         does. Without it they run here, after every check. Either way, the caller's permission for them
-        is checked with every other check.
+        is checked with every other check. Only a standalone remote job stores a separate tasks file.
+        With ``for_taskset_run``, the run service checks storage of the plan that holds the tasks.
         """
-        del is_local
         submit_spec = (
             input_spec.model_copy(deep=True)
             if isinstance(input_spec, AgentEvalInputSpec)
@@ -434,6 +448,9 @@ class _AgentEvalJobBase(NemoJob):
                     return canonical.model_copy(update={"tasks": pinned})
 
                 writes.append(publish)
+            if not is_local and not for_taskset_run:
+                # Check store_spec's writes with the caller's scopes before any snapshot, even on a dry run.
+                await authorize_frozen_tasks_write(authorize, workspace=workspace)
             if defer is not None:
                 for write in writes:
                     defer(write)
@@ -979,6 +996,7 @@ class _AgentEvalJobBase(NemoJob):
                 target=spec.target,
                 workspace=ctx.workspace,
                 intake=intake,
+                job_uid=ctx.job_uid,
                 record_durations=self.record_publication_durations,
                 usage_superseded_by_gateway=trial_issuer is not None and trial_issuer.records_calls,
             )
@@ -1064,6 +1082,7 @@ def _trial_credential_issuer(
         run_id=run_id,
         intake_workspace=ctx.workspace,
         evaluation_name=publication.evaluation_name if publication is not None else None,
+        job_attempt_id=ctx.attempt_id,
         policy=ModelPolicy(
             model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
             models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,

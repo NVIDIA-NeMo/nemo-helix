@@ -166,6 +166,8 @@ class TasksetBundleSpec(BaseModel):
     workspace: str
     plan_ref: str
     plan_digest: str
+    # Adoption compares both the stored Job spec and compiled step config with the original payload.
+    frozen_tasks_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     accepted: list[AcceptedTaskOutput] = Field(min_length=1, description="Sorted by task_index.")
     started_at: datetime = Field(description="The run's accepted_at.")
     finished_at: datetime = Field(description="When the newest accepted task Job last changed.")

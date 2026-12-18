@@ -207,7 +207,7 @@ export const WorkspaceDropdown: FC<Props> = ({ onValueChange }) => {
             <div className="max-h-[45vh] overflow-y-auto w-3xs">
               {isPending && (
                 <DropdownItem disabled>
-                  <Spinner aria-label="Loading workspaces" size="small" />
+                  <Spinner aria-label="Loading workspaces" kind="ring" />
                 </DropdownItem>
               )}
               {groups.map((group, i) => {

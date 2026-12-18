@@ -394,10 +394,10 @@ status is `queued` and the rows stay `pending`.
 | `201` | Rows created and job submitted, or the same request was submitted before and these are its rows and job. |
 | `400` | Two specs would publish the same `repository:tag`, or the workspace name can't be a repository path component. Or an image to copy doesn't resolve to a public image for its platform. |
 | `401` | Platform auth is on and the request names no one. |
-| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. |
+| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. Or the request's images were already submitted by someone else, and you may not read images in the workspace: a token with `builder:write` but not `builder:read`, say. |
 | `409` | The deployment can't take the request, or it conflicts with an earlier submit: see [the list below](#why-a-submit-gets-409). |
 | `422` | The body failed validation: for example a path outside the context or fileset, a set or spec name that doesn't fit, more than 100 specs, duplicate spec names, a `revision` below 1, a repository or tag that isn't valid or is reserved, or an unknown field such as `output.registry`. |
-| `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and fail five minutes on. Or the registry of an image to copy couldn't be reached. |
+| `502` | Another platform service refused the build. If Jobs refused the job, the detail gives Jobs' reason, and the rows already written stay waiting, so the same request can be retried; left alone, they fail five minutes on. Or the registry of an image to copy couldn't be reached. |
 | `500` | Anything else. |
 
 #### Why a submit gets `409`
@@ -408,11 +408,15 @@ status is `queued` and the rows stay `pending`.
 - The push step's secrets don't exist in the workspace, or you can't read them.
 - A fileset the build reads, as a context or a mount, doesn't exist, or you can't read it.
 - This `name` and `revision` were already submitted with a different request.
-- The job's name is held by a job this request didn't create.
+- The job's name is held by a job this request didn't create: one recording another request's digest, or
+  created by someone other than whoever submitted its images, since its push step can complete only their rows.
+- A job would be created, but couldn't build an image the request already has: it already failed, or another
+  member submitted it, it's still waiting, and the job they created no longer exists. While that job exists,
+  or once their image is ready, their build is returned instead, as for any resubmit.
 - The request's images are still waiting to be published under a `registry` or `repository_prefix` the
   deployment has since changed, and the job this request created no longer exists.
 
-In the last three cases, the request's waiting rows are failed.
+In the last four cases, the waiting rows this submit wrote are failed.
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
 
@@ -543,7 +547,11 @@ sequenceDiagram
    before anything is written, including a push step secret or a fileset the caller can't read, and execution
    profiles the sandbox can't follow. Then one `pending` row per image is written, then the job.
    Each row records a digest of the request, so the same request submitted again returns the same
-   rows, and a different request under the same `name` and `revision` is refused.
+   rows and job, even another member's while their job exists, and a different request under the
+   same `name` and `revision` is refused. Once every image is `ready`, the same request returns them
+   and creates no job, even if theirs is gone; the response's `job` then names the job that built
+   them, which may no longer exist. Another member's images are returned only to a caller
+   who may also read images in the workspace, which submitting doesn't need.
 2. **`fetch`** clears what an earlier run left behind, then copies each fileset, or just its
    `context_path`, onto the work volume, for both contexts and mounts. It calls Files as `service:builder`, acting for the
    submitter. Submit has already checked that the submitter may read each fileset; one that has

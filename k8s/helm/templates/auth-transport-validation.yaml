@@ -3,11 +3,8 @@ SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES.
 SPDX-License-Identifier: Apache-2.0
 */}}
 
+{{- if include "nemo-helix.workloadIdentityEnabled" . -}}
 {{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
-{{- $auth := default (dict) $config.auth -}}
-{{- $oidc := default (dict) (get $auth "oidc") -}}
-{{- $workload := default (dict) (get $oidc "workload") -}}
-{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
 {{- $platform := default (dict) $config.platform -}}
 {{- $baseUrl := default "" (get $platform "base_url") -}}
 {{- if not (hasPrefix "https://" $baseUrl) -}}
