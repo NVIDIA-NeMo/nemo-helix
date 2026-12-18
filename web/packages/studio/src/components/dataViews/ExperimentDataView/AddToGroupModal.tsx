@@ -51,8 +51,9 @@ export interface AddToGroupModalProps extends Pick<FormModalProps, 'open' | 'onC
 /**
  * Adds one or more selected evaluations to another Experiment. Offers the workspace's groups in a
  * dropdown — excluding groups every selected evaluation already belongs to — plus a "Create new
- * experiment" action that clears the selection and reveals a name/description sub-form. On submit it either adds the evaluations to the
- * chosen group, or creates the group first and then adds them, then refreshes the board and toasts.
+ * experiment" action that clears the selection and reveals a name/description sub-form. On submit it
+ * either adds the evaluations to the chosen group, or creates the group first and then adds them,
+ * then refreshes the board and toasts.
  *
  * Membership is owned by the evaluation side (there's no atomic "create group with evaluations"
  * endpoint), so the create path is two steps: create the group, then add each evaluation to it. A
@@ -247,7 +248,7 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
         <FormField slotLabel="Experiment">
           <SelectRoot
             value={selectedGroupId}
-            onValueChange={(groupId) => {
+            onValueChange={(groupId: string) => {
               setSelectedGroupId(groupId);
               setIsCreating(false);
             }}
