@@ -38,6 +38,11 @@ import { useSearchParams } from 'react-router';
 export type SessionDetailRouteContext =
   | { readonly kind: 'intake' }
   | {
+      readonly kind: 'agent';
+      readonly parentBreadcrumbs: BreadcrumbsItemProps[];
+      readonly getSessionHref: (sessionId: string) => string;
+    }
+  | {
       readonly kind: 'evaluation';
       readonly parentBreadcrumbs: BreadcrumbsItemProps[];
       readonly getSessionHref: (sessionId: string) => string;
@@ -69,7 +74,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     [workspace]
   );
   const getSessionHref =
-    routeContext?.kind === 'evaluation' ? routeContext.getSessionHref : defaultGetSessionHref;
+    routeContext && routeContext.kind !== 'intake'
+      ? routeContext.getSessionHref
+      : defaultGetSessionHref;
 
   const {
     session,
@@ -95,7 +102,7 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const agentName = trajectories.find(({ trace }) => trace.agent_name)?.trace.agent_name;
   const baseBreadcrumbs = useMemo(
     () =>
-      routeContext?.kind === 'evaluation'
+      routeContext && routeContext.kind !== 'intake'
         ? routeContext.parentBreadcrumbs
         : agentName
           ? [
@@ -172,7 +179,11 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
       <Stack padding="density-2xl" gap="density-lg">
         <NotFound
           subheader="Session Not Found"
-          message="The session does not exist or you do not have permission to view it."
+          message={
+            routeContext?.kind === 'agent'
+              ? 'No traces were recorded for this session. Traces appear once the agent answers a message and its telemetry reaches Intake.'
+              : 'The session does not exist or you do not have permission to view it.'
+          }
         />
       </Stack>
     );
