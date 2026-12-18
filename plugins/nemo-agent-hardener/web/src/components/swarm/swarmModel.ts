@@ -229,7 +229,12 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
         }
         break;
       case 'phase_completed':
-        setGroup(phaseName ? PHASE_NODES[phaseName] : undefined, 'success');
+        // A node that abstained or failed in this phase keeps that status: the phase ending is not its success.
+        (phaseName ? PHASE_NODES[phaseName] : undefined)?.forEach((id) => {
+          if (statuses[id] !== 'skipped' && statuses[id] !== 'failed') {
+            statuses[id] = 'success';
+          }
+        });
         break;
       case 'agent_started': {
         const id = nodeForAgent(payload);
@@ -257,7 +262,7 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
         if (id) {
           // A defender whose remit does not cover the attack abstains; that is not a failure.
           const notApplicable = asString(payload.not_applicable);
-          if (notApplicable) notApplicableByNode[id] = notApplicable;
+          if (notApplicable) {notApplicableByNode[id] = notApplicable;}
           statuses[id] = notApplicable ? 'skipped' : payload.ok === false ? 'failed' : 'success';
           const seconds =
             typeof payload.duration_seconds === 'number'

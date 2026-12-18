@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { toastApiError } from '@agent-hardener/api/apiError';
+import { rethrowApiError, toastApiError } from '@agent-hardener/api/apiError';
 import { BenignInterviewCard } from '@agent-hardener/components/BenignInterviewCard';
 import { BenignSuiteTable } from '@agent-hardener/components/BenignSuiteTable';
 import type { SuiteRow } from '@agent-hardener/components/hitlTypes';
@@ -119,13 +119,15 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
   }, [toast, queryClient, workspace, agentHardenerManifestName]);
   const gen = useGenerateBenignSuite(workspace, agentHardenerManifestName, onGenerated);
 
-  // Errors propagate so the ConfirmationModal shows the backend's reason.
+  // A failure rethrows with the backend's reason, which the ConfirmationModal shows.
   const clearSuite = async (): Promise<boolean> => {
-    await clearManifest.mutateAsync({
-      workspace,
-      name: agentHardenerManifestName,
-      data: { benign_suite: [] },
-    });
+    await rethrowApiError('Failed to clear the benign suite', () =>
+      clearManifest.mutateAsync({
+        workspace,
+        name: agentHardenerManifestName,
+        data: { benign_suite: [] },
+      })
+    );
     setSuite([]);
     queryClient.invalidateQueries({
       queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
@@ -166,9 +168,11 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
 
   const refreshManifest = useAgentHardenerRefreshManifest();
   // Manifests are frozen targets, so agent edits only land here deliberately. Confirmed because it
-  // changes what the next run attacks. Errors reach the modal, which shows the backend's reason.
+  // changes what the next run attacks. A failure rethrows with the backend's reason, which the modal shows.
   const refreshTarget = async (): Promise<boolean> => {
-    await refreshManifest.mutateAsync({ workspace, name: agentHardenerManifestName });
+    await rethrowApiError('Failed to refresh the target', () =>
+      refreshManifest.mutateAsync({ workspace, name: agentHardenerManifestName })
+    );
     queryClient.invalidateQueries({
       queryKey: getAgentHardenerGetManifestQueryKey(workspace, agentHardenerManifestName),
     });
