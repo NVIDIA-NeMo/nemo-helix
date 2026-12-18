@@ -276,29 +276,45 @@ class Collector:
         self.state["export"] = tracked
 
     def consume(self, path, offset):
+        """Keep the tracked pods' events from ``path`` past ``offset``; return the offset after the last whole line.
+
+        Streams the file: the export and its backups are far larger than the collector's memory.
+        """
+        needles = (f'"{NAMESPACE}"'.encode(), f'"{LABEL}"'.encode())
+        batches, held = {}, 0
         try:
             with open(path, "rb") as source:
                 source.seek(offset)
-                data = source.read()
+                for line in source:
+                    if not line.endswith(b"\n"):
+                        break  # Tetragon is still writing it.
+                    offset += len(line)
+                    if not all(needle in line for needle in needles):
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    body = next((value for key, value in event.items() if key.startswith("process_")), None)
+                    pod = ((body or {}).get("process") or {}).get("pod") or {}
+                    labels = pod.get("pod_labels") or {}
+                    if pod.get("namespace") != NAMESPACE or LABEL not in labels or not pod.get("uid"):
+                        continue
+                    batches.setdefault(pod["uid"], []).append(line)
+                    held += 1
+                    if held >= 1000:
+                        self.append_events(batches)
+                        batches, held = {}, 0
         except OSError:
-            return offset
-        complete = data[: data.rfind(b"\n") + 1]
-        batches = {}
-        for line in complete.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            body = next((value for key, value in event.items() if key.startswith("process_")), None)
-            pod = ((body or {}).get("process") or {}).get("pod") or {}
-            if pod.get("namespace") != NAMESPACE or LABEL not in (pod.get("pod_labels") or {}) or not pod.get("uid"):
-                continue
-            batches.setdefault(pod["uid"], []).append(line)
+            pass
+        self.append_events(batches)
+        return offset
+
+    def append_events(self, batches):
         for uid, lines in batches.items():
             os.makedirs(self.pod_dir(uid), exist_ok=True)
             with open(f"{self.pod_dir(uid)}/tetragon.jsonl", "ab") as out:
-                out.write(b"\n".join(lines) + b"\n")
-        return offset + len(complete)
+                out.writelines(lines)
 
     def expire(self, now):
         for uid in os.listdir(f"{SPOOL}/pods"):

@@ -53,14 +53,21 @@ def test_collector_keeps_a_gone_pods_audit_and_kernel_events_across_export_rotat
     listing = [[pod]]
     monkeypatch.setattr(collector, "list_pods", lambda: listing[0])
 
-    export.write_text(_event("uid-1", "/bin/sh") + _event("uid-1", "/bin/x", labeled=False) + _event("other", "/a"))
+    late = _event("uid-1", "/bin/late")
+    export.write_text(
+        _event("uid-1", "/bin/sh")
+        + _event("uid-1", "/bin/x", labeled=False)
+        + _event("other", "/a")
+        + _event("uid-2", "/b", namespace="elsewhere")
+        + late[:20]  # Tetragon is mid-write
+    )
     (audit_dir / "0.log").write_text('2026-12-18T10:00:01Z stdout F {"seq":0}\n2026-12-18T10:00:01Z stdout P {"se')
     c = collector.Collector()
     c.poll()
 
     # Tetragon rotates: the unread tail of the old file is still read, then the new file.
     with export.open("a") as handle:
-        handle.write(_event("uid-1", "/usr/bin/curl"))
+        handle.write(late[20:] + _event("uid-1", "/usr/bin/curl"))
     export.rename(export.with_name("tetragon-2026-12-18T10-00-02.log"))
     export.write_text(_event("uid-1", "/usr/bin/python3"))
     with (audit_dir / "0.log").open("a") as handle:
@@ -73,6 +80,7 @@ def test_collector_keeps_a_gone_pods_audit_and_kernel_events_across_export_rotat
     (entry,) = evidence["pods"]
     assert [e["process_exec"]["process"]["binary"] for e in entry["tetragon_events"]] == [
         "/bin/sh",
+        "/bin/late",
         "/usr/bin/curl",
         "/usr/bin/python3",
     ]
