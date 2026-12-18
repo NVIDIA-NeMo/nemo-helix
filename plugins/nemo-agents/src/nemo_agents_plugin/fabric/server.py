@@ -42,7 +42,10 @@ from nemo_agents_plugin.fabric.serving_models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseMessage,
+    SessionMessagesResponse,
+    SessionRunRequest,
 )
+from nemo_agents_plugin.fabric.session_history import session_messages
 from nemo_agents_plugin.fabric.session_manager import (
     DEFAULT_IDLE_SESSION_TIMEOUT_SECONDS,
     DEFAULT_MAX_CONCURRENT_INVOCATIONS,
@@ -51,12 +54,18 @@ from nemo_agents_plugin.fabric.session_manager import (
     FabricSessionStartError,
     FabricSessionStopError,
 )
-from nemo_agents_plugin.fabric.session_registry import FabricSessionNotFoundError, FabricSessionRegistry
+from nemo_agents_plugin.fabric.session_registry import (
+    FabricRuntimeSession,
+    FabricSessionNotFoundError,
+    FabricSessionRegistry,
+)
+from nemo_agents_plugin.fabric.session_streaming import iter_fabric_session_events
 from nemo_agents_plugin.fabric.streaming import (
     extract_output_reasoning,
     iter_fabric_chat_completion_sse,
     openai_chat_completion_error_sse,
 )
+from nemo_agents_plugin.session_events import session_event_sse
 from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER, session_id_to_uuid
 from starlette.types import Receive, Scope, Send
 from uvicorn import run
@@ -96,6 +105,10 @@ def _to_fabric_invocation_request(
         if len(messages) == 1
         else "\n\n".join(f"{message.role}: {message.content}" for message in messages)
     )
+    return _invocation_request(input_text, session_id=session_id)
+
+
+def _invocation_request(input_text: str, *, session_id: str | None) -> FabricInvocationRequest:
     caller_context = {"session_id": session_id} if session_id is not None else {}
     relay_session_root = None
     if session_id is not None:
@@ -163,30 +176,58 @@ def _iter_streaming_chat_completion(
     *,
     completion_id: str,
     model: str,
-) -> _StreamingChatCompletionIterator:
-    return _StreamingChatCompletionIterator(
-        stream_context,
-        fabric_stream,
-        completion_id=completion_id,
-        model=model,
-    )
+) -> _FabricStreamIterator:
+    async def frames() -> AsyncGenerator[str, None]:
+        try:
+            async for event in iter_fabric_chat_completion_sse(fabric_stream, completion_id=completion_id, model=model):
+                yield event
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.exception("Fabric streaming chat completion failed.")
+            yield openai_chat_completion_error_sse(error)
+            raise _StreamFailed from error
+
+    return _FabricStreamIterator(stream_context, fabric_stream, frames=frames(), label=f"completion {completion_id}")
 
 
-class _StreamingChatCompletionIterator:
-    """Async iterator that owns cleanup even when response iteration never starts."""
+def _iter_session_run(
+    stream_context: AbstractAsyncContextManager[FabricRuntimeStream],
+    fabric_stream: FabricRuntimeStream,
+    *,
+    run_id: str,
+) -> _FabricStreamIterator:
+    async def frames() -> AsyncGenerator[str, None]:
+        events = iter_fabric_session_events(fabric_stream, run_id=run_id, message_id=f"msg-{uuid.uuid4().hex}")
+        event_id = 0
+        async for event in events:
+            event_id += 1
+            yield session_event_sse(event, event_id=event_id)
+            if event.type == "run.error":
+                raise _StreamFailed
+
+    return _FabricStreamIterator(stream_context, fabric_stream, frames=frames(), label=f"run {run_id}")
+
+
+class _StreamFailed(Exception):
+    """Ends a stream whose failure was already sent to the client, leaving the Fabric stream to be closed."""
+
+
+class _FabricStreamIterator:
+    """Async iterator over SSE frames that owns cleanup even when response iteration never starts."""
 
     def __init__(
         self,
         stream_context: AbstractAsyncContextManager[FabricRuntimeStream],
         fabric_stream: FabricRuntimeStream,
         *,
-        completion_id: str,
-        model: str,
+        frames: AsyncGenerator[str, None],
+        label: str,
     ) -> None:
         self._stream_context = stream_context
         self._fabric_stream = fabric_stream
-        self._completion_id = completion_id
-        self._model = model
+        self._frames = frames
+        self._label = label
         self._events: AsyncGenerator[str, None] | None = None
         self._close_fabric_stream_on_exit = True
         self._close_task: asyncio.Task[None] | None = None
@@ -226,10 +267,7 @@ class _StreamingChatCompletionIterator:
             self._observe_background_cleanup(close_task)
         except Exception:
             self._closed = True
-            logger.exception(
-                "Fabric stream cleanup failed for completion %s.",
-                self._completion_id,
-            )
+            logger.exception("Fabric stream cleanup failed for %s.", self._label)
 
     def _start_cleanup(self) -> asyncio.Task[None]:
         if self._close_task is None:
@@ -250,23 +288,21 @@ class _StreamingChatCompletionIterator:
     def _log_background_cleanup_result(self, close_task: asyncio.Task[None]) -> None:
         if close_task.cancelled():
             self._closed = True
-            logger.warning(
-                "Background Fabric stream cleanup was cancelled for completion %s.",
-                self._completion_id,
-            )
+            logger.warning("Background Fabric stream cleanup was cancelled for %s.", self._label)
             return
         error = close_task.exception()
         if error is not None:
             self._closed = True
             logger.error(
-                "Background Fabric stream cleanup failed for completion %s.",
-                self._completion_id,
+                "Background Fabric stream cleanup failed for %s.",
+                self._label,
                 exc_info=(type(error), error, error.__traceback__),
             )
 
     async def _cleanup(self) -> None:
         if self._events is not None:
             await self._events.aclose()
+        await self._frames.aclose()
         if self._close_fabric_stream_on_exit:
             await _close_interrupted_stream(self._fabric_stream)
         await self._stream_context.__aexit__(None, None, None)
@@ -274,24 +310,17 @@ class _StreamingChatCompletionIterator:
 
     async def _iter_events(self) -> AsyncGenerator[str, None]:
         try:
-            async for event in iter_fabric_chat_completion_sse(
-                self._fabric_stream,
-                completion_id=self._completion_id,
-                model=self._model,
-            ):
-                yield event
-            self._close_fabric_stream_on_exit = False
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            logger.exception("Fabric streaming chat completion failed.")
-            yield openai_chat_completion_error_sse(error)
+            async for frame in self._frames:
+                yield frame
+        except _StreamFailed:
+            return
+        self._close_fabric_stream_on_exit = False
 
 
 class _FabricStreamingResponse(StreamingResponse):
     """Close the Fabric stream when response delivery ends or disconnects."""
 
-    def __init__(self, iterator: _StreamingChatCompletionIterator, **kwargs: Any) -> None:
+    def __init__(self, iterator: _FabricStreamIterator, **kwargs: Any) -> None:
         super().__init__(iterator, **kwargs)
         self._iterator = iterator
 
@@ -300,6 +329,30 @@ class _FabricStreamingResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             await asyncio.shield(self._iterator.aclose())
+
+
+async def _resolve_session(manager: FabricSessionManager, session_id: str) -> FabricRuntimeSession:
+    try:
+        return await manager.resolve_session(session_id)
+    except FabricSessionNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except FabricSessionStartError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+async def _enter_stream(
+    stream_context: AbstractAsyncContextManager[FabricRuntimeStream], *, headers: dict[str, str] | None
+) -> FabricRuntimeStream:
+    try:
+        return await stream_context.__aenter__()
+    except FabricRuntimeStartError as error:
+        raise HTTPException(status_code=503, detail=str(error), headers=headers) from error
+    except FabricSessionNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error), headers=headers) from error
+    except FabricRuntimeTimeoutError as error:
+        raise HTTPException(status_code=504, detail=str(error), headers=headers) from error
+    except FabricRuntimeExecutionError as error:
+        raise HTTPException(status_code=502, detail=str(error), headers=headers) from error
 
 
 async def _close_interrupted_stream(fabric_stream: FabricRuntimeStream) -> None:
@@ -427,12 +480,7 @@ def create_fabric_serving_app(
             invoke = app.state.session_manager.invoke_once
             stream = app.state.session_manager.stream_once
         else:
-            try:
-                session = await app.state.session_manager.resolve_session(session_id)
-            except FabricSessionNotFoundError as error:
-                raise HTTPException(status_code=404, detail=str(error)) from error
-            except FabricSessionStartError as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
+            session = await _resolve_session(app.state.session_manager, session_id)
             invocation_request = _to_fabric_invocation_request(request, session_id=session.session_id)
             response_headers = _session_headers(session.session_id)
             invoke = partial(app.state.session_manager.invoke_session, session)
@@ -440,24 +488,7 @@ def create_fabric_serving_app(
 
         if request.stream:
             stream_context = stream(invocation_request)
-            try:
-                fabric_stream = await stream_context.__aenter__()
-            except FabricRuntimeStartError as error:
-                raise HTTPException(status_code=503, detail=str(error), headers=response_headers) from error
-            except FabricSessionNotFoundError as error:
-                raise HTTPException(
-                    status_code=404,
-                    detail=str(error),
-                    headers=response_headers,
-                ) from error
-            except FabricRuntimeTimeoutError as error:
-                raise HTTPException(status_code=504, detail=str(error), headers=response_headers) from error
-            except FabricRuntimeExecutionError as error:
-                raise HTTPException(
-                    status_code=502,
-                    detail=str(error),
-                    headers=response_headers,
-                ) from error
+            fabric_stream = await _enter_stream(stream_context, headers=response_headers)
             iterator = _iter_streaming_chat_completion(
                 stream_context,
                 fabric_stream,
@@ -517,6 +548,25 @@ def create_fabric_serving_app(
         if response_headers is not None:
             response.headers.update(response_headers)
         return completion
+
+    @app.post("/v1/sessions/{session_id}/runs", response_model=None)
+    async def run_session(session_id: str, request: SessionRunRequest) -> StreamingResponse:
+        session = await _resolve_session(app.state.session_manager, session_id)
+        headers = _session_headers(session.session_id)
+        stream_context = app.state.session_manager.stream_session(
+            session, _invocation_request(request.message, session_id=session.session_id)
+        )
+        fabric_stream = await _enter_stream(stream_context, headers=headers)
+        iterator = _iter_session_run(stream_context, fabric_stream, run_id=request.run_id)
+        return _FabricStreamingResponse(iterator, media_type="text/event-stream", headers=headers)
+
+    @app.get("/v1/sessions/{session_id}/messages")
+    async def list_session_messages(session_id: str) -> SessionMessagesResponse:
+        try:
+            session = await app.state.session_registry.get(session_id)
+        except FabricSessionNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return SessionMessagesResponse(data=session_messages(session.runtime.messages))
 
     @app.delete("/v1/sessions/{session_id}", status_code=204)
     async def close_session(session_id: str) -> Response:

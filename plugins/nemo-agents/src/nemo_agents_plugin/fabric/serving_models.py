@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
+from nemo_agents_plugin.session_events import SessionMessage
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -117,3 +118,16 @@ class ChatCompletionStreamErrorResponse(BaseModel):
     """OpenAI-compatible streaming error frame payload."""
 
     error: ChatCompletionStreamError
+
+
+class SessionRunRequest(BaseModel):
+    """One run of a session: only the new user message, never the transcript."""
+
+    run_id: str = Field(min_length=1, description="Client-chosen run ID.")
+    message: str = Field(min_length=1)
+
+
+class SessionMessagesResponse(BaseModel):
+    """A session's live history in the harness-independent session message shape."""
+
+    data: list[SessionMessage]
