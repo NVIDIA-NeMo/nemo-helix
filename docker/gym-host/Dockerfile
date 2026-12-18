@@ -49,6 +49,27 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy \
     uv pip install --python /opt/gym-host-venv/bin/python --no-deps "cryptography==50.0.0"
 
+# Gym 0.5.0's component --override flag takes precedence over UV_OVERRIDE.
+# Preserve the component file and pass the host pins explicitly as well. This
+# patches the host command builder used by both prefetch and runtime setup;
+# fail the build if an upstream change makes this backport no longer applicable.
+# Only this flavor is patched. The rl flavor's Gym tree must stay byte-identical to the
+# NeMo-RL checkout: the host refuses an environment whose nemo-gym wheel differs from it.
+RUN /opt/gym-host-venv/bin/python - <<'PY'
+from importlib.metadata import distribution
+
+path = distribution("nemo-gym").locate_file("nemo_gym/cli/setup_command.py")
+source = path.read_text()
+old = 'override_flag = "--override overrides.txt " if has_overrides_txt else ""'
+new = (
+    'override_flag = ("--override overrides.txt " if has_overrides_txt else "") '
+    '+ "--override /opt/gym-host-overrides.txt "'
+)
+if source.count(old) != 1:
+    raise SystemExit("Unexpected Gym setup command; review the host-override backport")
+path.write_text(source.replace(old, new))
+PY
+
 FROM host-venv-common AS host-venv-rl
 
 # The Gym tree the host stages its writable checkout from (gym_host.sh), at the path the
@@ -102,29 +123,6 @@ ARG GYM_FLAVOR
 # the fixed version, so inherit its compatible locked version as well.
 RUN /opt/gym-host-venv/bin/python -c \
     'from importlib.metadata import version; from pathlib import Path; Path("/opt/gym-host-overrides.txt").write_text("".join(f"{name}=={version(name)}\n" for name in ("urllib3", "fsspec", "datasets", "aiohttp")))'
-
-# Gym 0.5.0's component --override flag takes precedence over UV_OVERRIDE.
-# Preserve the component file and pass the host pins explicitly as well. This
-# patches the host command builder used by both prefetch and runtime setup;
-# fail the build if an upstream change makes this backport no longer applicable.
-# Gym 0.8 moved the builder to nemo_gym/server_runtime/supervisor/server_venv.py.
-RUN /opt/gym-host-venv/bin/python - <<'PY'
-from importlib.util import find_spec
-from pathlib import Path
-
-package = Path(find_spec("nemo_gym").submodule_search_locations[0])
-candidates = [package / "server_runtime/supervisor/server_venv.py", package / "cli/setup_command.py"]
-path = next(candidate for candidate in candidates if candidate.is_file())
-source = path.read_text()
-old = 'override_flag = "--override overrides.txt " if has_overrides_txt else ""'
-new = (
-    'override_flag = ("--override overrides.txt " if has_overrides_txt else "") '
-    '+ "--override /opt/gym-host-overrides.txt "'
-)
-if source.count(old) != 1:
-    raise SystemExit("Unexpected Gym setup command; review the host-override backport")
-path.write_text(source.replace(old, new))
-PY
 
 # Build the per-server venvs now rather than on first run. Gym creates one venv per agent, model and
 # resources server the config selects, which is ~3 GB and several minutes -- paid once here instead
