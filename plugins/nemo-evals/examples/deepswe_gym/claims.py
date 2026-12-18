@@ -158,7 +158,23 @@ class Claims:
         validate_owner(owner, data["owner"], data["owner_uid"], recovery=True)
         return marker, Timing(**{f.name: int(data[f.name]) for f in fields(Timing)})
 
-    def finish(self, lease):
+    def finish(self, lease, *, release=False):
+        """Drop only the verified lease. Keep the run marker and the old time fence on uncertain paths."""
+        if release and lease.data["mode"] == "live":
+            if (
+                lease.metadata.name != LIVE
+                or not lease.metadata.uid
+                or not lease.metadata.resource_version
+                or lease.data["state"] != "held"
+                or lease.data["deployment"] != self.namespace
+            ):
+                raise ValueError("Unexpected live claim")
+            self.api.delete_namespaced_config_map(
+                LIVE,
+                self.namespace,
+                body={"preconditions": {"uid": lease.metadata.uid, "resourceVersion": lease.metadata.resource_version}},
+            )
+            return
         if lease.data["mode"] == "live":
             self.api.patch_namespaced_config_map(
                 LIVE,

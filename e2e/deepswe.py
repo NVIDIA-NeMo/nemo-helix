@@ -28,6 +28,7 @@ from deepswe_gym import reporting
 from deepswe_gym.claims import Claims, validate_owner, weekly_slot  # noqa:E402
 from deepswe_gym.deepswe import DeadlineBudget, discover  # noqa:E402
 from deepswe_gym.driver import (  # noqa:E402
+    TERMINAL,
     WORKSPACE,
     NotSubmitted,
     Run,
@@ -252,6 +253,42 @@ def report_action(action):
     return int(result["verdict"] == "failed")
 
 
+def verified_teardown(run, final, expected):
+    """Recheck the exact terminal attempt after publication. Score and usage verdicts are independent."""
+    if (
+        not run.job_id
+        or not run.attempt_id
+        or final.get("run_id") != run.run_id
+        or final.get("job_id") != run.job_id
+        or final.get("attempt_id") != run.attempt_id
+        or final.get("submission") != "observed"
+        or final.get("cleanup") != "worker"
+        or final.get("cause") == "episode_count_mismatch"
+        or final.get("checkpoint_count") != expected
+        or not expected
+    ):
+        return False
+    try:
+        if not check_cleanup(final, expected, live=True):
+            return False
+        if any(final["launches"][role] != {"confirmed": expected, "unknown": 0} for role in ("agent", "verifier")):
+            return False
+        parent = run.read(run.job_id, run.remaining())
+        if not parent or parent.status not in TERMINAL or parent.attempt_id != run.attempt_id:
+            return False
+        run._owned(parent)
+        steps = run.steps(parent, run.remaining())
+        run.remaining()
+        return (
+            len(steps) == 2
+            and {s.name for s in steps} == {"stage-environment", "agent-evaluate"}
+            and all(s.status in TERMINAL and s.job_id == run.job_id and s.attempt_id == run.attempt_id for s in steps)
+        )
+    except Exception:
+        # The report is durable. A failed optional read must preserve the original guard deadline.
+        return False
+
+
 def original_identity(report, expected):
     """Retain the proven original parent and attempt even after the controller records a rerun."""
     if not report.exists():
@@ -435,7 +472,7 @@ def run_job(args, *, events):
         if clock() > timing.report_by:
             result["late"] = True
         final = reporting.publish(directory, ids, metadata | result)
-        claims.finish(lease)
+        claims.finish(lease, release=live and verified_teardown(run, final, len(ids)))
         return final
 
 

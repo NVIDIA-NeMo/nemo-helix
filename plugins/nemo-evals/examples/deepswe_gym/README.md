@@ -78,3 +78,9 @@ The driver may repeat a registered result GET once after a transport interruptio
 Count every HTTP attempt independently, including retries with the same request ID. A pending receipt stays unknown. A later completion cannot settle it. The driver reports `unresolved_usage` with verified counts if it can reconcile the capture and receipt groups. An inconsistent capture fails with `invalid_model_evidence`. Neither verdict qualifies a run. Keep individual request IDs, response bodies and charges private. Report a rate-based estimate separately from a provider charge.
 
 For a conditional cancellation use `POST /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/cancel-if-current/{expected_attempt_id}` with the original immutable Job ID. On conflict stop and inspect the current attempt. Never fall back to cancellation by name.
+
+### Releasing the live guard
+
+After both reports are durable, the live driver may delete only its own guard. It checks the registered worker closure for the host and all episodes, every checkpoint, exact launch counts and a fresh terminal parent and both steps on the original Job and attempt. The delete requires the original ConfigMap UID and resource version. The immutable run marker remains, so the same run cannot submit again. A failed delivery audit stays failed even when teardown is proven.
+
+On missing or inconsistent proof, a failed verification read or recovery from an already published report, the existing hold through `release_not_before` remains in effect. A conflicting delete never retries against a successor. The timestamp in the report is the fallback bound, not a promise that the guard was deleted.
