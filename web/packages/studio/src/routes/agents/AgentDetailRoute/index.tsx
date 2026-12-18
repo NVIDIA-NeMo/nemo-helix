@@ -438,6 +438,7 @@ export const AgentDetailRoute: FC = () => {
             <TracesTab
               workspace={workspace}
               agentName={agentName}
+              deployment={selectedDeployment}
               onImportTraces={() => setImportTracesOpen(true)}
             />
           </TabsContent>
