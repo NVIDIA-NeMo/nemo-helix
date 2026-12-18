@@ -214,6 +214,7 @@ class TestCompile:
     @pytest.fixture(autouse=True)
     def _released_contract(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(WHEEL_ENV, raising=False)
+        monkeypatch.delenv("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", raising=False)
         monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: "0.12.0")
 
     async def _compile(self, **kwargs: Any) -> Any:
