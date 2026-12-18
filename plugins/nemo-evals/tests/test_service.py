@@ -188,6 +188,8 @@ async def test_flat_agent_target_is_readable_but_cannot_be_submitted(
     response = await job_api.post(route, json={"spec": {"tasks": "team/suite", "target": target}})
     assert response.status_code == 422, response.text
     assert "target.source" in response.text
+    # The CLI prints the 422 detail. Never echo the rejected target or its configuration.
+    assert "codex" not in response.text
     assert calls == []
 
     reply = await job_api.get(f"{route}/agent")

@@ -100,8 +100,9 @@ def test_flat_runner_fields_point_submitters_to_source(kind: str, flat: dict, so
     with pytest.raises(ValidationError) as exc:
         AgentEvalInputSpec.model_validate({"tasks": "suite", "target": target})
     [error] = exc.value.errors()
-    assert error["loc"] == ("target",)
+    assert error["loc"] == ("target", "source")
     assert "target.source" in error["msg"]
+    assert error["input"] is None
 
 
 class _OfflinePath(Path):

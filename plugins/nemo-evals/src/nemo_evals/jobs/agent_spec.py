@@ -45,7 +45,17 @@ from nhx_evals_sdk.agent_eval.tasks import SemanticView
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 from nhx_evals_sdk.values import Agent, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel, SecretRef
 from nhx_evals_sdk.values.agents import AgentBase
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    JsonValue,
+    Tag,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +119,15 @@ def _reject_flat_runner_fields(target: Any, *, default_kind: str | None = None) 
     if isinstance(kind, str) and kind in _FLAT_RUNNER_FIELDS:
         fields = _FLAT_RUNNER_FIELDS[kind].intersection(target)
         if fields:
-            raise ValueError(
+            message = (
                 f"Remove top-level {', '.join(sorted(fields))} from the {kind} target. "
                 "Select the agent under `target.source`."
+            )
+            # hide_input_in_errors only affects str(exc). FastAPI sends errors() to the CLI,
+            # so keep the whole target (including configs and environment values) out of the error.
+            raise ValidationError.from_exception_data(
+                "Runner target",
+                [{"type": "value_error", "loc": ("source",), "input": None, "ctx": {"error": ValueError(message)}}],
             )
     return target
 
