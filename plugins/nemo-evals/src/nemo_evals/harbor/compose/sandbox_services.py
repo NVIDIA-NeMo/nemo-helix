@@ -59,11 +59,10 @@ def to_sandbox_services(task: ComposeTask, images: Mapping[str, str] | None = No
     _check_shared_ports(task)
 
     volumes = list(task.volumes)
-    tmpfs_mounts: dict[str, list[ServiceVolumeMount]] = {}
-    for container, tmpfs in [(MAIN_SERVICE, task.main.tmpfs), *((n, s.tmpfs) for n, s in task.services.items())]:
-        tmpfs_mounts[container] = [
-            _tmpfs_volume(container, index, mount, volumes, task) for index, mount in enumerate(tmpfs)
-        ]
+    tmpfs_mounts = {
+        container: [_tmpfs_volume(container, index, mount, volumes, task) for index, mount in enumerate(tmpfs)]
+        for container, tmpfs in _tmpfs_by_container(task)
+    }
     volumes += [mount.volume for mounts in tmpfs_mounts.values() for mount in mounts]
 
     main = task.main
@@ -115,7 +114,7 @@ def sandbox_services_notices(task: ComposeTask) -> list[str]:
                 f"compose service {name}'s healthcheck runs on the sandbox backend's own schedule: its start_period, "
                 "interval and retries are not applied"
             )
-    for name, tmpfs in [(MAIN_SERVICE, task.main.tmpfs), *((n, s.tmpfs) for n, s in task.services.items())]:
+    for name, tmpfs in _tmpfs_by_container(task):
         if sized := [mount.mount_path for mount in tmpfs if mount.size]:
             notices.append(
                 f"{name}'s tmpfs at {', '.join(sized)} becomes a volume of the sandbox backend, without its size limit"
@@ -167,6 +166,11 @@ def _check_shared_ports(task: ComposeTask) -> None:
         )
 
 
+def _tmpfs_by_container(task: ComposeTask) -> list[tuple[str, list[ComposeTmpfs]]]:
+    """Each container's ``tmpfs`` entries, ``main`` first, then the services in compose order."""
+    return [(MAIN_SERVICE, task.main.tmpfs), *((name, service.tmpfs) for name, service in task.services.items())]
+
+
 def _tmpfs_volume(
     container: str, index: int, mount: ComposeTmpfs, declared: list[str], task: ComposeTask
 ) -> ServiceVolumeMount:
@@ -183,6 +187,7 @@ def _tmpfs_volume(
 
 
 def _mount(mount: ComposeVolumeMount) -> ServiceVolumeMount:
+    """A compose volume mount as the generic spec's, by the volume's compose name."""
     return ServiceVolumeMount(volume=mount.name, path=mount.mount_path, read_only=mount.read_only)
 
 
@@ -207,23 +212,12 @@ def _helper(
             compose_path=compose_path,
             paths=(f"services.{name}: user, read_only, cap_drop or security_opt",),
         )
-    # A prepared image (pinned by digest) wins; otherwise a published image runs by its normalized tag.
-    if name in images:
-        image = images[name]
-    elif isinstance(service.source, ComposeImage):
-        image = service.source.reference
-    else:
-        raise ComposeError(
-            "compose_build_not_prepared",
-            f"service {name} is built from {service.source.context_path}; its image hasn't been built",
-            compose_path=compose_path,
-        )
 
     # A `run_once` service's dependents wait for it to finish, not for a readiness check.
     readiness = service.readiness if service.role != "run_once" else None
     return {
         "name": name,
-        "image": image,
+        "image": _helper_image(name, service, images, compose_path),
         "role": service.role,
         "command": service.command,
         "args": service.args,
@@ -234,3 +228,20 @@ def _helper(
         # Rounded up, so the helper never gets less shared memory than Compose would give it.
         "shm_size_mib": math.ceil(quantity_value(service.shm_size) / _MIB) if service.shm_size is not None else None,
     }
+
+
+def _helper_image(name: str, service: ComposeService, images: Mapping[str, str], compose_path: str) -> str:
+    """The image a service runs on: the prepared one (pinned by digest) when there is one, else its published tag.
+
+    Raises:
+        ComposeError: The service is built from the archive and ``images`` has no image for it.
+    """
+    if name in images:
+        return images[name]
+    if isinstance(service.source, ComposeImage):
+        return service.source.reference
+    raise ComposeError(
+        "compose_build_not_prepared",
+        f"service {name} is built from {service.source.context_path}; its image hasn't been built",
+        compose_path=compose_path,
+    )

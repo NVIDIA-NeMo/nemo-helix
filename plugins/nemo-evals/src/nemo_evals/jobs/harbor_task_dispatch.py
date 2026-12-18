@@ -211,30 +211,24 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
         return task_job_name(self._task_spec.run_id, self._task_spec.task_index)
 
     def _prepared_tasks(self, tasks: list[AgentEvalTask]) -> None:
+        """Read each task's compose services for the runtime, then point the task at its prepared images.
+
+        The services are read before binding: binding sets ``docker_image``, which would make the parser drop
+        ``main``'s ENTRYPOINT when it has to guess it from the Dockerfile, and on a backend the task's compose file
+        must be merged over the same base file as at submit.
+        """
         environment = self._task_spec.environment
         verifier = environment.verifier.image_ref if environment.verifier is not None else None
         for task in tasks:
             task_dir = Path(str(task.metadata[HARBOR_TASK_DIR_KEY]))
             if self._task_spec.sandbox_policy.backend is not None:
-                # Read before binding too, so the task's compose file is merged over the same base file as at submit.
-                helpers = prepared_sandbox_services(task_dir, environment)
-                # As below: the config Harbor persists keeps templates, and this process keeps the values.
-                self._sandbox_services = (
-                    SandboxServices.model_validate(externalize_env(helpers.model_dump(mode="json"), os.environ))
-                    if helpers is not None
-                    else None
-                )
-                bind_task_image(task_dir, environment.agent.image_ref, verifier_image_ref=verifier)
-                continue
-            # Derive the services before binding: binding sets docker_image, which would make the parser drop
-            # main's ENTRYPOINT when it has to guess it from the Dockerfile.
-            services = prepared_compose_services(task_dir, environment)
-            # The services' variables go into this process's environment and the config keeps templates: Harbor
-            # persists the config, and the values are the task's own, not credentials the caller passed.
-            self._compose_services = externalize_env(services, os.environ) if services is not None else None
+                self._sandbox_services = _externalized_sandbox_services(task_dir, environment)
+            else:
+                self._compose_services = _externalized_compose_services(task_dir, environment)
             bind_task_image(task_dir, environment.agent.image_ref, verifier_image_ref=verifier)
 
     def _configure_harbor_runtime(self, config: HarborRuntimeConfig, ctx: JobContext) -> HarborRuntimeConfig:
+        """Select the run's sandbox environment, passing it the services ``_prepared_tasks`` read."""
         return configure_runtime(
             config, ctx, self._task_spec, self._compose_services, sandbox_services=self._sandbox_services
         )
@@ -341,6 +335,24 @@ def prepared_sandbox_services(task_dir: Path, environment: PreparedHarborEnviron
             f"{sorted(images)}"
         )
     return services
+
+
+def _externalized_compose_services(task_dir: Path, environment: PreparedHarborEnvironment) -> dict[str, Any] | None:
+    """The task's ``compose_services`` for OpenSandbox, their env values swapped for templates.
+
+    The values go into this process's environment and the config keeps templates: Harbor persists the config, and
+    the values are the task's own, not credentials the caller passed.
+    """
+    services = prepared_compose_services(task_dir, environment)
+    return externalize_env(services, os.environ) if services is not None else None
+
+
+def _externalized_sandbox_services(task_dir: Path, environment: PreparedHarborEnvironment) -> SandboxServices | None:
+    """The task's helpers for a sandbox backend, their env values swapped for templates as for OpenSandbox."""
+    helpers = prepared_sandbox_services(task_dir, environment)
+    if helpers is None:
+        return None
+    return SandboxServices.model_validate(externalize_env(helpers.model_dump(mode="json"), os.environ))
 
 
 def trial_artifacts(config: HarborRuntimeConfig, spec: HarborTaskJobSpec) -> list[str | ArtifactConfig]:
@@ -566,24 +578,35 @@ def _backend_runtime(
     }
     if workdirs := image_workdirs(spec.environment):
         kwargs["image_workdirs"] = workdirs
-    # Asked for, so a backend whose images were made writable there when they were prepared (from their build
-    # labels) checks it, and one whose weren't refuses the task before it runs. The agent writes main's folders;
-    # Harbor writes every artifact, a helper's and the run's too, back into a separate verifier's sandbox. The run's
-    # artifacts aren't in the images' labels, so a backend that has to prepare a folder when it builds the image
-    # refuses a run that names one outside the task's folders, before any sandbox exists.
-    artifacts = trial_artifacts(config, spec)
+    kwargs |= _artifact_and_service_kwargs(trial_artifacts(config, spec), sandbox_services)
+
+    environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
+    return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
+
+
+def _artifact_and_service_kwargs(
+    artifacts: list[str | ArtifactConfig], sandbox_services: SandboxServices | None
+) -> dict[str, Any]:
+    """The backend environment's kwargs for the folders the trial's artifacts need, and for a compose task's helpers.
+
+    The folders are asked for, so a backend whose images were made writable there when they were prepared (from
+    their build labels) checks it, and one whose weren't refuses the task before it runs. The agent writes main's
+    folders; Harbor writes every artifact, a helper's and the run's too, back into a separate verifier's sandbox.
+    The run's artifacts aren't in the images' labels, so a backend that has to prepare a folder when it builds the
+    image refuses a run that names one outside the task's folders, before any sandbox exists.
+    """
+    kwargs: dict[str, Any] = {}
     if folders := main_artifact_folders(artifacts):
         kwargs["extra_writable_paths"] = folders
     if folders := artifact_folders(artifacts):
         kwargs["verifier_writable_paths"] = folders
+
     if sandbox_services is not None:
         kwargs["services"] = sandbox_services_kwarg(sandbox_services)
         # The environment never sees the task's artifacts, and a helper must be able to write the folders Harbor
         # collects from it.
-        kwargs["helper_writable_paths"] = _helper_writable_paths(trial_artifacts(config, spec), sandbox_services)
-
-    environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
-    return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
+        kwargs["helper_writable_paths"] = _helper_writable_paths(artifacts, sandbox_services)
+    return kwargs
 
 
 def _helper_writable_paths(artifacts: list[str | ArtifactConfig], services: SandboxServices) -> dict[str, list[str]]:

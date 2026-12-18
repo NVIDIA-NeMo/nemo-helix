@@ -276,6 +276,10 @@ async def downloaded_archive(files: AsyncFilesClient, source: HarborArchiveSourc
 async def _submit(
     builder: ImageBuilder, image: BuildImage, definition: HarborTaskDefinition, *, rebuild: bool = False
 ) -> None:
+    """Submit ``image``'s build or copy and record Builder's answer on it, or mark it failed if Builder refuses.
+
+    Every image carries labels saying what it is in the task, which a remote build service may act on.
+    """
     labels = builder_labels(image.type, task_artifacts(definition.config))
     try:
         if image.image is not None:
@@ -292,6 +296,7 @@ async def _submit(
 
 
 async def _submit_copy(builder: ImageBuilder, image: BuildImage, labels: dict[str, str]) -> ContainerImage:
+    """Submit a copy of a published image, for the one platform it's published for when the task names none."""
     assert image.image is not None
     reference = str(normalize_reference(image.image))
     if image.platform is None:

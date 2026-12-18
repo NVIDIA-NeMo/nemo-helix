@@ -97,6 +97,7 @@ def copy_builder_name(image: str, platform: str | None = None, labels: Mapping[s
 
 
 def _key_hash(key: dict[str, object], platform: str | None, labels: Mapping[str, str] | None = None) -> str:
+    """A short, stable hash of a build-set key, so the same request always gets the same Builder name."""
     if platform is not None:
         key = {**key, "platform": platform}
     # Left out when empty, so an unlabelled build keeps the name it had before labels existed.
