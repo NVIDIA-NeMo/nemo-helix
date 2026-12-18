@@ -60,10 +60,61 @@ the parser can default-deny and block the message. See
 }
 ```
 
-`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. When
-present, `enabled` defaults to `true`, `context_size` to `50`, and
-`stream_first` to `true`. When the entire object is omitted, output-rail
-streaming is disabled and output rails run on the assembled response only.
+`streaming` is an `OutputRailsStreamingConfig` object, not a boolean. Stored
+configs supply these defaults even when the entire object is omitted:
+
+- `enabled: true` — enables output-rail streaming for requests with `stream: true`.
+- `chunk_size: 200` — tokens per chunk checked by output rails.
+- `context_size: 50` — trailing tokens carried over between chunks.
+- `stream_first: true` — forwards each chunk before checking it. Set this to
+  `false` to check each chunk before forwarding it.
+
+For output rails that rewrite content (for example, PII masking), the service
+normalizes `stream_first` to `false` and the legacy `context_size: 50` to `0` so
+the configuration can load. Use `stream_first: false` and `context_size: 0`
+explicitly for these rails.
+
+Inline middleware configs bypass the stored-config defaults; specify
+`streaming` explicitly when enabling output-rail streaming. An explicit
+`enabled: false` with output flows rejects streaming requests with HTTP `400`;
+it does not buffer the stream and run a final check. Non-streaming requests
+check the assembled response.
+
+A streaming output block produces an SSE error with
+`error.type: "guardrails_violation"`, `error.code: "content_blocked"`, and the
+rail name in `error.param`. With `stream_first: true`, content may already have
+been forwarded before the block. See [Detecting Blocked Responses](../SKILL.md#detecting-blocked-responses)
+for handling JSON input blocks as well as SSE output blocks.
+
+### Streaming HTTP request
+
+Use a streaming-capable HTTP client for the VirtualModel from Step 4. The
+`nemo inference gateway model post` command decodes its response as JSON and
+cannot display SSE, even if its request body includes `"stream": true`.
+
+```bash
+curl --no-buffer --include --silent --show-error \
+  "${NHX_BASE_URL:-http://localhost:8080}/apis/inference-gateway/v2/workspaces/default/model/vm-guarded-full/-/v1/chat/completions" \
+  --header 'Content-Type: application/json' \
+  --data-raw '{
+    "model":"default/<backend-model>",
+    "messages":[{"role":"user","content":"Hello"}],
+    "max_tokens":256,
+    "stream":true
+  }'
+```
+
+Replace the backend placeholder with the same ModelEntity used in Step 4. Set
+`NHX_BASE_URL` for your deployment, adjust the workspace and VirtualModel in the
+URL as needed, and supply its normal authorization headers when required. Curl
+does not inherit the CLI's connection or authentication settings.
+
+`--no-buffer` displays arriving events; `--include` exposes the response headers.
+Inspect `Content-Type`: allowed requests stream SSE, while an input-rail block
+returns plain JSON with `choices[0].finish_reason: "content_filter"`. A streaming
+output-rail block ends with an SSE error carrying `error.code: "content_blocked"`.
+Do not treat partial content or HTTP `200` alone as success; handle the complete
+response as described in [Detecting Blocked Responses](../SKILL.md#detecting-blocked-responses).
 
 ### Field reference
 
@@ -86,7 +137,7 @@ no `models[]` entry.
   `["content safety check input $model=content_safety"]`)
 - `rails.output.flows`: enables output rails (e.g.
   `["content safety check output $model=content_safety"]`)
-- `rails.output.streaming`: optional `{"chunk_size": N}` for streaming output checks
+- `rails.output.streaming`: optional streaming configuration object; see defaults above
 
 **prompts[]**
 - `task`: the task this prompt template is applied to. Common values:
