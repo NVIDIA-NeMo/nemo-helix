@@ -72,7 +72,7 @@ export const UserPopover = () => {
             <>
               {profile || TELEMETRY_ENABLED ? <Divider /> : null}
               <DropdownHeading>
-                <Text kind="body/regular/xs" className="text-center w-full text-secondary">
+                <Text kind="mono/sm" className="text-center w-full text-secondary">
                   {versionLabel}
                 </Text>
               </DropdownHeading>
