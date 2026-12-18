@@ -190,3 +190,25 @@ def test_inaccessible_included_workspace_is_forbidden(auth_clients: ClientContex
     assert allowed.status_code == 200, allowed.text
     assert denied.status_code == 403, denied.text
     assert other in denied.json()["detail"]
+
+
+@pytest.mark.integration
+def test_included_workspace_without_models_list_is_forbidden(auth_clients: ClientContext):
+    user = unique_email("user")
+    own = short_unique_name("wks-own")
+    other = short_unique_name("wks-other")
+    admin = as_user(auth_clients.client, TEST_ADMIN_EMAIL)
+    workspaces = WorkspacesClient.from_client(admin)
+    for workspace in (own, other):
+        workspaces.create_workspace(
+            query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
+            body=CreateWorkspaceRequest(name=workspace),
+        ).data()
+    grant_workspace_role(admin, workspace=own, principal=user, roles=["Viewer"])
+    grant_workspace_role(admin, workspace=other, principal=user, roles=["JobRunner"])
+    headers = Principal(id=user, email=user, groups=[], authz_aliases=[user]).get_headers()
+
+    denied = auth_clients.test_client.get(_models_path(own), params={"include_workspaces": other}, headers=headers)
+
+    assert denied.status_code == 403, denied.text
+    assert other in denied.json()["detail"]

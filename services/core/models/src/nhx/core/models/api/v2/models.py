@@ -185,6 +185,19 @@ async def create_model(
     return created_model
 
 
+async def _require_models_list_in(auth_client: AuthClient, workspaces: set[str]) -> None:
+    if auth_client.principal.on_behalf_of:
+        permitted = await auth_client.filter_workspaces(workspaces, actor=[], subject=["models.list"])
+    else:
+        permitted = await auth_client.filter_workspaces(workspaces, actor=["models.list"])
+    denied = sorted(workspaces - permitted)
+    if denied:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Not allowed to list models in workspace(s): {', '.join(denied)}",
+        )
+
+
 @router.get(
     "/v2/workspaces/{workspace}/models",
     summary="List Models",
@@ -260,6 +273,8 @@ async def list_models(
             )
         if workspace_only and included is not None and any(other != workspace for other in included):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access key workspace restriction")
+        if included is not None:
+            await _require_models_list_in(auth_client, {filter_workspace, *included} - {workspace})
 
         result = await service.list_model_entities(
             workspace=filter_workspace,
