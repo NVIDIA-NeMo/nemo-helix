@@ -5,8 +5,7 @@ import json
 
 import pytest
 import yaml
-from nemo_helix_plugin.community_plugins.declarations import ExternalManifest
-from nemo_helix_plugin.community_plugins.manifest import (
+from nemo_helix_plugin.deployable_plugins.manifest import (
     MAX_MANIFEST_BYTES,
     _parse_document,
     parse_manifest,
@@ -14,27 +13,29 @@ from nemo_helix_plugin.community_plugins.manifest import (
 )
 from pydantic import ValidationError
 
-YAML_MANIFEST = b"""# An API contract, not a Python distribution or deployment.
-schema_version: 1
+YAML_MANIFEST = b"""schema_version: 3
 plugin:
-  name: tavily
-  title: Tavily
+  name: example
+  title: Example
+  components:
+    api:
+      source:
+        image: example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      port: 8000
+      health: /health
   endpoints:
-    - method: POST
-      path: /v2/workspaces/{workspace}/mcp
-      access: write
-      upstream_url: https://mcp.tavily.com/mcp
-  credential:
-    secret_name: tavily-api-key
+    - method: GET
+      path: /status
+      access: read
+      upstream: {component: api, path: /status}
 """
 
 
 def test_yaml_and_json_normalize_to_same_consent_snapshot() -> None:
     first = parse_manifest(YAML_MANIFEST)
-    assert isinstance(first, ExternalManifest)
-    second = parse_manifest(json.dumps(yaml.safe_load(YAML_MANIFEST)).encode())
+    second = parse_manifest(json.dumps(yaml.safe_load(YAML_MANIFEST), indent="\t").encode())
     assert review_manifest(first) == review_manifest(second)
-    assert review_manifest(first)[1] == "d73256513c9807c136ef83757e783cea7cef7d2e2bab24435ea56746a876030f"
+    assert review_manifest(first)[1] == "c7249c6eba978417b6892f32dcfa41decb97c6f0fe4087e4f4e675cd7024ab7a"
 
 
 @pytest.mark.parametrize(
@@ -48,6 +49,8 @@ def test_yaml_and_json_normalize_to_same_consent_snapshot() -> None:
         b"value: !!binary /w==",
         b"value: 2026-11-18",
         b"value: .nan",
+        b'{"value":NaN}',
+        b'{"value":1e999}',
         b"? [complex, key]\n: value",
         b"---\nfirst\n---\nsecond",
         b"\xff\xfe\x00",
@@ -64,9 +67,11 @@ def test_yaml_complexity_is_bounded() -> None:
             _parse_document(source)
 
 
-@pytest.mark.parametrize("field", ["wheel", "python", "image", "command", "runtime"])
-def test_v1_rejects_deployment_instructions(field: str) -> None:
+def test_external_only_manifest_is_rejected() -> None:
     raw = yaml.safe_load(YAML_MANIFEST)
-    raw["plugin"][field] = "not-an-external-endpoint"
+    del raw["plugin"]["components"]
+    raw["plugin"]["endpoints"] = [
+        {"method": "GET", "access": "read", "path": "/status", "upstream_url": "https://example.org/status"}
+    ]
     with pytest.raises(ValidationError):
         parse_manifest(json.dumps(raw).encode())

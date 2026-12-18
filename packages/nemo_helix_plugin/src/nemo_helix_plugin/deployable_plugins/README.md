@@ -1,0 +1,35 @@
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Deployable plugin manifests
+
+A manifest declares workloads for Helix to deploy. HTTP routes and UI bundles target the declared API component, never a separately hosted server. Publisher URLs can still identify SHA-256-pinned wheel or build inputs. Parsing YAML or JSON does not fetch artifacts, deploy code, or grant permissions.
+
+```python
+from nemo_helix_plugin.deployable_plugins.manifest import parse_manifest, review_manifest
+
+manifest = parse_manifest(b"""
+schema_version: 3
+plugin:
+  name: example
+  title: Example
+  components:
+    api:
+      source:
+        image: example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      port: 8000
+      health: /health
+  endpoints:
+    - method: GET
+      path: /status
+      access: read
+      upstream: {component: api, path: /status}
+""")
+preview, consent_sha256 = review_manifest(manifest)
+```
+
+Display the **preview**, not the authored manifest. It shows environment names and secret references, not literal environment values. Consent hashes the full normalized document, including defaults, hidden values, and optional `bundle` and `navigation` declarations. A digest is not a signature or proof of publisher identity.
+
+`permissions` defaults to empty: no callbacks. When permissions are requested, `callback_workspaces` defaults to `all`, which includes **current and future non-system workspaces**. This is only a ceiling: a callback still requires the invoking user's authority in the invocation workspace and the approved operation. Use an explicit list to restrict the ceiling; `[]` permits none. Preview shows the effective policy, and changing it changes the consent digest.
+
+Version 3 is intentionally distinct from the prototype's external-URL v1 and narrower-default v2. Neither is accepted or automatically upgraded. Migrate and review explicitly: replace remote routes with component targets and specify `callback_workspaces: []` if the old empty scope must stay closed. This SDK contract does not implement authorization or UI deployment.

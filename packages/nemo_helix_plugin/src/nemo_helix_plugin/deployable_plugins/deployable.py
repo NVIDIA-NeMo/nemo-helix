@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Version 2 authoring and review types. These are not installed registry records."""
+"""Helix-managed plugin authoring and review types. These are not installed registry records."""
 
 from __future__ import annotations
 
@@ -9,14 +9,11 @@ import re
 from typing import Annotated, Literal, Self
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
-from nemo_helix_plugin.community_plugins.declarations import (
-    BundleSpec,
+from nemo_helix_plugin.deployable_plugins.declarations import (
     EndpointDeclaration,
-    EndpointMapping,
     NavigationItem,
     PluginIdentity,
     StudioSidecar,
-    WorkspaceSecretCredential,
     path_segments,
     validate_remote_url,
     validate_routes,
@@ -53,11 +50,14 @@ class PinnedAsset(Spec):
     sha256: Digest
 
 
+_REGISTRY = r"[a-z0-9.-]+(?::[0-9]+)?"
+_REPO_PART = r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*"
+_TAG = r"[\w.-]+"
+_PINNED_IMAGE = rf"^(?:{_REGISTRY}/)?(?:{_REPO_PART}/)*{_REPO_PART}(?::{_TAG})?@sha256:[a-f0-9]{{64}}$"
+
+
 class ImageSource(Spec):
-    image: str = Field(
-        pattern=r"^(?:[a-z0-9.-]+(?::[0-9]+)?/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[\w.-]+)?@sha256:[a-f0-9]{64}$",
-        max_length=512,
-    )
+    image: str = Field(pattern=_PINNED_IMAGE, max_length=512)
 
 
 class FilesetContext(Spec):
@@ -157,41 +157,40 @@ class ComponentBundle(Spec):
     sidecar: StudioSidecar
 
 
+_WORKSPACE = re.compile(NAME_PATTERN.removesuffix("$") + r"\Z")
+WorkspaceList = Annotated[tuple[Annotated[str, Field(pattern=_WORKSPACE)], ...], Field(max_length=128)]
+
+
 class DeployablePlugin[E: EnvName](PluginIdentity):
     components: Components[E]
     permissions: tuple[
         Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$", max_length=160)], ...
     ] = Field(default=(), max_length=128)
-    callback_workspaces: tuple[Annotated[str, Field(pattern=re.compile(NAME_PATTERN))], ...] = Field(
-        default=(),
-        max_length=128,
-        # Existing v2 snapshots without this field must retain their consent digest.
-        exclude_if=lambda workspaces: not workspaces,
-        description="Additional ceiling on invocation callbacks. Empty permits none. The callback must also match the caller's workspace and permissions.",
+    callback_workspaces: Literal["all"] | WorkspaceList = Field(
+        default="all",
+        description="All current and future non-system workspaces by default. A list restricts that scope; an empty list permits none. Never grants user access or callback permissions.",
     )
-    endpoints: tuple[EndpointMapping | ComponentMapping, ...] = Field(default=(), max_length=256)
-    bundle: BundleSpec | ComponentBundle | None = None
+    endpoints: tuple[ComponentMapping, ...] = Field(default=(), max_length=256)
+    bundle: ComponentBundle | None = None
     navigation: tuple[NavigationItem, ...] = Field(default=(), max_length=32)
-    credential: WorkspaceSecretCredential | None = None
 
     @model_validator(mode="after")
     def check_targets(self) -> Self:
-        validate_routes(self.endpoints, self.credential)
-        if not self.components.api and (
-            isinstance(self.bundle, ComponentBundle) or any(isinstance(e, ComponentMapping) for e in self.endpoints)
-        ):
+        validate_routes(self.endpoints)
+        if not self.components.api and (self.bundle or self.endpoints):
             raise ValueError("A component target requires an API component")
         if len(set(self.permissions)) != len(self.permissions):
             raise ValueError("Requested permissions must be unique")
-        if self.callback_workspaces and not self.permissions:
-            raise ValueError("callback_workspaces requires callback permissions")
-        if SYSTEM_WORKSPACE in self.callback_workspaces or len(set(self.callback_workspaces)) != len(
-            self.callback_workspaces
-        ):
-            raise ValueError("Callback workspaces must be distinct, non-system workspaces")
+        if self.callback_workspaces != "all":
+            if self.callback_workspaces and not self.permissions:
+                raise ValueError("callback_workspaces requires callback permissions")
+            if SYSTEM_WORKSPACE in self.callback_workspaces or len(set(self.callback_workspaces)) != len(
+                self.callback_workspaces
+            ):
+                raise ValueError("Callback workspaces must be distinct, non-system workspaces")
         return self
 
 
 class DeploymentManifest[E: EnvName](Spec):
-    schema_version: int = Field(strict=True, ge=2, le=2)
+    schema_version: int = Field(strict=True, ge=3, le=3)
     plugin: DeployablePlugin[E]

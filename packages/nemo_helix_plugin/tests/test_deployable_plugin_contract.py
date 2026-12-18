@@ -4,8 +4,8 @@
 import json
 
 import pytest
-from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting
-from nemo_helix_plugin.community_plugins.manifest import parse_manifest, review_manifest
+from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvSetting
+from nemo_helix_plugin.deployable_plugins.manifest import parse_manifest, review_manifest
 from pydantic import ValidationError
 
 SHA = "ab" * 32
@@ -20,7 +20,7 @@ TASK = {"name": "rebuild", "source": IMAGE, "command": ["rebuild-index"]}
 
 def document(**overrides: object) -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "plugin": {"name": "calendar", "title": "Calendar", "components": {"api": API}, **overrides},
     }
 
@@ -73,9 +73,24 @@ def test_invalid_source(source: dict) -> None:
         DeploymentManifest[EnvSetting].model_validate(document(components={"api": API | {"source": source}}))
 
 
-def test_v2_consent_digest_is_compatible_with_the_spike() -> None:
-    _, digest = review_manifest(parse_manifest(json.dumps(document()).encode()))
-    assert digest == "d5a1e626a808a5c7856270d51c899ddc5bf579874d533e0dc2e5579966ed4198"
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_versions_cannot_silently_acquire_new_workspace_scope(version: int) -> None:
+    with pytest.raises(ValidationError):
+        parse_manifest(json.dumps(document() | {"schema_version": version}).encode())
+
+
+@pytest.mark.parametrize("segment", ["x" * 255, "{" + "x" * 253 + "}"])
+def test_path_segment_limit_includes_placeholder_braces(segment: str) -> None:
+    def route(path: str):
+        return parse_manifest(
+            json.dumps(
+                document(endpoints=[ROUTE | {"path": "/" + path, "upstream": {"component": "api", "path": "/status"}}])
+            ).encode()
+        )
+
+    route(segment)
+    with pytest.raises(ValidationError, match="255"):
+        route(segment[:1] + "x" + segment[1:])
 
 
 def test_redaction_does_not_remove_values_from_consent() -> None:
@@ -116,17 +131,19 @@ def test_callback_workspace_scope_is_explicit_and_consented() -> None:
             DeploymentManifest[EnvSetting].model_validate(document(permissions=["intake.spans.list"], **fields))
         )
 
-    legacy, digest = review()
-    assert "callback_workspaces" not in legacy.plugin.model_dump()
-    assert review(callback_workspaces=[]) == (legacy, digest)
+    unrestricted, digest = review()
+    assert unrestricted.plugin.model_dump()["callback_workspaces"] == "all"
+    assert review(callback_workspaces="all") == (unrestricted, digest)
+    empty, empty_digest = review(callback_workspaces=[])
+    assert empty.plugin.callback_workspaces == () and empty_digest != digest
     public, scoped_digest = review(callback_workspaces=["default"])
     assert public.plugin.callback_workspaces == ("default",)
-    assert scoped_digest != digest
+    assert scoped_digest not in (digest, empty_digest)
     assert review(callback_workspaces=["default", "research"])[1] != scoped_digest
 
 
 @pytest.mark.parametrize(
-    "workspaces", [["*"], ["-"], ["system"], ["{workspace}"], ["other/team"], ["default", "default"]]
+    "workspaces", [["*"], ["-"], ["system"], ["{workspace}"], ["other/team"], ["default\n"], ["default", "default"]]
 )
 def test_callback_workspaces_require_distinct_concrete_tenants(workspaces: list[str]) -> None:
     with pytest.raises(ValidationError):
@@ -162,7 +179,9 @@ def test_invalid_components(components: dict) -> None:
     [
         {"endpoints": [ROUTE]},
         {"endpoints": [ROUTE | {"upstream": TARGET, "upstream_url": "https://example.com/x"}]},
-        {"endpoints": [ROUTE | {"upstream_url": "http://example.com/x"}]},
+        {"endpoints": [ROUTE | {"upstream_url": "https://example.com/x"}]},
+        {"credential": {"secret_name": "external-bearer"}},
+        {"bundle": {"url": "https://example.com/index.js", "sha256": SHA, "sidecar": SIDECAR}},
         {"endpoints": [ROUTE | {"upstream": TARGET | {"path": "/{other}"}}]},
         {"endpoints": [ROUTE | {"upstream": TARGET | {"component": "controller"}}]},
         {"components": {"tasks": [TASK]}, "endpoints": [ROUTE | {"upstream": TARGET}]},
@@ -170,7 +189,7 @@ def test_invalid_components(components: dict) -> None:
             "components": {"controller": {"source": IMAGE}},
             "bundle": {"component": "api", "path": "/index.js", "sidecar": SIDECAR, "sha256": SHA},
         },
-        {"endpoints": [ROUTE | {"upstream": TARGET}, ROUTE | {"upstream_url": "https://example.com/x"}]},
+        {"endpoints": [ROUTE | {"upstream": TARGET}, ROUTE | {"upstream": TARGET}]},
         {"permissions": ["*"]},
         {"callback_workspaces": ["default"]},
         {"permissions": ["intake.read", "intake.read"]},

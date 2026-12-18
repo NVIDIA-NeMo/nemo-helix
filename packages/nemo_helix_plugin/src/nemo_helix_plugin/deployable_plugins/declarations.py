@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""External-URL manifest declarations, including endpoint and UI fields shared with v2."""
+"""Route, artifact and UI declarations for Helix-deployed plugins."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ def path_segments(path: str) -> list[str]:
     if not path.startswith("/") or path.startswith("//") or len(path) > 2048:
         raise ValueError("Expected a canonical absolute endpoint path")
     segments = path[1:].split("/")
+    if any(len(s) > 255 for s in segments):
+        raise ValueError("Path segments must be at most 255 ASCII characters, including placeholder braces")
     if any(s in {"", ".", ".."} or not (_SEGMENT.fullmatch(s) or _PARAMETER.fullmatch(s)) for s in segments):
         raise ValueError("Endpoint paths require safe segments or {parameter} placeholders")
     names = [match[1] for s in segments if (match := _PARAMETER.fullmatch(s))]
@@ -61,18 +63,6 @@ class StudioSidecar(BaseModel):
     built_against: dict[str, str] = Field(alias="builtAgainst", max_length=128)
 
 
-class BundleSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    url: str = Field(max_length=2048)
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    sidecar: StudioSidecar
-
-    @model_validator(mode="after")
-    def valid_url(self) -> BundleSpec:
-        validate_remote_url(self.url)
-        return self
-
-
 class NavigationItem(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     label: str = Field(min_length=1, max_length=120)
@@ -84,12 +74,6 @@ class NavigationItem(BaseModel):
         if self.path.startswith("//") or any(part in {".", ".."} for part in self.path.split("/")):
             raise ValueError("Navigation paths must be local, without traversal")
         return self
-
-
-class WorkspaceSecretCredential(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    secret_name: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
-    scheme: Literal["bearer"] = "bearer"
 
 
 class EndpointDeclaration(BaseModel):
@@ -119,30 +103,6 @@ class EndpointDeclaration(BaseModel):
             raise ValueError("Upstream parameters must come from the declared endpoint path")
 
 
-class EndpointMapping(EndpointDeclaration):
-    upstream_url: str
-
-    @model_validator(mode="after")
-    def validate_mapping(self) -> EndpointMapping:
-        if any(ord(character) <= 32 or character == "\\" for character in self.upstream_url):
-            raise ValueError("Upstream URLs cannot contain whitespace, controls, or backslashes")
-        url = urlsplit(self.upstream_url)
-        # URLs are consented operator configuration, not supplied by the caller.
-        # HTTPS is required except for explicit loopback development servers.
-        if url.scheme not in {"http", "https"} or not url.hostname or url.netloc.endswith(":"):
-            raise ValueError("Expected an absolute HTTP(S) upstream URL")
-        # Accessing port also rejects malformed/out-of-range values.
-        _ = url.port
-        if url.scheme == "http" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("Plain HTTP is supported only for loopback development upstreams")
-        if url.username is not None or url.password is not None or url.query or url.fragment:
-            raise ValueError("Upstream URLs cannot contain credentials, query strings, or fragments")
-        if "{" in url.netloc or "}" in url.netloc:
-            raise ValueError("Upstream authority cannot contain parameters")
-        self.validate_target_path(url.path)
-        return self
-
-
 class PluginIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -150,32 +110,9 @@ class PluginIdentity(BaseModel):
     title: str = Field(min_length=1, max_length=160)
 
 
-class ExternalPlugin(PluginIdentity):
-    """Consented external endpoint/UI declaration; never a deployment definition."""
-
-    enabled: bool = True
-    endpoints: tuple[EndpointMapping, ...] = Field(min_length=1, max_length=256)
-    bundle: BundleSpec | None = None
-    navigation: tuple[NavigationItem, ...] = Field(default=(), max_length=32)
-    credential: WorkspaceSecretCredential | None = None
-
-    @model_validator(mode="after")
-    def reject_ambiguous_mappings(self) -> ExternalPlugin:
-        validate_routes(self.endpoints, self.credential)
-        return self
-
-
-class ExternalManifest(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: int = Field(default=1, ge=1, le=1, strict=True)
-    plugin: ExternalPlugin
-
-
-def validate_routes(endpoints: tuple[EndpointDeclaration, ...], credential: WorkspaceSecretCredential | None) -> None:
+def validate_routes(endpoints: tuple[EndpointDeclaration, ...]) -> None:
     for index, endpoint in enumerate(endpoints):
         left = path_segments(endpoint.path)
-        if credential and left[:3] != ["v2", "workspaces", "{workspace}"]:
-            raise ValueError("Workspace-secret endpoints must use /v2/workspaces/{workspace}/...")
         for other in endpoints[index + 1 :]:
             right = path_segments(other.path)
             if endpoint.method == other.method and len(left) == len(right):
