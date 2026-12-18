@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextvars
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -16,9 +18,11 @@ from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.app.constants import RESUMED_AT
 from nhx.core.jobs.controllers import scheduler as scheduler_module
 from nhx.core.jobs.controllers.admission import AdmissionDecision
+from nhx.core.jobs.controllers.backends import JobUpdate
 from nhx.core.jobs.controllers.backends.exceptions import ResourceAllocationError, SchedulingDeferred
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.backends.test import MockDockerCPUJobBackend
+from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission
 from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission, JobGroupAdmissionDeferred
 from nhx.core.jobs.controllers.scheduler import JobScheduler
 from opentelemetry.sdk.metrics import MeterProvider
@@ -821,3 +825,190 @@ def test_scheduler_pass_uses_controller_retry_policy(
     assert backend.mock.schedule_calls == []
     body = mock_jobs_client.update_job_step_status.call_args.kwargs["body"]
     assert body.status == (HelixJobStatus.CREATED if deferred else HelixJobStatus.ERROR)
+
+
+def _many_steps(template: HelixJobStepWithContext, count: int) -> list[HelixJobStepWithContext]:
+    return [
+        template.model_copy(update={"id": f"step-{i}-id", "name": f"step-{i}", "job": f"job-{i}"}) for i in range(count)
+    ]
+
+
+def _status_by_step(mock_jobs_client) -> dict[str, HelixJobStatus]:
+    return {
+        call.kwargs["name"]: call.kwargs["body"].status
+        for call in mock_jobs_client.update_job_step_status.call_args_list
+    }
+
+
+def test_serial_scheduling_runs_on_the_calling_thread(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    step_count = 3
+    mock_jobs_client.list_steps.return_value = paginated_response(_many_steps(test_step_created, step_count))
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=1)
+    scheduling_threads: set[int] = set()
+
+    def schedule(step: HelixJobStepWithContext) -> JobUpdate:
+        scheduling_threads.add(threading.get_ident())
+        return JobUpdate(status=HelixJobStatus.PENDING)
+
+    with patch.object(scheduler, "schedule_step", side_effect=schedule):
+        scheduler.step()
+
+    assert scheduling_threads == {threading.get_ident()}
+    assert len(_status_by_step(mock_jobs_client)) == step_count
+
+
+def test_concurrent_scheduling_respects_the_worker_limit(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    workers = 4
+    step_count = 8
+    mock_jobs_client.list_steps.return_value = paginated_response(_many_steps(test_step_created, step_count))
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=workers)
+    lock = threading.Lock()
+    rendezvous = threading.Barrier(workers, timeout=10)
+    in_flight = peak = 0
+
+    def schedule(step: HelixJobStepWithContext) -> JobUpdate:
+        nonlocal in_flight, peak
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+        rendezvous.wait()  # Holds every worker until `workers` dispatches overlap.
+        with lock:
+            in_flight -= 1
+        return JobUpdate(status=HelixJobStatus.PENDING)
+
+    with patch.object(scheduler, "schedule_step", side_effect=schedule):
+        scheduler.step()
+
+    assert peak == workers
+    assert set(_status_by_step(mock_jobs_client).values()) == {HelixJobStatus.PENDING}
+    assert len(_status_by_step(mock_jobs_client)) == step_count
+
+
+def test_concurrent_scheduling_propagates_contextvars(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    marker: contextvars.ContextVar[str] = contextvars.ContextVar("schedule_marker", default="unset")
+    steps = _many_steps(test_step_created, 4)
+    mock_jobs_client.list_steps.return_value = paginated_response(steps)
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=4)
+    observed: dict[str, str] = {}
+    lock = threading.Lock()
+
+    def schedule(step: HelixJobStepWithContext) -> JobUpdate:
+        with lock:
+            observed[step.name] = marker.get()
+        return JobUpdate(status=HelixJobStatus.PENDING)
+
+    token = marker.set("schedule-pass")
+    try:
+        with patch.object(scheduler, "schedule_step", side_effect=schedule):
+            scheduler.step()
+    finally:
+        marker.reset(token)
+
+    assert observed == {step.name: "schedule-pass" for step in steps}
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"executor_limits": {("cpu", "default"): 2}, "max_active_jobs_per_workspace": 100},
+        {"executor_limits": {}, "max_active_jobs_per_workspace": 2},
+    ],
+    ids=["executor", "workspace"],
+)
+def test_concurrent_scheduling_never_admits_past_a_limit(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    limits: dict,
+):
+    steps = _many_steps(test_step_created, 6)
+    mock_jobs_client.list_steps.side_effect = lambda **kw: paginated_response(
+        steps if "created" in kw["query_params"]["filter[status]"] else []
+    )
+    workspaces = Mock()
+    workspaces.get_workspace.return_value = data_response(Mock(limits=None))
+    admission = ConcurrencyAdmission(mock_jobs_client, workspaces, max_active_jobs_per_user=100, **limits)
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, admission=admission, max_concurrent_step_schedules=8)
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    scheduler.step()
+
+    assert sorted(call["step"].name for call in backend.mock.schedule_calls) == ["step-0", "step-1"]
+    statuses = _status_by_step(mock_jobs_client)
+    assert [statuses[f"step-{i}"] for i in range(6)] == [HelixJobStatus.PENDING] * 2 + [HelixJobStatus.QUEUED] * 4
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_status"),
+    [
+        (ResourceAllocationError("no gpus"), HelixJobStatus.ERROR),
+        (RuntimeError("boom"), HelixJobStatus.ERROR),
+        (SchedulingDeferred("capacity full"), HelixJobStatus.CREATED),
+    ],
+    ids=["resource-allocation", "unexpected", "deferred"],
+)
+def test_concurrent_scheduling_isolates_a_failing_step(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    failure: Exception,
+    expected_status: HelixJobStatus,
+):
+    mock_jobs_client.list_steps.return_value = paginated_response(_many_steps(test_step_created, 4))
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=4)
+
+    def schedule(step: HelixJobStepWithContext) -> JobUpdate:
+        if step.name == "step-1":
+            raise failure
+        return JobUpdate(status=HelixJobStatus.PENDING)
+
+    with patch.object(scheduler, "schedule_step", side_effect=schedule):
+        scheduler.step()
+
+    assert _status_by_step(mock_jobs_client) == {
+        "step-0": HelixJobStatus.PENDING,
+        "step-1": expected_status,
+        "step-2": HelixJobStatus.PENDING,
+        "step-3": HelixJobStatus.PENDING,
+    }
+
+
+def test_concurrent_scheduling_survives_a_status_write_failure(
+    backend_registry: BackendRegistry,
+    mock_nemo_client,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+):
+    mock_jobs_client.list_steps.return_value = paginated_response(_many_steps(test_step_created, 4))
+    written: list[str] = []
+
+    def update(**kwargs):
+        if kwargs["name"] == "step-1":
+            raise RuntimeError("persist failed")
+        written.append(kwargs["name"])
+        return data_response(None)
+
+    mock_jobs_client.update_job_step_status.side_effect = update
+    scheduler = JobScheduler(backend_registry, mock_nemo_client, max_concurrent_step_schedules=4)
+
+    scheduler.step()
+
+    assert sorted(written) == ["step-0", "step-2", "step-3"]

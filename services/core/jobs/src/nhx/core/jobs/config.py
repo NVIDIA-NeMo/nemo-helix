@@ -109,6 +109,12 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         le=16,
         description="Maximum job steps the reconciler syncs concurrently per tick (1 keeps serial sync).",
     )
+    max_concurrent_step_schedules: int = internal_field(
+        default=8,
+        ge=1,
+        le=32,
+        description="Maximum job steps the scheduler dispatches concurrently per pass (1 keeps serial dispatch).",
+    )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
     max_active_jobs_per_user: int = Field(
         default=50,
