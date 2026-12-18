@@ -15,7 +15,11 @@ export interface CopyableValueProps {
 /** A long value as inline code, cut from the middle to fit, with the whole value on hover. */
 export const CopyableValue: FC<CopyableValueProps> = ({ value, label }) => (
   <Flex align="center" gap="density-xs" className="w-full min-w-0">
-    <CodeSnippetRoot kind="inline" className="block min-w-0 flex-1 font-mono" title={value}>
+    <CodeSnippetRoot
+      kind="inline"
+      className="block min-w-0 flex-1 px-1 py-px font-mono"
+      title={value}
+    >
       <MiddleTruncatedText text={value} />
     </CodeSnippetRoot>
     <CopyButton text={value} kind="tertiary" color="neutral" aria-label={`Copy ${label}`} />

@@ -3,14 +3,17 @@
 
 import { ExpandableMessage } from '@nemo/common/src/components/ExpandableMessage';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { type KeyValueGroupItemData, Stack } from '@nvidia/foundations-react-core';
+import { Stack } from '@nvidia/foundations-react-core';
 import {
   getAdapterSpecFields,
   getModelFeatureFields,
   getModelSpecFields,
 } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 import { DetailKVSection } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailKVSection';
-import { fieldsToRows } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
+import {
+  type DetailRow,
+  fieldsToRows,
+} from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
 import { ValueTags } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/ValueTags';
 import type { FC } from 'react';
 
@@ -19,8 +22,8 @@ export interface SpecificationsSectionProps {
   adapter: Adapter | null;
 }
 
-const tagsRow = (label: string, values: string[] | undefined): KeyValueGroupItemData[] =>
-  values?.length ? [{ slotLabel: label, slotValue: <ValueTags values={values} /> }] : [];
+const tagsRow = (label: string, values: string[] | undefined): DetailRow[] =>
+  values?.length ? [{ label: label, value: <ValueTags values={values} /> }] : [];
 
 /** What the model or adapter is: its description, capabilities, size and features. */
 export const SpecificationsSection: FC<SpecificationsSectionProps> = ({ model, adapter }) => {

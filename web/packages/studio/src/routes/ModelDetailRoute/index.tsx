@@ -93,8 +93,10 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
 
   // The job tabs stay visible but disabled while the lookup runs, and go away if there is no job.
   const hasJobTabs = job.isLoading || Boolean(job.jobName);
-  // Adapters are trained on base models, and an adapter has none of its own.
-  const hasAdaptersTab = !adapterName && Boolean(model && isBaseModel(model));
+  // Adapters are usually trained on base models, but a full-weight fine-tune can carry its
+  // own too. An adapter has none of its own.
+  const hasAdaptersTab =
+    !adapterName && Boolean(model && (isBaseModel(model) || model.adapters?.length));
   const tabs: DetailPageTab<ModelDetailTab>[] = [
     { value: ModelDetailTab.Details, label: 'Details' },
     ...(hasAdaptersTab ? [{ value: ModelDetailTab.Adapters, label: 'Adapters' }] : []),

@@ -21,7 +21,6 @@ export interface SnippetInput {
   model: ModelEntity;
   adapter: Adapter | null;
   settings: ChatSettings;
-  defaults: ChatSettings;
   /** The platform the snippet talks to; the CLI uses its own configured context instead. */
   baseUrl: string;
 }
@@ -31,12 +30,15 @@ const PROMPT = 'Hello! What can you do?';
 /** Single-quotes a value for a POSIX shell. */
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
-/** Only params that differ from the model's defaults go on the wire. */
-const getChangedParams = ({ settings, defaults }: SnippetInput) => ({
-  ...(settings.params.temperature !== defaults.params.temperature && {
+/**
+ * The params the chat sends. The gateway doesn't apply the model's saved prompt params,
+ * so they go on the wire even when unchanged, or the snippet would answer differently.
+ */
+const getSentParams = ({ settings }: SnippetInput) => ({
+  ...(settings.params.temperature !== undefined && {
     temperature: settings.params.temperature,
   }),
-  ...(settings.params.max_tokens !== defaults.params.max_tokens && {
+  ...(settings.params.max_tokens !== undefined && {
     max_tokens: settings.params.max_tokens,
   }),
 });
@@ -50,18 +52,18 @@ const buildBody = (input: SnippetInput) => ({
       : []),
     { role: 'user', content: PROMPT },
   ],
-  ...getChangedParams(input),
+  ...getSentParams(input),
 });
 
 const buildCli = (input: SnippetInput) => {
   const { settings, model, adapter } = input;
-  const changed = getChangedParams(input);
+  const sentParams = getSentParams(input);
   // The model reference carries its workspace, so `--workspace` must not be passed as well.
   return [
     `nemo chat -m ${shellQuote(toInferenceModelEntityId(model, adapter))} ${shellQuote(PROMPT)}`,
     ...(settings.systemPrompt ? [`  --system-message ${shellQuote(settings.systemPrompt)}`] : []),
-    ...(changed.temperature !== undefined ? [`  --temperature ${changed.temperature}`] : []),
-    ...(changed.max_tokens !== undefined ? [`  --max-tokens ${changed.max_tokens}`] : []),
+    ...(sentParams.temperature !== undefined ? [`  --temperature ${sentParams.temperature}`] : []),
+    ...(sentParams.max_tokens !== undefined ? [`  --max-tokens ${sentParams.max_tokens}`] : []),
   ].join(' \\\n');
 };
 

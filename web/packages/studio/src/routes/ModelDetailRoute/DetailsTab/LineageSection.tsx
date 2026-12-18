@@ -6,8 +6,9 @@ import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { isBaseModel } from '@nemo/common/src/utils/models';
+import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Anchor, Flex, type KeyValueGroupItemData, Text } from '@nvidia/foundations-react-core';
+import { Anchor, Flex, Text } from '@nvidia/foundations-react-core';
 import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import type { ModelLineage } from '@studio/hooks/useModelLineage';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
@@ -17,7 +18,10 @@ import {
 } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 import { getDeploymentLink } from '@studio/routes/ModelDetailRoute/DetailsTab/getDeploymentLink';
 import { DetailKVSection } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailKVSection';
-import { fieldsToRows } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
+import {
+  type DetailRow,
+  fieldsToRows,
+} from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
 import { useModelTabRoute } from '@studio/routes/ModelDetailRoute/useModelTabRoute';
 import {
   getBaseModelDetailRoute,
@@ -46,46 +50,54 @@ const renderLink = (to: string | undefined, label: string): ReactNode =>
     <span className="break-all">{label}</span>
   );
 
-/** The model an adapter applies to, or the checkpoint a fine-tuned model started from. */
-const getBaseRows = (model: ModelEntity, adapter: Adapter | null): KeyValueGroupItemData[] => {
+/**
+ * The model an adapter applies to, or the checkpoint a fine-tuned model started from.
+ * `baseModelRoute` is set only once the checkpoint resolves to a model entity: it can
+ * also be a Hugging Face id like `meta-llama/Llama-3.1-8B`, which has no page.
+ */
+const getBaseRows = (
+  model: ModelEntity,
+  adapter: Adapter | null,
+  baseModelRoute: string | undefined
+): DetailRow[] => {
   if (adapter) {
     return [
       {
-        slotLabel: 'Base Model',
-        slotValue: renderLink(getModelDetailRoute(model.workspace, model.name), model.name),
+        label: 'Base Model',
+        value: renderLink(getModelDetailRoute(model.workspace, model.name), model.name),
       },
     ];
   }
   if (!model.base_model) {
     return [];
   }
-  const base = getPartsFromReference(model.base_model);
-  return [
-    {
-      slotLabel: 'Fine-tuned From',
-      slotValue: renderLink(
-        base.name ? getBaseModelDetailRoute(base.workspace || model.workspace, base.name) : undefined,
-        model.base_model
-      ),
-    },
-  ];
+  return [{ label: 'Fine-tuned From', value: renderLink(baseModelRoute, model.base_model) }];
 };
 
 /** Where the model or adapter came from, the job that trained it, and what serves it. */
 export const LineageSection: FC<LineageSectionProps> = ({ model, adapter, lineage, jobRecord }) => {
   const getTabRoute = useModelTabRoute();
+  const baseParts = !adapter && model.base_model ? getPartsFromReference(model.base_model) : null;
+  const baseWorkspace = baseParts?.workspace || model.workspace;
+  const baseName = baseParts?.name ?? '';
+  const { data: baseModel } = useModelsGetModel(baseWorkspace, baseName, undefined, {
+    query: { enabled: Boolean(baseName), retry: false },
+  });
+  const baseModelRoute = baseModel
+    ? getBaseModelDetailRoute(baseModel.workspace, baseModel.name)
+    : undefined;
   const { job, fileset } = lineage;
   const deploymentLink = getDeploymentLink(lineage.deployment, Boolean(adapter));
   // A base model wasn't trained here, so it has no job to show.
   const hasJob = Boolean(adapter) || !isBaseModel(model);
 
-  const rows: KeyValueGroupItemData[] = [
-    ...getBaseRows(model, adapter),
+  const rows: DetailRow[] = [
+    ...getBaseRows(model, adapter, baseModelRoute),
     ...(hasJob
       ? [
           {
-            slotLabel: 'Training Job',
-            slotValue: job.isLoading ? (
+            label: 'Training Job',
+            value: job.isLoading ? (
               'Loading…'
             ) : (
               <Flex align="center" gap="density-sm" wrap="wrap">
@@ -107,8 +119,8 @@ export const LineageSection: FC<LineageSectionProps> = ({ model, adapter, lineag
     ...(fileset
       ? [
           {
-            slotLabel: 'Files',
-            slotValue: renderLink(
+            label: 'Files',
+            value: renderLink(
               getFilesetRoute(fileset.workspace, `${fileset.workspace}/${fileset.name}`),
               fileset.name
             ),
@@ -116,8 +128,8 @@ export const LineageSection: FC<LineageSectionProps> = ({ model, adapter, lineag
         ]
       : []),
     {
-      slotLabel: 'Deployment',
-      slotValue: (
+      label: 'Deployment',
+      value: (
         <Flex align="center" gap="density-sm" wrap="wrap">
           {renderLink(
             deploymentLink.to ?? getTabRoute(ModelDetailTab.Deployment),

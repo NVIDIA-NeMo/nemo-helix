@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { KVPair } from '@nemo/common/src/components/KVPair';
 import type { PromptData } from '@nemo/sdk/generated/platform/schema';
-import { CodeSnippet, Divider, KeyValueGroup, Stack, Text } from '@nvidia/foundations-react-core';
+import { CodeSnippet, Divider, Stack, Text } from '@nvidia/foundations-react-core';
 import { getInferenceDefaultFields } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 import { fieldsToRows } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
 import type { FC } from 'react';
@@ -31,7 +32,15 @@ export const SavedPromptDefaults: FC<SavedPromptDefaultsProps> = ({ prompt }) =>
     <Stack gap="density-md">
       <Divider />
       <Text kind="label/bold/md">Saved defaults</Text>
-      {rows.length > 0 && <KeyValueGroup items={rows} />}
+      {rows.map((row) => (
+        <KVPair
+          key={row.label}
+          label={row.label}
+          value={row.value}
+          size="narrow"
+          orientation="horizontal"
+        />
+      ))}
       {fewShot && (
         <Stack gap="density-xs">
           <Text kind="label/regular/sm" className="text-secondary">

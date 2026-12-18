@@ -56,6 +56,9 @@ export const AdaptersTab: FC<AdaptersTabProps> = ({ model }) => {
     [adapters, model]
   );
   const adapterNames = useMemo(() => adapters.map((adapter) => adapter.name), [adapters]);
+  // The data view paginates manually, so it shows only the rows it is given.
+  const { pageIndex, pageSize } = dataViewState.pagination.state;
+  const pageOfAdapters = adapters.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
   const deploymentStatuses = useModelDeploymentStatuses(statusTargets);
   const { jobsByOutputName } = useCustomizationJobsForModels(workspace, adapterNames);
 
@@ -157,7 +160,7 @@ export const AdaptersTab: FC<AdaptersTabProps> = ({ model }) => {
           navigate(getModelDetailRoute(workspace, modelName, { adapterName: adapter.name }))
         }
         attributes={{
-          DataViewRoot: { data: adapters, totalCount: adapters.length },
+          DataViewRoot: { data: pageOfAdapters, totalCount: adapters.length },
           DataViewTableContent: { renderEmptyState: () => <EmptyAdapters model={model} /> },
         }}
       />

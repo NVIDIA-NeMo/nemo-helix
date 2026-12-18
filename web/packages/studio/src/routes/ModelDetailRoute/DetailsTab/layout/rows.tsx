@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import type { KeyValueGroupItemData } from '@nvidia/foundations-react-core';
 import {
   type DetailField,
   hasDetailValue,
 } from '@studio/routes/ModelDetailRoute/DetailsTab/fields';
 import { formatMaybe } from '@studio/util/intakeTelemetry';
 import type { ReactNode } from 'react';
+
+export interface DetailRow {
+  label: string;
+  value: ReactNode;
+}
 
 const renderFieldValue = (field: DetailField): ReactNode => {
   if (field.kind === 'timestamp' && typeof field.value === 'string') {
@@ -25,7 +29,7 @@ const renderFieldValue = (field: DetailField): ReactNode => {
 };
 
 /** Fields without a value are dropped rather than shown as dashes. */
-export const fieldsToRows = (fields: DetailField[]): KeyValueGroupItemData[] =>
+export const fieldsToRows = (fields: DetailField[]): DetailRow[] =>
   fields
     .filter((field) => hasDetailValue(field.value))
-    .map((field) => ({ slotLabel: field.label, slotValue: renderFieldValue(field) }));
+    .map((field) => ({ label: field.label, value: renderFieldValue(field) }));

@@ -1,20 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { KVPair } from '@nemo/common/src/components/KVPair';
 import {
   AnimatedChevron,
+  Block,
   Button,
   Collapsible,
-  KeyValueGroup,
-  type KeyValueGroupItemData,
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import type { DetailRow } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/rows';
 import type { FC, ReactNode } from 'react';
 
 export interface DetailKVSectionProps {
   title: string;
-  rows: KeyValueGroupItemData[];
+  rows: DetailRow[];
   /** Rendered above the rows, for content that isn't a key-value pair. */
   slotStart?: ReactNode;
   /** Starts collapsed behind its title. */
@@ -36,7 +37,19 @@ export const DetailKVSection: FC<DetailKVSectionProps> = ({
     <Stack gap="density-md">
       {slotStart}
       {rows.length > 0 && (
-        <KeyValueGroup items={rows} className="[&_dd]:min-w-0 [&_dd]:[overflow-wrap:anywhere]" />
+        <Stack>
+          {rows.map((row) => (
+            <Block key={row.label} className="py-density-sm">
+              <KVPair
+                label={row.label}
+                value={row.value}
+                size="narrow"
+                orientation="horizontal"
+                attributes={{ value: { className: 'min-w-0 [overflow-wrap:anywhere]' } }}
+              />
+            </Block>
+          ))}
+        </Stack>
       )}
     </Stack>
   );

@@ -122,10 +122,19 @@ describe('ModelDetailRoute', () => {
     renderPage('/workspaces/ws/fine-tune/models/my-model');
 
     expect(await screen.findByTestId('nv-page-header-heading')).toHaveTextContent('my-model');
-    for (const name of ['Details', 'Evaluations', 'Files', 'Deployment', 'Training', 'Logs']) {
+    const tabNames = [
+      'Details',
+      'Adapters',
+      'Evaluations',
+      'Files',
+      'Deployment',
+      'Training',
+      'Logs',
+    ];
+    for (const name of tabNames) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument();
     }
-    expect(screen.getAllByRole('tab')).toHaveLength(6);
+    expect(screen.getAllByRole('tab')).toHaveLength(7);
     expect(screen.getByText('details content')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'details actions' })).toBeInTheDocument();
   });
@@ -147,7 +156,15 @@ describe('ModelDetailRoute', () => {
     expect(screen.getByRole('tab', { name: 'Adapters' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it('has no Adapters tab on a fine-tuned model or an adapter', async () => {
+  it('has no Adapters tab on a fine-tuned model without adapters', async () => {
+    mockLineage({ model: { ...model, adapters: [] } as ModelEntity });
+    renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+    await screen.findByTestId('nv-page-header-heading');
+    expect(screen.queryByRole('tab', { name: 'Adapters' })).not.toBeInTheDocument();
+  });
+
+  it('has no Adapters tab on an adapter', async () => {
     mockLineage({ adapter });
     renderPage('/workspaces/ws/fine-tune/models/my-model/adapters/my-adapter');
 

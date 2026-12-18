@@ -36,6 +36,9 @@ export const ChatParamsPanel: FC<ChatParamsPanelProps> = ({
       onOpenChange={onOpenChange}
       side="right"
       bordered
+      // Modal, like Studio's other footed side panels: otherwise page-level fixed elements,
+      // such as the header's user menu, draw over it.
+      modal
       className="w-[360px]"
       slotHeading={<Text kind="label/bold/lg">Parameters</Text>}
       slotFooter={

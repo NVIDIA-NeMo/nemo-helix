@@ -7,22 +7,21 @@ import { buildSnippet, type SnippetInput } from '@studio/routes/ModelDetailRoute
 
 const model = { name: 'my-model', workspace: 'ws' } as ModelEntity;
 const adapter = { name: 'my-lora', workspace: 'ws' } as Adapter;
-const defaults = getDefaultChatSettings(model);
+const settings = { systemPrompt: '', params: { temperature: 0.4, max_tokens: 256 } };
 
 const input = (overrides: Partial<SnippetInput> = {}): SnippetInput => ({
   model,
   adapter: null,
-  settings: defaults,
-  defaults,
+  settings,
   baseUrl: 'http://localhost:8080',
   ...overrides,
 });
 
 describe('buildSnippet', () => {
-  it('names the model with its workspace and leaves default params off', () => {
+  it('names the model with its workspace and no separate --workspace', () => {
     const cli = buildSnippet('cli', input());
 
-    expect(cli).toBe(`nemo chat -m 'ws/my-model' 'Hello! What can you do?'`);
+    expect(cli).toContain(`nemo chat -m 'ws/my-model' 'Hello! What can you do?'`);
     expect(cli).not.toContain('--workspace');
   });
 
@@ -32,20 +31,30 @@ describe('buildSnippet', () => {
     expect(body).toContain('"model": "ws/my-model&adapters/ws/my-lora"');
   });
 
-  it('carries changed params and the system prompt into every language', () => {
-    const settings = {
-      systemPrompt: "Don't guess.",
-      params: { ...defaults.params, temperature: 0.2 },
-    };
+  it('sends the params the chat sends, including the saved defaults', () => {
+    const saved = getDefaultChatSettings({
+      ...model,
+      prompt: { inference_params: { temperature: 0.2, max_tokens: 64 } },
+    } as ModelEntity);
 
-    expect(buildSnippet('cli', input({ settings }))).toContain(
-      `--system-message 'Don'\\''t guess.' \\\n  --temperature 0.2`
+    expect(buildSnippet('cli', input({ settings: saved }))).toContain(
+      `--temperature 0.2 \\\n  --max-tokens 64`
     );
     for (const language of ['python', 'curl'] as const) {
-      const snippet = buildSnippet(language, input({ settings }));
+      const snippet = buildSnippet(language, input({ settings: saved }));
       expect(snippet).toContain('"temperature": 0.2');
-      expect(snippet).toContain('"role": "system"');
-      expect(snippet).not.toContain('max_tokens');
+      expect(snippet).toContain('"max_tokens": 64');
+    }
+  });
+
+  it('carries the system prompt into every language', () => {
+    const withPrompt = { ...settings, systemPrompt: "Don't guess." };
+
+    expect(buildSnippet('cli', input({ settings: withPrompt }))).toContain(
+      `--system-message 'Don'\\''t guess.'`
+    );
+    for (const language of ['python', 'curl'] as const) {
+      expect(buildSnippet(language, input({ settings: withPrompt }))).toContain('"role": "system"');
     }
   });
 

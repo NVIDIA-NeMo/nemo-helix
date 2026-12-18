@@ -7,6 +7,7 @@ import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Anchor, Stack, Text } from '@nvidia/foundations-react-core';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { canFineTuneModel } from '@studio/hooks/useModelCustomizationEligibility';
+import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getNewCustomizationFormRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 
@@ -16,6 +17,8 @@ export interface EmptyAdaptersProps {
 
 /** Why a model has no adapters, and how to train one when it can be. */
 export const EmptyAdapters: FC<EmptyAdaptersProps> = ({ model }) => {
+  // The job is created where the user is working, not where a catalog model lives.
+  const workspace = useWorkspaceFromPath();
   const canFineTune = canFineTuneModel(model);
 
   return (
@@ -30,7 +33,7 @@ export const EmptyAdapters: FC<EmptyAdaptersProps> = ({ model }) => {
             {CUSTOMIZER_ENABLED && (
               <Anchor kind="standalone" asChild>
                 <Link
-                  to={getNewCustomizationFormRoute(model.workspace, {
+                  to={getNewCustomizationFormRoute(workspace, {
                     model: getURNFromNamedEntityRef(model),
                   })}
                 >

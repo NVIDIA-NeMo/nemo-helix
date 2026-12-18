@@ -79,7 +79,6 @@ export const ChatCodeTabs: FC<ChatCodeTabsProps> = ({ model, adapter }) => {
             model,
             adapter,
             settings: chatSettings.settings,
-            defaults: chatSettings.defaults,
             baseUrl: trimTrailingSlashes(PLATFORM_BASE_URL),
           }}
           isAvailable={availability.isLoading || availability.modelChatStatus === 'enabled'}
