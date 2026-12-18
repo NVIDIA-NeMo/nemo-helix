@@ -6,7 +6,6 @@ import { PageHeader, Stack } from '@nvidia/foundations-react-core';
 import { VirtualModelsDataView } from '@studio/components/dataViews/VirtualModelsDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { getWorkspaceVirtualModelsRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 
 export const VirtualModelsListRoute: FC = () => {
@@ -15,7 +14,6 @@ export const VirtualModelsListRoute: FC = () => {
   useBreadcrumbs({
     items: [
       {
-        href: getWorkspaceVirtualModelsRoute(workspace),
         slotLabel: 'Virtual Models',
       },
     ],
