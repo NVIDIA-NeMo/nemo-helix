@@ -7,7 +7,7 @@ description: ""
 ---
 <a id="model-catalog-nemotron"></a>
 
-This page covers the Nemotron models that NeMo Customizer trains: text models and the Nemotron 3.5 Super VL vision-language model. Nemotron models build on different base architectures, such as Nemotron-H hybrid Mamba-Transformer, Llama 3.1, and Gemma 4, and each section names its architecture. For supported features, refer to [Tested Models](/documentation/customizer-reference/models/model-catalog). Nemotron embedding models are on [Embedding Models](/documentation/customizer-reference/models/embedding).
+This page covers the Nemotron models that NeMo Customizer trains: text models and the Nemotron 3.5 Super VL vision-language model. Nemotron models build on different base architectures, such as Nemotron-H hybrid Mamba-Transformer and Gemma 4, and each section names its architecture. For supported features, refer to [Tested Models](/documentation/customizer-reference/models/model-catalog). Nemotron embedding models are on [Embedding Models](/documentation/customizer-reference/models/embedding).
 
 <Warning>
 
@@ -71,36 +71,6 @@ The compiler freezes the vision and audio towers and leaves them out of LoRA, as
 ### Deployment Configuration
 
 The model card serves this model with vLLM on one GPU. Serving a customized checkpoint has not been tested on the platform.
-
-## Llama 3.1 Nemotron Nano 8B v1
-
-| Property | Value |
-|----------|--------|
-| Creator | NVIDIA |
-| Architecture | Llama 3.1 transformer (`LlamaForCausalLM`) |
-| Description | Llama 3.1 Nemotron Nano 8B v1 is a compact, instruction-tuned model for efficient customization and deployment. |
-| Max I/O Tokens | 4096 |
-| Parameters | 8 billion |
-| Training Data | Not specified |
-| Default Name | nvidia/Llama-3.1-Nemotron-Nano-8B-v1 |
-| Hugging Face | [nvidia/Llama-3.1-Nemotron-Nano-8B-v1](https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-8B-v1) |
-| NIM | [nvidia/llama-3.1-nemotron-nano-8b-v1](https://catalog.ngc.nvidia.com/orgs/nim/teams/nvidia/containers/llama-3.1-nemotron-nano-8b-v1?version=1.8.4) |
-
-### Training Options
-
-- **LoRA**: 1x 80GB GPU, tensor parallel size 1, pipeline parallel size 1
-- **Full SFT**: 4x 80GB GPU, tensor parallel size 2, pipeline parallel size 1
-
-### Deployment Configuration
-
-- **LoRA**:
- - NIM Image: `nvcr.io/nim/nvidia/llm-nim:1.15.5`
- - GPU Count: 1x 80GB
-- **Full SFT**:
- - NIM Image: `nvcr.io/nim/nvidia/llm-nim:1.15.5`
- - GPU Count: 1x 80GB
- - Additional Environment Variables:
- - `NIM_MODEL_PROFILE`: `vllm`
 
 ## NVIDIA Nemotron Nano 9B v2
 
