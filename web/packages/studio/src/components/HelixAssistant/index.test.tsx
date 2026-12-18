@@ -42,6 +42,19 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/AssistantChatThread', () => ({
   ),
 }));
 
+// A live tool call (no result yet) at the end of the latest assistant reply.
+const runningTool = (toolName: string) => [
+  {
+    role: 'assistant',
+    content: [{ type: 'tool-call', toolCallId: 'call-1', toolName, args: {}, argsText: '{}' }],
+  },
+];
+const finishedReply = [
+  { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], status: { type: 'complete' } },
+];
+
+const getStateIcon = () => screen.getByTestId('helix-state-icon');
+
 const getHelixElement = () => (
   <TestProviders>
     <MemoryRouter initialEntries={['/workspaces/default/jobs']}>
@@ -126,13 +139,66 @@ describe('HelixAssistant', () => {
     await waitFor(() => expect(screen.getByTestId('compact-chat-thread')).not.toBeVisible());
   });
 
-  it('shows a thinking indicator while the agent is running', () => {
+  it('shows the chat bubble, still and with no state icon, when idle', () => {
+    renderHelix();
+
+    expect(getStateIcon()).toHaveAttribute('data-state', 'idle');
+    expect(screen.getByTestId('helix-chat-bubble')).toHaveClass('opacity-100');
+    expect(screen.getByTestId('helix-chat-bubble').className).not.toMatch(/animate-/);
+    expect(screen.queryByTestId(/^helix-state-icon-/)).not.toBeInTheDocument();
+  });
+
+  it('shows the thinking icon in place of the bubble while the agent is running', () => {
     mocks.chat.isRunning = true;
 
     renderHelix();
 
-    expect(screen.getAllByTestId('assistant-thinking-dot')).toHaveLength(3);
+    expect(getStateIcon()).toHaveAttribute('data-state', 'thinking');
+    expect(screen.getByTestId('helix-state-icon-thinking')).toBeInTheDocument();
+    expect(screen.getByTestId('helix-chat-bubble')).toHaveClass('opacity-0');
     expect(screen.queryByTestId('assistant-unread-indicator')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['building', 'write_file'],
+    ['docs', 'search_docs'],
+  ])('shows the %s icon while a %s tool call is in flight', (state, toolName) => {
+    mocks.chat.isRunning = true;
+    mocks.chat.messages = runningTool(toolName);
+
+    renderHelix();
+
+    expect(getStateIcon()).toHaveAttribute('data-state', state);
+    expect(screen.getByTestId(`helix-state-icon-${state}`)).toBeInTheDocument();
+  });
+
+  it('shows the done icon after a run finishes successfully', () => {
+    const view = renderHelix();
+    mocks.chat.isRunning = true;
+    view.rerender(getHelixElement());
+    mocks.chat.isRunning = false;
+    mocks.chat.messages = finishedReply;
+    view.rerender(getHelixElement());
+
+    expect(getStateIcon()).toHaveAttribute('data-state', 'done');
+    expect(screen.getByTestId('helix-state-icon-done')).toBeInTheDocument();
+  });
+
+  it('goes back to idle, not done, after a run that did not complete', () => {
+    const view = renderHelix();
+    mocks.chat.isRunning = true;
+    view.rerender(getHelixElement());
+    mocks.chat.isRunning = false;
+    mocks.chat.messages = [
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Oops' }],
+        status: { type: 'incomplete', reason: 'error' },
+      },
+    ];
+    view.rerender(getHelixElement());
+
+    expect(getStateIcon()).toHaveAttribute('data-state', 'idle');
   });
 
   it('surfaces an unread badge after a response finishes while closed', () => {
@@ -148,14 +214,16 @@ describe('HelixAssistant', () => {
     expect(screen.getByTestId('assistant-unread-indicator')).toBeInTheDocument();
   });
 
-  it('shows the attention badge instead of the thinking dots while awaiting user input', () => {
+  it('shows the input icon and the attention badge while awaiting user input', () => {
     mocks.chat.isRunning = true;
+    mocks.chat.messages = runningTool('write_file');
     mocks.chat.inputRequest = { requestId: 'request-1', kind: 'dataset_file', input: {} };
 
     renderHelix();
 
+    expect(getStateIcon()).toHaveAttribute('data-state', 'input');
+    expect(screen.getByTestId('helix-state-icon-input')).toBeInTheDocument();
     expect(screen.getByTestId('assistant-unread-indicator')).toBeInTheDocument();
-    expect(screen.queryByTestId('assistant-thinking-indicator')).not.toBeInTheDocument();
   });
 
   describe('status for assistive technology', () => {
@@ -185,6 +253,29 @@ describe('HelixAssistant', () => {
       renderHelix();
 
       expect(getStatus()).toHaveTextContent('NeMo Assistant needs your input');
+    });
+
+    it.each([
+      ['write_file', 'NeMo Assistant is working'],
+      ['search_docs', 'NeMo Assistant is reading'],
+    ])('announces what a %s tool call is doing', (toolName, status) => {
+      mocks.chat.isRunning = true;
+      mocks.chat.messages = runningTool(toolName);
+
+      renderHelix();
+
+      expect(getStatus()).toHaveTextContent(status);
+    });
+
+    it('announces that it finished after a successful run', () => {
+      const view = renderHelix();
+      mocks.chat.isRunning = true;
+      view.rerender(getHelixElement());
+      mocks.chat.isRunning = false;
+      mocks.chat.messages = finishedReply;
+      view.rerender(getHelixElement());
+
+      expect(getStatus()).toHaveTextContent('NeMo Assistant finished responding');
     });
 
     it('announces a new response after one finishes while closed, and clears it on open', async () => {
