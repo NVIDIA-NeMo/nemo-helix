@@ -22,6 +22,7 @@ from nemo_evals.sdk import (
     AsyncEvaluator,
     Evaluator,
 )
+from nemo_evals.sdk.job_resources import _extract_agent_artifacts
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError
@@ -98,10 +99,7 @@ def _submission_transport(spec: AgentEvalInputSpec) -> httpx.MockTransport:
         if request.url.path == f"{_AGENT_JOBS}/job-id/results/summary/download":
             return httpx.Response(200, json={"task_count": 1, "trial_count": 2})
         assert request.url.path == f"{_AGENT_JOBS}/job-id/results/agent-eval-results/download"
-        bundle = BytesIO()
-        with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
-            archive.addfile(tarfile.TarInfo("agent-eval-results/trials.jsonl"))
-        return httpx.Response(200, content=bundle.getvalue())
+        return httpx.Response(200, content=_trial_bundle())
 
     return httpx.MockTransport(handle)
 
@@ -136,11 +134,34 @@ async def test_async_submit_agent_spec(agent_spec: AgentEvalInputSpec, tmp_path:
         assert (directory / "agent-eval-results/trials.jsonl").is_file()
 
 
-def test_failed_agent_extraction_can_retry_in_the_same_directory(tmp_path: Path) -> None:
+def _trial_bundle() -> bytes:
     bundle = BytesIO()
     with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
         archive.addfile(tarfile.TarInfo("agent-eval-results/trials.jsonl"))
-    downloads = iter([b"invalid archive", bundle.getvalue()])
+    return bundle.getvalue()
+
+
+def test_occupied_agent_directory_is_rejected_before_extraction(tmp_path: Path) -> None:
+    with pytest.raises(FileExistsError):
+        _extract_agent_artifacts(b"invalid archive", tmp_path)
+
+
+def test_agent_download_preserves_a_concurrent_reservation(tmp_path: Path) -> None:
+    class ContendedPath(Path):
+        def exists(self, *, follow_symlinks: bool = True) -> bool:
+            occupied = super().exists(follow_symlinks=follow_symlinks)
+            if self == destination and not occupied:
+                self.mkdir()  # Another writer claims the directory after the initial check.
+            return occupied
+
+    destination = ContendedPath(tmp_path / "run")
+    with pytest.raises(FileExistsError):
+        _extract_agent_artifacts(_trial_bundle(), destination)
+    assert not list(destination.iterdir())
+
+
+def test_failed_agent_extraction_can_retry_in_the_same_directory(tmp_path: Path) -> None:
+    downloads = iter([b"invalid archive", _trial_bundle()])
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == f"{_AGENT_JOBS}/run":

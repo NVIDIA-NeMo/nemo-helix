@@ -11,6 +11,7 @@ import logging
 import tarfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from inspect import isawaitable, iscoroutine
 from io import BytesIO
 from pathlib import Path
@@ -126,13 +127,23 @@ def _extract_artifacts_tarball(payload: bytes, output_path: Path) -> Path:
 
 
 def _extract_agent_artifacts(payload: bytes, output_path: Path) -> Path:
-    """Publish a complete bundle in one rename, leaving failed downloads safe to retry."""
+    """Stage the bundle, then claim the job directory exclusively before publishing it."""
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(f"Artifact directory {output_path} already exists. Choose a different download path.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_path.parent) as scratch:
         unpacked = _extract_artifacts_tarball(payload, Path(scratch) / "unpacked")
-        if output_path.exists() or output_path.is_symlink():
-            raise FileExistsError(f"Artifact directory {output_path} already exists. Choose a different download path.")
-        return unpacked.rename(output_path)
+        bundle = unpacked / _AGENT_BUNDLE
+        if not bundle.is_dir() or list(unpacked.iterdir()) != [bundle]:
+            raise ValueError(f"Expected a single {_AGENT_BUNDLE} directory in the agent archive.")
+        output_path.mkdir()
+        try:
+            bundle.rename(output_path / _AGENT_BUNDLE)
+        except OSError:
+            with suppress(OSError):
+                output_path.rmdir()  # Only remove our reservation if still empty.
+            raise
+    return output_path
 
 
 def _artifact_output_path(path: Path | str | None, job_name: str) -> Path:
