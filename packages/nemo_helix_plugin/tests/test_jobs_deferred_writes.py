@@ -98,6 +98,7 @@ def _post(
     if authorize is not None:
         app.dependency_overrides[get_submission_authorizer] = lambda: authorize
     jobs = MagicMock()
+    jobs.with_retry = MagicMock(return_value=jobs)
     jobs.create_job = AsyncMock(side_effect=RuntimeError("stop after create"))
     jobs.list_execution_profiles = AsyncMock(return_value=[SimpleNamespace(provider="gpu", profile="default")])
     with patch("nemo_helix_plugin.jobs.api_factory.AsyncJobsClient.from_client", return_value=jobs):

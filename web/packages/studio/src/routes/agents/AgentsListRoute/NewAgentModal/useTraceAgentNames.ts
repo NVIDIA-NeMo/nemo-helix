@@ -35,7 +35,9 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
     const seen = new Set<string>();
     for (const trace of tracesResponse?.data ?? []) {
       const name = trace.agent_name?.trim();
-      if (name) seen.add(name);
+      if (name) {
+        seen.add(name);
+      }
     }
     return [...seen].sort((a, b) => a.localeCompare(b));
   }, [tracesResponse]);

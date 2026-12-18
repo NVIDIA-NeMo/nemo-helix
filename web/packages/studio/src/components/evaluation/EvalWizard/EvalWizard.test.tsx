@@ -5,7 +5,11 @@ import { EvalWizard } from '@studio/components/evaluation/EvalWizard';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { fireEvent } from '@testing-library/react';
 
-const mountPage = (props: { continueLoading?: boolean; canContinue?: boolean }) => {
+const mountPage = (props: {
+  continueLoading?: boolean;
+  canContinue?: boolean;
+  blockedHint?: string;
+}) => {
   const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
   renderRoute(undefined, {
     history: '/workspaces/default',
@@ -24,6 +28,7 @@ const mountPage = (props: { continueLoading?: boolean; canContinue?: boolean }) 
             canContinue={props.canContinue ?? true}
             continueLoading={props.continueLoading}
             onContinue={vi.fn()}
+            blockedHint={props.blockedHint}
           >
             <input aria-label="Name" />
           </EvalWizard>
@@ -54,5 +59,12 @@ describe('EvalWizard', () => {
     const { onSubmit } = mountPage({ canContinue: false });
     pressEnter();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('keeps a blocked Continue focusable and described by the hint', () => {
+    mountPage({ canContinue: false, blockedHint: 'Pick a dataset' });
+    const button = screen.getByRole('button', { name: 'Run Evaluation' });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription('Pick a dataset');
   });
 });

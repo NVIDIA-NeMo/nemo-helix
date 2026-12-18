@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks, useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { renderHook } from '@testing-library/react';
 import type React from 'react';
 
@@ -68,6 +68,42 @@ describe('useRowNavigation', () => {
     result.current(mouseEvent({ button: 1 }), '/jobs/my-job');
 
     expect(openSpy).toHaveBeenCalledWith('/jobs/my-job', '_blank', 'noopener,noreferrer');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('useRowLinks', () => {
+  const getHref = (row: { name?: string }) => (row.name ? `/jobs/${row.name}` : undefined);
+
+  beforeEach(() => navigate.mockClear());
+
+  it("opens the row's page on click and reports it as the row's href", () => {
+    const { result } = renderHook(() => useRowLinks(getHref));
+
+    result.current.onRowClick({ name: 'my-job' }, 0, mouseEvent());
+
+    expect(navigate).toHaveBeenCalledWith('/jobs/my-job');
+    expect(result.current.getRowHref({ name: 'my-job' })).toBe('/jobs/my-job');
+  });
+
+  it('keeps its handlers across renders while using the latest getter', () => {
+    const { result, rerender } = renderHook(
+      ({ prefix }) => useRowLinks((row: { name: string }) => `${prefix}/${row.name}`),
+      { initialProps: { prefix: '/a' } }
+    );
+    const first = result.current;
+
+    rerender({ prefix: '/b' });
+
+    expect(result.current).toBe(first);
+    expect(result.current.getRowHref({ name: 'x' })).toBe('/b/x');
+  });
+
+  it('opens nothing for a row without a page', () => {
+    const { result } = renderHook(() => useRowLinks(getHref));
+
+    result.current.onRowClick({}, 0, mouseEvent());
+
     expect(navigate).not.toHaveBeenCalled();
   });
 });

@@ -99,6 +99,8 @@ export const toScientificNotation = (value: number) => {
  * trailing zeros are stripped so integers stay integers (`1`) and fractions read cleanly (`0.603`).
  */
 export const formatEvaluatorScore = (value: number | null | undefined): string => {
-  if (value == null || !Number.isFinite(value)) return '-';
+  if (value == null || !Number.isFinite(value)) {
+    return '-';
+  }
   return value.toFixed(3).replace(/\.?0+$/, '');
 };

@@ -7,7 +7,11 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam, validate_fileset_uri
+from nhx.automodel.entities.validators import (
+    require_bf16_for_param_remainders,
+    require_fused_adam,
+    validate_fileset_uri,
+)
 from nhx.automodel.entities.values import (
     CheckpointSelection,
     FinetuningType,
@@ -38,6 +42,25 @@ class ValidationError(ValueError):
     """Raised when job input validation fails."""
 
     pass
+
+
+def _check_deepep_layout(dispatcher: str | None, expert_parallel_size: int, num_gpus_per_node: int) -> None:
+    """Reject a DeepEP expert group that spans partial nodes.
+
+    DeepEP treats every 8 consecutive ranks as one NVLink domain, so an expert group larger
+    than one node works only on full 8-GPU nodes, in multiples of 8.
+    """
+    if dispatcher != "deepep" or expert_parallel_size <= num_gpus_per_node:
+        return
+    if num_gpus_per_node == 8 and expert_parallel_size % 8 == 0:
+        return
+    raise ValidationError(
+        f"dispatcher 'deepep' cannot split an expert group across nodes with {num_gpus_per_node} GPUs per node "
+        f"(expert_parallel_size={expert_parallel_size}). DeepEP treats every 8 consecutive ranks as one NVLink "
+        "domain, so across nodes it needs num_gpus_per_node=8 and expert_parallel_size a multiple of 8. Keep "
+        "expert_parallel_size within one node, use full 8-GPU nodes, or use dispatcher 'hybridep', which detects "
+        "the NVLink domain size."
+    )
 
 
 # ============================================================
@@ -288,8 +311,11 @@ class BackendParams(BaseModel):
     experts: Optional[Literal["torch", "te", "gmm", "torch_mm", "torch_mm_mxfp8"]] = Field(
         default=None, description="MoE expert compute kernel."
     )
-    dispatcher: Optional[Literal["torch", "deepep", "hybridep", "uccl_ep"]] = Field(
-        default=None, description="MoE token routing between expert-parallel ranks."
+    dispatcher: Optional[Literal["torch", "deepep", "hybridep"]] = Field(
+        default=None,
+        description="MoE token routing between expert-parallel ranks. 'deepep' and 'hybridep' need "
+        "Hopper or Blackwell GPUs. With expert_parallel_size larger than num_gpus_per_node, 'deepep' needs "
+        "8 GPUs per node; use 'hybridep' for partial nodes.",
     )
     fake_balanced_gate: Optional[bool] = Field(default=None, description="Route tokens evenly; benchmarking aid.")
     enable_hf_state_dict_adapter: Optional[bool] = Field(
@@ -622,6 +648,7 @@ class _TrainingBase(BaseModel):
     @model_validator(mode="after")
     def _fused_adam_options_need_fused_adam(self) -> Self:
         require_fused_adam(self.optimizer, self.fused_adam)
+        require_bf16_for_param_remainders(self.precision, self.fused_adam)
         return self
 
     @model_validator(mode="after")
@@ -882,6 +909,7 @@ class CustomizationJobOutput(_CustomizationJobBase):
                     f"Tensor parallelism (tensor_parallel_size={tp}) is not supported for MoE models. "
                     f"When expert_parallel_size > 1 ({ep}), tensor_parallel_size must be 1."
                 )
+            _check_deepep_layout(training.backend.dispatcher if training.backend else None, ep, num_gpus_per_node)
 
         gb = training.batch_size
         mb = training.micro_batch_size

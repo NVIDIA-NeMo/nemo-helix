@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import cast
 
 import pytest
@@ -34,15 +35,18 @@ class _ScriptedCompareRepository(EvaluationCompareRepository):
     def __init__(self, sessions: list[EvaluationMetricSession]) -> None:
         self.sessions = sessions
         self.calls: list[tuple[str, list[str], str]] = []
+        self.created_after_by_name: dict[str, datetime | None] = {}
 
     async def get_metric_sessions(
         self,
         *,
         workspace: str,
         evaluation_names: list[str],
+        created_after_by_name: dict[str, datetime | None],
         metric: CompareMetric,
     ) -> list[EvaluationMetricSession]:
         self.calls.append((workspace, list(evaluation_names), metric.id))
+        self.created_after_by_name = dict(created_after_by_name)
         return self.sessions
 
 
@@ -84,6 +88,27 @@ def test_compare_pairs_test_cases_and_reports_the_interval(
     assert body["p_candidate_better"] == pytest.approx(1.0)
     assert body["higher_is_better"] is True
     assert body["interval_caveat"] is not None
+
+
+def test_compare_bounds_each_evaluation_by_its_own_creation_time(
+    client: TestClient, scripted_repository: _ScriptedCompareRepository
+) -> None:
+    # A recreated Evaluation reuses its name, so the read must exclude the deleted lifetime.
+    response = client.get(
+        COMPARE,
+        params={"baseline": "base-eval", "candidate": "cand-eval", "metric": "evaluators.accuracy"},
+    )
+
+    assert response.status_code == 200, response.text
+    expected = {
+        name: datetime.fromisoformat(client.get(f"{EVALUATIONS}/{name}").json()["created_at"])
+        for name in ("base-eval", "cand-eval")
+    }
+    assert set(scripted_repository.created_after_by_name) == set(expected)
+    for name, created_at in expected.items():
+        bound = scripted_repository.created_after_by_name[name]
+        assert bound is not None
+        assert bound.replace(tzinfo=bound.tzinfo or created_at.tzinfo) == created_at
 
 
 def test_compare_route_is_not_captured_as_an_evaluation_name(
@@ -155,6 +180,7 @@ def test_compare_returns_503_when_the_comparison_read_fails(client: TestClient) 
             *,
             workspace: str,
             evaluation_names: list[str],
+            created_after_by_name: dict[str, datetime | None],
             metric: CompareMetric,
         ) -> list[EvaluationMetricSession]:
             raise RuntimeError("clickhouse unavailable")

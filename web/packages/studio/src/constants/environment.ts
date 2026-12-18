@@ -10,7 +10,7 @@
  * its affiliates is strictly prohibited.
  */
 
-import { readBaseUrl, readEnv } from '@nemo/runtime-config';
+import { readBaseUrl, readEnv, readPageEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl, trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { featureFlags } from '@studio/constants/featureFlags';
 
@@ -24,7 +24,7 @@ const getEnvVar = (envVarKey: string) => readEnv(envVarKey) as string;
 export const BASE_URL = readBaseUrl();
 
 // Platform base URL — single endpoint for all microservices
-export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_BASE_URL'));
+export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(readPageEnv('VITE_PLATFORM_BASE_URL'));
 
 export const isSelfManagedRuntime = (runtime: string | undefined): boolean =>
   runtime?.toLowerCase() !== 'kubernetes';
@@ -42,10 +42,10 @@ export const COMMAND_PALETTE_ENABLED = featureFlags.commandPaletteEnabled === tr
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
 export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
 export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !== false;
-// The /dashboard route is reachable if either variant behind it is enabled — kept as one derived
-// constant so the two flags can't drift out of sync across the route table, the side-nav
-// link, and the default-landing redirect (each of which needs this exact condition).
-export const DASHBOARD_ROUTE_ENABLED = ASSISTANT_STUDIO_ENABLED || DASHBOARD_SANDBOX_ENABLED;
+// The /dashboard route is reachable when the dashboard is enabled — kept as one derived constant
+// so the route table, the side-nav link, and the default-landing redirect can't drift apart.
+export const DASHBOARD_ROUTE_ENABLED = DASHBOARD_SANDBOX_ENABLED;
+export const DATA_VIEW_LAYOUT_TOGGLE_ENABLED = featureFlags.dataViewLayoutToggleEnabled === true;
 export const EVALS_ENABLED = featureFlags.evalsEnabled !== false;
 export const EVALS_BENCHMARKS_ENABLED = featureFlags.evalsBenchmarksEnabled !== false;
 export const EXPERIMENT_ENABLED = featureFlags.experiment !== false;
@@ -65,8 +65,9 @@ export const DEFAULT_MODEL = getEnvVar('VITE_DEFAULT_MODEL') ?? '';
 
 // Vars used by OpenTelemetry
 export const TELEMETRY_ENABLED = getEnvVar('VITE_TELEMETRY_ENABLED')?.toLowerCase() === 'true';
-const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
-export const OTEL_PROXY_URL = `${normalizedBaseUrl}/telemetry`;
+export const OTEL_PROXY_URL = `${trimTrailingSlashes(PLATFORM_BASE_URL)}/apis/studio/v2/telemetry`;
+// Names the Studio build the server is serving (services/studio/src/nhx/studio/static_files.py).
+export const STUDIO_VERSION_URL = `${trimTrailingSlashes(BASE_URL)}/version.json`;
 export const OTEL_SERVICE_NAME = getEnvVar('VITE_OTEL_SERVICE_NAME');
 
 export const isLocalDevelopmentEnv = getEnvVar('VITE_IS_LOC_ENV')?.toLowerCase() === 'true';
@@ -81,3 +82,6 @@ export const AUTH_SCOPES = getEnvVar('VITE_AUTH_SCOPES');
 export const AUTH_SCOPE_PREFIX = getEnvVar('VITE_AUTH_SCOPE_PREFIX');
 
 export const VERSION_SHA = getEnvVar('VITE_VERSION_SHA');
+// The build this page loaded: a hash of its index.html, written in by the Studio service. Unset on
+// the Vite dev server and in tests, which turns the new-version check off.
+export const BUILD_ID: string | undefined = readEnv('VITE_BUILD_ID') || undefined;

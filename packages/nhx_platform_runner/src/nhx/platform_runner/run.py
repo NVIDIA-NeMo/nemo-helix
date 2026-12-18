@@ -172,6 +172,7 @@ def run_platform(
                 port=resolved.port,
                 socket_path=resolved.socket_path,
                 keep_alive_timeout_seconds=resolved.keep_alive_timeout_seconds,
+                controllers_started=bool(controller_run_funcs),
             )
     except ValueError as error:
         logger.error("Configuration error: %s", error)

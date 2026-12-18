@@ -10,6 +10,7 @@ Harbor loads this class by import path, and its environment kwargs say which bac
       kwargs:
         backend: <registered backend name>
         backend_options: {...}
+        inject_skills: true   # only when the job gives its agent skills
 
 The backend is created through ``nhx_sandbox.backends.registry``, so it can come from any installed
 package. This module never names a provider: it translates between Harbor's environment API and the
@@ -249,6 +250,12 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_workdirs: Each image's ``WORKDIR``, keyed by image reference, for backends that don't
             start commands there.
         extra_writable_paths: Paths the task writes to beyond Harbor's own.
+        inject_skills: Set this whenever the job gives its agent skills. Harbor uploads them to the task's
+            skills directory, so that directory has to be writable, but the environment can't see the job's
+            skills. Left unset, a backend that restricts writes fails the upload after the sandbox starts. When
+            the job gives no skills, Harbor never writes there, and asking would make such a backend refuse the
+            task. Harbor passes this to a separate verifier's sandbox too, but uploads skills only to the
+            agent's, so only the agent's sandbox asks.
 
     Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
     """
@@ -274,6 +281,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_env: dict[str, dict[str, str]] | None = None,
         image_workdirs: dict[str, str] | None = None,
         extra_writable_paths: list[str] | None = None,
+        inject_skills: bool = False,
         **kwargs: Any,
     ) -> None:
         """Store the settings, then let ``BaseEnvironment`` check the task against them."""
@@ -298,6 +306,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         self._image_env = {image: dict(env) for image, env in (image_env or {}).items()}
         self._image_workdirs = dict(image_workdirs or {})
         self._extra_writable_paths = tuple(extra_writable_paths or ())
+        self._inject_skills = inject_skills
 
         self._backend: SandboxBackend | None = None
         self._ref: SandboxRef | None = None
@@ -529,17 +538,20 @@ class SandboxBackendEnvironment(BaseEnvironment):
     def _writable_paths(self) -> tuple[str, ...]:
         """Every path Harbor writes to, plus any the runner added.
 
-        That's the log directories, the tests and solution Harbor uploads, where it installs agents
-        and skills, and the working directory. Backends that restrict the filesystem make these
-        writable or refuse the task.
+        That's the log directories, the tests and solution Harbor uploads, where it installs agents,
+        where it uploads skills when the run gives the agent any, and the working directory. Backends that
+        restrict the filesystem make these writable or refuse the task.
         """
         paths = [
             *self._log_dirs(),
             str(EnvironmentPaths.tests_dir),
             str(EnvironmentPaths.solution_dir),
             INSTALLED_AGENT_DIR,
-            self._skills_dir(),
         ]
+        # Harbor uploads skills only to the agent's sandbox. A separate verifier gets the same kwargs, and its
+        # config usually names no skills directory, so it would ask for Harbor's default, which it never uses.
+        if self._inject_skills and sandbox_role(self.session_id, self.trial_paths.trial_dir.name) == "agent":
+            paths.append(self._skills_dir())
         if self._workdir and self._workdir != "/":
             paths.append(self._workdir)
         return tuple(dict.fromkeys([*paths, *self._extra_writable_paths]))

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Callable, Sequence
 
 import click
 from click import Command
+from nemo_helix_plugin.dependency_help import dependency_install_hint, missing_module_name
 from typer import Argument, Context, Exit, Typer
 from typer.main import get_command as typer_get_command
 
@@ -82,6 +83,13 @@ def build_lazy_loader(entry: TopLevelEntry) -> Callable[[], click.Command]:
     return lazy_command_loader(entry.import_path)
 
 
+def _missing_dependency_click_exception(context: str, error: ModuleNotFoundError) -> click.ClickException:
+    """Build a click error that tells the user how to install the missing module."""
+    module = missing_module_name(error)
+    label = f"'{module}'" if module else str(error)
+    return click.ClickException(f"{context}: missing dependency {label}. {dependency_install_hint(module)}")
+
+
 def _plugin_entry_leaf_name(plugin_name: str, entry_point_name: str) -> str:
     prefix = f"{plugin_name}."
     if entry_point_name.startswith(prefix):
@@ -102,6 +110,8 @@ def _add_unavailable_plugin_primitive(
 ) -> None:
     command_name = _plugin_entry_leaf_name(plugin_name, entry_point_name)
     message = f"Plugin {primitive_kind} command {command_name!r} is unavailable due to import error: {exc}"
+    if isinstance(exc, ModuleNotFoundError):
+        message = f"{message}. {dependency_install_hint(missing_module_name(exc))}"
     logger.warning(
         "Failed to load plugin %s %r from %r (%s); registering unavailable command",
         primitive_kind,
@@ -165,6 +175,11 @@ def lazy_plugin_loader(plugin_name: str, import_path: str) -> Callable[[], click
             plugin_app = cli_obj.get_cli()
         except CustomizationContributorDiscoveryError as exc:
             raise click.ClickException(str(exc)) from exc
+        except ModuleNotFoundError as exc:
+            logger.warning("Failed to load CLI plugin %r from %r", plugin_name, import_path, exc_info=True)
+            raise _missing_dependency_click_exception(
+                f"Failed to load plugin commands for {plugin_name!r}", exc
+            ) from exc
         except Exception as exc:
             logger.warning("Failed to load CLI plugin %r from %r", plugin_name, import_path, exc_info=True)
             raise click.ClickException(f"Failed to load plugin commands for {plugin_name!r}: {exc}") from exc
@@ -247,7 +262,9 @@ def lazy_group_loader(import_path: str) -> Callable[[], click.Command]:
     def _lazy_loader() -> click.Command:
         try:
             return _load_group()
-        except (ModuleNotFoundError, AttributeError) as exc:
+        except ModuleNotFoundError as exc:
+            raise _missing_dependency_click_exception(f"Failed to load CLI group {import_path!r}", exc) from exc
+        except AttributeError as exc:
             raise click.ClickException(f"Failed to load CLI group {import_path!r}: {exc}") from exc
 
     return _lazy_loader
@@ -278,7 +295,9 @@ def lazy_command_loader(import_path: str) -> Callable[[], click.Command]:
     def _lazy_loader() -> click.Command:
         try:
             return _load_command()
-        except (ModuleNotFoundError, AttributeError) as exc:
+        except ModuleNotFoundError as exc:
+            raise _missing_dependency_click_exception(f"Failed to load CLI command {import_path!r}", exc) from exc
+        except AttributeError as exc:
             raise click.ClickException(f"Failed to load CLI command {import_path!r}: {exc}") from exc
 
     return _lazy_loader

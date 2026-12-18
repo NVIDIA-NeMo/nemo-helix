@@ -6,8 +6,15 @@
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { FilesetSearchableSelect } from '@nemo/common/src/components/FilesetSearchableSelect';
 import { type ModelSelection, ModelSelectV2 } from '@nemo/common/src/components/ModelSelectV2';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { Flex, FormField, RadioGroupRoot, Stack } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  FormField,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { canFineTuneModel } from '@studio/hooks/useModelCustomizationEligibility';
 import { EngineFields } from '@studio/routes/NewDeploymentRoute/EngineFields';
 import { GPULoraFields } from '@studio/routes/NewDeploymentRoute/GPULoraFields';
@@ -18,6 +25,19 @@ import {
 } from '@studio/routes/NewDeploymentRoute/schema';
 import { useState, type FC } from 'react';
 import { useController, useWatch, type Control, type FieldErrors } from 'react-hook-form';
+
+const PICKER_OPTIONS = [
+  {
+    value: WORKSPACE_PICKER_MODEL,
+    label: 'Existing model',
+    description: 'Deploy a registered model entity from this workspace.',
+  },
+  {
+    value: WORKSPACE_PICKER_FILESET,
+    label: 'Existing fileset',
+    description: 'Deploy a fileset of weights; a model entity is registered automatically.',
+  },
+];
 
 export type WorkspaceSourceFieldsProps = {
   workspace: string;
@@ -41,26 +61,27 @@ export const WorkspaceSourceFields: FC<WorkspaceSourceFieldsProps> = ({
   return (
     <Stack gap="density-xl">
       <RadioGroupRoot
+        kind="tile"
         name="workspace-picker-type"
         orientation="horizontal"
-        className="w-full"
         value={pickerType}
         onValueChange={(v) =>
           onPickerTypeChange(v as typeof WORKSPACE_PICKER_MODEL | typeof WORKSPACE_PICKER_FILESET)
         }
       >
-        <Flex gap="density-xl" className="w-full *:flex-1">
-          <RadioCard
-            value={WORKSPACE_PICKER_MODEL}
-            label="Existing model"
-            description="Deploy a registered model entity from this workspace."
-          />
-          <RadioCard
-            value={WORKSPACE_PICKER_FILESET}
-            label="Existing fileset"
-            description="Deploy a fileset of weights; a model entity is registered automatically."
-          />
-        </Flex>
+        {PICKER_OPTIONS.map((option) => (
+          <RadioGroupItem key={option.value}>
+            <Stack gap="density-xs">
+              <Flex align="center" gap="2">
+                <RadioGroupInput value={option.value} />
+                <Text kind="body/bold/lg">{option.label}</Text>
+              </Flex>
+              <Text kind="body/regular/md" color="secondary" className="pl-6">
+                {option.description}
+              </Text>
+            </Stack>
+          </RadioGroupItem>
+        ))}
       </RadioGroupRoot>
 
       {pickerType === WORKSPACE_PICKER_MODEL ? (
@@ -132,7 +153,9 @@ const WorkspaceModelPicker: FC<WorkspaceModelPickerProps> = ({
         fullWidth
         onOpenChange={(nextOpen) => {
           setOpen(nextOpen);
-          if (!nextOpen) field.onBlur();
+          if (!nextOpen) {
+            field.onBlur();
+          }
         }}
       />
     </FormField>

@@ -20,9 +20,15 @@ const capitalize = (value: string): string =>
 /** Display label for a metric id, resolved from the id alone: `cost_usd` -> "Cost (USD)",
  * `latency_ms` -> "Latency (ms)", `tokens` -> "Tokens", `evaluators.<name>` -> the capitalized name. */
 export function metricLabel(id: string): string {
-  if (id === 'cost_usd') return 'Cost (USD)';
-  if (id === 'latency_ms') return 'Latency (ms)';
-  if (id === 'tokens') return 'Tokens';
+  if (id === 'cost_usd') {
+    return 'Cost (USD)';
+  }
+  if (id === 'latency_ms') {
+    return 'Latency (ms)';
+  }
+  if (id === 'tokens') {
+    return 'Tokens';
+  }
   return capitalize(id.startsWith('evaluators.') ? id.slice('evaluators.'.length) : id);
 }
 
@@ -105,7 +111,9 @@ export function buildParetoPoints(
     .map((row): { name: string; x: number; y: number } | null => {
       const x = xMetric.accessor(row);
       const y = yMetric.accessor(row);
-      if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+      if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return null;
+      }
       return { name: row.name, x, y };
     })
     .filter((point): point is { name: string; x: number; y: number } => point !== null);
@@ -140,8 +148,12 @@ export function resolveParetoAxes(
 ): ParetoAxes | undefined {
   const x = metrics.find((m) => m.id === preferredX) ?? metrics[0];
   const y = metrics.find((m) => m.id === preferredY) ?? metrics[1] ?? metrics[0];
-  if (!x || !y) return undefined;
-  if (rows.length === 0 || buildParetoPoints(rows, x, y).length > 0) return { x, y };
+  if (!x || !y) {
+    return undefined;
+  }
+  if (rows.length === 0 || buildParetoPoints(rows, x, y).length > 0) {
+    return { x, y };
+  }
 
   const plottable = metrics.filter((m) => hasPlottableValue(rows, m));
   const fallbackX = plottable.find((m) => m.direction === 'max') ?? plottable[0];

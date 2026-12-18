@@ -96,6 +96,7 @@ spec:
                 name: {{ include "nemo-helix.apiEnvSecretName" . }}
           {{- end }}
           env:
+            {{- include "nemo-helix.preferDualStackEnv" . | nindent 12 }}
             # garak creates its config, data and cache dirs on import. Keep them on an
             # emptyDir, which fsGroup makes writable for any runAsUser, instead of the
             # image's home directory.
@@ -111,6 +112,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "nemo-helix.defaultEncryptionKeyExistingSecretName" . | quote }}
                   key: {{ include "nemo-helix.defaultEncryptionKeySecretKey" . | quote }}
+            {{- end }}
+            {{- $sessionKey := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml }}
+            {{- with include "nemo-helix.sessionEncryptionSecretName" . }}
+            - name: NHX_AUTH_SESSION_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ required "secrets.sessionEncryptionKey.existingSecret.key is required" (ternary "session-encryption-key" $sessionKey.existingSecret.key $sessionKey.generate) | quote }}
             {{- end }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
@@ -158,6 +167,12 @@ spec:
             {{- end }}
             - name: OTEL_SERVICE_NAME
               value: {{ include "nhx-api.api-servicename" . }}
+            {{- if (dig "enabled" false (.Values.api.otelSdkInjection | default dict)) }}
+            - name: NHX_K8S_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- end }}
             {{- include "nemo-common.otel-env" (dict "root" $ "local" .Values) | indent 12 }}
             {{- if ( and .Values.externalDatabase.uriSecret.name .Values.externalDatabase.uriSecret.key ) }}
             - name: DATABASE_URL
@@ -213,6 +228,9 @@ spec:
             - name: files-storage
               mountPath: {{ include "nhx-core.localStoragePath" . }}
             {{- end }}
+            {{- if include "nemo-helix.tokenSigningMountEnabled" . }}
+            {{- include "nemo-helix.tokenSigningVolumeMount" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.api.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -228,6 +246,9 @@ spec:
         - name: files-storage
           persistentVolumeClaim:
             claimName: {{ include "nhx-core.persistentVolumeClaim" . }}
+        {{- end }}
+        {{- if include "nemo-helix.tokenSigningMountEnabled" . }}
+        {{- include "nemo-helix.tokenSigningVolume" . | nindent 8 }}
         {{- end }}
         {{- with .Values.api.extraVolumes }}
         {{- toYaml . | nindent 8 }}

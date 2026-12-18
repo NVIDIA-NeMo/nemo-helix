@@ -40,7 +40,7 @@ from nhx_evals_sdk.values.results import (
     serialize_value,
     summary_aggregate_record,
 )
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, model_validator
 
 #: Key an observation grouping is bucketed by — a metric output, optionally scoped to a task.
 _GroupKey = TypeVar("_GroupKey", bound=tuple[str, ...])
@@ -413,8 +413,7 @@ class AgentEvalSummary(BaseModel):
             "are trial ids, not task ids: they join to AgentEvalTrial.id (trials.jsonl), "
             "AgentEvalTaskScore.trial_id (scores.jsonl), and TrialMetricValue.trial_id in "
             "task_metric_values. Membership is 'the trial carries an error', with no status filter -- "
-            "an errored Harbor trial is PARTIAL rather than FAILED so that it is still scored, and it "
-            "belongs here regardless. A trial that both errored and produced a reward therefore "
+            "a Harbor trial may carry an error and still be scored. A trial that both errored and produced a reward "
             "appears here AND in task_metric_values, where it may even count as a pass; that is what "
             "Harbor does too. Ids are appended in trial order and never deduplicated. Key order is "
             "not meaningful -- summary.json is written with sorted keys. Empty is ambiguous and "
@@ -629,7 +628,14 @@ class AgentEvalResult(BaseModel):
         "never attached after the fact. None for a purely in-memory run.",
     )
 
-    def persist(self, output_dir: str | Path | None = None, *, write_dashboard: bool = True) -> BundleLocation:
+    def persist(
+        self,
+        output_dir: str | Path | None = None,
+        *,
+        write_dashboard: bool = True,
+        extra_artifacts: Mapping[str, JsonValue] | None = None,
+        frozen_tasks: bytes | None = None,
+    ) -> BundleLocation:
         """Write this run to a bundle and return where it landed.
 
         Deliberately a call rather than something ``AgentEvaluator.run`` does for you: computing an
@@ -641,7 +647,9 @@ class AgentEvalResult(BaseModel):
         re-scored run may reference an earlier run's deliverables) but the resulting bundle only
         resolves while the original directory is still there.
 
-        Set ``write_dashboard=False`` to skip rendering ``report.html``.
+        Set ``write_dashboard=False`` to skip rendering ``report.html``. Pass ``frozen_tasks``, the exact bytes of
+        the tasks file a job ran, to keep them in the bundle as ``frozen_tasks.json``.
+        ``extra_artifacts`` adds named JSON payloads to the bundle and its manifest.
         """
         # Imported here rather than at module scope: persistence imports this module for the types it
         # writes, so a top-level import would be circular.
@@ -654,7 +662,13 @@ class AgentEvalResult(BaseModel):
                 "output_dir, or set work_dir on the AgentEvalRunConfig so evidence and bundle share "
                 "a directory"
             )
-        return persist_run(self, target, write_html_dashboard=write_dashboard)
+        return persist_run(
+            self,
+            target,
+            write_html_dashboard=write_dashboard,
+            extra_artifacts=extra_artifacts,
+            frozen_tasks=frozen_tasks,
+        )
 
     def to_records(self, view: ResultView = "rows") -> list[dict[str, Any]]:
         """Convert this run into flat dictionaries for export or inspection.
@@ -990,10 +1004,12 @@ def _aggregate_scores(
     aggregated: list[AggregateScore] = []
 
     for (metric_type, output_name), output_observations in sorted(observations_by_output.items()):
+        # Same projection the semantic views and pass@k use, so a boolean output (a pass/fail flag)
+        # aggregates as 1.0/0.0 here too instead of every trial landing in ``nan_count``.
         values = [
             value
             for observation in output_observations
-            if observation.output is not None and (value := _numeric_value(observation.output)) is not None
+            if observation.output is not None and (value := _semantic_value(observation.output)) is not None
         ]
         aggregated.append(_aggregate_range_score(f"{metric_type}.{output_name}", values, len(output_observations)))
 
@@ -1088,8 +1104,7 @@ def _error_trial_ids(trials: Sequence[AgentEvalTrial] | None) -> dict[str, list[
 
         out  {"RuntimeError": ["t0", "t2"], "TimeoutError": ["t3"]}
 
-    Selection is on ``trial.error``, never on ``trial.status``: an errored Harbor trial is ``PARTIAL``
-    so that it still scores, and filtering by status would drop exactly the trials this exists to name.
+    Selection uses ``trial.error`` because a trial can complete and still carry an error.
 
     Ids are **appended**, never collected into a set or used as dict keys. Nothing enforces trial-id
     uniqueness (Gym derives ids from a rollout index in two separate loops), and losing cardinality
@@ -1385,21 +1400,6 @@ def _reduce_semantic_view(
     if denominator == 0:
         return None
     return sum(value * weight for value, weight in zip(values, weights, strict=True)) / denominator
-
-
-def _numeric_value(output: MetricOutput) -> float | None:
-    value = output.value
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, BaseModel):
-        root = getattr(value, "root", None)
-        if isinstance(root, bool):
-            return None
-        if isinstance(root, int | float):
-            return float(root)
-    return None
 
 
 def _native_value(output: MetricOutput) -> tuple[TrialMetricValueType, float | int | bool | str] | None:

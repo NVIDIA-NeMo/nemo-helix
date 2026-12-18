@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -464,7 +465,8 @@ def test_failure_captures_diagnostics_before_cancel(tmp_path: Path) -> None:
 
     driver.cancel_open()
 
-    assert order == ["nemo status", "kubectl get", "kubectl describe", "kubectl get", "nemo cancel"]
+    # The last kubectl call lists the namespace's pods, to save the controller's cycle lines.
+    assert order == ["nemo status", "kubectl get", "kubectl describe", "kubectl get", "kubectl -n", "nemo cancel"]
     assert (tmp_path / "evidence" / f"taskset-runs-e2e-inv-{RUN}-status.json").is_file()
     assert (tmp_path / "evidence" / f"taskset-runs-e2e-inv-{RUN}-sandboxes.yaml").is_file()
     assert evidence_file(driver)["cleanup"]["diagnostics"] == "complete"
@@ -611,6 +613,7 @@ def test_cli_json_tags_output_that_is_not_json_with_its_stage(tmp_path: Path) ->
 # never ``model_copy(update=...)``, which skips validation.
 
 TASKS = ("solved", "unsolved")
+FROZEN_TASKS = json.dumps({"tasks": [{"id": name} for name in TASKS], "trials": None}).encode()
 STAMP = "2026-11-09T08:31:56Z"
 
 
@@ -626,12 +629,21 @@ def status_body(
             "run_id": RUN,
             "workspace": "ws",
             "taskset_ref": f"ws/taskset-e2e#{'c' * 64}",
+            "frozen_tasks_digest": sha256(FROZEN_TASKS).hexdigest(),
             "phase": phase,
             "result_state": result_state,
             "accepted_at": STAMP,
             "timeout_seconds": 86400,
             "execution_deadline_at": "2026-11-10T08:32:10Z",
             "finalization_deadline_at": "2026-11-10T09:02:10Z",
+            # The controller's final snapshot, written with the terminal phase.
+            "progress": {
+                "tasks": len(task_phases),
+                "members": {phase: task_phases.count(phase) for phase in set(task_phases)},
+                "queued": 0,
+                "task_jobs": {},
+                "changed_at": STAMP,
+            },
         },
         "bundle": {"job": f"{RUN}-bundle-1", "attempt": 1, "status": "completed", "error": None},
         "tasks": [
@@ -717,6 +729,8 @@ def write_bundle(
     directory.mkdir(parents=True, exist_ok=True)
     for name in BUNDLE_FILES:
         (directory / name).write_text("")
+    (directory / "frozen_tasks.json").write_bytes(FROZEN_TASKS)
+    (directory / "run.json").write_text(json.dumps({"artifacts": {"frozen_tasks": "frozen_tasks.json"}}))
     _write_rows(directory / "trials.jsonl", [AgentEvalTrial.model_validate(row) for row in trials or trial_rows()])
     _write_rows(directory / "scores.jsonl", [AgentEvalTaskScore.model_validate(row) for row in scores or score_rows()])
     return directory
@@ -840,6 +854,77 @@ def test_check_run_accepts_a_green_run() -> None:
     check_run(parse_status(status_body()))
 
 
+def test_check_run_rejects_an_ended_run_without_its_final_progress() -> None:
+    body = status_body()
+    del body["run"]["progress"]
+    with pytest.raises(AssertionError, match=r"\[progress\].*without a progress snapshot"):
+        check_run(parse_status(body))
+
+
+@pytest.mark.parametrize(
+    "progress,message",
+    [
+        ({"members": {"succeeded": 1, "registered": 1}}, "final progress counts"),
+        ({"tasks": 3}, "counts 3 tasks of 2"),
+        ({"queued": 1}, "still shows 1 queued"),
+        ({"task_jobs": {"active": 1}}, "still shows 0 queued tasks and task Jobs"),
+        ({"changed_at": None}, "no changed_at"),
+    ],
+)
+def test_check_run_rejects_progress_that_is_not_the_final_counts(progress: dict[str, Any], message: str) -> None:
+    body = status_body()
+    body["run"]["progress"].update(progress)
+    with pytest.raises(AssertionError, match=rf"\[progress\].*{message}"):
+        check_run(parse_status(body))
+
+
+def test_save_controller_cycles_keeps_this_tests_cycles_and_only_their_figures(tmp_path: Path) -> None:
+    """The controller's line lists every creator on the platform with the slots they hold, and its log reaches
+    back before this test. The evidence keeps the cycle figures alone, from the test's own interval."""
+    cycle = (
+        "2026-12-04T20:55:01 INFO Taskset runs: task slots 2/50, queued tasks 0, open runs 3, oldest queued run "
+        "waited -, held per creator {'user:someone-else@example.com': 7, 'service:evals': 2}, stuck Jobs 0, "
+        "created 2, progress writes 1, progress behind 0, cycle 6.2s, Jobs timeouts 0, Jobs reads 4"
+    )
+    calls: list[list[str]] = []
+
+    def kubectl(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if "get" in args:
+            return done("pod/nemo-helix-core-controller-abc\npod/nemo-helix-api-def\n")
+        return done(f"starting\n{cycle}\nControl loop is healthy\n{cycle}\n")
+
+    clock = Clock()
+    driver, _ = make_driver(
+        tmp_path, lambda args, timeout: done(), clock, kube_context="kind-e2e", kube_namespace="ns", kubectl=kubectl
+    )
+    clock.now += 90
+    asked_at = datetime.now(UTC)
+
+    assert driver.save_controller_cycles() == 2
+    assert [call[4] for call in calls] == ["get", "logs"] and "pod/nemo-helix-core-controller-abc" in calls[1]
+    # Nothing from before the test began, by a fixed time: a slow pod listing must not move the cutoff.
+    since = next(arg for arg in calls[1] if arg.startswith("--since-time="))
+    cutoff = datetime.strptime(since.removeprefix("--since-time="), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert timedelta(seconds=90) <= asked_at - cutoff <= timedelta(seconds=93)
+    assert "--tail=-1" not in calls[1] and not any(arg.startswith("--since=") for arg in calls[1])
+    saved = (tmp_path / "evidence" / "taskset-runs-e2e-inv-controller-cycles.txt").read_text()
+    figures = "created 2, progress writes 1, progress behind 0, cycle 6.2s"
+    assert saved == f"{figures}\n{figures}\n"
+    assert "someone-else" not in saved and "held per creator" not in saved and "open runs" not in saved
+
+
+def test_save_controller_cycles_without_a_cluster_or_with_a_failing_kubectl_saves_nothing(tmp_path: Path) -> None:
+    def broken(args: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        raise OSError("kubectl is not installed")
+
+    no_cluster, _ = make_driver(tmp_path, lambda args, timeout: done(), Clock())
+    failing, _ = make_driver(
+        tmp_path, lambda args, timeout: done(), Clock(), kube_context="kind-e2e", kube_namespace="ns", kubectl=broken
+    )
+    assert no_cluster.save_controller_cycles() == 0 and failing.save_controller_cycles() == 0
+
+
 def test_check_run_rejects_a_failed_task() -> None:
     body = status_body()
     body["tasks"][1]["task"].update(phase="failed", error="job_failed")
@@ -890,6 +975,17 @@ def test_check_scores_rejects_a_wrong_merged_mean() -> None:
 
 def test_check_bundle_accepts_a_green_bundle(tmp_path: Path) -> None:
     check_bundle(write_bundle(tmp_path), parse_results(results_body()))
+
+
+@pytest.mark.parametrize(
+    "name, contents, error",
+    [("run.json", '{"artifacts": {}}', "wrong frozen tasks entry"), ("frozen_tasks.json", "{}", "digest mismatch")],
+)
+def test_check_bundle_rejects_invalid_snapshot(tmp_path: Path, name: str, contents: str, error: str) -> None:
+    bundle = write_bundle(tmp_path)
+    (bundle / name).write_text(contents)
+    with pytest.raises(AssertionError, match=error):
+        check_bundle(bundle, parse_results(results_body()))
 
 
 def test_check_bundle_rejects_missing_scores_file(tmp_path: Path) -> None:
@@ -993,6 +1089,13 @@ def test_pause_refuses_to_outlive_the_budget(tmp_path: Path) -> None:
 def _queued_cancelled() -> dict[str, Any]:
     """``runs status --json`` of a one-task run cancelled while it waited for a slot."""
     body = status_body(phase="cancelled", result_state="none")
+    body["run"]["progress"] = {
+        "tasks": 1,
+        "members": {"cancelled": 1},
+        "queued": 0,
+        "task_jobs": {},
+        "changed_at": STAMP,
+    }
     body["bundle"] = None
     body["tasks"] = [
         {

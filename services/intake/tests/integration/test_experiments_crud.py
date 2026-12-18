@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nhx.intake.api.v2.experiments.dependencies import get_evaluation_rollup_repository
@@ -94,6 +95,28 @@ def test_filter_groups_by_insight_id(client: TestClient) -> None:
     assert names == {"seeded-group"}
 
 
+def test_list_experiments_can_skip_the_evaluation_count(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counting reads every live evaluation in the page's experiments, so callers that only need the
+    experiments or the pagination totals can opt out. The default is unchanged."""
+    from nhx.intake.api.v2.experiments import endpoints
+
+    group = client.post(EXPERIMENTS, json={"name": "count-opt-out"}).json()
+    client.post(EVALUATIONS, json=_evaluation_body(name="count-opt-out-eval", experiment_group_id=group["id"]))
+
+    default = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out"})
+    assert default.status_code == 200, default.text
+    assert default.json()["data"][0]["evaluation_count"] == 1
+
+    async def _must_not_count(*args: Any, **kwargs: Any) -> dict[str, int]:
+        raise AssertionError("evaluations were counted although include_evaluation_count=false")
+
+    monkeypatch.setattr(endpoints, "_count_live_evaluations_by_group", _must_not_count)
+    skipped = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out", "include_evaluation_count": "false"})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["data"][0]["evaluation_count"] == 0
+    assert skipped.json()["pagination"]["total_results"] == default.json()["pagination"]["total_results"]
+
+
 def test_experiment_group_update_description(client: TestClient) -> None:
     client.post(EXPERIMENTS, json={"name": "grp", "description": "old"})
     updated = client.put(f"{EXPERIMENTS}/grp", json={"name": "grp", "description": "new"})
@@ -137,6 +160,53 @@ def test_experiment_flags_round_trip_and_preserve_omitted_values(client: TestCli
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["is_favorite"] is False
     assert cleared.json()["show_evaluations_over_time"] is False
+
+
+def test_experiment_type_round_trips_and_preserves_omitted_value(client: TestClient) -> None:
+    created = client.post(EXPERIMENTS, json={"name": "typed-experiment", "type": "model"})
+    assert created.status_code == 201, created.text
+    assert created.json()["type"] == "model"
+
+    # An experiment created without a type reads back as untyped, as every pre-existing row does.
+    untyped = client.post(EXPERIMENTS, json={"name": "untyped-experiment"})
+    assert untyped.status_code == 201, untyped.text
+    assert untyped.json()["type"] is None
+
+    # Omitting `type` from a full update (an older client) must not clear it.
+    preserved = client.put(
+        f"{EXPERIMENTS}/typed-experiment",
+        json={"name": "typed-experiment", "description": "updated by an older client"},
+    )
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["type"] == "model"
+
+    changed = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": "agent"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["type"] == "agent"
+
+    # An explicit null clears it.
+    cleared = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["type"] is None
+
+
+def test_experiment_type_rejects_unknown_value(client: TestClient) -> None:
+    response = client.post(EXPERIMENTS, json={"name": "bad-type", "type": "pipeline"})
+    assert response.status_code == 422, response.text
+
+
+def test_filter_experiments_by_type(client: TestClient) -> None:
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-model", "type": "model"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-agent", "type": "agent"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-untyped"}).status_code == 201
+
+    models = client.get(EXPERIMENTS, params={"filter[type]": "model"})
+    assert models.status_code == 200, models.text
+    assert {item["name"] for item in models.json()["data"]} == {"type-filter-model"}
+
+    agents = client.get(EXPERIMENTS, params={"filter[type]": "agent"})
+    assert agents.status_code == 200, agents.text
+    assert {item["name"] for item in agents.json()["data"]} == {"type-filter-agent"}
 
 
 def test_filter_experiments_by_new_flags(client: TestClient) -> None:
@@ -893,7 +963,7 @@ def test_patch_evaluation_adds_to_group(client: TestClient) -> None:
 def test_patch_evaluation_unknown_group_rejected(client: TestClient) -> None:
     group = client.post(EXPERIMENTS, json={"name": "add-known"}).json()
     client.post(EVALUATIONS, json=_evaluation_body(name="add-eval-2", experiment_group_id=group["id"]))
-    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment_group-nope"]})
+    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment-nope"]})
     assert resp.status_code == 400, resp.text
 
 
@@ -921,6 +991,63 @@ def test_patch_evaluation_leaves_omitted_fields_unchanged(client: TestClient) ->
     assert set(data["experiment_ids"]) == {group_a["id"], group_b["id"]}
     assert data["description"] == "keep me"  # omitted from the PATCH -> unchanged
     assert data["metadata"] == {"team": "switchyard"}
+
+
+def test_patch_evaluation_can_guard_against_name_reuse(client: TestClient) -> None:
+    group = client.post(EXPERIMENTS, json={"name": "guard-group"}).json()
+    body = _evaluation_body(name="guard-eval", experiment_group_id=group["id"], metadata={"owner": "studio"})
+    original = client.post(EVALUATIONS, json=body).json()
+    path = f"{EVALUATIONS}/guard-eval"
+    patch = {"expected_id": original["id"], "metadata_updates": {"job_id": "job-1"}}
+
+    updated = client.patch(path, json=patch)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["metadata"] == {"owner": "studio", "job_id": "job-1"}
+    assert client.delete(path).status_code == 204
+    assert client.patch(path, json=patch).status_code == 404
+    replacement = client.post(EVALUATIONS, json=body).json()
+    assert replacement["id"] != original["id"]
+
+    assert client.patch(path, json=patch).status_code == 409
+    assert client.get(path).json()["metadata"] == {"owner": "studio"}
+
+
+def test_patch_evaluation_distinguishes_merging_replacing_and_clearing_metadata(client: TestClient) -> None:
+    group = _create_group(client, "metadata-group")
+    body = _evaluation_body(name="metadata-eval", experiment_group_id=group["id"], metadata={"a": "1", "b": "2"})
+    client.post(EVALUATIONS, json=body).raise_for_status()
+    path = f"{EVALUATIONS}/metadata-eval"
+
+    updates = {"metadata_updates": {"a": "3"}}
+    assert client.patch(path, json={**updates, "metadata": None}).status_code == 422
+    assert client.patch(path, json=updates).json()["metadata"] == {"a": "3", "b": "2"}
+    assert client.patch(path, json={"metadata": {"c": "4"}}).json()["metadata"] == {"c": "4"}
+    assert client.patch(path, json={"metadata": None}).json()["metadata"] == {}
+
+
+def test_patch_evaluation_preserves_a_concurrent_write(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nhx.common.entities.client import EntityClient
+    from nhx.intake.api.v2.experiments import endpoints
+    from nhx.intake.entities.experiments import Evaluation
+
+    group = _create_group(client, "race-group")
+    body = _evaluation_body(name="race-eval", experiment_group_id=group["id"], metadata={})
+    original = client.post(EVALUATIONS, json=body).json()
+    path = f"{EVALUATIONS}/race-eval"
+
+    # Commit another producer's write between PATCH's identity check and the versioned update.
+    async def write_during_patch(
+        entity_client: EntityClient, *, evaluation: Evaluation, desired_group_ids: list[str]
+    ) -> None:
+        other = evaluation.model_copy(deep=True)
+        other.metadata["producer"] = "studio"
+        await entity_client.update(other)
+
+    monkeypatch.setattr(endpoints, "_validate_baseline_memberships_preserved", write_during_patch)
+    patch = {"expected_id": original["id"], "metadata_updates": {"job_id": "job-1"}}
+    response = client.patch(path, json=patch)
+    assert response.status_code == 409, response.text
+    assert client.get(path).json()["metadata"] == {"producer": "studio"}
 
 
 def test_patch_evaluation_dedupes_experiment_ids(client: TestClient) -> None:

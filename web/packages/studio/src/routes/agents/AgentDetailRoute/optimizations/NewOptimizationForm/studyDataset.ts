@@ -33,8 +33,9 @@ export const parseDatasetRecords = (text: string, path = ''): Record<string, unk
       skipEmptyLines: true,
     });
     const [error] = errors;
-    if (error)
+    if (error) {
       throw new Error(`Could not parse ${path} as CSV: ${error.message} (row ${error.row}).`);
+    }
     return data;
   }
   if (BINARY_DATASET.test(path)) {
@@ -51,7 +52,9 @@ export const parseDatasetRecords = (text: string, path = ''): Record<string, unk
   }
   return records.map((value) => {
     const record = asRecord(value);
-    if (!record) throw new Error('Every dataset record must be a JSON object.');
+    if (!record) {
+      throw new Error('Every dataset record must be a JSON object.');
+    }
     return record;
   });
 };
@@ -60,20 +63,27 @@ export const studyEvaluationFromSpec = async (
   spec: EvalSpec,
   readDataset: (workspace: string, fileset: string, path: string) => Promise<string>
 ): Promise<StudyEvaluation> => {
-  if (!isDatasetEvalSpec(spec)) return { spec, records: spec.tasks.map((task) => ({ ...task })) };
-  if (Array.isArray(spec.dataset)) return { spec, records: spec.dataset };
+  if (!isDatasetEvalSpec(spec)) {
+    return { spec, records: spec.tasks.map((task) => ({ ...task })) };
+  }
+  if (Array.isArray(spec.dataset)) {
+    return { spec, records: spec.dataset };
+  }
   const ref = DATASET_REF.exec(spec.dataset);
-  if (!ref)
+  if (!ref) {
     throw new Error(
       `The evaluation's dataset "${spec.dataset}" is not a workspace/fileset#path ref.`
     );
+  }
   const [, workspace, fileset, path] = ref;
   return { spec, records: parseDatasetRecords(await readDataset(workspace, fileset, path), path) };
 };
 
 const downloadText = async (workspace: string, fileset: string, path: string): Promise<string> => {
   const blob = await filesDownloadFile(workspace, fileset, path);
-  if (!blob) throw new Error(`Could not read ${path} from fileset "${fileset}".`);
+  if (!blob) {
+    throw new Error(`Could not read ${path} from fileset "${fileset}".`);
+  }
   return blob.text();
 };
 
@@ -89,13 +99,15 @@ export const loadStudyEvaluation = async (
     );
   }
   const configFile = await findEvalConfigFile(workspace, filesetName);
-  if (!configFile)
+  if (!configFile) {
     throw new Error(`Could not find the eval config for evaluation "${evaluation.name}".`);
+  }
   const evaluationData = await studyEvaluationFromSpec(
     parseEvalConfig(await downloadText(workspace, filesetName, configFile)),
     downloadText
   );
-  if (evaluationData.records.length === 0)
+  if (evaluationData.records.length === 0) {
     throw new Error(`Evaluation "${evaluation.name}" has no rows.`);
+  }
   return evaluationData;
 };

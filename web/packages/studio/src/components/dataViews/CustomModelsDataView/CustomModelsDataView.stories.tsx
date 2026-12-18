@@ -190,7 +190,9 @@ type Story = StoryObj<typeof meta>;
 
 const deploymentHandler = http.get<{ name: string }>(DEPLOYMENT_API, ({ params }) => {
   const deployment = deploymentsByName[params.name];
-  if (!deployment) return new HttpResponse(null, { status: 404 });
+  if (!deployment) {
+    return new HttpResponse(null, { status: 404 });
+  }
   return HttpResponse.json(deployment);
 });
 
@@ -400,12 +402,16 @@ export const AllDeploymentStatuses: Story = {
           const provider = statusProvidersByName[params.name];
           // `provider-unreadable-provider` is deliberately absent: the request
           // fails, which must read as Unknown rather than Not deployed.
-          if (!provider) return new HttpResponse(null, { status: 500 });
+          if (!provider) {
+            return new HttpResponse(null, { status: 500 });
+          }
           return HttpResponse.json(provider);
         }),
         http.get<{ name: string }>(DEPLOYMENT_API, ({ params }) => {
           const deployment = statusDeploymentsByName[params.name];
-          if (!deployment) return new HttpResponse(null, { status: 404 });
+          if (!deployment) {
+            return new HttpResponse(null, { status: 404 });
+          }
           return HttpResponse.json(deployment);
         }),
       ],

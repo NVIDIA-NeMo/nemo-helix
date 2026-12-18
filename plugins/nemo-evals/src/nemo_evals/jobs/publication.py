@@ -27,16 +27,16 @@ from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_
 from nemo_evals.jobs.agent_spec import Target, target_agent_identity
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, RowIntakePublicationSpec
 from nemo_evals.jobs.utils import run_with_isolated_async_client
-from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
+from nemo_helix_plugin.client.errors import NemoClientError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
-from nemo_helix_plugin.intake.types import EvaluationPatchRequest, EvaluationResponse
+from nemo_helix_plugin.intake.types import EvaluationPatchRequest
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.values import Model
 from nhx_evals_sdk.values.agents import AgentBase
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
 
@@ -50,18 +50,22 @@ PUBLISH_DURATION_KEY = "publish_duration_sec"
 class PublicationOutcome(BaseModel):
     """What publication did, as reported in the job output.
 
-    Deliberately not ``PublishReport``: that is the publisher's internal shape and names the
-    Evaluation ``experiment_id``, which contradicts the ``evaluation_id`` the job API accepts. This
-    is the public contract, so it uses the API's vocabulary and omits the rest.
+    Deliberately not ``PublishReport``: that is the publisher's internal shape. This is the public
+    contract, so it carries only what the job API reports and omits the rest.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     status: HelixJobStatus = Field(
         description="Platform job status vocabulary: COMPLETED when everything published, ERROR "
         "otherwise. Only those two are ever emitted here.",
     )
-    evaluation_id: str = Field(description="Evaluation the results were published under.")
+    # Job outputs are stored and re-validated later (the task-set controller reads them back), so
+    # outputs written before the rename — which say ``evaluation_id`` — must still parse.
+    evaluation_name: str = Field(
+        validation_alias=AliasChoices("evaluation_name", "evaluation_id"),
+        description="Name of the Evaluation the results were published under.",
+    )
     trial_count: int = Field(default=0, description="Trials actually published (partial on failure).")
     evaluator_result_count: int = Field(default=0, description="Evaluator-result rows written.")
     skipped: list[str] = Field(
@@ -86,20 +90,20 @@ def _skipped_lines(report: PublishReport) -> list[str]:
     return [f"{item.trial_id}: {item.name} ({item.reason})" for item in report.skipped]
 
 
-def _completed(evaluation_id: str, report: PublishReport) -> PublicationOutcome:
+def _completed(evaluation_name: str, report: PublishReport) -> PublicationOutcome:
     return PublicationOutcome(
         status=HelixJobStatus.COMPLETED,
-        evaluation_id=evaluation_id,
+        evaluation_name=evaluation_name,
         trial_count=report.trial_count,
         evaluator_result_count=report.evaluator_result_count,
         skipped=_skipped_lines(report),
     )
 
 
-def _failed(evaluation_id: str, error: str, report: PublishReport | None) -> PublicationOutcome:
+def _failed(evaluation_name: str, error: str, report: PublishReport | None) -> PublicationOutcome:
     return PublicationOutcome(
         status=HelixJobStatus.ERROR,
-        evaluation_id=evaluation_id,
+        evaluation_name=evaluation_name,
         trial_count=report.trial_count if report is not None else 0,
         evaluator_result_count=report.evaluator_result_count if report is not None else 0,
         skipped=_skipped_lines(report) if report is not None else [],
@@ -120,28 +124,26 @@ def _eval_duration_sec(result: AgentEvalResult) -> float | None:
     return None
 
 
-async def _record_durations(
+async def _record_publication_metadata(
     intake: AsyncIntakeClient,
     *,
-    evaluation: EvaluationResponse,
-    spec: IntakePublicationSpec,
-    workspace: str,
+    report: PublishReport,
+    job_uid: str | None,
     eval_duration_sec: float | None,
     publish_duration_sec: float,
 ) -> None:
-    """Stamp the two durations onto the Evaluation's metadata.
-
-    PATCH replaces the metadata dict wholesale, so the merge with what is already there is
-    mandatory — a blind write would drop producer keys such as ``eval_config_fileset``.
-    """
-    metadata = dict(evaluation.metadata or {})
+    """Merge only this run's fields into the Evaluation checked before ingest."""
+    metadata = {PUBLISH_DURATION_KEY: f"{publish_duration_sec:.1f}"}
+    if job_uid:
+        # Multiple jobs can publish here. The UUID describes only this run's trial sessions.
+        metadata["job_id"] = job_uid
+        metadata["agent_eval_run_id"] = report.run_id
     if eval_duration_sec is not None:
         metadata[EVAL_DURATION_KEY] = f"{eval_duration_sec:.1f}"
-    metadata[PUBLISH_DURATION_KEY] = f"{publish_duration_sec:.1f}"
     await intake.patch_evaluation(
-        name=spec.evaluation_id,
-        workspace=workspace,
-        body=EvaluationPatchRequest(metadata=metadata),
+        name=report.evaluation_name,
+        workspace=report.workspace,
+        body=EvaluationPatchRequest(expected_id=report.evaluation_id, metadata_updates=metadata),
     )
 
 
@@ -153,23 +155,20 @@ async def _publish(
     workspace: str,
     agent_name: str,
     model_name: str | None,
+    job_uid: str | None,
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
 ) -> PublishReport:
-    """Check the Evaluation exists, publish under it, then record how long both took (``record_durations``)."""
+    """Publish the result, then record metadata unless the taskset controller owns it."""
     # Measured before the publish so the two durations stay disjoint — for a result that carries only
     # a start time, reading this afterwards would fold the whole publish into the run's own length.
     eval_duration_sec = _eval_duration_sec(result)
-    # The Evaluation must pre-exist — ATIF ingest rejects an unknown one per trial, so without this
-    # a typo would surface as N failed writes after a partial publish instead of one clear stop.
-    # This reads the entity store, so it says nothing about whether Intake's span storage is up;
-    # that surfaces on the first ingest below, and re-publish is idempotent, so it needs no probe.
-    evaluation = (await intake.get_evaluation(name=spec.evaluation_id, workspace=workspace)).data()
+    # publish_to_intake checks that the Evaluation exists before ingesting any trial.
     publish_started = time.monotonic()
     report = await publish_to_intake(
         result,
         client=intake,
-        experiment_id=spec.evaluation_id,
+        evaluation_name=spec.evaluation_name,
         workspace=workspace,
         agent_name=agent_name,
         agent_version=spec.agent_version,
@@ -181,21 +180,29 @@ async def _publish(
     if not record_durations:
         return report
     try:
-        await _record_durations(
+        await _record_publication_metadata(
             intake,
-            evaluation=evaluation,
-            spec=spec,
-            workspace=workspace,
+            report=report,
+            job_uid=job_uid,
             eval_duration_sec=eval_duration_sec,
             publish_duration_sec=publish_duration_sec,
         )
+    except UnprocessableEntityError:
+        # An older Intake rejects the new fields. A replacement PATCH could overwrite another Evaluation.
+        logger.warning(
+            "Published run %r but Intake rejected the metadata update for evaluation %r (HTTP 422). "
+            "Check that Intake supports expected_id and metadata_updates before publishing again.",
+            report.run_id,
+            report.evaluation_name,
+            exc_info=True,
+        )
     except Exception:
-        # The durations are informational, and the publish already succeeded. Every caller-side
+        # The metadata is informational, and the publish already succeeded. Every caller-side
         # handler turns an exception here into a failed job (and a raise when `required`), so letting
         # one escape would report a successful publish as a failure.
         logger.warning(
-            "Published to Intake but could not record durations on evaluation %r",
-            spec.evaluation_id,
+            "Published to Intake but could not record metadata on evaluation %r",
+            spec.evaluation_name,
             exc_info=True,
         )
     return report
@@ -208,6 +215,7 @@ def publish_agent_eval_result(
     target: Target | Model | AgentBase | None,
     workspace: str,
     intake: AsyncIntakeClient | None,
+    job_uid: str | None = None,
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
 ) -> PublicationOutcome:
@@ -217,8 +225,10 @@ def publish_agent_eval_result(
     otherwise returns a failed outcome for the job output. Either way the result bundle has already
     been saved by the caller, so nothing is lost — a failure costs a re-publish, not a re-run.
 
-    ``record_durations=False`` leaves the Evaluation's metadata alone: a taskset run's task Jobs share
-    one Evaluation, so each writing its own duration would race, and the run controller writes the run's.
+    When supplied, ``job_uid`` links the published run to the platform job via the Evaluation's
+    ``agent_eval_run_id`` and ``job_id`` metadata fields.
+    ``record_durations=False`` leaves all metadata to the taskset controller because multiple
+    task jobs publish to the same Evaluation.
 
     ``usage_superseded_by_gateway`` says the Inference Gateway recorded the run's model calls in each trial's
     session, so each published trace is marked for Intake to count the gateway's usage instead of its own.
@@ -228,12 +238,12 @@ def publish_agent_eval_result(
     agent_name = spec.agent_name or derived_agent_name or ""
 
     def fail(error: str, report: PublishReport | None = None) -> PublicationOutcome:
-        outcome = _failed(spec.evaluation_id, error, report)
+        outcome = _failed(spec.evaluation_name, error, report)
         if spec.required:
             raise PublicationFailedError(outcome)
         logger.warning(
             "Publication to Intake failed for evaluation %r but was not required; continuing: %s",
-            spec.evaluation_id,
+            spec.evaluation_name,
             error,
         )
         return outcome
@@ -244,7 +254,7 @@ def publish_agent_eval_result(
     logger.info(
         "Publishing %d trial(s) to Intake under evaluation %r in workspace %r",
         len(result.trials),
-        spec.evaluation_id,
+        spec.evaluation_name,
         workspace,
     )
     try:
@@ -257,17 +267,13 @@ def publish_agent_eval_result(
                 workspace=workspace,
                 agent_name=agent_name,
                 model_name=model_name,
+                job_uid=job_uid,
                 record_durations=record_durations,
                 usage_superseded_by_gateway=usage_superseded_by_gateway,
             ),
         )
     except PublishError as error:
         return fail(str(error), error.report)
-    except NotFoundError:
-        return fail(
-            f"Evaluation {spec.evaluation_id!r} does not exist in workspace {workspace!r}. "
-            "Create it before submitting the job; the evaluation does not create it."
-        )
     except NemoClientError as error:
         return fail(f"{type(error).__name__}: {error}")
     except Exception as error:
@@ -275,16 +281,16 @@ def publish_agent_eval_result(
         # error escape would break that promise for exactly the failures nobody anticipated, so the
         # catch-all is the point rather than an oversight. Logged with a traceback because, unlike
         # the handlers above, there is no known cause to report.
-        logger.exception("Unexpected error publishing to Intake for evaluation %r", spec.evaluation_id)
+        logger.exception("Unexpected error publishing to Intake for evaluation %r", spec.evaluation_name)
         return fail(f"Unexpected {type(error).__name__}: {error}")
 
     logger.info(
         "Published %d trial(s) and %d evaluator result(s) to Intake under evaluation %r",
         report.trial_count,
         report.evaluator_result_count,
-        spec.evaluation_id,
+        spec.evaluation_name,
     )
-    return _completed(spec.evaluation_id, report)
+    return _completed(spec.evaluation_name, report)
 
 
 def publish_row_eval_result(
@@ -309,10 +315,10 @@ def publish_row_eval_result(
     """
     if run_id is None:
         error = "No job id to publish under; a dataset-driven evaluation takes its run identity from the job."
-        outcome = _failed(spec.evaluation_id, error, None)
+        outcome = _failed(spec.evaluation_name, error, None)
         if spec.required:
             raise PublicationFailedError(outcome)
-        logger.warning("Publication to Intake failed for evaluation %r: %s", spec.evaluation_id, error)
+        logger.warning("Publication to Intake failed for evaluation %r: %s", spec.evaluation_name, error)
         return outcome
 
     try:
@@ -323,10 +329,10 @@ def publish_row_eval_result(
             test_case_id_field=spec.test_case_id_field,
         )
     except RowIdentityError as error:
-        outcome = _failed(spec.evaluation_id, str(error), None)
+        outcome = _failed(spec.evaluation_name, str(error), None)
         if spec.required:
             raise PublicationFailedError(outcome) from error
-        logger.warning("Publication to Intake failed for evaluation %r: %s", spec.evaluation_id, error)
+        logger.warning("Publication to Intake failed for evaluation %r: %s", spec.evaluation_name, error)
         return outcome
 
     return publish_agent_eval_result(adapted, spec=spec, target=target, workspace=workspace, intake=intake)

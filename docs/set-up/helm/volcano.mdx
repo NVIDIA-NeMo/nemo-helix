@@ -7,9 +7,9 @@ description: "Install Volcano as a cluster scheduler for multi-node NeMo Helix j
 ---
 <a id="install-volcano"></a>
 
-The NeMo Helix Helm chart does **not** install [Volcano](https://volcano.sh/en/docs/). Volcano is **optional**. It is needed for multi-node jobs on the `volcano_job` backend (Customizer multi-node). Skip it and set `rbac.volcanoEnabled: false` if you are not running those jobs.
+The NeMo Helix Helm chart does **not** install [Volcano](https://volcano.sh/en/docs/). Volcano is **optional**. It is needed for multi-node jobs on the `volcano_job` backend (Customizer multi-node). If you do not run those jobs, skip it and set `scheduling.scheduler: none`.
 
-The chart grants the core controller Volcano RBAC when `rbac.volcanoEnabled` is `true` (the default).
+The chart grants the core controller Volcano RBAC when `scheduling.scheduler` is `volcano` (the default). Use `kai` for [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) instead. The older `rbac.volcanoEnabled: false` still works and means `scheduling.scheduler: none`.
 
 Job-level knobs (`queue`, `scheduler_name`, `plugins`) are documented in [Manage Jobs](/documentation/kubernetes-deployment/setup/jobs). Multi-node NCCL injection still requires [Kyverno](/documentation/kubernetes-deployment/setup/helm/multinode-networking) in addition to Volcano.
 

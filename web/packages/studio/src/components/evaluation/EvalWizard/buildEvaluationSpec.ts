@@ -118,7 +118,9 @@ const buildMetricBundle = (
   switch (metric) {
     case 'exact-match':
     case 'f1':
-      if (!reference) return null;
+      if (!reference) {
+        return null;
+      }
       return bundle(
         metric,
         { reference },
@@ -127,7 +129,9 @@ const buildMetricBundle = (
       );
 
     case 'rouge':
-      if (!reference) return null;
+      if (!reference) {
+        return null;
+      }
       return bundle(
         metric,
         { reference },
@@ -136,7 +140,9 @@ const buildMetricBundle = (
       );
 
     case 'bleu':
-      if (!reference) return null;
+      if (!reference) {
+        return null;
+      }
       return bundle(
         metric,
         { references: [reference] },
@@ -145,7 +151,9 @@ const buildMetricBundle = (
       );
 
     case 'string-check':
-      if (!reference) return null;
+      if (!reference) {
+        return null;
+      }
       return bundle(
         metric,
         {
@@ -158,7 +166,9 @@ const buildMetricBundle = (
       );
 
     case 'number-check': {
-      if (!reference) return null;
+      if (!reference) {
+        return null;
+      }
       const { operation, epsilon } = values.body.numberCheck;
       return bundle(
         metric,

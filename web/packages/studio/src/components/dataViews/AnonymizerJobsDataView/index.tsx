@@ -14,7 +14,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { Trash } from '@nemo/icons/icons';
@@ -41,7 +41,9 @@ type AnonymizerJobWithId = AnonymizerJob & { id: string };
 
 export const AnonymizerJobsDataView: FC = () => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: AnonymizerJobWithId) =>
+    getAnonymizerJobRoute(workspace, row.name)
+  );
   const workspace = useWorkspaceFromPath();
 
   const dataViewState = useStudioDataViewState({
@@ -127,7 +129,7 @@ export const AnonymizerJobsDataView: FC = () => {
   );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   const makeColumns: ComponentProps<typeof StudioDataView<AnonymizerJobWithId>>['makeColumns'] =
     useCallback(
@@ -196,9 +198,7 @@ export const AnonymizerJobsDataView: FC = () => {
         dataViewState={dataViewState}
         searchField="name"
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          openRow(event, getAnonymizerJobRoute(workspace, row.name))
-        }
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"

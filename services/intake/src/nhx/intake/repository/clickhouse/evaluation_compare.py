@@ -11,6 +11,7 @@ unlike the session pages there is no LIMIT.
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Any
 
 from nhx.intake.experiments.compare import (
@@ -18,7 +19,20 @@ from nhx.intake.experiments.compare import (
     EvaluationMetricSession,
     InvalidEvaluationMetricError,
 )
-from nhx.intake.repository.clickhouse.evaluation_session import SESSION_USAGE, usage_by_session_sql
+from nhx.intake.repository.clickhouse.evaluation_lifetime import (
+    RESULT_INGESTED_AFTER,
+    SPAN_INGESTED_AFTER,
+    attributed_lifetime_sql,
+    created_after_bound_sql,
+    evaluation_name_parameters,
+    joined_lifetime_sql,
+    require_created_after_entries,
+)
+from nhx.intake.repository.clickhouse.evaluation_session import (
+    EVAL_SESSION_JOIN_CTES_SQL,
+    SESSION_USAGE,
+    usage_by_session_sql,
+)
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.clickhouse.trace import current_spans_sql
@@ -35,30 +49,44 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         *,
         workspace: str,
         evaluation_names: list[str],
+        created_after_by_name: dict[str, datetime | None],
         metric: CompareMetric,
     ) -> list[EvaluationMetricSession]:
         evaluation_names = list(dict.fromkeys(evaluation_names))
+        require_created_after_entries(evaluation_names, created_after_by_name)
         if not evaluation_names:
             return []
 
-        evaluation_names_sql, evaluation_parameters = _evaluation_name_parameters(evaluation_names)
-        parameters: dict[str, Any] = {"workspace": workspace, **evaluation_parameters}
-        trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
+        evaluation_names_sql, evaluation_parameters = evaluation_name_parameters(evaluation_names)
+        # A deleted Evaluation's name can be reused: each side reads only what was ingested
+        # since its own creation, matching the session list and the rollups.
+        created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
+        parameters: dict[str, Any] = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
+        scoped_sessions = _scoped_sessions_sql(
+            trace_index_table=self._executor.table(ClickHouseTable.TRACE_INDEX),
+            evaluation_names_sql=evaluation_names_sql,
+            created_after_sql=created_after_sql,
+        )
 
         evaluator_name = metric.evaluator_name
         if evaluator_name is not None:
             parameters["evaluator_name"] = evaluator_name
             statement, query_name = (
                 _evaluator_sessions_sql(
-                    trace_index_table=trace_index_table,
+                    scoped_sessions_sql=scoped_sessions,
                     evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
-                    evaluation_names_sql=evaluation_names_sql,
+                    result_after_sql=attributed_lifetime_sql(
+                        f"results.{RESULT_INGESTED_AFTER}",
+                        "sessions.evaluation_name",
+                        evaluation_names,
+                        created_after_by_name,
+                    ),
                 ),
                 "evaluation_compare.evaluator_sessions",
             )
         elif metric.id == "latency_ms":
             statement, query_name = (
-                _latency_sessions_sql(trace_index_table=trace_index_table, evaluation_names_sql=evaluation_names_sql),
+                _latency_sessions_sql(scoped_sessions_sql=scoped_sessions),
                 "evaluation_compare.latency_sessions",
             )
         elif metric.id in _USAGE_VALUE_EXPR:
@@ -67,9 +95,9 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
             parameters.update(SESSION_USAGE.parameters)
             statement, query_name = (
                 _usage_sessions_sql(
-                    trace_index_table=trace_index_table,
+                    scoped_sessions_sql=scoped_sessions,
                     spans_table=self._executor.table(ClickHouseTable.SPANS),
-                    evaluation_names_sql=evaluation_names_sql,
+                    span_after_sql=joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name),
                     metric=metric,
                 ),
                 "evaluation_compare.usage_sessions",
@@ -85,69 +113,69 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         return [_session(record) for record in rows]
 
 
-def _evaluation_name_parameters(evaluation_names: list[str]) -> tuple[str, dict[str, str]]:
-    # Only the generated ``%(evaluation_name_N)s`` placeholders are interpolated into the SQL; the
-    # names themselves travel as bound parameters.
-    parameters = {f"evaluation_name_{index}": evaluation_name for index, evaluation_name in enumerate(evaluation_names)}
-    return ", ".join(f"%({name})s" for name in parameters), parameters
-
-
-def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str) -> str:
-    # Every session of both evaluations, deduped like the session reads. No LIMIT: the
-    # comparison needs every attempt, not one 1,000-row page.
+def _scoped_sessions_sql(*, trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
+    # Every session of both evaluations' current lifetimes, deduped like the session reads, then
+    # joined to the agent traces like the session list and the rollups (``displayed_sessions``).
+    # No LIMIT: the comparison needs every attempt, not one 1,000-row page.
     return f"""
-        SELECT
-            workspace,
-            evaluation_name,
-            session_id,
-            test_case_name,
-            latency_ms
-        FROM {trace_index_table} FINAL
-        WHERE workspace = %(workspace)s
-            AND is_deleted = 0
-            AND evaluation_name IN ({evaluation_names_sql})
-        ORDER BY root_started_at ASC, root_span_id ASC
-        LIMIT 1 BY workspace, session_id, evaluation_name
+        scoped_sessions AS (
+            SELECT
+                workspace,
+                evaluation_name,
+                session_id,
+                test_case_name,
+                latency_ms,
+                eval_session_id,
+                root_started_at AS start_time
+            FROM {trace_index_table} FINAL
+            WHERE workspace = %(workspace)s
+                AND is_deleted = 0
+                AND evaluation_name IN ({evaluation_names_sql}){created_after_sql}
+            ORDER BY root_started_at ASC, root_span_id ASC
+            LIMIT 1 BY workspace, session_id, evaluation_name
+        ),
+        {EVAL_SESSION_JOIN_CTES_SQL}
     """
 
 
-def _latency_sessions_sql(*, trace_index_table: str, evaluation_names_sql: str) -> str:
+def _latency_sessions_sql(*, scoped_sessions_sql: str) -> str:
     # The root-span latency lives on trace_index itself; NULL means the session never
     # finished, and the pairing pipeline omits it there.
     return f"""
+        WITH {scoped_sessions_sql}
         SELECT
             sessions.evaluation_name AS evaluation_name,
             sessions.test_case_name AS test_case_name,
             sessions.latency_ms AS value
-        FROM (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql)}
-        ) AS sessions
+        FROM displayed_sessions AS sessions
         ORDER BY sessions.evaluation_name, sessions.session_id
     """
 
 
 def _evaluator_sessions_sql(
     *,
-    trace_index_table: str,
+    scoped_sessions_sql: str,
     evaluator_results_table: str,
-    evaluation_names_sql: str,
+    result_after_sql: str,
 ) -> str:
     # One row per session that has any result for the named evaluator. A session whose
     # evaluator only failed still joins (avgIf over no scored rows is NaN, mapped to a
     # NULL value) and scores 0 in the pairing rules; a session with no result at all
-    # stays absent and is omitted from the mean.
+    # stays absent and is omitted from the mean. ``result_after_sql`` drops results ingested
+    # before the Evaluation they would score was created.
     return f"""
-        WITH scoped_sessions AS (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql)}
-        )
+        WITH {scoped_sessions_sql}
         SELECT
             sessions.evaluation_name AS evaluation_name,
             sessions.test_case_name AS test_case_name,
             avgIf(results.value, isNotNull(results.value)) AS value,
             max(results.status = 'FAILED') AS failed
-        FROM scoped_sessions AS sessions
+        FROM displayed_sessions AS sessions
+        INNER JOIN session_owners AS owners
+            ON sessions.evaluation_name = owners.evaluation_name
+            AND sessions.session_id = owners.owner_session_id
         INNER JOIN (
-            SELECT workspace, session_id, value, status
+            SELECT workspace, session_id, ingested_at, value, status
             FROM {evaluator_results_table} FINAL
             WHERE workspace = %(workspace)s
                 AND (workspace, session_id) IN (
@@ -161,7 +189,8 @@ def _evaluator_sessions_sql(
                 )
         ) AS results
             ON sessions.workspace = results.workspace
-            AND sessions.session_id = results.session_id
+            AND owners.session_id = results.session_id
+        WHERE 1{result_after_sql}
         GROUP BY
             sessions.workspace,
             sessions.session_id,
@@ -185,24 +214,24 @@ _USAGE_VALUE_EXPR: dict[str, str] = {
 
 def _usage_sessions_sql(
     *,
-    trace_index_table: str,
+    scoped_sessions_sql: str,
     spans_table: str,
-    evaluation_names_sql: str,
+    span_after_sql: str,
     metric: CompareMetric,
 ) -> str:
     # Sessions keep their row even when no span reported the metric (value NULL), so
     # the pairing pipeline can omit that attempt rather than count it as zero.
+    # ``span_after_sql`` drops spans that a deleted namesake ingested under a reused session id.
     current_scoped_spans = current_spans_sql(
         spans_table,
         extra_where_sql=(
             "(span_versions.workspace, span_versions.session_id) IN (SELECT workspace, session_id FROM scoped_sessions)"
+            + span_after_sql
         ),
     )
     return f"""
         WITH
-        scoped_sessions AS (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql)}
-        ),
+        {scoped_sessions_sql},
         current_scoped_spans AS (
             {current_scoped_spans}
         ),
@@ -213,7 +242,7 @@ def _usage_sessions_sql(
             sessions.evaluation_name AS evaluation_name,
             sessions.test_case_name AS test_case_name,
             {_USAGE_VALUE_EXPR[metric.id]} AS value
-        FROM scoped_sessions AS sessions
+        FROM displayed_sessions AS sessions
         LEFT JOIN session_usage AS usage
             ON sessions.workspace = usage.workspace
             AND sessions.session_id = usage.session_id

@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from nemo_helix_plugin.client.oidc import build_effective_scope, strip_scope_prefix
 from nhx.common.api.common import ErrorResponse
 from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
@@ -155,6 +155,7 @@ class BrokerClient:
     authorization_scopes: str
     bearer_token_source: OIDCTokenSource
     client_secret_env_var: str | None = None
+    refresh_token_includes_scope: bool = False
 
 
 def _require_confidential() -> OIDCConfidentialClientConfig:
@@ -189,6 +190,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
             redirect_uri=f"{advertised_base_url}/apis/auth/v2/login/callback",
             authorization_scopes=build_effective_scope(public.default_scopes, public.scope_prefix),
             bearer_token_source=public.bearer_token_source,
+            refresh_token_includes_scope=public.refresh_token_includes_scope,
         )
 
     confidential = _require_confidential()
@@ -202,6 +204,7 @@ def _broker_client(name: BrokerClientName) -> BrokerClient:
         authorization_scopes=build_effective_scope(confidential.default_scopes, confidential.scope_prefix),
         bearer_token_source=confidential.bearer_token_source,
         client_secret_env_var=confidential.client_secret_env_var,
+        refresh_token_includes_scope=confidential.refresh_token_includes_scope,
     )
 
 
@@ -319,7 +322,9 @@ async def _provider_grant_metadata(
     if expiry <= now:
         raise HTTPException(status_code=401, detail="Identity provider access token has expired")
     scopes = claims.scopes
+    provider_scopes: list[str] = []
     if "scope" in tokens:
+        provider_scopes = scopes_from_claim(tokens.get("scope"))
         reported = _provider_response_scopes(tokens)
         if scopes or {"scope", "scp"}.intersection(claims.raw_claims):
             reported_set = set(reported)
@@ -333,7 +338,10 @@ async def _provider_grant_metadata(
             scopes = reconciled
         else:
             scopes = reported
-    return {"provider_grant_expires_at": expiry, "scopes": scopes}
+    metadata: dict[str, object] = {"provider_grant_expires_at": expiry, "scopes": scopes}
+    if provider_scopes:
+        metadata["provider_scopes"] = provider_scopes
+    return metadata
 
 
 def _provider_response_scopes(tokens: dict[str, object]) -> list[str]:
@@ -732,14 +740,27 @@ async def logout(request: Request, credential_store: CredentialStore) -> Respons
     return response
 
 
+class WebSessionErrorResponse(ErrorResponse):
+    code: Literal["session_refresh_outcome_unknown"] | None = Field(
+        default=None,
+        description="The session error code when Helix requires an explicit sign-in after refresh.",
+    )
+
+
 @router.get(
     "/v2/session",
     response_model=WebSessionResponse,
-    responses={401: {"model": ErrorResponse, "description": "Missing or invalid web session"}},
+    responses={401: {"model": WebSessionErrorResponse, "description": "Missing or invalid web session"}},
 )
-async def web_session(request: Request, response: Response, credential_store: CredentialStore) -> WebSessionResponse:
+async def web_session(
+    request: Request, response: Response, credential_store: CredentialStore
+) -> WebSessionResponse | JSONResponse:
     response.headers["Cache-Control"] = "no-store"
-    session = await resolve_web_session(request, credential_store)
+    try:
+        session = await resolve_web_session(request, credential_store)
+    except _ProviderRefreshOutcomeUnknown as exc:
+        error = WebSessionErrorResponse(detail=exc.detail, code="session_refresh_outcome_unknown")
+        return JSONResponse(error.model_dump(), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
     if session is None or session.principal.account_id is None:
         raise HTTPException(status_code=401, detail="Missing session", headers={"Cache-Control": "no-store"})
     return WebSessionResponse(
@@ -855,6 +876,11 @@ class _ProviderRefreshConflict(HTTPException):
         super().__init__(status_code=409, detail="Refresh already in progress")
 
 
+class _ProviderRefreshOutcomeUnknown(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(status_code=401, detail="Sign-in refresh outcome is unknown; sign in again")
+
+
 async def _claim_provider_refresh(
     record: AccountCredentialRecord, credential_store: AccountCredentialStore
 ) -> AccountCredentialRecord:
@@ -864,7 +890,7 @@ async def _claim_provider_refresh(
         if type(deadline) is int and deadline > now:
             raise _ProviderRefreshConflict()
         if record.public_metadata.get("provider_refresh_sent") is not False:
-            raise HTTPException(status_code=401, detail="Sign-in refresh outcome is unknown; sign in again")
+            raise _ProviderRefreshOutcomeUnknown()
     return await _update_provider_refresh(
         credential_store,
         replace(
@@ -981,15 +1007,78 @@ async def _dropped_api_scope_restriction(previous_scopes: list[str], renewed_sco
     )
 
 
+_ALWAYS_PRESERVED_REFRESH_SCOPES = frozenset({"openid", "offline_access"})
+_OIDC_IDENTITY_REFRESH_SCOPES = frozenset({"profile", "email"})
+_OIDC_PROTOCOL_REPORT_SCOPES = _OIDC_IDENTITY_REFRESH_SCOPES | {"openid"}
+
+
+def _refresh_scope_name(scope: str, prefix: str | None) -> str:
+    """Return the unqualified scope name used for ``area:action`` matching."""
+    short = strip_scope_prefix(scope, prefix)
+    if "://" in short:
+        return urlparse(short).path.rsplit("/", 1)[-1]
+    return short
+
+
+def _refresh_request_scope(client: BrokerClient, record: AccountCredentialRecord) -> str:
+    """Build the OAuth scope parameter for a provider refresh_token grant.
+
+    Multi-resource v2.0 providers such as Microsoft Entra ID require ``scope`` on
+    refresh requests to target the configured API audience and rotate refresh
+    tokens (``offline_access``). Preserve ``openid``, ``offline_access``, and
+    ``.default`` resource selectors from ``client.authorization_scopes``, filter
+    ``area:action`` API scopes to those already authorized on the session, filter
+    ``profile``/``email`` against provider-reported scopes when the provider
+    reports OIDC protocol scopes, and filter other non-standard scopes against
+    provider-reported scopes when available.
+    """
+    configured_scopes = client.authorization_scopes.split()
+    if not configured_scopes:
+        return ""
+    granted_scopes = set(scopes_from_claim(record.public_metadata.get("scopes")))
+    raw_provider_scopes = scopes_from_claim(record.public_metadata.get("provider_scopes"))
+    provider_scopes = set(raw_provider_scopes)
+    provider_reports_oidc_scopes = bool(provider_scopes.intersection(_OIDC_PROTOCOL_REPORT_SCOPES))
+    prefix = get_auth_config().oidc.effective_scope_prefix
+    provider_stripped = {strip_scope_prefix(scope, prefix) for scope in raw_provider_scopes}
+    requested: list[str] = []
+    for scope in configured_scopes:
+        short = _refresh_scope_name(scope, prefix)
+        if scope_family(short) is not None:
+            if granted_scopes and scope not in granted_scopes and short not in granted_scopes:
+                continue
+            requested.append(scope)
+            continue
+        if scope in _ALWAYS_PRESERVED_REFRESH_SCOPES or short == ".default":
+            requested.append(scope)
+            continue
+        if scope in _OIDC_IDENTITY_REFRESH_SCOPES:
+            if provider_reports_oidc_scopes and scope not in provider_scopes:
+                continue
+            requested.append(scope)
+            continue
+        if provider_scopes and (
+            scope not in provider_scopes
+            and short not in provider_scopes
+            and strip_scope_prefix(scope, prefix) not in provider_stripped
+        ):
+            continue
+        requested.append(scope)
+    return " ".join(requested)
+
+
 async def _renew_provider_grant(
     client: BrokerClient, record: AccountCredentialRecord, credential_store: AccountCredentialStore
 ) -> AccountCredentialRecord:
     provider_refresh = _decrypted_tokens(record).get("refresh_token")
     if not isinstance(provider_refresh, str) or not provider_refresh:
         raise HTTPException(status_code=401, detail="Sign-in authorization is unavailable")
-    provider_request = _prepare_token_request(
-        client, {"grant_type": "refresh_token", "refresh_token": provider_refresh}
-    )
+    form: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": provider_refresh}
+    if client.refresh_token_includes_scope:
+        refresh_scope = _refresh_request_scope(client, record)
+        if refresh_scope:
+            form["scope"] = refresh_scope
+    provider_request = _prepare_token_request(client, form)
     record = await _claim_provider_refresh(record, credential_store)
     # The version check fences off workers whose claim expired before they sent a request.
     record = await _update_provider_refresh(

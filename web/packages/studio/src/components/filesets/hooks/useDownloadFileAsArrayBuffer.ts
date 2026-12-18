@@ -42,7 +42,9 @@ export function useFetchFileAsArrayBuffer() {
         const worker = new LargeFileWorker();
         const onAbort = () => {
           terminateWorker(worker);
-          if (signal) reject(abortError(signal));
+          if (signal) {
+            reject(abortError(signal));
+          }
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         const settle = () => signal?.removeEventListener('abort', onAbort);
@@ -50,10 +52,15 @@ export function useFetchFileAsArrayBuffer() {
         createWorker(worker, {
           onMessage: (e) => {
             const { done, arrayBuffer, error } = e.data;
-            if (!done) return;
+            if (!done) {
+              return;
+            }
             settle();
-            if (arrayBuffer && !error) resolve(arrayBuffer);
-            else reject(new Error(error || 'Could not download the file.'));
+            if (arrayBuffer && !error) {
+              resolve(arrayBuffer);
+            } else {
+              reject(new Error(error || 'Could not download the file.'));
+            }
           },
           onError: (e) => {
             settle();

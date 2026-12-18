@@ -5,6 +5,7 @@ import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
 import { DEFAULT_NAMESPACE } from '@nemo/common/src/constants';
 import { DEFAULT_PAGE_SIZE, QUERY_PREFIX_ENTITY_STORE } from '@nemo/common/src/constants/api';
 import { isBaseModel } from '@nemo/common/src/utils/models';
+import { runWithConcurrency } from '@nemo/common/src/utils/runWithConcurrency';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import type {
   ModelEntity,
@@ -12,7 +13,7 @@ import type {
   ModelEntitysPage,
 } from '@nemo/sdk/generated/platform/schema';
 import { ModelEntitySortField } from '@nemo/sdk/generated/platform/schema/ModelEntitySortField';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 const SORT_COMPARATORS: Record<ModelEntitySortField, (a: ModelEntity, b: ModelEntity) => number> = {
@@ -59,7 +60,6 @@ export interface UseBaseModelsResult {
 export const getBaseModelsQueryKeyPrefix = (workspace: string) => [
   QUERY_PREFIX_ENTITY_STORE,
   'base-models',
-  'infinite',
   workspace,
 ];
 
@@ -67,10 +67,21 @@ const getBaseModelsQueryKey = (
   workspace: string,
   filter?: ModelEntityFilterInput,
   sort?: ModelEntitySortField
-) => [...getBaseModelsQueryKeyPrefix(workspace), filter, sort];
+) => [...getBaseModelsQueryKeyPrefix(workspace), 'infinite', filter, sort];
+
+const getBaseModelsCountQueryKey = (workspace: string, filter?: ModelEntityFilterInput) => [
+  ...getBaseModelsQueryKeyPrefix(workspace),
+  'count',
+  filter,
+];
+
+const getTotalResults = (page: ModelEntitysPage) =>
+  page.pagination?.total_results ?? page.data.length;
 
 const getNextPageParam = (lastPage: ModelEntitysPage) => {
-  if (!lastPage.pagination) return undefined;
+  if (!lastPage.pagination) {
+    return undefined;
+  }
   const { page, total_pages } = lastPage.pagination;
   return page < total_pages ? page + 1 : undefined;
 };
@@ -173,7 +184,100 @@ export function useBaseModels({
     fetchNextPage,
     refetch: () => {
       workspaceQuery.refetch();
-      if (!isDefaultWorkspace) defaultQuery.refetch();
+      if (!isDefaultWorkspace) {
+        defaultQuery.refetch();
+      }
     },
   };
+}
+
+const MODEL_NAMES_PAGE_SIZE = 1000;
+const OVERLAP_NAMES_BATCH_SIZE = 50;
+const OVERLAP_REQUEST_CONCURRENCY = 4;
+
+const listAllModelNames = async (workspace: string, filter: ModelEntityFilter) => {
+  const names: string[] = [];
+  let page = 1;
+  let totalPages = 1;
+  do {
+    const result = await modelsListModels(workspace, {
+      filter,
+      sort: ModelEntitySortField.name,
+      page,
+      page_size: MODEL_NAMES_PAGE_SIZE,
+    });
+    names.push(...result.data.map((model) => model.name));
+    totalPages = result.pagination?.total_pages ?? 1;
+    page += 1;
+  } while (page <= totalPages);
+  return names.sort();
+};
+
+const countModelsNamed = async (workspace: string, filter: ModelEntityFilter, names: string[]) => {
+  const batches: string[][] = [];
+  for (let start = 0; start < names.length; start += OVERLAP_NAMES_BATCH_SIZE) {
+    batches.push(names.slice(start, start + OVERLAP_NAMES_BATCH_SIZE));
+  }
+  const pages = await runWithConcurrency(
+    batches,
+    (batch) =>
+      modelsListModels(workspace, {
+        filter: { ...filter, name: { $in: batch } } as ModelEntityFilter,
+        page_size: 1,
+      }),
+    OVERLAP_REQUEST_CONCURRENCY
+  );
+  return pages.reduce((total, page) => total + getTotalResults(page), 0);
+};
+
+export interface UseBaseModelsCountOptions {
+  workspace: string;
+  filter?: Omit<ModelEntityFilterInput, 'name'>;
+  enabled?: boolean;
+}
+
+export function useBaseModelsCount({
+  workspace,
+  filter,
+  enabled = true,
+}: UseBaseModelsCountOptions): number | undefined {
+  const isDefaultWorkspace = workspace === DEFAULT_NAMESPACE;
+  const apiFilter = { base_model: false, ...filter } as ModelEntityFilter;
+
+  const defaultTotal = useQuery({
+    queryKey: getBaseModelsCountQueryKey(DEFAULT_NAMESPACE, filter),
+    queryFn: () => modelsListModels(DEFAULT_NAMESPACE, { filter: apiFilter, page_size: 1 }),
+    select: getTotalResults,
+    enabled,
+  });
+
+  const workspaceNames = useQuery({
+    queryKey: [...getBaseModelsQueryKeyPrefix(workspace), 'names', filter],
+    queryFn: () => listAllModelNames(workspace, apiFilter),
+    enabled: enabled && !isDefaultWorkspace,
+  });
+
+  const names = workspaceNames.data;
+  const overlap = useQuery({
+    queryKey: [...getBaseModelsQueryKeyPrefix(DEFAULT_NAMESPACE), 'count-overlap', filter, names],
+    queryFn: () => countModelsNamed(DEFAULT_NAMESPACE, apiFilter, names ?? []),
+    enabled: enabled && !!names?.length,
+  });
+
+  if (defaultTotal.data === undefined) {
+    return undefined;
+  }
+  if (isDefaultWorkspace) {
+    return defaultTotal.data;
+  }
+  if (names === undefined) {
+    return undefined;
+  }
+  if (names.length === 0) {
+    return defaultTotal.data;
+  }
+  if (overlap.data === undefined) {
+    return undefined;
+  }
+  return names.length + defaultTotal.data - overlap.data;
 }

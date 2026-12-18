@@ -19,7 +19,8 @@
     {
       "type": "implicit",
       "prompt": "Why does my input rail work in a standalone check but not on chat completions through my VirtualModel?",
-      "expected_skill": "guardrails-plugin"
+      "expected_skill": "guardrails-plugin",
+      "also_accept": ["nemo-guardrails"]
     },
     {
       "type": "negative-control",

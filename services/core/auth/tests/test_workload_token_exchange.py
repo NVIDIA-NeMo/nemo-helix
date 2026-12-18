@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import httpx
 import nhx.common.auth.signing_keys as signing_keys_mod
 import pytest
+import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import FastAPI
@@ -21,6 +23,7 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
 from nhx.common.auth.signing_keys import RSASigningKeyCache
+from nhx.common.auth.token_resolver import resolve_bearer_token
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     WorkloadDelegationEntity,
@@ -35,6 +38,7 @@ from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig, Configuration
 from nhx.common.config.base import (
     AccessKeyConfig,
+    OIDCConfidentialClientConfig,
     OIDCConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
@@ -43,8 +47,11 @@ from nhx.common.config.base import (
 )
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
 from nhx.core.auth.api.v2 import workload_token_exchange as exchange
+from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.service import AuthService
+from nhx.core.entities.app.repository import AccountIdentityStore
+from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from pydantic import ValidationError
 
 
@@ -52,6 +59,25 @@ from pydantic import ValidationError
 def _clear_config_overrides():
     yield
     Configuration.clear_overrides()
+
+
+@pytest.fixture
+def oidc_exchange_identity_store(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    store = AsyncMock(spec=AccountIdentityStore)
+
+    async def resolve_identity(*, issuer: str, subject: str, **kwargs: object) -> AccountIdentityRecord:
+        return AccountIdentityRecord(
+            account_id=f"account-for-{issuer}-{subject}",
+            account_type="user",
+            identity_id="provider-identity",
+            issuer=issuer,
+            subject=subject,
+        )
+
+    store.resolve_or_materialize.side_effect = resolve_identity
+    monkeypatch.setattr(exchange, "get_account_session_maker", AsyncMock())
+    monkeypatch.setattr(exchange, "AccountIdentityStore", lambda _session_maker: store)
+    return store
 
 
 @pytest.fixture
@@ -331,6 +357,46 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
     assert response.json() == {"keys": []}
 
 
+def test_auth_disabled_allows_workload_profile_without_key_and_disables_exchange_and_jwks(
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    config = AuthConfig(
+        enabled=False,
+        access_keys=AccessKeyConfig(enabled=True),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test-audience",
+            workload=OIDCWorkloadConfig(client_id="nemo-helix-workload"),
+        ),
+    )
+    Configuration.set_override(config)
+    app = FastAPI()
+    app.dependency_overrides[exchange.get_workload_token_exchange_service] = lambda: exchange_service
+    app.dependency_overrides[exchange.get_entity_client] = lambda: entity_client
+    app.include_router(exchange.router)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    jwks_response = client.get("/jwks")
+    assert jwks_response.status_code == 200
+    assert jwks_response.json() == {"keys": []}
+
+    token_response = client.post(
+        "/token",
+        data={
+            "grant_type": exchange.TOKEN_EXCHANGE_GRANT_TYPE,
+            "client_id": "nemo-helix-workload",
+            "subject_token": "unused",
+            "subject_token_type": exchange.JWT_TOKEN_TYPE,
+        },
+    )
+    assert token_response.status_code == 400
+    assert token_response.json() == {
+        "error": "invalid_request",
+        "error_description": "Token exchange is not enabled",
+    }
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:
@@ -476,13 +542,14 @@ def test_token_exchange_openapi_documents_form_request_and_token_response(client
         "scope",
     } <= set(request_schema["properties"])
     assert DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE in request_schema["properties"]["subject_token_type"]["enum"]
+    assert exchange.ID_TOKEN_TYPE in request_schema["properties"]["subject_token_type"]["enum"]
     for unsupported_property in ("resource", "actor_token", "actor_token_type"):
         assert request_schema["properties"][unsupported_property] == {
             "type": "string",
             "description": "Unsupported for the jobs workload token exchange profile.",
             "not": {},
         }
-    assert set(operation["responses"]) == {"200", "400", "401"}
+    assert set(operation["responses"]) == {"200", "400", "401", "503"}
     assert operation["responses"]["200"]["description"] == "Successful Response"
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/WorkloadTokenExchangeResponse"
@@ -514,6 +581,196 @@ def test_token_exchange_openapi_documents_form_request_and_token_response(client
         "token_type",
         "expires_in",
     ]
+
+
+@pytest.mark.parametrize("with_workload", [False, True])
+def test_external_oidc_exchange_routes_by_client_id(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    workload_signing_key: rsa.RSAPrivateKey,
+    with_workload: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    oidc_exchange_identity_store: AsyncMock,
+) -> None:
+    issuer = "https://provider.example.com"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            jwks_uri=jwks_uri,
+            audience="helix-api",
+            additional_audiences=["another-api"],
+            public_client=OIDCPublicClientConfig(client_id="public", token_exchange=True),
+            confidential_client=OIDCConfidentialClientConfig(
+                client_id="confidential",
+                client_secret_env_var="TEST_SECRET",
+                login_redirect_uri="https://helix.example.com/apis/auth/v2/login/callback",
+            ),
+            server_sessions=OIDCServerSessionsConfig(encryption_key_env_var="TEST_SESSION_KEY"),
+            workload=exchange_config.oidc.workload if with_workload else None,
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+    Configuration.set_override(config)
+    provider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(exchange.time.time())
+    claims = {
+        "iss": issuer,
+        "aud": "another-api",
+        "sub": "alice",
+        "iat": now,
+        "exp": now + 90,
+        "scp": "platform:read platform:write files:read",
+    }
+    jwt_header = {"kid": "provider-key", "typ": "at+jwt"}
+    token = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=jwt_header)
+    form = _exchange_form(token, subject_token_type=exchange.ACCESS_TOKEN_TYPE, scope="platform:read files:read")
+    form["client_id"] = "public"
+
+    async def decode_workload_fixture(*_args: object) -> exchange.DecodedSubjectToken:
+        return _decoded_subject_token({"sub": "internal-workload", "iss": issuer})
+
+    monkeypatch.setattr(exchange.WorkloadTokenExchangeService, "decode_subject_token", decode_workload_fixture)
+    with respx.mock:
+        route = respx.get(jwks_uri).respond(
+            200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]}
+        )
+        response = client.post("/token", data=form)
+        confidential = client.post("/token", data={**form, "client_id": "confidential"})
+        too_broad = client.post("/token", data={**form, "scope": "platform:admin"})
+        narrowed = client.post("/token", data={**form, "scope": "platform:read"})
+        identity_only = exchange.jwt.encode(
+            {**claims, "scp": "openid email external:read"}, provider_key, algorithm="RS256", headers=jwt_header
+        )
+        missing_grant = client.post("/token", data={**form, "subject_token": identity_only, "scope": "openid"})
+        wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.JWT_TOKEN_TYPE})
+        workload_id = client.post("/token", data={**form, "client_id": "nemo-helix-workload"})
+        bad_audience = exchange.jwt.encode(
+            {**claims, "aud": "other"}, provider_key, algorithm="RS256", headers=jwt_header
+        )
+        rejected = client.post("/token", data={**form, "subject_token": bad_audience})
+        unexpected_id_token = exchange.jwt.encode(
+            {**claims, "nonce": "login"}, provider_key, algorithm="RS256", headers={"kid": "provider-key"}
+        )
+        wrong_credential = client.post("/token", data={**form, "subject_token": unexpected_id_token})
+        assert route.call_count == 1
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["scope"] == "platform:read files:read"
+    assert 0 < result["expires_in"] <= 90
+    signed = exchange.jwt.decode(
+        result["access_token"], workload_signing_key.public_key(), algorithms=["RS256"], options={"verify_aud": False}
+    )
+    assert signed["sub"] == "alice"
+    assert signed["nhx_actor_account_id"] == f"account-for-{issuer}-alice"
+    assert oidc_exchange_identity_store.resolve_or_materialize.call_args.kwargs["issuer"] == issuer
+    assert wrong_credential.status_code == 400
+    assert signed["scope"] == ["platform:read", "files:read"]
+    assert signed["exp"] == claims["exp"]
+    assert too_broad.json()["error"] == missing_grant.json()["error"] == "invalid_scope"
+    assert narrowed.status_code == 200
+    resolved = asyncio.run(resolve_bearer_token(config, narrowed.json()["access_token"]))
+    assert resolved is not None
+    assert resolved.require_api_scope
+    assert resolved.scopes == ["platform:read"]
+    if not with_workload:
+        policy_data = asyncio.run(exchange.build_authorization_data())
+        policy_data["authz"]["principals"] = {resolved.principal.id: {"workspaces": {"system": ["HelixAdmin"]}}}
+        set_policy_data(policy_data)
+        policy_input = {
+            "principal_id": resolved.principal.id,
+            "path": "/apis/entities/v2/workspaces/my-ws",
+            "require_api_scope": resolved.require_api_scope,
+            "scopes": resolved.scopes,
+        }
+        assert evaluate("allow", {**policy_input, "method": "GET"})["allowed"] is True
+        assert evaluate("allow", {**policy_input, "method": "DELETE"})["allowed"] is False
+    assert wrong_type.status_code == rejected.status_code == 400
+    assert workload_id.status_code == (400 if with_workload else 401)
+    assert confidential.status_code == 401
+    assert confidential.json()["error"] == "invalid_client"
+    internal = client.post("/token", data=_exchange_form("workload-proof"))
+    assert internal.status_code == (200 if with_workload else 401)
+    assert client.get("/jwks").status_code == 200
+    if with_workload:
+        workload = _workload(config).model_copy(update={"token_issuer": issuer})
+        overlap = config.model_copy(update={"oidc": config.oidc.model_copy(update={"workload": workload})})
+        Configuration.set_override(overlap)
+        denied = client.post("/token", data=form)
+        assert denied.status_code == 503
+        assert denied.json()["error"] == "temporarily_unavailable"
+
+
+def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
+    client: TestClient, exchange_config: AuthConfig, oidc_exchange_identity_store: AsyncMock
+) -> None:
+    issuer = "https://provider.example.com"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            jwks_uri=jwks_uri,
+            audience="helix-api",
+            additional_audiences=["evalhub"],
+            public_client=OIDCPublicClientConfig(
+                client_id="public", bearer_token_source="id_token", token_exchange=True
+            ),
+        ),
+        token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
+    )
+    Configuration.set_override(config)
+    provider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(exchange.time.time())
+    claims = {
+        "iss": issuer,
+        "aud": ["evalhub", "helix-api"],
+        "azp": "evalhub",
+        "sub": "alice",
+        "iat": now,
+        "exp": now + 90,
+        "groups": ["demo-users"],
+    }
+    header = {"kid": "provider-key"}
+    subject = exchange.jwt.encode(claims, provider_key, algorithm="RS256", headers=header)
+    form = {**_exchange_form(subject, subject_token_type=exchange.ID_TOKEN_TYPE), "client_id": "public"}
+    with respx.mock:
+        respx.get(jwks_uri).respond(200, json={"keys": [_public_jwk_for_key(provider_key, key_id="provider-key")]})
+        response = client.post("/token", data=form)
+        scoped_request = client.post("/token", data={**form, "scope": "platform:read"})
+        wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.ACCESS_TOKEN_TYPE})
+        for bad_claims in ({"aud": "unknown"}, {"scp": "platform:read"}):
+            invalid = exchange.jwt.encode({**claims, **bad_claims}, provider_key, algorithm="RS256", headers=header)
+            assert client.post("/token", data={**form, "subject_token": invalid}).status_code == 400
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope"] is None
+    resolved = asyncio.run(resolve_bearer_token(config, response.json()["access_token"]))
+    assert resolved is not None
+    assert not resolved.require_api_scope
+    assert resolved.scopes == []
+    assert resolved.principal.id == "alice"
+    assert resolved.principal.groups == ["demo-users"]
+    assert resolved.principal.account_id == f"account-for-{issuer}-alice"
+    lookup = oidc_exchange_identity_store.resolve_or_materialize.call_args.kwargs
+    assert (lookup["issuer"], lookup["subject"], lookup["use_cache"]) == (issuer, "alice", False)
+    assert scoped_request.json()["error"] == "invalid_scope"
+    assert wrong_type.json()["error"] == "invalid_request"
+
+
+def test_external_exchange_rejects_client_id_collision(exchange_config: AuthConfig) -> None:
+    with pytest.raises(ValidationError, match="require different client_id"):
+        OIDCConfig(
+            enabled=True,
+            issuer="https://provider.example.com",
+            audience="helix-api",
+            workload=exchange_config.oidc.workload,
+            public_client=OIDCPublicClientConfig(client_id="nemo-helix-workload", token_exchange=True),
+        )
 
 
 def test_token_exchange_rejects_subject_token_without_subject(
@@ -924,16 +1181,17 @@ def test_opaque_docker_proof_token_with_missing_row_returns_invalid_request(clie
     assert response.json()["error"] == "invalid_request"
 
 
-@pytest.mark.parametrize("workload_kind", [None, "job"])
+@pytest.mark.parametrize(("workload_kind", "job_uid"), [(None, "immutable-job-id"), ("job", None)])
 def test_opaque_docker_proof_token_mints_delegated_access_token(
     workload_kind: str | None,
+    job_uid: str | None,
     client: TestClient,
     exchange_config: AuthConfig,
     exchange_service: exchange.WorkloadTokenExchangeService,
     entity_client: _FakeEntityClient,
 ) -> None:
     subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
-    delegation = _delegation_entity(opaque_subject_token_hash=token_hash, workload_kind=workload_kind)
+    delegation = _delegation_entity(opaque_subject_token_hash=token_hash, workload_kind=workload_kind, job_uid=job_uid)
     entity_client.entities[delegation.name] = delegation
 
     response = client.post(
@@ -943,7 +1201,10 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
 
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
-    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
     assert claims["sub"] == "creator@example.com"
     assert claims["groups"] == "workspace-editors"
     # The job actor needs its own grant; submitter roles must not leak into act.
@@ -951,6 +1212,10 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
+    # OpenShell uses the same proof with no immutable Job ID in its delegation record.
+    assert claims.get("nhx_workload_job_id") == delegation.job_uid
+    assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
+    assert not {"nhx_workload_job", "nhx_workload_workspace"} & claims.keys()
 
 
 def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
@@ -964,7 +1229,7 @@ def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
         principal_id="service:evals",
         principal_on_behalf_of="creator@example.com",
         # A stored grant can't supply Auth's namespace or the reserved jobs one.
-        service_attributes={"evals": grant, "jobs": {"build": "forged"}, "auth": {"delegation_id": "forged"}},
+        service_attributes={"evals": grant, "jobs": {"workspace": "forged"}, "auth": {"delegation_id": "forged"}},
     )
     subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
     delegation = _delegation_entity(opaque_subject_token_hash=token_hash, auth_context=auth_context)
@@ -978,7 +1243,11 @@ def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert claims["sub"] == "creator@example.com"
-    assert claims["nhx_service_attributes"] == {"evals": grant, "auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "evals": grant,
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
 
 
 def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_row(
@@ -1001,6 +1270,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+    assert not [claim for claim in claims if claim.startswith("nhx_workload_")]  # not a Job
 
 
 def test_a_deployment_token_carries_no_grant_its_record_holds(
@@ -1059,9 +1329,15 @@ def test_retry_jwt_references_new_grant_and_old_proof_is_rejected(
         )
         assert refreshed.status_code == 200
         claims = _decode_access_token(refreshed.json()["access_token"], exchange_config, exchange_service)
-        assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": current.id}}
+        assert claims["nhx_service_attributes"] == {
+            "auth": {"delegation_id": current.id},
+            "jobs": {"workspace": current.workload_workspace},
+        }
     old_claims = _decode_access_token(old_jwt, exchange_config, exchange_service)
-    assert old_claims["nhx_service_attributes"] == {"auth": {"delegation_id": old.id}}
+    assert old_claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": old.id},
+        "jobs": {"workspace": old.workload_workspace},
+    }
 
 
 def test_opaque_docker_proof_token_requires_private_subject_token_type(
@@ -1197,10 +1473,14 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert response.status_code == 200
     claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
     assert entity_client.get_calls == [delegation.name]
-    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+    assert claims["nhx_service_attributes"] == {
+        "auth": {"delegation_id": delegation.id},
+        "jobs": {"workspace": delegation.workload_workspace},
+    }
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
-    assert claims["nhx_workload_job_uid"] == delegation.job_uid
+    assert claims["nhx_workload_job_id"] == delegation.job_uid
+    assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
     assert claims["nhx_workload_workspace"] == delegation.workload_workspace
     assert claims["nhx_subject_account_id"] == creator.account_id
     resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))
@@ -1250,6 +1530,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
     }
     assert "nhx_workload_job" not in claims
     assert "nhx_workload_workspace" not in claims
+    assert "nhx_workload_attempt_id" not in claims
 
 
 def test_kubernetes_reference_lookup_retries_missing_row_without_waiting(
@@ -1852,6 +2133,18 @@ def test_jwt_subject_token_decoder_requires_explicit_workload_subject_issuers(
 
     with pytest.raises(exchange.jwt.InvalidIssuerError):
         asyncio.run(exchange_service.decode_jwt_subject_token(exchange_config, subject_token))
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "authority"),
+    [("fd00:10:96::1", "8443", "[fd00:10:96::1]"), ("[fd00:10:96::1]", "443", "[fd00:10:96::1]")],
+)
+def test_kubernetes_api_url_preserves_address_authority(
+    monkeypatch: pytest.MonkeyPatch, host: str, authority: str, port: str
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", host)
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", port)
+    assert exchange._kubernetes_api_url() == f"https://{authority}:{port}"
 
 
 KubernetesResponses = dict[str, tuple[int, dict[str, Any]]]

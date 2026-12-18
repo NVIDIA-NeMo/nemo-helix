@@ -5,6 +5,7 @@ import { DownloadEvaluationLogsButton } from '@nemo/common/src/components/button
 import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
@@ -21,7 +22,7 @@ import type { EvaluateJob } from '@nemo/sdk/generated/evals/schema';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { Banner, Button, Flex, Panel, Stack, Text } from '@nvidia/foundations-react-core';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
 import { ButtonLaunchEvaluation } from '@studio/components/evaluation/ButtonLaunchEvaluation';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
@@ -29,7 +30,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getFilesetRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface DetailsPanelProps {
   evaluationJob?: EvaluateJob;
@@ -49,7 +50,9 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   };
 
   const handleCancelJob = async () => {
-    if (!evaluationJob?.name) return;
+    if (!evaluationJob?.name) {
+      return;
+    }
 
     await cancelJob({ workspace, name: evaluationJob.name });
     toast.success('Job cancellation requested');
@@ -70,7 +73,7 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   // never on a status change — so the run's length comes from the evaluation it published under.
   // That same evaluation names the Experiment(s) the run belongs to, so it is fetched whatever the
   // status; only the duration waits for a terminal one.
-  const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(evaluationJob?.spec.publication?.intake);
   const { data: evaluation, refetch: refetchEvaluation } = useGetEvaluation(
     workspace,
     publishedEvaluation ?? '',

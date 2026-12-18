@@ -34,6 +34,15 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   const toast = useToast();
   const [loadStatus, setLoadStatus] = useState<AssistantChatLoadStatus>('idle');
   const requestedSessionIdRef = useRef<string | null>(null);
+  // A provider that has unmounted must not publish a late restore into the workspace-scoped
+  // storage its successor now owns. Re-arms on remount so StrictMode's double effect is harmless.
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const handleSessionIdChange = useCallback(
     (nextSessionId: string | null) => {
@@ -47,23 +56,55 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   const chat = useAssistantChatRuntime({
     onError: handleError,
     onSessionIdChange: handleSessionIdChange,
-    studioPathname: `${location.pathname}${location.search}`,
+    // Path only: query values can carry data the assistant doesn't need and shouldn't be sent.
+    studioPathname: location.pathname,
     workspace,
   });
-  const { handleReset, loadSession: applySession, sessionId } = chat;
+  const {
+    handleReset,
+    hasActiveRun,
+    isRunning,
+    loadSession: applySession,
+    sessionId,
+    studioNavigationRequest,
+  } = chat;
+  // The prompt is already in the thread while the user picks between guided navigation and
+  // chat, but isRunning stays false until that decision returns.
+  const hasActiveSend = isRunning || studioNavigationRequest != null;
+
+  // A send takes over from a restore still in flight. Otherwise the restore's late history
+  // response would replace the thread and abort the run the user just started.
+  useEffect(() => {
+    if (!hasActiveSend) {
+      return;
+    }
+    requestedSessionIdRef.current = null;
+    setLoadStatus((status) => (status === 'loading' ? 'idle' : status));
+  }, [hasActiveSend]);
 
   const loadSession = useCallback(
     async (nextSessionId: string, forgetIfMissing = false) => {
       const trimmedSessionId = nextSessionId.trim();
-      if (!trimmedSessionId || trimmedSessionId === sessionId) return;
+      if (!trimmedSessionId || trimmedSessionId === sessionId) {
+        return;
+      }
 
       requestedSessionIdRef.current = trimmedSessionId;
       setLoadStatus('loading');
 
       try {
         const history = await getAssistantSessionHistory(trimmedSessionId, workspace);
-        // Ignore a stale fetch if a newer session was requested meanwhile.
-        if (requestedSessionIdRef.current !== trimmedSessionId) return;
+        // Ignore a stale fetch if a newer session was requested meanwhile, or we've unmounted.
+        if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
+          return;
+        }
+        // A send claims the thread synchronously, before isRunning or the navigation request
+        // render. Yield to it here so this restore can't replace the thread and cancel it.
+        if (hasActiveRun()) {
+          requestedSessionIdRef.current = null;
+          setLoadStatus('idle');
+          return;
+        }
 
         applySession({
           artifacts: history.chat_artifacts,
@@ -72,10 +113,21 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         });
         setLoadStatus('idle');
       } catch (error: unknown) {
-        if (requestedSessionIdRef.current !== trimmedSessionId) return;
+        if (!isMountedRef.current || requestedSessionIdRef.current !== trimmedSessionId) {
+          return;
+        }
+        if (hasActiveRun()) {
+          requestedSessionIdRef.current = null;
+          setLoadStatus('idle');
+          return;
+        }
         if (forgetIfMissing && error instanceof AssistantSessionNotFoundError) {
           requestedSessionIdRef.current = null;
-          writeStoredActiveSessionId(workspace, null);
+          // A send may have stored a different active session while this restore was in
+          // flight; only forget the pointer if it is still the session that failed to load.
+          if (readStoredActiveSessionId(workspace) === trimmedSessionId) {
+            writeStoredActiveSessionId(workspace, null);
+          }
           setLoadStatus('idle');
           return;
         }
@@ -85,13 +137,14 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         );
       }
     },
-    [applySession, sessionId, toast, workspace]
+    [applySession, hasActiveRun, sessionId, toast, workspace]
   );
 
   // Starting a new chat must cancel any in-flight session load, otherwise a
   // late history response would rehydrate the previous session over the reset.
   const startNewChat = useCallback(() => {
     requestedSessionIdRef.current = null;
+    setLoadStatus('idle');
     handleReset();
   }, [handleReset]);
 
@@ -99,15 +152,22 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   // (and full chat) reflect it after a hard refresh on any workspace page.
   const hasHydratedRef = useRef(false);
   useEffect(() => {
-    if (hasHydratedRef.current) return;
+    if (hasHydratedRef.current) {
+      return;
+    }
     hasHydratedRef.current = true;
 
     const storedSessionId = readStoredActiveSessionId(workspace);
-    if (storedSessionId) void loadSession(storedSessionId, true);
+    if (storedSessionId) {
+      void loadSession(storedSessionId, true);
+    }
   }, [loadSession, workspace]);
 
+  // The composer's Reset button calls chat.handleReset directly. Hand consumers a reset that also
+  // cancels a pending restore, so it behaves like New chat and the old conversation can't
+  // reappear after it.
   const value = useMemo(
-    () => ({ chat, loadStatus, loadSession, startNewChat }),
+    () => ({ chat: { ...chat, handleReset: startNewChat }, loadStatus, loadSession, startNewChat }),
     [chat, loadSession, loadStatus, startNewChat]
   );
 

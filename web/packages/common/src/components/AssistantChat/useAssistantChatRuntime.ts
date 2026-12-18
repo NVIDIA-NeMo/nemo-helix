@@ -12,6 +12,7 @@ import {
 import {
   computeCompletionMetrics,
   getReasoningDelta,
+  getStepDelta,
   getUsageCompletionTokens,
 } from '@nemo/common/src/components/AssistantChat/completionMetrics';
 import { appendCompletionDeltaParts } from '@nemo/common/src/components/AssistantChat/completionSections';
@@ -39,6 +40,7 @@ import {
   getUserMessageContent,
 } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
+import { getStepArtifact } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -54,25 +56,39 @@ const getMessageContent = (
   ...images,
 ];
 
-/** Reasoning alone isn't an answer: a reply needs text, a tool call, or an image. */
+/** Reasoning or agent steps alone aren't an answer: a reply needs text, a tool call, or an image. */
 const hasAnswer = (
   parts: readonly ThreadAssistantMessagePart[],
   images: readonly ImagePart[]
 ): boolean =>
   images.length > 0 ||
-  parts.some((part) => part.type === 'tool-call' || (part.type === 'text' && part.text.trim()));
+  parts.some(
+    (part) =>
+      (part.type === 'tool-call' && !getStepArtifact(part.artifact).stepKind) ||
+      (part.type === 'text' && part.text.trim())
+  );
 
 const getFinishedStatus = (
   aborted: boolean,
   finishReason: string | null | undefined,
   answered: boolean
 ): MessageStatus => {
-  if (aborted) return CANCELLED_STATUS;
-  if (finishReason === 'length') return TRUNCATED_STATUS;
-  if (finishReason === 'content_filter') return CONTENT_FILTERED_STATUS;
+  if (aborted) {
+    return CANCELLED_STATUS;
+  }
+  if (finishReason === 'length') {
+    return TRUNCATED_STATUS;
+  }
+  if (finishReason === 'content_filter') {
+    return CONTENT_FILTERED_STATUS;
+  }
   // OpenAI-compatible servers always close with a finish_reason; without one the stream was cut.
-  if (!finishReason) return ENDED_EARLY_STATUS;
-  if (!answered) return EMPTY_REPLY_STATUS;
+  if (!finishReason) {
+    return ENDED_EARLY_STATUS;
+  }
+  if (!answered) {
+    return EMPTY_REPLY_STATUS;
+  }
   return COMPLETE_STATUS;
 };
 
@@ -148,7 +164,9 @@ export const useAssistantChatRuntime = ({
 
   const runCompletion = useCallback(
     async (conversationMessages: readonly ThreadMessageLike[]) => {
-      if (disabled) return;
+      if (disabled) {
+        return;
+      }
 
       abortRef.current?.abort();
       const runController = new AbortController();
@@ -205,9 +223,13 @@ export const useAssistantChatRuntime = ({
           runController.signal.addEventListener('abort', () => streamController.abort(), {
             once: true,
           });
-          if (runController.signal.aborted) streamController.abort();
+          if (runController.signal.aborted) {
+            streamController.abort();
+          }
           for await (const chunk of result) {
-            if (runController.signal.aborted || !isCurrentRun()) break;
+            if (runController.signal.aborted || !isCurrentRun()) {
+              break;
+            }
             responseModel ??= chunk.model || undefined;
             usageTokens = getUsageCompletionTokens(chunk) ?? usageTokens;
             finishReason = chunk.choices[0]?.finish_reason ?? finishReason;
@@ -215,13 +237,29 @@ export const useAssistantChatRuntime = ({
             const reasoningDelta = getReasoningDelta(chunk);
             const toolCalls = chunk.choices[0]?.delta.tool_calls ?? [];
             const images = getCompletionImages(chunk);
-            if (!reasoningDelta && !delta && !toolCalls.length && !images.length) continue;
+            const step = getStepDelta(chunk);
+            if (step) {
+              responseParts = appendCompletionDeltaParts(responseParts, { step });
+              updateAssistantMessage(
+                assistantMessage.id!,
+                responseParts,
+                responseImages,
+                RUNNING_STATUS
+              );
+            }
+            if (!reasoningDelta && !delta && !toolCalls.length && !images.length) {
+              continue;
+            }
 
-            if (firstTokenMs === 0) firstTokenMs = Math.round(performance.now() - startMs);
+            if (firstTokenMs === 0) {
+              firstTokenMs = Math.round(performance.now() - startMs);
+            }
             generatedChunkCount += 1;
             reasoningChars += reasoningDelta.length;
             if (delta || images.length > 0) {
-              if (ttftMs === 0) ttftMs = Math.round(performance.now() - startMs);
+              if (ttftMs === 0) {
+                ttftMs = Math.round(performance.now() - startMs);
+              }
               responseText += delta;
               responseImages.push(...images);
               chunkCount += 1;
@@ -348,7 +386,9 @@ export const useAssistantChatRuntime = ({
   const handleNewMessage = useCallback(
     async (message: AppendMessage) => {
       const content = getUserMessageContent(message);
-      if (content.length === 0) return;
+      if (content.length === 0) {
+        return;
+      }
 
       const userMessage = appendMessageToThreadMessage({ ...message, content });
       const nextMessages = [...messagesRef.current, userMessage];
@@ -377,7 +417,9 @@ export const useAssistantChatRuntime = ({
       const previousMessages =
         sourceIndex === -1 ? messagesRef.current : messagesRef.current.slice(0, sourceIndex);
       const content = getUserMessageContent(message);
-      if (content.length === 0) return;
+      if (content.length === 0) {
+        return;
+      }
 
       const nextMessages = [
         ...previousMessages,
@@ -415,11 +457,17 @@ export const useAssistantChatRuntime = ({
   // broadcast it sees on first render. Subsequent changes fire.
   const broadcastSeenSeqRef = useRef<number | undefined>(broadcast?.seq);
   useEffect(() => {
-    if (!broadcast) return;
-    if (broadcast.seq === broadcastSeenSeqRef.current) return;
+    if (!broadcast) {
+      return;
+    }
+    if (broadcast.seq === broadcastSeenSeqRef.current) {
+      return;
+    }
     broadcastSeenSeqRef.current = broadcast.seq;
     const text = broadcast.text.trim();
-    if (!text || disabled) return;
+    if (!text || disabled) {
+      return;
+    }
     const synthetic: AppendMessage = {
       role: 'user',
       content: [{ type: 'text', text }],
@@ -430,8 +478,12 @@ export const useAssistantChatRuntime = ({
   // External cancel — same sequence pattern.
   const stopSeenCountRef = useRef<number | undefined>(stopCount);
   useEffect(() => {
-    if (stopCount === undefined) return;
-    if (stopCount === stopSeenCountRef.current) return;
+    if (stopCount === undefined) {
+      return;
+    }
+    if (stopCount === stopSeenCountRef.current) {
+      return;
+    }
     stopSeenCountRef.current = stopCount;
     void handleCancel();
   }, [stopCount, handleCancel]);

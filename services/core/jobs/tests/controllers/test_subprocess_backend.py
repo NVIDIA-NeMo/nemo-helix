@@ -92,7 +92,16 @@ def test_schedule_starts_process_and_stages_environment(
     mock_jobs_client.update_attempt_step_task.assert_called()
 
 
-@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NHX_PRINCIPAL",
+        "NEMO_JOB_SECRETS",
+        NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR,
+    ],
+)
 def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, name
 ):
@@ -1110,9 +1119,9 @@ def test_reclaim_removes_job_storage_and_tolerates_a_missing_directory(
     job_dir = backend._root_dir / "default" / "train-llama"
     (job_dir / "checkpoints").mkdir(parents=True)
 
-    assert backend.reclaim_persistent_storage("default", "train-llama") is True
+    assert backend.reclaim_persistent_storage("default", "train-llama", job_id="platform-job-owner") is True
     assert not job_dir.exists()
-    assert backend.reclaim_persistent_storage("default", "train-llama") is True
+    assert backend.reclaim_persistent_storage("default", "train-llama", job_id="platform-job-owner") is True
 
 
 def test_reclaim_raises_when_storage_cannot_be_removed(mock_nemo_client, tmp_path, mock_platform_config):
@@ -1122,7 +1131,7 @@ def test_reclaim_raises_when_storage_cannot_be_removed(mock_nemo_client, tmp_pat
         patch("nhx.core.jobs.controllers.backends.subprocess.rmtree", side_effect=PermissionError),
         pytest.raises(PermissionError),
     ):
-        backend.reclaim_persistent_storage("default", "train-llama")
+        backend.reclaim_persistent_storage("default", "train-llama", job_id="platform-job-owner")
 
 
 def test_cleanup_reads_step_from_registered_attempt(
@@ -1154,6 +1163,8 @@ def _auth_metadata(tmp_path, *, exited: bool = False, refreshed_ago: float = 0.0
         task_auth_env={"NHX_PRINCIPAL": '{"id": "creator"}'},
         task_auth_token_file=tmp_path / ".nhx-access-token",
         task_auth_service_attributes={"evals": {"build": "b-1"}},
+        task_auth_job_id="id-1",
+        task_auth_attempt_id="att-2",
         task_auth_refreshed_at=time.monotonic() - refreshed_ago,
     )
 
@@ -1187,6 +1198,8 @@ def test_refresh_task_auth_rotates_token_only_for_running_processes_past_half_tt
             metadata.task_auth_token_file,
             metadata.task_auth_service_attributes,
             task_id=metadata.task_id,
+            job_id="id-1",
+            attempt_id="att-2",
         )
         assert time.monotonic() - metadata.task_auth_refreshed_at < 5
 
@@ -1203,10 +1216,12 @@ def test_refresh_task_auth_keeps_old_token_and_retries_after_a_failure(
         patch(
             "nhx.core.jobs.controllers.backends.subprocess.refresh_subprocess_task_auth",
             side_effect=RuntimeError("signing key unavailable"),
-        ),
+        ) as refresh,
     ):
         backend._refresh_task_auth(metadata)
 
+    # The refresh itself failed, not the read of the metadata before it.
+    refresh.assert_called_once()
     assert metadata.task_auth_refreshed_at == stale_marker
 
 
@@ -1217,10 +1232,13 @@ def test_refresh_task_auth_retries_when_no_token_could_be_minted(mock_nemo_clien
 
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess.task_access_token_refresh_interval", return_value=150),
-        patch("nhx.core.jobs.controllers.backends.subprocess.refresh_subprocess_task_auth", return_value=False),
+        patch(
+            "nhx.core.jobs.controllers.backends.subprocess.refresh_subprocess_task_auth", return_value=False
+        ) as refresh,
     ):
         backend._refresh_task_auth(metadata)
 
+    refresh.assert_called_once()
     assert metadata.task_auth_refreshed_at == stale_marker
 
 
@@ -1312,10 +1330,24 @@ def test_task_token_file_removal_is_retried_after_a_failure(mock_nemo_client, tm
 
 
 def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_file_name: str = ".nhx-access-token"):
-    def _inject(env: dict[str, str], token_file: Path, service_attributes, *, task_id: str) -> dict[str, str]:
+    def _inject(
+        env: dict[str, str],
+        token_file: Path,
+        service_attributes,
+        *,
+        task_id: str,
+        job_id: str | None,
+        attempt_id: str | None,
+    ) -> dict[str, str]:
+        # The Job and attempt come from the step, never from the env the step's environment can set.
+        assert (job_id, attempt_id) == (step.job_id, str(step.attempt_id))
         assert token_file.name == token_file_name
         assert token_file.parent.parent.name == task_id
-        assert service_attributes == (step.auth_context.service_attributes if step.auth_context else {})
+        granted = step.auth_context.service_attributes if step.auth_context else {}
+        assert service_attributes == {
+            **granted,
+            "secrets": {"readable": step.step_spec.secret_ids},
+        }
         token_file.write_text("minted-token", encoding="utf-8")
         env["NHX_ACCESS_TOKEN_FILE"] = str(token_file)
         env["NHX_PRINCIPAL"] = '{"id": "creator"}'
@@ -1333,6 +1365,8 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     step.auth_context = AuthContext(
         principal_id="service:evals", principal_on_behalf_of="creator", service_attributes={"evals": {"build": "b-1"}}
     )
+    step.step_spec.secret_refs = ["team/shared"]
+    step.step_spec.secret_ids = {"team/shared": "secret-shared"}
 
     _schedule_with_delegated_token(backend, step)
     # A later change to the step's context must not reach the grant every refresh signs.
@@ -1345,7 +1379,53 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_token_file is not None
     assert metadata.task_auth_token_file.read_text(encoding="utf-8") == "minted-token"
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
-    assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
+    assert metadata.task_auth_service_attributes == {
+        "evals": {"build": "b-1"},
+        "secrets": {"readable": {"team/shared": "secret-shared"}},
+    }
+    assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (step.job_id, str(step.attempt_id))
+
+
+def test_schedule_signs_the_steps_job_not_one_its_environment_names(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "exit 0"])
+    step.step_spec.environment = [
+        HelixJobEnvironmentVariable(name="NEMO_JOB_UID", value="id-other"),
+        HelixJobEnvironmentVariable(name="NEMO_JOB_ATTEMPT_ID", value="att-other"),
+    ]
+
+    _schedule_with_delegated_token(backend, step)
+
+    metadata = backend._process_registry.get(
+        SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
+    )
+    assert metadata is not None
+    metadata.process.wait(timeout=5)
+    assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (
+        "platform-job-test-uid",
+        "test-job-attempt-id",
+    )
+
+
+def test_schedule_names_no_job_for_a_step_without_a_job_id(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "exit 0"])
+    step.job_id = None
+
+    _schedule_with_delegated_token(backend, step)
+
+    metadata = backend._process_registry.get(
+        SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
+    )
+    assert metadata is not None
+    metadata.process.wait(timeout=5)
+    # Still a token, for the grant; the issuer signs neither claim without the Job.
+    assert metadata.task_auth_token_file is not None
+    assert metadata.task_auth_job_id is None
 
 
 def test_sync_rotates_the_token_of_a_running_process(
@@ -1375,4 +1455,6 @@ def test_sync_rotates_the_token_of_a_running_process(
         metadata.task_auth_token_file,
         metadata.task_auth_service_attributes,
         task_id=metadata.task_id,
+        job_id=step.job_id,
+        attempt_id=str(step.attempt_id),
     )

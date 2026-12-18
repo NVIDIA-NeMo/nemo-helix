@@ -9,11 +9,12 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { ElapsedTime } from '@nemo/common/src/components/ElapsedTime';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { getDataViewEmptyStateVariant } from '@nemo/common/src/components/EntityEmptyState/getDataViewEmptyStateVariant';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { utcToLocalDate } from '@nemo/common/src/utils/date';
 import { Trash } from '@nemo/icons/icons';
@@ -41,7 +42,7 @@ import {
 } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface AgentEvalTableRow {
   id: string;
@@ -72,20 +73,26 @@ const totalTokens = ({ evaluation, job }: AgentEvalTableRow): number | undefined
   evaluation?.tokens?.sum ?? job?.totalTokens;
 
 const meanTokens = ({ evaluation, job }: AgentEvalTableRow): number | undefined => {
-  if (evaluation?.tokens?.mean != null) return evaluation.tokens.mean;
+  if (evaluation?.tokens?.mean != null) {
+    return evaluation.tokens.mean;
+  }
   const cases = job?.outcome?.total;
   return job?.totalTokens != null && cases ? job.totalTokens / cases : undefined;
 };
 
 const preferredJob = (a: EvalJobRow, b: EvalJobRow): EvalJobRow => {
-  if (isTerminalJob(a) !== isTerminalJob(b)) return isTerminalJob(a) ? b : a;
+  if (isTerminalJob(a) !== isTerminalJob(b)) {
+    return isTerminalJob(a) ? b : a;
+  }
   return timestampMs(b.created_at) >= timestampMs(a.created_at) ? b : a;
 };
 
 const mergeRows = (evaluations: AgentEvaluationRow[], jobs: EvalJobRow[]): AgentEvalTableRow[] => {
   const jobByEvaluation: Record<string, EvalJobRow> = {};
   for (const job of jobs) {
-    if (!job.evaluationName) continue;
+    if (!job.evaluationName) {
+      continue;
+    }
     const claimed = jobByEvaluation[job.evaluationName];
     jobByEvaluation[job.evaluationName] = claimed ? preferredJob(claimed, job) : job;
   }
@@ -97,7 +104,9 @@ const mergeRows = (evaluations: AgentEvaluationRow[], jobs: EvalJobRow[]): Agent
     job: jobByEvaluation[evaluation.name] ?? null,
   }));
   for (const job of jobs) {
-    if (job.evaluationName && published.has(job.evaluationName)) continue;
+    if (job.evaluationName && published.has(job.evaluationName)) {
+      continue;
+    }
     rows.push({ id: `job:${job.id}`, evaluation: null, job });
   }
 
@@ -149,7 +158,7 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
   jobs,
 }) => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: AgentEvalTableRow) => destinationFor(row));
   const queryClient = useQueryClient();
   const dataViewState = useStudioDataViewState();
   const [deleteRows, setDeleteRows] = useState<AgentEvaluationRow[]>([]);
@@ -218,7 +227,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           cell: ({ row }) => {
             const { evaluation } = row.original;
             const name = evaluation ? primaryExperimentName(evaluation) : undefined;
-            if (!name) return <Text>—</Text>;
+            if (!name) {
+              return <Text>—</Text>;
+            }
             return (
               <Link
                 to={getExperimentDetailRoute(workspace, name)}
@@ -265,7 +276,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           cell: ({ row }) => {
             const { evaluation } = row.original;
             const scores = evaluation ? evaluatorScores(evaluation) : [];
-            if (scores.length === 0) return <Text>—</Text>;
+            if (scores.length === 0) {
+              return <Text>—</Text>;
+            }
             // The cell is a fixed height, so past a couple of chips the rest would be clipped
             // without a trace. Fold the remainder into one chip whose tooltip lists them; the
             // full comparison lives on the experiment page.
@@ -358,7 +371,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           header: 'Job',
           cell: ({ row }) => {
             const { job } = row.original;
-            if (!job) return <Text>—</Text>;
+            if (!job) {
+              return <Text>—</Text>;
+            }
             return (
               <Link
                 to={getWorkspaceJobDetailRoute(workspace, job.name)}
@@ -409,10 +424,7 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
       <StudioDataView<AgentEvalTableRow>
         dataViewState={dataViewState}
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) => {
-          const destination = destinationFor(row);
-          if (destination) openRow(event, destination);
-        }}
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"

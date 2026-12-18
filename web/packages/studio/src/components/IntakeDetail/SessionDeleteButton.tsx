@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { useToast } from '@nemo/common/src/providers/toast/useToast';
+import {
+  deleteSession,
+  useGetSessionDeletionPermission,
+} from '@nemo/sdk/generated/platform/sessions';
+import { Button, Stack, Text } from '@nvidia/foundations-react-core';
+import { invalidateSessionDeletion } from '@studio/api/intake/invalidateSessionDeletion';
+import { getIntakeTracesRoute } from '@studio/routes/utils';
+import { useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
+import { useState } from 'react';
+import { useNavigate } from 'react-router';
+
+const SESSION_DELETION_DESCRIPTION =
+  'Delete ALL current traces and spans in this session, including sibling traces of the selected trace.';
+
+const DELETION_ERROR_GUIDANCE: Record<number, string> = {
+  403: 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).',
+  409: 'Deletion is blocked by an evaluation association or conflicting trace-index ownership.',
+  503: 'Cleanup may be incomplete. Retry with this same workspace and session, even if the session can no longer be loaded.',
+};
+
+interface SessionDeleteButtonProps {
+  workspace: string;
+  sessionId: string;
+  agentName?: string;
+}
+
+export const SessionDeleteButton = ({
+  workspace,
+  sessionId,
+  agentName,
+}: SessionDeleteButtonProps) => {
+  const [open, setOpen] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const toast = useToast();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const { data: permission } = useGetSessionDeletionPermission(workspace, sessionId, {
+    query: { retry: false },
+  });
+
+  if (!permission?.allowed) {
+    return null;
+  }
+
+  return (
+    <Stack gap="density-sm" className="max-w-sm">
+      <Button kind="secondary" color="danger" onClick={() => setOpen(true)}>
+        {failure ? 'Retry session telemetry deletion' : 'Delete session telemetry'}
+      </Button>
+      {failure && <Text role="alert">{failure}</Text>}
+      <DeleteConfirmationModal
+        open={open}
+        onClose={() => setOpen(false)}
+        entity="session telemetry"
+        ids={[sessionId]}
+        description={SESSION_DELETION_DESCRIPTION}
+        suppressResultToasts
+        onDelete={async () => {
+          setFailure(undefined);
+          try {
+            await deleteSession(workspace, sessionId);
+            toast.success('Session telemetry deleted.');
+          } catch (error) {
+            const status = isAxiosError(error) ? error.response?.status : undefined;
+            if (status !== 404) {
+              const guidance =
+                (status === undefined ? undefined : DELETION_ERROR_GUIDANCE[status]) ??
+                'Deletion failed. You can retry with this same workspace and session.';
+              setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
+              return false;
+            }
+            toast.success('Session is missing or already removed.');
+          }
+          await invalidateSessionDeletion(client, workspace);
+          navigate(getIntakeTracesRoute(workspace, { agentName }), { replace: true });
+          return true;
+        }}
+      />
+    </Stack>
+  );
+};

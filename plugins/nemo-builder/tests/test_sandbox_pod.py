@@ -33,6 +33,8 @@ from nemo_builder_plugin.steps import (
     SandboxSpec,
     WorkLayout,
 )
+from urllib3 import HTTPConnectionPool
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 
 def _sandbox(**overrides: object) -> SandboxSpec:
@@ -485,6 +487,99 @@ def test_a_dead_sandbox_reports_why_it_died(monkeypatch: pytest.MonkeyPatch, cap
     assert "no result recorded (sandbox phase Failed: sandbox OOMKilled (exit 137))" in caplog.text
 
 
+class TestAwaitPod:
+    """A watch the API server closes early is opened again: only the deadline ends the wait."""
+
+    NAME = "nhx-sbx-abc-g0"
+
+    @staticmethod
+    def _event(phase: str) -> dict[str, object]:
+        return {"object": k8s.V1Pod(status=k8s.V1PodStatus(phase=phase))}
+
+    def _await(
+        self, monkeypatch: pytest.MonkeyPatch, streams: list[list[dict[str, object]] | Exception]
+    ) -> tuple[str, list[int], _Clock]:
+        """Await the pod through watches that each yield one of ``streams`` in turn, advancing the clock a minute each."""
+        clock = _Clock()
+        timeouts: list[int] = []
+        remaining = list(streams)
+
+        class Watch:
+            def stream(
+                self, *args: object, timeout_seconds: int, _request_timeout: tuple[float, float], **kwargs: object
+            ) -> list[dict[str, object]]:
+                timeouts.append(timeout_seconds)
+                # The client gives up on a silent connection soon after the server would have closed it.
+                assert _request_timeout[1] <= timeout_seconds + supervise._WATCH_READ_SLACK_SECONDS
+                assert timeout_seconds <= supervise._WATCH_WINDOW_SECONDS
+                clock.now += 60
+                stream = remaining.pop(0) if remaining else []
+                if isinstance(stream, Exception):
+                    raise stream
+                return stream
+
+            def stop(self) -> None:
+                pass
+
+        monkeypatch.setattr(supervise, "Watch", Watch)
+        monkeypatch.setattr(supervise, "monotonic", clock.monotonic)
+        monkeypatch.setattr(supervise, "sleep", clock.sleep)
+        phase = supervise._await_pod(cast(k8s.CoreV1Api, _Api()), name=self.NAME, namespace="b")
+        return phase, timeouts, clock
+
+    def test_a_watch_that_closes_early_is_opened_again_until_the_sandbox_ends(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        phase, timeouts, _ = self._await(
+            monkeypatch, [[self._event("Pending")], [self._event("Running")], [self._event("Succeeded")]]
+        )
+        assert phase == "Succeeded"
+        assert len(timeouts) == 3
+        assert timeouts == sorted(timeouts, reverse=True), "each watch asks only for the time left"
+
+    @pytest.mark.parametrize(
+        "error", [ApiException(status=410, reason="Gone"), ProtocolError("Connection broken")], ids=["410", "dropped"]
+    )
+    def test_a_watch_that_fails_is_opened_again(self, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+        phase, timeouts, _ = self._await(monkeypatch, [error, [self._event("Failed")]])
+        assert phase == "Failed"
+        assert len(timeouts) == 2
+
+    def test_a_silent_watch_is_noticed_within_minutes_not_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A watch the server keeps open while the pod runs sends nothing, so a dead connection looks the same;
+        each watch is short, so the client's read timeout catches one long before the build's hour is up."""
+        _, timeouts, _ = self._await(monkeypatch, [[self._event("Running")], [self._event("Succeeded")]])
+        assert timeouts[0] <= supervise._WATCH_WINDOW_SECONDS < supervise._POD_TIMEOUT_SECONDS / 4
+
+    @pytest.mark.parametrize("status", [401, 403, 404])
+    def test_a_watch_the_api_server_refuses_is_not_retried(self, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+        with pytest.raises(ApiException):
+            self._await(monkeypatch, [ApiException(status=status, reason="refused"), [self._event("Succeeded")]])
+
+    @pytest.mark.parametrize("status", [410, 429, 500, 503])
+    def test_a_watch_that_fails_for_now_is_opened_again(self, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+        phase, timeouts, _ = self._await(
+            monkeypatch, [ApiException(status=status, reason="later"), [self._event("Failed")]]
+        )
+        assert phase == "Failed"
+        assert len(timeouts) == 2
+
+    def test_a_watch_that_goes_silent_is_opened_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        phase, timeouts, _ = self._await(
+            monkeypatch,
+            [ReadTimeoutError(HTTPConnectionPool("api.test"), "", "read timed out"), [self._event("Succeeded")]],
+        )
+        assert phase == "Succeeded"
+        assert len(timeouts) == 2
+
+    def test_only_the_deadline_ends_the_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        phase, _, clock = self._await(monkeypatch, [])
+        assert phase == "Unknown"
+        assert clock.now >= supervise._POD_TIMEOUT_SECONDS
+
+
 class TestResultParsing:
     def test_reads_per_image_exit_codes_from_the_log(self) -> None:
         log = f"noise\n{RESULT_MARKER} demo-1-0 0\nmore noise\n{RESULT_MARKER} demo-1-1 1\n"
@@ -507,6 +602,11 @@ class TestResultParsing:
     def test_ignores_lines_that_only_look_like_markers(self) -> None:
         log = f"{RESULT_MARKER} demo-1-0 notanumber\n{RESULT_MARKER} oops\n"
         assert _results_from_log(log) == {}
+
+    @pytest.mark.parametrize("code", ["²", "①", "٣"])
+    def test_a_digit_int_cannot_read_is_ignored_rather_than_raised(self, code: str) -> None:
+        log = f"{RESULT_MARKER} demo-1-0 {code}\n{RESULT_MARKER} demo-1-1 0\n"
+        assert _results_from_log(log) == {"demo-1-1": 0}
 
 
 class TestExitCode:

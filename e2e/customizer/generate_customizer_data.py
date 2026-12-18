@@ -6,17 +6,22 @@
 All dataset sources, sizes, and output paths are defined in the manifest. Run via
 ``publish_assets_to_s3.sh`` (off-CI) or directly:
 
-    PYTHONPATH=. uv run --with datasets python e2e/customizer/generate_customizer_data.py
+    PYTHONPATH=. uv run --with datasets python e2e/customizer/generate_customizer_data.py [--only gsm8k ...]
 
 Produces, under the manifest ``generation.output_dir``:
   - prompt_completion/{training,validation}.jsonl   (SQuAD, from squad.outputs)
   - chat_format/{training,validation}.jsonl         (SQuAD, from squad.outputs)
+  - gsm8k_chat/{training,validation}.jsonl          (GSM8K, from gsm8k.outputs; validation from its test split)
   - dpo/{training,validation}.jsonl                 (HelpSteer3, from helpsteer3.outputs)
+
+``--only`` limits generation to the named manifest datasets.
 
 CI never pulls these from Hugging Face; it syncs the generated files from S3.
 """
 
+import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +51,30 @@ def convert_to_chat(example: dict) -> dict:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
             {"role": "assistant", "content": assistant_content},
+        ]
+    }
+
+
+GSM8K_SYSTEM_PROMPT = (
+    "Solve the math problem step by step. "
+    "End with a final line of the form '#### <answer>', where <answer> is only the number."
+)
+# GSM8K reasoning carries calculator annotations such as ``<<48/2=24>>`` that a model should not learn to write.
+_GSM8K_CALCULATOR_ANNOTATION = re.compile(r"<<[^>]*>>")
+
+
+def convert_gsm8k_to_chat(example: dict) -> dict:
+    """The reasoning without calculator annotations, then ``#### <answer>`` with the answer's thousands commas removed.
+
+    The answer is the last number of the assistant turn, which is what the number-check metric compares.
+    """
+    reasoning, _, final = example["answer"].rpartition("####")
+    reasoning = _GSM8K_CALCULATOR_ANNOTATION.sub("", reasoning).strip()
+    return {
+        "messages": [
+            {"role": "system", "content": GSM8K_SYSTEM_PROMPT},
+            {"role": "user", "content": example["question"]},
+            {"role": "assistant", "content": f"{reasoning}\n#### {final.strip().replace(',', '')}"},
         ]
     }
 
@@ -103,6 +132,24 @@ def _generate_squad(output_dir: Path, spec: dict[str, Any], n_train: int, n_val:
         write_jsonl([convert_to_chat(ex) for ex in val_examples], chat_dir / "validation.jsonl")
 
 
+def _generate_gsm8k(output_dir: Path, spec: dict[str, Any], n_train: int, n_val: int, seed: int) -> None:
+    hf_dataset, hf_config = spec["hf_dataset"], spec["hf_config"]
+    print(f"\nLoading {hf_dataset} ({hf_config})...")
+    gsm8k = load_dataset(hf_dataset, hf_config)
+    if not isinstance(gsm8k, DatasetDict):
+        raise ValueError(f"{hf_dataset} does not contain expected splits")
+
+    # GSM8K has no validation split; its test split is the held-out set.
+    train_examples = _select(gsm8k["train"], n_train, seed)
+    val_examples = _select(gsm8k["test"], n_val, seed)
+    print(f"Selected {len(train_examples)} training and {len(val_examples)} validation GSM8K examples")
+
+    for name in spec["outputs"]:
+        out_dir = output_dir / name
+        write_jsonl([convert_gsm8k_to_chat(ex) for ex in train_examples], out_dir / "training.jsonl")
+        write_jsonl([convert_gsm8k_to_chat(ex) for ex in val_examples], out_dir / "validation.jsonl")
+
+
 def _generate_helpsteer3(output_dir: Path, spec: dict[str, Any], n_train: int, n_val: int, seed: int) -> None:
     hf_dataset = spec["hf_dataset"]
     hf_config = spec.get("hf_config")
@@ -128,8 +175,23 @@ def _generate_helpsteer3(output_dir: Path, spec: dict[str, Any], n_train: int, n
     )
 
 
+GENERATORS = {"squad": _generate_squad, "gsm8k": _generate_gsm8k, "helpsteer3": _generate_helpsteer3}
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="DATASET",
+        help="Generate only these manifest datasets; ones built by another script are skipped",
+    )
+    args = parser.parse_args()
+
     manifest = load()
+    unknown = sorted(set(args.only or ()) - set(manifest["datasets"]))
+    if unknown:
+        parser.error(f"not in the manifest: {', '.join(unknown)}")
     cfg = generation_config(manifest)
     n_train, n_val, seed = cfg["training_size"], cfg["validation_size"], cfg["seed"]
     output_dir: Path = cfg["output_dir"]
@@ -139,10 +201,9 @@ def main() -> None:
     print(f"Sizes:    {n_train} train / {n_val} val (seed={seed})")
 
     datasets = manifest["datasets"]
-    if "squad" in datasets:
-        _generate_squad(output_dir, datasets["squad"], n_train, n_val, seed)
-    if "helpsteer3" in datasets:
-        _generate_helpsteer3(output_dir, datasets["helpsteer3"], n_train, n_val, seed)
+    for name, generate in GENERATORS.items():
+        if name in datasets and (args.only is None or name in args.only):
+            generate(output_dir, datasets[name], n_train, n_val, seed)
 
     print("\nDone!")
 

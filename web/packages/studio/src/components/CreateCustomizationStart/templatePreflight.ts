@@ -68,19 +68,25 @@ const retrieveIfPresent = async (workspace: string, name: string) => {
   try {
     return await filesRetrieveFileset(workspace, name);
   } catch (e) {
-    if (isNotFoundError(e)) return null;
+    if (isNotFoundError(e)) {
+      return null;
+    }
     throw e;
   }
 };
 
 /** Reads the first line of a JSONL head, or null when it cannot be read or parsed. */
 const firstRow = (head: ArrayBuffer | null): Record<string, unknown> | null => {
-  if (!head) return null;
+  if (!head) {
+    return null;
+  }
   const text = new TextDecoder().decode(head);
   const newline = text.indexOf('\n');
   // A head that is all one line may have been cut mid-row, so it is not worth parsing.
   const line = newline === -1 ? null : text.slice(0, newline).trim();
-  if (!line) return null;
+  if (!line) {
+    return null;
+  }
   try {
     const parsed: unknown = JSON.parse(line);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
@@ -103,7 +109,9 @@ export const preflightSourceFileset = async (
   hfRepoId: string
 ): Promise<FilesetPreflight> => {
   const existing = await retrieveIfPresent(workspace, name);
-  if (!existing) return { kind: 'absent' };
+  if (!existing) {
+    return { kind: 'absent' };
+  }
 
   const conflict = makeConflict(workspace, name, 'source');
   const { storage } = existing;
@@ -141,7 +149,9 @@ export const preflightConvertedFileset = async ({
   readHead,
 }: ConvertedPreflightArgs): Promise<FilesetPreflight> => {
   const existing = await retrieveIfPresent(workspace, name);
-  if (!existing) return { kind: 'absent' };
+  if (!existing) {
+    return { kind: 'absent' };
+  }
 
   const conflict = makeConflict(workspace, name, 'converted');
 
@@ -204,7 +214,9 @@ export const findAvailableFilesetName = async (
   let candidate = base;
   for (let suffix = 2; suffix <= limit; suffix += 1) {
     candidate = `${base}-${suffix}`;
-    if (!(await retrieveIfPresent(workspace, candidate))) return candidate;
+    if (!(await retrieveIfPresent(workspace, candidate))) {
+      return candidate;
+    }
   }
   return candidate;
 };

@@ -9,8 +9,10 @@ import {
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import {
   type QuickActionItem,
   QuickActionsMenuRoot,
@@ -33,7 +35,7 @@ import type {
   ModelEntitySortField,
   ModelsListModelsParams,
 } from '@nemo/sdk/generated/platform/schema';
-import { Anchor, Button, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { Anchor, Button, Text } from '@nvidia/foundations-react-core';
 import { queryClient } from '@studio/api/queryClient';
 import {
   DEFAULT_CUSTOM_MODELS_FILTER,
@@ -47,17 +49,18 @@ import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModels
 import { FinetuningTypeFilterField } from '@studio/components/dataViews/CustomModelsDataView/FinetuningTypeFilterField';
 import { KindTag } from '@studio/components/dataViews/CustomModelsDataView/KindTag';
 import { BaseModelSearchFilterField } from '@studio/components/FilterFields';
-import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
+import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel/constants';
 import { DELETE_ADAPTER_DESCRIPTION, DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { useCustomizationJobsForModels } from '@studio/hooks/useCustomizationJobsForModels';
 import { useModelDeploymentStatuses } from '@studio/hooks/useModelDeploymentStatuses';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import {
   getNewCustomizationJobRoute,
   getWorkspaceCustomizationJobDetailsRoute,
 } from '@studio/routes/utils';
 import { keepPreviousData } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 type SearchQuery = Record<string, unknown>;
 
@@ -115,6 +118,8 @@ export interface CustomModelsDataViewProps {
   workspace: string;
   placeholderComponent?: React.ReactNode;
   onRowClick?: (model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => void;
+  /** The page a model's row opens; hovering or focusing the row starts loading its code. */
+  getModelHref?: (model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => string;
 }
 
 type ModelTableRow = ModelEntity & {
@@ -126,6 +131,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
   workspace,
   placeholderComponent,
   onRowClick,
+  getModelHref,
 }) => {
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'model'; name: string }
@@ -147,15 +153,15 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
   });
 
   const filterQuery = useMemo(() => {
-    const filterMap = new Map(dataViewState.debouncedColumnFilters.map((f) => [f.id, f.value]));
+    const filterMap = new Map(dataViewState.columnFiltering.state.map((f) => [f.id, f.value]));
     return buildCustomModelsFilter({
-      name: dataViewState.debouncedSearchBar || undefined,
+      name: dataViewState.searchBar.state || undefined,
       base_model: filterMap.get('base_model') as string | undefined,
       finetuning_type: toSelectedFinetuningTypes(filterMap.get('finetuning_type')),
       created_at: filterMap.get('created_at') as DatetimeFilter | undefined,
       updated_at: filterMap.get('updated_at') as DatetimeFilter | undefined,
     });
-  }, [dataViewState.debouncedSearchBar, dataViewState.debouncedColumnFilters]);
+  }, [dataViewState.searchBar.state, dataViewState.columnFiltering.state]);
 
   const {
     data: modelsResponse,
@@ -417,7 +423,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                         label: 'Model details',
                         onSelect: () => {
                           const adapter = adapterMap.get(parentModel.id)?.get(row.name);
-                          onRowClick?.(parentModel, 'model-details', adapter);
+                          onRowClick?.(parentModel, ModelDetailTab.Details, adapter);
                         },
                       },
                       ...jobEntries,
@@ -437,11 +443,11 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                     actions: [
                       {
                         label: 'Model details',
-                        onSelect: () => onRowClick?.(row, 'model-details'),
+                        onSelect: () => onRowClick?.(row, ModelDetailTab.Details),
                       },
                       {
                         label: 'Chat Playground',
-                        onSelect: () => onRowClick?.(row, 'chat-playground'),
+                        onSelect: () => onRowClick?.(row, ModelDetailTab.Chat),
                       },
                       ...jobEntries,
                       ...deployEntries,
@@ -467,7 +473,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
     );
 
   const hasActiveFilters =
-    Boolean(dataViewState.debouncedSearchBar) || dataViewState.debouncedColumnFilters.length > 0;
+    Boolean(dataViewState.searchBar.state) || dataViewState.columnFiltering.state.length > 0;
 
   return (
     <>
@@ -476,20 +482,31 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
         searchField="name"
         makeColumns={makeColumns}
         renderBulkActions={() => (
-          <Tooltip slotContent="Delete functionality is not yet available">
-            <Button kind="tertiary" disabled aria-label="Delete selected models">
+          <DisabledReasonTooltip reason="Delete functionality is not yet available">
+            <Button kind="tertiary" disabled="focusable" aria-label="Delete selected models">
               <Trash /> Delete
             </Button>
-          </Tooltip>
+          </DisabledReasonTooltip>
         )}
         onRowClick={(row: ModelTableRow) => {
           if (row._parentModel) {
             const adapter = adapterMap.get(row._parentModel.id)?.get(row.name);
-            onRowClick?.(row._parentModel, 'model-details', adapter);
+            onRowClick?.(row._parentModel, ModelDetailTab.Details, adapter);
           } else {
-            onRowClick?.(row, 'model-details');
+            onRowClick?.(row, ModelDetailTab.Details);
           }
         }}
+        getRowHref={
+          getModelHref &&
+          ((row: ModelTableRow) =>
+            row._parentModel
+              ? getModelHref(
+                  row._parentModel,
+                  ModelDetailTab.Details,
+                  adapterMap.get(row._parentModel.id)?.get(row.name)
+                )
+              : getModelHref(row, ModelDetailTab.Details))
+        }
         attributes={{
           DataViewSearchBar: {
             placeholder: 'Search Custom Models...',

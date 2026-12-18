@@ -5,11 +5,12 @@
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
+from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.common.observability.context import get_app_ctx
 from nhx.common.platform_endpoint import parse_platform_endpoint
@@ -29,6 +30,7 @@ from .headers import TRUSTED_IDENTITY_HEADERS
 from .models import Principal
 from .permissions import ALL_WORKSPACES
 from .principal_identifier import InvalidPrincipalIdentifier, is_service_principal, parse_principal_identifier
+from .target import match_authorization_target, match_workspace_scoped_route
 from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from .workload_tokens import resolve_workload_access_token, resolve_workload_subject_token
 
@@ -39,8 +41,9 @@ class PrincipalExtractionError(RuntimeError):
     """Raised when principal extraction returns an impossible success state."""
 
 
+_ENTITY_WORKSPACE_PREFIX = "/apis/entities/v2/workspaces/"
 _ENTITY_ROUTE = re.compile(
-    r"/apis/entities/v2/workspaces/(?P<workspace>[A-Za-z0-9@.+_-]+)/entities/[^/]+(?P<item>/[^/]+)?/?"
+    rf"{_ENTITY_WORKSPACE_PREFIX}(?P<workspace>[A-Za-z0-9@.+_-]+)/entities/[^/]+(?P<item>/[^/]+)?/?"
 )
 # Keyed by (HTTP method, whether the path names a single entity). Collection paths
 # (/entities/<type>) create or list; item paths (/entities/<type>/<name>) read, update or delete.
@@ -311,6 +314,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         service_name: Optional[str] = None,
         http_client: Optional[httpx.AsyncClient] = None,
         access_key_lifecycle_http_client: Optional[httpx.AsyncClient] = None,
+        session_bearer: Callable[[Request], Awaitable[str | None]] | None = None,
     ):
         """Initialize the authorization middleware.
 
@@ -325,6 +329,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
                         endpoint transport is created lazily.
         """
         super().__init__(app)
+        self.session_bearer = session_bearer
         self.config: AuthConfig = get_auth_config()
         self.service_name = service_name
         self._client: Optional[httpx.AsyncClient] = http_client
@@ -438,11 +443,17 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
     ) -> Response | None:
         """Call PDP and return an error response, or None when authorized."""
         try:
+            path = request.scope["path"]
+            target = None
+            # Entity Store writes are the only routes that provide a mutation target.
+            if path.startswith(_ENTITY_WORKSPACE_PREFIX) and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                target = match_authorization_target(request)
             result = await auth_client.authorize_request(
                 method=request.method,
-                path=request.url.path,
+                path=path,
                 scopes=scopes,
                 http_client=auth_client.http_client,
+                target=target,
             )
         except httpx.ConnectError as e:
             logger.error(
@@ -588,6 +599,18 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             bearer_token = request_bearer_token(path, headers_dict)
         except MalformedBearerTokenError:
             return JSONResponse(status_code=401, content={"detail": "Invalid bearer token"})
+        # Only protected API routes can use a browser session. Never retry an explicit
+        # credential as a session, including malformed/unsupported authorization schemes.
+        if (
+            self.session_bearer is not None
+            and path.startswith("/apis/")
+            and "authorization" not in headers_dict
+            and "x-api-key" not in headers_dict
+        ):
+            try:
+                bearer_token = await self.session_bearer(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
         if bearer_token is not None:
             return await self._handle_bearer_token_request(request, call_next, bearer_token)
 
@@ -821,6 +844,22 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "Invalid or expired token"})
         return resolved
 
+    async def _authorize_scoped_workspace(self, request: Request, workspace_ids: list[str]) -> str | None:
+        from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
+        from nhx.common.client_factory import get_async_nemo_client
+
+        if not self.config.enabled or not self.service_name:
+            return None
+        workspace = match_workspace_scoped_route(request)
+        if workspace is None:
+            return None
+        try:
+            async with get_async_nemo_client(as_service=self.service_name, internal=True) as client:
+                active = (await AsyncWorkspacesClient.from_client(client).get_workspace(name=workspace)).data()
+        except NotFoundError:
+            return None
+        return active.id if active.id in workspace_ids else None
+
     async def _handle_resolved_bearer_token(
         self,
         request: Request,
@@ -830,6 +869,16 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         token: str | None = None,
     ) -> Response:
         """Authorize a request after a bearer token has produced trusted claims."""
+        resources = resolved.access_key_resources
+        scoped_workspace_id = None
+        if resources is not None:
+            try:
+                scoped_workspace_id = await self._authorize_scoped_workspace(request, resources["workspace"])
+            except (NemoClientError, httpx.HTTPError) as exc:
+                logger.warning("Access key workspace lookup failed (%s)", type(exc).__name__)
+                return JSONResponse(status_code=503, content={"detail": "Access key workspace lookup unavailable"})
+            if scoped_workspace_id is None:
+                return JSONResponse(status_code=403, content={"detail": "Access key workspace restriction"})
         principal = resolved.principal
 
         # Update the observability context with principal info for logging
@@ -870,6 +919,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             resolved_bearer_token=resolved,
             bearer_token=token,
             identity_resolution=identity_resolution,
+            access_key_workspace_id=scoped_workspace_id,
         )
 
         # Extract scopes from token claims

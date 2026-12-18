@@ -5,11 +5,20 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { FilesetSearchableSelect } from '@nemo/common/src/components/FilesetSearchableSelect';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { ModelSelectV2 } from '@nemo/common/src/components/ModelSelectV2/ModelSelectV2';
 import { getEntityReference, getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { FINE_TUNABLE_MODEL_FILTER } from '@nemo/common/src/utils/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Banner, Flex, FormField, Grid, List, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Banner,
+  Flex,
+  FormField,
+  Grid,
+  List,
+  Stack,
+  Text,
+  Button,
+} from '@nvidia/foundations-react-core';
 import {
   datasetProblem,
   type DraftInputs,
@@ -45,7 +54,7 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const baseModelSearch = useModelSearch({
     workspace,
     enabled: isBaseModelOpen,
-    filter: { fileset: true },
+    filter: FINE_TUNABLE_MODEL_FILTER,
   });
 
   // A valid draft replaces the form until Edit; a failed one stays on the form, where
@@ -86,8 +95,12 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const environmentError = pickedEnvironment ? environment.error : null;
 
   const inputs = useMemo<DraftInputs | null>(() => {
-    if (!baseModel || !datasetRef || dataset.isPending || datasetError) return null;
-    if (isEnvironmentLoading || environmentError) return null;
+    if (!baseModel || !datasetRef || dataset.isPending || datasetError) {
+      return null;
+    }
+    if (isEnvironmentLoading || environmentError) {
+      return null;
+    }
     return {
       model: baseModel,
       dataset: {
@@ -148,7 +161,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
   const submitOnModEnter = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      if (!isDraftDisabled) event.currentTarget.closest('form')?.requestSubmit();
+      if (!isDraftDisabled) {
+        event.currentTarget.closest('form')?.requestSubmit();
+      }
     }
   };
 
@@ -199,7 +214,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
               }}
               onOpenChange={(isOpen) => {
                 setIsBaseModelOpen(isOpen);
-                if (!isOpen) baseModelField.onBlur();
+                if (!isOpen) {
+                  baseModelField.onBlur();
+                }
               }}
               disabled={isGenerating}
               placeholder="Choose the model to fine-tune"
@@ -284,7 +301,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
               value={modelField.value ? { model: modelField.value } : null}
               onValueChange={(selection) => modelField.onChange(selection.model)}
               onOpenChange={(isOpen) => {
-                if (!isOpen) modelField.onBlur();
+                if (!isOpen) {
+                  modelField.onBlur();
+                }
               }}
               disabled={isGenerating}
               placeholder="Choose a model"
@@ -312,14 +331,15 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
         ) : null}
 
         <Flex align="center" gap="density-md">
-          <LoadingButton
+          <Button
+            color="brand"
             type="submit"
             kind="secondary"
             loading={isGenerating}
-            disabled={isDraftDisabled}
+            disabled={isDraftDisabled || isGenerating}
           >
             {validation || requestError ? 'Draft again' : 'Draft settings'}
-          </LoadingButton>
+          </Button>
           {status ? (
             <Text kind="body/regular/sm" className="text-secondary" role="status">
               {status}

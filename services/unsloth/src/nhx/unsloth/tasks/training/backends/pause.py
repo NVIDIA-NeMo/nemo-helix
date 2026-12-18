@@ -63,8 +63,11 @@ def newest_complete_checkpoint(checkpoint_dir: Path) -> tuple[Path, int] | None:
     return newest
 
 
-def create_pause_callback(requested: threading.Event) -> Any:
+def create_pause_callback(requested: threading.Event, validate_on_resume: bool = False) -> Any:
     """Build a :class:`~transformers.TrainerCallback` that saves and stops once a pause is requested.
+
+    A validation due at the pause step is skipped, as it could outlast the shutdown grace; the resume
+    runs it (``validate_on_resume``, with ``trainer`` attached).
 
     Import is deferred so this module stays importable without ``transformers``.
     The trainer runs it after its own flow callback, so its settings win.
@@ -75,12 +78,19 @@ def create_pause_callback(requested: threading.Event) -> Any:
         def __init__(self) -> None:
             #: Set once training stopped for the pause. The trainer saves before it stops.
             self.stopped = False
+            self.validation_skipped = False
+
+        def on_train_begin(self, args: Any, state: Any, control: Any, **kwargs: Any) -> None:
+            # The checkpoint and its step are restored by now, so this validates the paused step.
+            if validate_on_resume:
+                self.trainer.evaluate()
 
         def on_step_end(self, args: Any, state: Any, control: Any, **kwargs: Any) -> Any:
             # A pause in the last step loses the race: training finishes and publishes as usual.
             if self.stopped or not requested.is_set() or state.global_step >= state.max_steps:
                 return control
             self.stopped = True
+            self.validation_skipped = control.should_evaluate
             control.should_save = True
             control.should_training_stop = True
             control.should_evaluate = False

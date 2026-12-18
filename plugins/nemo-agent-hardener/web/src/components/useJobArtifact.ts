@@ -50,7 +50,9 @@ export const useJobArtifact = <T>(
       enabled: Boolean(jobName),
       refetchInterval: (query) => {
         const found = query.state.data?.data?.some((result) => result.name === resultName);
-        if (found) return false;
+        if (found) {
+          return false;
+        }
         return terminal && graceExpired ? false : JOB_POLLING_INTERVAL_MS;
       },
     },

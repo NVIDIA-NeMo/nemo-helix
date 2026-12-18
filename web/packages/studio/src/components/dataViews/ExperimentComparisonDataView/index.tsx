@@ -5,7 +5,7 @@ import * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { EM_DASH } from '@nemo/common/src/constants';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { formatEvaluatorScore } from '@nemo/common/src/utils/formatters';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
@@ -78,9 +78,13 @@ interface MetricValueCellProps {
 }
 
 const MetricValueCell: FC<MetricValueCellProps> = ({ value, extremes, format }) => {
-  if (value == null || !Number.isFinite(value)) return <Placeholder />;
+  if (value == null || !Number.isFinite(value)) {
+    return <Placeholder />;
+  }
   const extreme = value === extremes?.best ? 'best' : value === extremes?.worst ? 'worst' : null;
-  if (!extreme) return <Text>{format(value)}</Text>;
+  if (!extreme) {
+    return <Text>{format(value)}</Text>;
+  }
   return (
     <Text
       kind="body/bold/md"
@@ -98,7 +102,9 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
   preloadedEvaluations,
   preloadPending = false,
 }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluationRow) =>
+    getEvaluationDetailRoute(workspace, group.name, row.name)
+  );
   const hasPreloaded = preloadedEvaluations !== undefined;
   const {
     rows: fetchedRows,
@@ -175,7 +181,9 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
           size: 130,
           cell: ({ row }) => {
             const delta = scoreDelta(metric, row.original, baseline);
-            if (delta === undefined) return <Placeholder />;
+            if (delta === undefined) {
+              return <Placeholder />;
+            }
             const { text, tone } = describeDelta(delta, metric.direction);
             return <Text className={DELTA_TONE_CLASS[tone]}>{text}</Text>;
           },
@@ -214,9 +222,7 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
       <StudioDataView
         dataViewState={dataViewState}
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          openRow(event, getEvaluationDetailRoute(workspace, group.name, row.name))
-        }
+        {...rowLinks}
         toolbarSlotStart={
           <MetricSelect
             label="Baseline"

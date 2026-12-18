@@ -41,7 +41,9 @@ export function useHuggingFaceNameDefault(
   }
 
   useEffect(() => {
-    if (source !== SOURCE_HF || nameOwnedByUser) return;
+    if (source !== SOURCE_HF || nameOwnedByUser) {
+      return;
+    }
 
     // Only overwrite once the repo ID yields something; leaves the existing
     // default in place rather than blanking the field while the user is still

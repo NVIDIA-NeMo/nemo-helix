@@ -104,6 +104,13 @@ variable "BAKE_TAG" {
   default = "local"
 }
 
+# Registry tags may be SHAs. The release-branch dispatcher knows the intended
+# stable package version before the image is promoted. Local builds can also
+# use a stable BAKE_TAG without supplying the version twice.
+variable "NHX_PACKAGE_VERSION" {
+  default = ""
+}
+
 # Tag for a published nhx-python-base image. Bake builds that target from
 # NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
@@ -113,14 +120,14 @@ variable "BASE_TAG_PYTHON" {
 
 # Pin for nhx-automodel-base.
 variable "BASE_TAG_AUTOMODEL" {
-  default = "658a648b8d821fbac9236bafad5c177b9af8789e"
+  default = "958640e03ca6cc987f66e19f3c5f7c9316745244"
 }
 
 # Pin for nhx-rl-base (prebuilt-base tag) + the NeMo-RL / NeMo-Gym source the base builds from.
 # Defaults point at the soluwalana/{RL,Gym} forks. If the RL fork's uv.lock and the Gym ref drift,
 # build with UV_SYNC_MODE= to relock.
 variable "BASE_TAG_RL" {
-  default = "658a648b8d821fbac9236bafad5c177b9af8789e"
+  default = "958640e03ca6cc987f66e19f3c5f7c9316745244"
 }
 variable "NEMO_RL_REPO" {
   default = "https://github.com/soluwalana/RL.git"
@@ -134,7 +141,7 @@ variable "NEMO_RL_REPO" {
 # RL pins Gym as a git submodule (-> soluwalana/Gym over https), so Gym rides in with the RL git ADD
 # - no separate Gym pin needed.
 variable "NEMO_RL_REF" {
-  default = "6014fd297b25165b71bb37a34247a19f0dc091d3" # soluwalana/RL nhx/rl-20261110
+  default = "a302cf6df854f69e9eeb770a21942a32e09d4f3c" # soluwalana/RL nhx/rl-20261110
 }
 variable "RL_BASE_CONTEXT" {
   default = ""
@@ -196,9 +203,9 @@ variable "MAGI_ATTENTION_COMMIT" {
   default = "2ed6ff5e2b0807325eff82e29617d7c57c662353"
 }
 
-# nvidia-nvshmem-cu13 that magi-attention-wheel builds against and nhx-automodel-base ships; the
-# wheel's RPATH points at it, so both targets take this one value. Keep in sync with the NVSHMEM
-# pin in Automodel's docker/Dockerfile.
+# nvidia-nvshmem-cu13 that magi-attention-wheel and nhx-automodel-base's DeepEP build against, and
+# that nhx-automodel-base ships; their RPATHs point at it, so both targets take this one value. Keep
+# in sync with the NVSHMEM pin in Automodel's docker/Dockerfile, which its deepep.patch targets.
 variable "NVSHMEM_VERSION" {
   default = "3.6.5"
 }
@@ -738,7 +745,10 @@ target "nhx-workspace" {
     nhx-python-base           = "target:nhx-python-base"
   }
   args = {
-    NHX_BASE = "nhx-python-base"
+    NHX_BASE            = "nhx-python-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }
@@ -751,7 +761,10 @@ target "nhx-gpu-workspace" {
     nhx-gpu-base               = "target:nhx-gpu-base"
   }
   args = {
-    NHX_BASE = "nhx-gpu-base"
+    NHX_BASE            = "nhx-gpu-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }
@@ -1326,20 +1339,6 @@ target "root-golang-base" {
   platforms  = get_platforms()
 }
 
-target "root-golang-base-1-24" {
-  target     = "root-golang-base-1-24"
-  context    = "."
-  dockerfile = "docker/Dockerfile.bake"
-  platforms  = get_platforms()
-}
-
-target "root-golang-base-1-25" {
-  target     = "root-golang-base-1-25"
-  context    = "."
-  dockerfile = "docker/Dockerfile.bake"
-  platforms  = get_platforms()
-}
-
 target "root-golang-artifacts" {
   target     = "root-golang-artifacts"
   context    = "."
@@ -1504,7 +1503,7 @@ target "nhx-unsloth-training" {
 target "nhx-guardrails-callout-test" {
   target = "test"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   cache-from      = maybe_registry_cache_from("nhx-guardrails-callout")
   context         = "services/guardrails/callouts"
@@ -1516,7 +1515,7 @@ target "nhx-guardrails-callout-test" {
 target "nhx-guardrails-callout-docker" {
   target = "docker"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   context    = "services/guardrails/callouts"
   dockerfile = "../../../docker/dockerfiles/services/guardrails/callouts/Dockerfile.bake"
@@ -1532,7 +1531,7 @@ target "nhx-guardrails-callout-docker" {
 target "nhx-guardrails-callout-mock-llm" {
   target = "mock-llm"
   contexts = {
-    root-golang-base = "target:root-golang-base-1-25"
+    root-golang-base = "target:root-golang-base"
   }
   context    = "services/guardrails/callouts"
   dockerfile = "../../../docker/dockerfiles/services/guardrails/callouts/Dockerfile.bake"

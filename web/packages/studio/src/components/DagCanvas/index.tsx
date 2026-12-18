@@ -160,7 +160,9 @@ export const DagCanvas: FC<DagCanvasProps> = ({
   useEffect(() => setFlowEdges(styledEdges), [styledEdges, setFlowEdges]);
   const handleMoveEnd = useCallback(
     (_: MouseEvent | TouchEvent | null, viewport: Viewport) => {
-      if (!viewportStorageKey) return;
+      if (!viewportStorageKey) {
+        return;
+      }
       try {
         sessionStorage.setItem(viewportStorageKey, JSON.stringify(viewport));
       } catch {

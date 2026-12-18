@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { EM_DASH } from '@nemo/common/src/constants';
 import { Anchor, Badge, Button, Flex, Text } from '@nvidia/foundations-react-core';
 import { ROUTING_STRATEGIES } from '@studio/routes/agents/AgentDetailRoute/optimizations/SwitchyardOptimizationForm/formValues';
@@ -11,7 +12,6 @@ import {
 } from '@studio/routes/agents/AgentOptimizationDetailRoute/switchyard/switchyardResults';
 import { getVirtualModelDetailRoute } from '@studio/routes/utils';
 import { type ComponentProps, useCallback } from 'react';
-import { Link } from 'react-router';
 
 type MakeRouteColumns = NonNullable<
   ComponentProps<typeof StudioDataView<SwitchyardRoute>>['makeColumns']
@@ -25,7 +25,9 @@ export const routeSettingText = (route: SwitchyardRoute): string => {
   const value = routeThreshold(route);
   const label = ROUTING_STRATEGIES.find((strategy) => strategy.id === route.configType)?.threshold
     .label;
-  if (value === undefined || !label) return EM_DASH;
+  if (value === undefined || !label) {
+    return EM_DASH;
+  }
   return `${label} ${value.toLocaleString(undefined, { maximumFractionDigits: 3 })}`;
 };
 

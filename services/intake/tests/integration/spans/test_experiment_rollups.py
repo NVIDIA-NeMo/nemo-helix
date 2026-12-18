@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -18,7 +19,7 @@ EXPERIMENTS = "/apis/intake/v2/workspaces/default/experiments"
 
 
 def _ensure_group(client: TestClient, name: str = "rollup-test-group") -> str:
-    """Create or fetch an ExperimentGroup; returns its id."""
+    """Create or fetch an Experiment; returns its id."""
     response = client.post(EXPERIMENTS, json={"name": name})
     if response.status_code == 409:
         response = client.get(f"{EXPERIMENTS}/{name}")
@@ -271,6 +272,37 @@ def test_atif_ingest_rejects_unknown_evaluation_context(client: TestClient) -> N
     assert "must be created before it can be logged" in response.json()["detail"]
 
 
+def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _atif_body(
+        started_at=SESSION_STARTED_AT,
+        evaluation_id="missing-agent-exp\nFORGED evaluation line",
+        run_id=f"run-{uuid4().hex[:8]}",
+        test_case_id="case-1",
+        score=None,
+        cost_usd=0.01,
+        latency_ms=100,
+        offset_seconds=0,
+    )
+    tag = body.pop("evaluation_context")
+    body["agent"]["extra"] = {"evaluation_context": tag, "nemo.eval.session_id": "job-1:case-1"}
+    body["session_id"] += "\r\nFORGED session line"
+
+    response = client.post(ATIF_INGEST, json=body)
+
+    assert response.status_code == 201, response.text
+    (warning,) = [record.getMessage() for record in caplog.records if "evaluation tag" in record.getMessage()]
+    assert "FORGED session line" in warning and "FORGED evaluation line" in warning
+    assert "\n" not in warning and "\r" not in warning
+    traces = client.get(
+        "/apis/intake/v2/workspaces/default/traces",
+        params={"filter": json.dumps({"session_id": body["session_id"]})},
+    ).json()["data"]
+    assert len(traces) == 1
+    assert traces[0].get("evaluation_context") is None
+
+
 def test_deprecated_evaluation_context_hydrates_evaluation_rollups(client: TestClient) -> None:
     evaluation_id = "legacy-eval-context-exp"
     group_id = _ensure_group(client)
@@ -441,6 +473,123 @@ def test_recreated_evaluation_does_not_inherit_deleted_namesake_results(client: 
     assert session["test_case_name"] == "old-case"
     assert session["evaluator_scores"] == {"reward": pytest.approx(1.0)}
     assert session["cost_total_usd"] == pytest.approx(0.10)
+
+
+def test_a_session_list_filter_applies_to_the_agent_trace_that_shows_a_row(client: TestClient) -> None:
+    """Filtering by status or test case does not bring back a row's copy that its agent trace hides."""
+    evaluation_id = f"filtered-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1 = f"{evaluation_id}-fallback-case-1"
+
+    # (run, test case, score, errored, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, float | None, bool, str | None]] = [
+        ("fallback", "case-1", 1.0, False, None),
+        ("agent", "case-1", None, True, copy_of_case_1),
+        ("run", "case-2", 0.0, True, None),
+        ("self", "case-3", 0.0, False, f"{evaluation_id}-self-case-3"),
+    ]
+    for index, (run_id, test_case_id, score, errored, eval_session_id) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=0.10,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if errored:
+            body["extra"]["error"] = {"type": "AgentError", "message": "the agent failed"}
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+
+    def listed(params: dict[str, str]) -> tuple[int, set[str]]:
+        page = client.get(f"{EVALUATIONS}/{evaluation_id}/sessions", params=params).json()
+        return page["pagination"]["total_results"], {row["session_id"] for row in page["data"]}
+
+    agent_of_case_1, run_of_case_2 = f"{evaluation_id}-agent-case-1", f"{evaluation_id}-run-case-2"
+    # A trace tagged with its own session id is not a copy that it hides.
+    tagged_itself = f"{evaluation_id}-self-case-3"
+    assert listed({}) == (3, {agent_of_case_1, run_of_case_2, tagged_itself})
+    assert listed({"filter[status]": "error"}) == (2, {agent_of_case_1, run_of_case_2})
+    assert listed({"filter[status]": "success"}) == (1, {tagged_itself})
+    assert listed({"filter[test_case_name]": "case-1"}) == (1, {agent_of_case_1})
+
+
+def test_a_recreated_evaluation_joins_agent_traces_on_its_own_lifetime_alone(client: TestClient) -> None:
+    """A deleted namesake's tag or score under a reused session id neither hides a copy nor scores an agent trace."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"lifetime-join-base-{suffix}", f"lifetime-join-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+
+    # (evaluation, run, test case, score, cost, trajectory, the eval session id the agent tagged its trace with)
+    def ingest(seeds: list[tuple[str, str, str, float | None, float, str, str | None]]) -> None:
+        for index, (evaluation_id, run_id, test_case_id, score, cost_usd, trajectory_id, eval_session_id) in enumerate(
+            seeds
+        ):
+            body = _atif_body(
+                started_at=SESSION_STARTED_AT,
+                evaluation_id=evaluation_id,
+                run_id=run_id,
+                test_case_id=test_case_id,
+                score=score,
+                cost_usd=cost_usd,
+                latency_ms=1000,
+                offset_seconds=index * 10,
+            )
+            body["trajectory_id"] = trajectory_id
+            if eval_session_id is not None:
+                body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+            response = _post_atif(client, body)
+            assert response.status_code == 201, response.text
+
+    copy_of_case_1, copy_of_case_2 = f"{candidate}-fallback-case-1", f"{candidate}-fallback-case-2"
+    agent_of_case_1 = f"{candidate}-agent-case-1"
+    ingest(
+        [
+            (candidate, "agent", "case-1", 0.4, 0.50, "old", None),
+            (candidate, "current", "case-2", None, 0.50, "old", copy_of_case_2),
+        ]
+    )
+    deleted = client.delete(f"{EVALUATIONS}/{candidate}")
+    assert deleted.status_code == 204, deleted.text
+    _create_named_evaluation(client, candidate)
+
+    ingest(
+        [
+            (baseline, "run", "case-1", 1.0, 0.10, "new", None),
+            (baseline, "run", "case-2", 0.5, 0.20, "new", None),
+            (candidate, "fallback", "case-1", 1.0, 0.10, "new", None),
+            (candidate, "agent", "case-1", None, 0.90, "new", copy_of_case_1),
+            (candidate, "fallback", "case-2", 0.5, 0.10, "new", None),
+            (candidate, "current", "case-2", None, 0.30, "new", None),
+        ]
+    )
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 3
+    # Per test case: case-1 is the agent trace alone; case-2 averages its copy with its other session.
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.90 + 0.20)
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx((1.0 + 0.25) / 2)
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert {row["session_id"]: row["evaluator_scores"] for row in sessions["data"]} == {
+        agent_of_case_1: {"reward": 1.0},
+        copy_of_case_2: {"reward": 0.5},
+        f"{candidate}-current-case-2": {},
+    }
+
+    def compare(metric: str) -> tuple[int, int, int, int]:
+        compared = client.get(
+            f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": metric}
+        ).json()
+        return compared["n_pairs"], compared["better"], compared["same"], compared["worse"]
+
+    assert compare("evaluators.reward") == (2, 0, 2, 0)
+    assert compare("cost_usd") == (2, 0, 1, 1)
 
 
 def _atif_body(
@@ -628,8 +777,8 @@ def _post_atif(client: TestClient, body: dict[str, Any]) -> Any:
     return client.post(ATIF_INGEST, json=body)
 
 
-def _create_named_evaluation(client: TestClient, evaluation_id: str) -> None:
-    group_id = _ensure_group(client)
+def _create_named_evaluation(client: TestClient, evaluation_id: str, group: str = "rollup-test-group") -> None:
+    group_id = _ensure_group(client, group)
     created = client.post(
         EVALUATIONS,
         json={
@@ -741,3 +890,291 @@ def test_non_object_extra_evaluation_context_is_rejected(client: TestClient) -> 
 
     response = _post_atif(client, body)
     assert response.status_code == 422, response.text
+
+
+def test_an_agent_trace_shows_its_row_with_the_scores_of_the_rows_copy(client: TestClient) -> None:
+    """A row shows once: as the newest agent trace tagged with the row's copy's session id, scored by the copy."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"agent-join-base-{suffix}", f"agent-join-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+    copy_of_case_1, copy_of_case_4 = f"{candidate}-fallback-case-1", f"{candidate}-fallback-case-4"
+
+    # (evaluation, run, test case, score, cost, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, str, float | None, float, str | None]] = [
+        (baseline, "run", "case-1", 0.0, 0.10, None),
+        (baseline, "run", "case-2", 1.0, 0.10, None),
+        (baseline, "run", "case-3", 0.0, 0.10, None),
+        (baseline, "run", "case-4", 1.0, 0.10, None),
+        (baseline, "run", "case-5", 1.0, 0.10, None),
+        (candidate, "fallback", "case-1", 1.0, 0.10, None),
+        (candidate, "agent", "case-1", None, 0.90, copy_of_case_1),
+        (candidate, "agent", "case-2", None, 0.20, "job-1:case-2"),
+        (candidate, "fallback", "case-3", 0.0, 0.30, None),
+        (candidate, "fallback", "case-4", 0.5, 0.10, None),
+        (candidate, "first", "case-4", None, 0.40, copy_of_case_4),
+        (candidate, "retry", "case-4", None, 0.60, copy_of_case_4),
+        (candidate, "run", "case-5", 1.0, 0.05, None),
+    ]
+    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, eval_session_id) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=cost_usd,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+    # The judge failed on case-1's copy and on case-4's superseded attempt; both count for the row's shown trace.
+    for judged_session_id in (copy_of_case_1, f"{candidate}-first-case-4"):
+        posted = client.post(
+            "/apis/intake/v2/workspaces/default/evaluator-results",
+            json={
+                "span_id": "root-span-unknown",
+                "session_id": judged_session_id,
+                "name": "judge",
+                "data_type": "NUMERIC",
+                "status": "FAILED",
+            },
+        )
+        assert posted.status_code == 201, posted.text
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 5
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(2.05)
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.5)
+    assert evaluation["aggregate_scores"]["judge"]["failed_count"] == 2
+
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert sessions["pagination"]["total_results"] == 5
+    assert {
+        row["session_id"]: (row["evaluator_scores"], row["failed_evaluators"], row["cost_total_usd"])
+        for row in sessions["data"]
+    } == {
+        f"{candidate}-agent-case-1": ({"reward": 1.0}, ["judge"], pytest.approx(0.90)),
+        f"{candidate}-agent-case-2": ({}, [], pytest.approx(0.20)),
+        f"{candidate}-fallback-case-3": ({"reward": 0.0}, [], pytest.approx(0.30)),
+        f"{candidate}-retry-case-4": ({"reward": 0.5}, ["judge"], pytest.approx(0.60)),
+        f"{candidate}-run-case-5": ({"reward": 1.0}, [], pytest.approx(0.05)),
+    }
+
+    def compare(metric: str) -> dict[str, Any]:
+        return client.get(
+            f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": metric}
+        ).json()
+
+    # case-2 has no score and is left out; case-1 gains on the copy's score, case-4 loses.
+    compared = compare("evaluators.reward")
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (4, 1, 2, 1)
+    # Each row's cost is its shown session's: 0.90, 0.20, 0.30, 0.60 and 0.05 against 0.10 each.
+    assert compare("cost_usd")["mean_paired_difference"] == pytest.approx(0.31)
+
+
+def _ingest_seeds(client: TestClient, seeds: list[dict[str, Any]]) -> None:
+    """Ingest ATIF sessions ten seconds apart unless ``offset`` says otherwise; ``tag`` is the eval session id the
+    agent tagged its trace with."""
+    for index, seed in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=seed["evaluation"],
+            run_id=seed["run"],
+            test_case_id=seed["case"],
+            score=seed.get("score"),
+            cost_usd=seed.get("cost", 0.10),
+            latency_ms=1000,
+            offset_seconds=seed.get("offset", index * 10),
+        )
+        if "session_id" in seed:
+            body["session_id"] = seed["session_id"]
+            body["trajectory_id"] = seed["evaluation"]
+        if seed.get("tag") is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": seed["tag"]}
+        if "agent_name" in seed:
+            body["agent"]["name"] = seed["agent_name"]
+        if "model_name" in seed:
+            body["agent"]["model_name"] = body["steps"][0]["model_name"] = seed["model_name"]
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+
+
+def _listed_scores(client: TestClient, evaluation_id: str) -> dict[str, dict[str, float]]:
+    sessions = client.get(f"{EVALUATIONS}/{evaluation_id}/sessions").json()
+    return {row["session_id"]: row["evaluator_scores"] for row in sessions["data"]}
+
+
+def test_evaluations_that_share_an_agent_session_id_each_join_their_own_rows(client: TestClient) -> None:
+    """One agent session id tagged for a row in each of two Evaluations, plus a tag naming the other Evaluation's
+    copy: each Evaluation hides and scores only its own rows, alone or compared."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"shared-join-base-{suffix}", f"shared-join-cand-{suffix}"
+    group = f"shared-join-{suffix}"
+    _create_named_evaluation(client, baseline, group)
+    _create_named_evaluation(client, candidate, group)
+    shared = f"shared-agent-session-{suffix}"
+    base_copy_1, base_copy_2 = f"{baseline}-fallback-case-1", f"{baseline}-fallback-case-2"
+    cand_copy_1 = f"{candidate}-fallback-case-1"
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": baseline, "run": "fallback", "case": "case-1", "score": 0.0},
+            {"evaluation": baseline, "run": "agent", "case": "case-1", "session_id": shared, "tag": base_copy_1},
+            {"evaluation": baseline, "run": "fallback", "case": "case-2", "score": 1.0},
+            {"evaluation": candidate, "run": "fallback", "case": "case-1", "score": 1.0},
+            {"evaluation": candidate, "run": "agent", "case": "case-1", "session_id": shared, "tag": cand_copy_1},
+            {"evaluation": candidate, "run": "agent", "case": "case-2", "tag": base_copy_2},
+        ],
+    )
+
+    assert _listed_scores(client, baseline) == {shared: {"reward": 0.0}, base_copy_2: {"reward": 1.0}}
+    assert _listed_scores(client, candidate) == {shared: {"reward": 1.0}, f"{candidate}-agent-case-2": {}}
+    # The list reads both Evaluations' rollups in one batch.
+    listed = client.get(EVALUATIONS, params={"filter[experiment_group_id]": _ensure_group(client, group)}).json()
+    assert {
+        evaluation["name"]: (evaluation["run_count"], evaluation["aggregate_scores"]["reward"]["mean"])
+        for evaluation in listed["data"]
+    } == {baseline: (2, pytest.approx(0.5)), candidate: (2, pytest.approx(0.5))}
+
+    def compare(metric: str) -> tuple[int, int, int, int]:
+        compared = client.get(
+            f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": metric}
+        ).json()
+        return compared["n_pairs"], compared["better"], compared["same"], compared["worse"]
+
+    # case-2 has no candidate score and is left out; case-1 improves from 0.0 to 1.0.
+    assert compare("evaluators.reward") == (1, 1, 0, 0)
+    # Both test cases pair on latency: the candidate's tag naming the baseline's copy hides nothing.
+    assert compare("latency_ms") == (2, 0, 2, 0)
+
+
+def test_a_pooled_read_scores_each_evaluation_only_with_results_from_its_own_lifetime(client: TestClient) -> None:
+    """A score on a shared agent session id, ingested before the newer Evaluation was created, scores only the older
+    Evaluation, whether the two are read alone or together."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"pooled-lifetime-base-{suffix}", f"pooled-lifetime-cand-{suffix}"
+    group = f"pooled-lifetime-{suffix}"
+    shared = f"pooled-lifetime-session-{suffix}"
+    cand_copy = f"{candidate}-fallback-case-1"
+    _create_named_evaluation(client, baseline, group)
+    _ingest_seeds(
+        client, [{"evaluation": baseline, "run": "agent", "case": "case-1", "session_id": shared, "score": 1.0}]
+    )
+    _create_named_evaluation(client, candidate, group)
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": candidate, "run": "fallback", "case": "case-1", "score": 0.0},
+            {"evaluation": candidate, "run": "agent", "case": "case-1", "session_id": shared, "tag": cand_copy},
+        ],
+    )
+
+    assert _listed_scores(client, candidate) == {shared: {"reward": 0.0}}
+    alone = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert alone["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.0)
+    listed = client.get(EVALUATIONS, params={"filter[experiment_group_id]": _ensure_group(client, group)}).json()
+    assert {evaluation["name"]: evaluation["aggregate_scores"]["reward"]["mean"] for evaluation in listed["data"]} == {
+        baseline: pytest.approx(1.0),
+        candidate: pytest.approx(0.0),
+    }
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "evaluators.reward"}
+    ).json()
+    assert compared["mean_paired_difference"] == pytest.approx(-1.0)
+
+
+def test_a_corrected_agent_trace_without_its_tag_gives_its_row_back_to_the_copy(client: TestClient) -> None:
+    """Re-ingesting an agent trace without its tag replaces the tagged version, so the row's copy shows again."""
+    evaluation_id = f"corrected-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1 = f"{evaluation_id}-fallback-case-1"
+    agent = {"evaluation": evaluation_id, "run": "agent", "case": "case-1", "tag": copy_of_case_1, "offset": 10}
+    _ingest_seeds(client, [{"evaluation": evaluation_id, "run": "fallback", "case": "case-1", "score": 1.0}, agent])
+    assert _listed_scores(client, evaluation_id) == {f"{evaluation_id}-agent-case-1": {"reward": 1.0}}
+
+    _ingest_seeds(client, [{**agent, "tag": None}])
+
+    assert _listed_scores(client, evaluation_id) == {
+        copy_of_case_1: {"reward": 1.0},
+        f"{evaluation_id}-agent-case-1": {},
+    }
+    assert client.get(f"{EVALUATIONS}/{evaluation_id}").json()["run_count"] == 2
+
+
+def test_each_session_of_a_row_counts_once_toward_its_owner(client: TestClient) -> None:
+    """A trace tagged with its own session id that another trace of its row supersedes counts once in the mean."""
+    evaluation_id = f"once-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    tagged_itself = f"{evaluation_id}-self-case-1"
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": evaluation_id, "run": "self", "case": "case-1", "score": 1.0, "tag": tagged_itself},
+            {"evaluation": evaluation_id, "run": "agent", "case": "case-1", "score": 0.0, "tag": tagged_itself},
+        ],
+    )
+
+    assert _listed_scores(client, evaluation_id) == {f"{evaluation_id}-agent-case-1": {"reward": 0.5}}
+    evaluation = client.get(f"{EVALUATIONS}/{evaluation_id}").json()
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.5)
+
+
+def test_a_tagged_session_stays_in_its_own_row_when_another_session_is_tagged_with_its_id(
+    client: TestClient,
+) -> None:
+    """A session tagged for one row, whose id a newer session uses as its own tag, is owned once: by its own row."""
+    evaluation_id = f"chain-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1, agent_of_case_1 = f"{evaluation_id}-fallback-case-1", f"{evaluation_id}-agent-case-1"
+    _ingest_seeds(
+        client,
+        [
+            {"evaluation": evaluation_id, "run": "fallback", "case": "case-1", "score": 1.0},
+            {"evaluation": evaluation_id, "run": "agent", "case": "case-1", "score": 0.0, "tag": copy_of_case_1},
+            {"evaluation": evaluation_id, "run": "retry", "case": "case-2", "score": 1.0, "tag": agent_of_case_1},
+        ],
+    )
+
+    assert _listed_scores(client, evaluation_id) == {
+        agent_of_case_1: {"reward": 0.5},
+        f"{evaluation_id}-retry-case-2": {"reward": 1.0},
+    }
+    evaluation = client.get(f"{EVALUATIONS}/{evaluation_id}").json()
+    assert evaluation["run_count"] == 2
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx((0.5 + 1.0) / 2)
+
+
+def test_agent_and_model_names_cover_every_session_of_a_row(client: TestClient) -> None:
+    """The names stored as an Evaluation's facets include a row's copy, which the views hide behind its agent trace."""
+    evaluation_id = f"names-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    _ingest_seeds(
+        client,
+        [
+            {
+                "evaluation": evaluation_id,
+                "run": "fallback",
+                "case": "case-1",
+                "score": 1.0,
+                "agent_name": "eval-job-agent",
+                "model_name": "provider/configured-model",
+            },
+            {
+                "evaluation": evaluation_id,
+                "run": "agent",
+                "case": "case-1",
+                "tag": f"{evaluation_id}-fallback-case-1",
+                "agent_name": "deployed-agent",
+                "model_name": "provider/served-model",
+            },
+        ],
+    )
+
+    evaluation = client.get(f"{EVALUATIONS}/{evaluation_id}").json()
+    assert evaluation["run_count"] == 1
+    assert set(evaluation["agent_names"]) == {"eval-job-agent", "deployed-agent"}
+    assert set(evaluation["model_names"]) == {"provider/configured-model", "provider/served-model"}

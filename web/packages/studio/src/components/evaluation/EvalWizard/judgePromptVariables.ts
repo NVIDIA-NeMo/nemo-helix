@@ -55,7 +55,9 @@ export const classifyJudgePromptVariables = (
   const canonicalByColumn = new Map<string, CanonicalField>();
   for (const field of CANONICAL_FIELDS) {
     const column = fieldMapping[field];
-    if (column) canonicalByColumn.set(column, field);
+    if (column) {
+      canonicalByColumn.set(column, field);
+    }
   }
 
   const columnSet = new Set(columns);
@@ -64,9 +66,15 @@ export const classifyJudgePromptVariables = (
 
   for (const expression of templateExpressions(template)) {
     const root = expressionRoot(expression);
-    if (!root) continue;
-    if (ALWAYS_AVAILABLE.includes(root)) continue;
-    if ((CANONICAL_FIELDS as readonly string[]).includes(root)) continue;
+    if (!root) {
+      continue;
+    }
+    if (ALWAYS_AVAILABLE.includes(root)) {
+      continue;
+    }
+    if ((CANONICAL_FIELDS as readonly string[]).includes(root)) {
+      continue;
+    }
 
     const canonical = canonicalByColumn.get(root);
     if (canonical) {
@@ -75,8 +83,12 @@ export const classifyJudgePromptVariables = (
       }
       continue;
     }
-    if (columnSet.has(root)) continue;
-    if (!invalid.includes(root)) invalid.push(root);
+    if (columnSet.has(root)) {
+      continue;
+    }
+    if (!invalid.includes(root)) {
+      invalid.push(root);
+    }
   }
 
   return { invalid, nonPortable, malformed: hasMalformedBraces(template) };

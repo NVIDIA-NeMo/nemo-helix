@@ -5,33 +5,34 @@ import { ColumnFilterPanel } from '@nemo/common/src/components/DataView/ColumnFi
 import { FilterPanel } from '@nemo/common/src/components/DataView/FilterPanel';
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import '@nemo/common/src/components/DataView/StudioDataView.css';
+import { StudioDataViewPagination } from '@nemo/common/src/components/DataView/StudioDataViewPagination';
 import { StudioDataViewToolbar } from '@nemo/common/src/components/DataView/StudioDataViewToolbar';
 import {
   type RowClickHandler,
+  type RowHrefGetter,
   useRowClick,
 } from '@nemo/common/src/components/DataView/useRowClick';
 import { TableEmptyState } from '@nemo/common/src/components/TableEmptyState';
-import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
-import {
-  PaginationArrowButton,
-  PaginationDivider,
-  PaginationControlsGroup,
-  PaginationItemRangeText,
-  PaginationNavigationGroup,
-  PaginationPageCountText,
-  PaginationPageInput,
-  PaginationPageSizeSelect,
-  Text,
-  Flex,
-  Block,
-  Stack,
-} from '@nvidia/foundations-react-core';
+import { Flex, Block, Stack } from '@nvidia/foundations-react-core';
 import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState } from 'react';
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
 
+/**
+ * Upper bound on skeleton rows while loading. Each KUI `Skeleton` forces a style recalc on mount and
+ * again on its `animationstart`, so a full page of skeletons in a wide table blocks the main thread
+ * for seconds. A short skeleton reads the same as a full one.
+ */
+const MAX_LOADING_ROWS = 10;
+
 export const ROW_SELECTION_COLUMN_SIZE = 50;
 export const ROW_ACTIONS_COLUMN_SIZE = 50;
+
+export interface StudioDataViewTab {
+  value: string;
+  label: ReactNode;
+  total?: number;
+}
 
 /**
  * Implements a common DataView component for Studio.
@@ -45,8 +46,18 @@ interface Props<DataType> {
    * When provided, rows become clickable with cursor-pointer styling and keyboard-navigable.
    * Clicks on interactive child elements (buttons, links, inputs, etc.) are excluded automatically.
    * Add `data-no-row-click` to any element to opt it out of row-click delegation.
+   *
+   * For a row that opens a page, use `useRowLinks` from
+   * `@nemo/common/src/hooks/useRowNavigation` instead: it returns this handler and `getRowHref`, so
+   * hovering the row prefetches the page.
    */
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   /**
    * Maximum number of text lines to show in each data cell before truncating
    * with an ellipsis. Prebuilt columns (row-selection, row-actions) are not affected.
@@ -79,6 +90,7 @@ interface Props<DataType> {
    * Useful for controls like a sort dropdown that belong visually in the toolbar.
    */
   toolbarSlotEnd?: ReactNode;
+  tabs?: StudioDataViewTab[];
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -104,14 +116,20 @@ export const StudioDataView = <DataType,>({
   makeColumns,
   dataViewState,
   onRowClick,
+  getRowHref,
   maxTwoLines = true,
   renderBulkActions,
   scrollContainerRef,
   searchField,
   toolbarSlotStart,
   toolbarSlotEnd,
+  tabs,
 }: Props<DataType>) => {
   const [showFilters, setShowFilters] = useState(false);
+  const dataViewTabs = useMemo<DataView.DataViewTab[] | undefined>(
+    () => tabs?.map(({ value, label, total }) => ({ value, children: label, count: total })),
+    [tabs]
+  );
   const toggleFilters = useMemo(() => () => setShowFilters((prev) => !prev), []);
   const data = attributes?.DataViewRoot?.data ?? [];
   const totalCount = attributes?.DataViewRoot?.totalCount ?? data.length;
@@ -120,8 +138,10 @@ export const StudioDataView = <DataType,>({
     wrapColumns,
     onClick: rowClickHandler,
     onAuxClick: rowAuxClickHandler,
+    onMouseOver: rowPrefetchHandler,
+    onFocus: rowFocusHandler,
     className: rowClickClassName,
-  } = useRowClick(onRowClick, data);
+  } = useRowClick(onRowClick, data, getRowHref);
 
   const isLoading = attributes?.DataViewRoot?.requestStatus === 'loading';
 
@@ -133,13 +153,17 @@ export const StudioDataView = <DataType,>({
             col.id === 'row-actions' ? { ...col, cell: () => null } : col
           )
       : withRowClick;
-    if (!maxTwoLines) return withRowActionsGuard;
+    if (!maxTwoLines) {
+      return withRowActionsGuard;
+    }
 
     return (helper, prebuilt) => {
       const columns = withRowActionsGuard(helper, prebuilt);
 
       return columns.map((col) => {
-        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) return col;
+        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) {
+          return col;
+        }
 
         const originalCell = col.cell;
         return {
@@ -169,11 +193,19 @@ export const StudioDataView = <DataType,>({
       state={dataViewState}
       data={data}
       makeColumns={effectiveMakeColumns}
-      loadingRows={dataViewState.pagination.state.pageSize}
+      loadingRows={Math.min(dataViewState.pagination.state.pageSize, MAX_LOADING_ROWS)}
       {...attributes?.DataViewRoot}
       className={`studio-data-view-root ${attributes?.DataViewRoot?.className ?? ''}`}
     >
       <Stack className="relative flex-1 min-h-0 min-w-0 overflow-y-hidden" gap="density-xl">
+        {dataViewTabs && (
+          <DataView.Tabs
+            tabs={dataViewTabs}
+            value={dataViewState.tab.state}
+            kind="secondary"
+            className="shrink-0"
+          />
+        )}
         <StudioDataViewToolbar<DataType>
           searchField={searchField}
           showFilters={showFilters}
@@ -194,6 +226,8 @@ export const StudioDataView = <DataType,>({
                 stickyTableHeader={attributes?.DataViewTableContent?.stickyTableHeader ?? true}
                 onClick={rowClickHandler}
                 onAuxClick={rowAuxClickHandler}
+                onMouseOver={rowPrefetchHandler}
+                onFocus={rowFocusHandler}
                 renderEmptyState={() => (
                   <Block className="h-full">
                     <TableEmptyState
@@ -206,37 +240,7 @@ export const StudioDataView = <DataType,>({
                 {...attributes?.DataViewTableContent}
                 className={`studio-data-view-table flex-1 min-w-0 ${rowClickClassName} ${attributes?.DataViewTableContent?.className ?? ''}`}
               />
-              <DataView.Pagination
-                className="bg-surface-raised px-density-2xl py-density-lg"
-                showItemsPerPage
-                showWhileEmpty
-                showWhileLessThanPageSize
-                pageSizeOptions={DEFAULT_PAGE_SIZE_OPTIONS}
-                {...attributes?.DataViewPagination}
-              >
-                <>
-                  <PaginationControlsGroup>
-                    <Text className="@max-2xl:hidden">Items per page</Text>
-                    <PaginationPageSizeSelect />
-                    {!isEmpty && (
-                      <>
-                        <PaginationDivider className="@max-lg:hidden" />
-                        <PaginationItemRangeText className="@max-lg:hidden" />
-                      </>
-                    )}
-                  </PaginationControlsGroup>
-                  <PaginationNavigationGroup className="gap-2">
-                    <PaginationArrowButton direction="first" />
-                    <PaginationArrowButton direction="previous" />
-                    <PaginationPageInput />
-                    <PaginationPageCountText
-                      pageCountTextFormatFn={(pageMeta) => `of ${pageMeta.total}`}
-                    />
-                    <PaginationArrowButton direction="next" />
-                    <PaginationArrowButton direction="last" />
-                  </PaginationNavigationGroup>
-                </>
-              </DataView.Pagination>
+              <StudioDataViewPagination isEmpty={isEmpty} {...attributes?.DataViewPagination} />
             </div>
           )}
           <FilterPanel

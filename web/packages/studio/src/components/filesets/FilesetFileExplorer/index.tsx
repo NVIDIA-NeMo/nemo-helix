@@ -73,7 +73,7 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   // Sorting, searching, and row computation
   const {
     sortOrder,
-    sortFiles,
+    setSortOrder,
     searchQuery,
     handleSearchQueryChange,
     rowContents,
@@ -99,13 +99,17 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   const autoExpandedForFolderRef = useRef<string | null>(null);
   useEffect(() => {
     const key = currentFolder ?? '';
-    if (!key || autoExpandedForFolderRef.current === key) return;
+    if (!key || autoExpandedForFolderRef.current === key) {
+      return;
+    }
     autoExpandedForFolderRef.current = key;
     const segments = key.split('/').filter(Boolean);
     let acc = '';
     for (const segment of segments) {
       acc = acc ? `${acc}/${segment}` : segment;
-      if (!expandedFolders.has(acc)) toggleFolderExpand(acc);
+      if (!expandedFolders.has(acc)) {
+        toggleFolderExpand(acc);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to currentFolder changes
   }, [currentFolder]);
@@ -167,13 +171,13 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
     selectedItems.length > 0 && selectedFiles.length === selectedItems.length;
 
   // Table columns
-  const columns = useFilesetFileExplorerColumns({
+  const { columns, sort, onSortChange } = useFilesetFileExplorerColumns({
     selectedItems,
     rowContents,
     selectAllItems,
     clearSelectedItems,
-    sortFiles,
     sortOrder,
+    onSortOrderChange: setSortOrder,
     extraColumns,
   });
 
@@ -258,7 +262,13 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
                   />
                 ) : (
                   <Flex className="w-full overflow-hidden border-base border-1 rounded-lg">
-                    <Table className="w-full" columns={columns} rows={rows} />
+                    <Table
+                      className="w-full"
+                      columns={columns}
+                      rows={rows}
+                      sort={sort}
+                      onSortChange={onSortChange}
+                    />
                   </Flex>
                 )}
               </Stack>

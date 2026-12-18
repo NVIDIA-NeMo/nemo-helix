@@ -87,7 +87,15 @@ def test_submit_agent_eval_job_endpoint_shape() -> None:
     prepared = endpoints.submit_agent_eval_job(
         workspace="team-a",
         body=SubmitAgentEvalJobRequest(
-            spec={"tasks": "default/suite", "target": {"kind": "gym"}}, output_location="evaluation-files"
+            name="gym-smoke",
+            description="Gym evaluation smoke",
+            project="evals",
+            spec={"tasks": "default/suite", "target": {"kind": "gym"}},
+            profile="cpu/small",
+            options={"priority": "low"},
+            ownership={"principal_id": "principal-1"},
+            custom_fields={"stress_run_key": "gym"},
+            output_location="evaluation-files",
         ),
     )
 
@@ -96,7 +104,20 @@ def test_submit_agent_eval_job_endpoint_shape() -> None:
     assert prepared.path_params == {"workspace": "team-a"}
     assert prepared.response_type is AgentEvalJob
     assert isinstance(prepared.content, bytes)
-    assert json.loads(prepared.content)["output_location"] == "evaluation-files"
+    assert json.loads(prepared.content) == {
+        "name": "gym-smoke",
+        "description": "Gym evaluation smoke",
+        "project": "evals",
+        "spec": {"tasks": "default/suite", "target": {"kind": "gym"}},
+        "profile": "cpu/small",
+        "options": {"priority": "low"},
+        "ownership": {"principal_id": "principal-1"},
+        "custom_fields": {"stress_run_key": "gym"},
+        "output_location": "evaluation-files",
+    }
+
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        SubmitAgentEvalJobRequest.model_validate({"spec": {}, "unknown": 1})
 
 
 def test_health_endpoint_shape() -> None:
@@ -184,6 +205,33 @@ def test_agent_eval_job_endpoint_shapes() -> None:
     assert result.response_type is HelixJobResultResponse
     assert download.path_template.endswith("/agent-evaluate/jobs/{job}/results/{name}/download")
     assert download.response_type is BinaryContent
+
+
+def test_agent_eval_job_model_preserves_custom_fields_and_metadata() -> None:
+    job = AgentEvalJob.model_validate(
+        {
+            "id": "job-id",
+            "name": "gym-smoke",
+            "description": "Gym evaluation smoke",
+            "project": "evals",
+            "workspace": "team-a",
+            "status": "completed",
+            "status_details": {"trials_completed": 2},
+            "error_details": None,
+            "spec": {"tasks": [], "target": {"kind": "gym"}},
+            "ownership": {"principal_id": "principal-1"},
+            "custom_fields": {"stress_run_key": "gym", "stress_step": "gym-01"},
+        }
+    )
+
+    assert job.name == "gym-smoke"
+    assert job.description == "Gym evaluation smoke"
+    assert job.project == "evals"
+    assert job.workspace == "team-a"
+    assert job.status == "completed"
+    assert job.status_details == {"trials_completed": 2}
+    assert job.ownership == {"principal_id": "principal-1"}
+    assert job.custom_fields == {"stress_run_key": "gym", "stress_step": "gym-01"}
 
 
 def test_retrieve_eval_job_endpoint_shapes() -> None:

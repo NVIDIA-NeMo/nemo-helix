@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.spec import StepIngressRule, StepNetwork
 from nhx.common.auth import KUBERNETES_POD_UID_REFERENCE_NAME, AuthContext, reference_delegation_name
 from nhx.common.jobs.constants import (
@@ -167,6 +168,8 @@ def volcano_job(
         )
         volcano_job._core_v1 = kubernetes_client_mock["core_v1"]
         volcano_job._custom_v1 = kubernetes_client_mock["custom_v1"]
+        volcano_job._batch_v1 = MagicMock(spec=client.BatchV1Api)
+        volcano_job._batch_v1.list_namespaced_job.return_value = client.V1JobList(items=[])
         yield volcano_job
 
 
@@ -543,6 +546,7 @@ def test_created_step_does_not_ttl_before_backend_acceptance(
     volcano_job._custom_v1.create_namespaced_custom_object.assert_called_once()  # ty: ignore[possibly-unbound-attribute]
 
 
+@pytest.mark.parametrize("task_io_endpoint", [None, "https://collector.example/v1/logs"])
 def test_volcano_job_profile_environment_applied(
     kubernetes_client_mock,
     mock_nemo_client,
@@ -550,10 +554,15 @@ def test_volcano_job_profile_environment_applied(
     mock_platform_config,
     distributed_gpu_execution_provider,
     test_step_pending: HelixJobStepWithContext,
+    task_io_endpoint,
 ):
     """Profile environment (e.g. HOME=/tmp) is applied to scheduled Volcano job pod containers."""
     profile_config = VolcanoJobExecutionProfileConfig(
-        **{**volcano_execution_profile_config.model_dump(), "env": {"HOME": "/tmp"}}
+        **{
+            **volcano_execution_profile_config.model_dump(),
+            "env": {"HOME": "/tmp"},
+            "task_io_otlp_logs_endpoint": task_io_endpoint,
+        }
     )
     with (
         patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
@@ -579,6 +588,11 @@ def test_volcano_job_profile_environment_applied(
     env_vars = {env["name"]: env["value"] for env in main_container["env"]}
     assert env_vars.get("HOME") == "/tmp"
     assert env_vars.get("ENV_VAR") == "test_value"
+    assert [
+        env["value"]
+        for env in main_container["env"]
+        if env["name"] == NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+    ] == [task_io_endpoint or ""]
 
 
 def test_volcano_job_execution_profile_config_rejects_reserved_env_vars():
@@ -751,6 +765,7 @@ def test_volcano_job_nemo_job_secrets_format_same_and_cross_workspace(
                     from_secret=HelixJobSecretEnvironmentVariableRef(name="other-ws/shared-secret"),
                 ),
             ],
+            secret_ids={"default/local-secret": "secret-local", "other-ws/shared-secret": "secret-shared"},
         ),
         status=HelixJobStatus.PENDING,
     )
@@ -764,13 +779,13 @@ def test_volcano_job_nemo_job_secrets_format_same_and_cross_workspace(
     env_vars = {env["name"]: env.get("value") for env in main_container["env"]}
 
     nemo_secrets = env_vars.get(NEMO_JOB_SECRETS_ENVVAR, "")
-    assert "LOCAL_SECRET=default/local-secret" in nemo_secrets
-    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret" in nemo_secrets
+    assert "LOCAL_SECRET=default/local-secret#secret-local" in nemo_secrets
+    assert "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared" in nemo_secrets
     parts = [p.strip() for p in nemo_secrets.split(",")]
     assert len(parts) == 2
     assert set(parts) == {
-        "LOCAL_SECRET=default/local-secret",
-        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret",
+        "LOCAL_SECRET=default/local-secret#secret-local",
+        "CROSS_WORKSPACE_SECRET=other-ws/shared-secret#secret-shared",
     }
 
 
@@ -1629,7 +1644,7 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(volcano_job:
     # Mock the cleanup_job_persistent_storage function to track if it's called
     from nhx.core.jobs.controllers.backends.kubernetes import common as k8s_common
 
-    with patch.object(k8s_common, "cleanup_job_persistent_storage") as mock_cleanup_storage:
+    with patch.object(k8s_common, "cleanup_workload_persistent_storage") as mock_cleanup_storage:
         # Run cleanup
         volcano_job.cleanup_steps()
 
@@ -1736,7 +1751,7 @@ def test_cleanup_steps_proceeds_when_job_entity_not_found_with_persistent_storag
 
     from nhx.core.jobs.controllers.backends.kubernetes import volcano_job as volcano_job_module
 
-    with patch.object(volcano_job_module, "cleanup_job_persistent_storage") as mock_cleanup_storage:
+    with patch.object(volcano_job_module, "cleanup_workload_persistent_storage") as mock_cleanup_storage:
         volcano_job.cleanup_steps()
 
         # Backend job and configmap are deleted

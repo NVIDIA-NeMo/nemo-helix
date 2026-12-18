@@ -13,8 +13,40 @@ const IMAGE_FILE_EXTENSIONS = new Set([
   'webp',
 ]);
 
+const VIDEO_MIME_TYPES = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['webm', 'video/webm'],
+  ['ogv', 'video/ogg'],
+  ['mov', 'video/quicktime'],
+]);
+
+const AUDIO_MIME_TYPES = new Map([
+  ['mp3', 'audio/mpeg'],
+  ['wav', 'audio/wav'],
+  ['m4a', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['ogg', 'audio/ogg'],
+  ['oga', 'audio/ogg'],
+  ['opus', 'audio/ogg; codecs=opus'],
+  ['flac', 'audio/flac'],
+  ['weba', 'audio/webm'],
+]);
+
 export const BINARY_FILE_EXTENSIONS = new Set([
   ...IMAGE_FILE_EXTENSIONS,
+  ...VIDEO_MIME_TYPES.keys(),
+  ...AUDIO_MIME_TYPES.keys(),
+  'avi',
+  'mkv',
+  'wmv',
+  'flv',
+  'aif',
+  'aiff',
+  'wma',
+  'amr',
+  'mid',
+  'midi',
   'zip',
   'tar',
   'gz',
@@ -30,7 +62,11 @@ export const BINARY_FILE_EXTENSIONS = new Set([
 ]);
 
 function getExtension(path: string): string | undefined {
-  return path.split('.').at(-1)?.toLowerCase();
+  const dot = path.lastIndexOf('.');
+  if (dot <= path.lastIndexOf('/')) {
+    return undefined;
+  }
+  return path.slice(dot + 1).toLowerCase();
 }
 
 export function isBinaryExtension(path: string): boolean {
@@ -41,4 +77,14 @@ export function isBinaryExtension(path: string): boolean {
 export function isImageExtension(path: string): boolean {
   const ext = getExtension(path);
   return ext !== undefined && IMAGE_FILE_EXTENSIONS.has(ext);
+}
+
+export function getVideoMimeType(path: string): string | undefined {
+  const ext = getExtension(path);
+  return ext === undefined ? undefined : VIDEO_MIME_TYPES.get(ext);
+}
+
+export function getAudioMimeType(path: string): string | undefined {
+  const ext = getExtension(path);
+  return ext === undefined ? undefined : AUDIO_MIME_TYPES.get(ext);
 }

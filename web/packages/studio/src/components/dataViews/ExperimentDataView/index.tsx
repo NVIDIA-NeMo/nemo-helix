@@ -13,11 +13,13 @@ import {
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
@@ -56,7 +58,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAgentRunEvaluationRoute, getEvaluationDetailRoute } from '@studio/routes/utils';
 import { tooltipClassName } from '@studio/styles/common';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 export type { EvaluationRow };
 
@@ -80,14 +82,28 @@ const STATIC_SORT_FIELD_MAP: Readonly<Record<string, string>> = {
 // Maps one API sort field to its table column id: entity columns by exact id; metric columns by
 // family (any stat) since the column always sorts on `.mean`.
 const sortFieldToColumnId = (field: string): string | undefined => {
-  if (field === 'name' || field === 'created_at' || field === 'test_case_count') return field;
-  if (field.startsWith('cost_usd.')) return 'cost_usd';
-  if (field === 'latency_ms.sum') return 'total_latency_ms';
-  if (field.startsWith('latency_ms.')) return 'latency_ms';
-  if (field === 'tokens.sum') return 'total_tokens';
-  if (field.startsWith('tokens.')) return 'tokens';
+  if (field === 'name' || field === 'created_at' || field === 'test_case_count') {
+    return field;
+  }
+  if (field.startsWith('cost_usd.')) {
+    return 'cost_usd';
+  }
+  if (field === 'latency_ms.sum') {
+    return 'total_latency_ms';
+  }
+  if (field.startsWith('latency_ms.')) {
+    return 'latency_ms';
+  }
+  if (field === 'tokens.sum') {
+    return 'total_tokens';
+  }
+  if (field.startsWith('tokens.')) {
+    return 'tokens';
+  }
   const evaluatorMatch = field.match(/^evaluators\.(.+)\.[^.]+$/);
-  if (evaluatorMatch) return `evaluator-${evaluatorMatch[1]}`;
+  if (evaluatorMatch) {
+    return `evaluator-${evaluatorMatch[1]}`;
+  }
   return undefined;
 };
 
@@ -96,7 +112,9 @@ const sortFieldToColumnId = (field: string): string | undefined => {
 const seedSortFromDefault = (
   defaultSort: string | null | undefined
 ): { id: string; desc: boolean }[] | undefined => {
-  if (!defaultSort) return undefined;
+  if (!defaultSort) {
+    return undefined;
+  }
   const entries = defaultSort
     .split(',')
     .map((token) => token.trim())
@@ -113,17 +131,35 @@ const seedSortFromDefault = (
 // Maps a filter column id to its dotted API rollup-stat field (required by the backend parser).
 // Evaluator ids are dynamic, so derive `evaluators.<name>.mean` here, like getEvaluationSortParam.
 const getEvaluationFilterField = (id: string): string | undefined => {
-  if (id === 'cost_usd') return 'cost_usd.mean';
-  if (id === 'latency_ms') return 'latency_ms.mean';
-  if (id === 'total_latency_ms') return 'latency_ms.sum';
-  if (id === 'tokens') return 'tokens.mean';
-  if (id === 'total_tokens') return 'tokens.sum';
+  if (id === 'cost_usd') {
+    return 'cost_usd.mean';
+  }
+  if (id === 'latency_ms') {
+    return 'latency_ms.mean';
+  }
+  if (id === 'total_latency_ms') {
+    return 'latency_ms.sum';
+  }
+  if (id === 'tokens') {
+    return 'tokens.mean';
+  }
+  if (id === 'total_tokens') {
+    return 'tokens.sum';
+  }
   // The list columns hold the plural name facets; the API filter params are singular contains-matches.
-  if (id === 'agent_names') return 'agent_name';
-  if (id === 'agent_versions') return 'agent_version';
-  if (id === 'model_names') return 'model_name';
+  if (id === 'agent_names') {
+    return 'agent_name';
+  }
+  if (id === 'agent_versions') {
+    return 'agent_version';
+  }
+  if (id === 'model_names') {
+    return 'model_name';
+  }
   const evaluatorMatch = id.match(/^evaluator-(.+)$/);
-  if (evaluatorMatch) return `evaluators.${evaluatorMatch[1]}.mean`;
+  if (evaluatorMatch) {
+    return `evaluators.${evaluatorMatch[1]}.mean`;
+  }
   return undefined;
 };
 
@@ -135,9 +171,13 @@ const resolveEvaluationSortField = (entry: { id: string; desc: boolean }): strin
     // Evaluator columns use id `evaluator-<name>` so the API field can be derived without
     // a separate lookup into evaluatorNames (which would create a circular dependency).
     const evaluatorMatch = entry.id.match(/^evaluator-(.+)$/);
-    if (evaluatorMatch) field = `evaluators.${evaluatorMatch[1]}.mean`;
+    if (evaluatorMatch) {
+      field = `evaluators.${evaluatorMatch[1]}.mean`;
+    }
   }
-  if (!field) return undefined;
+  if (!field) {
+    return undefined;
+  }
   return `${entry.desc ? '-' : ''}${field}`;
 };
 
@@ -147,11 +187,15 @@ const getEvaluationSortParam = (
   sortingState: { id: string; desc: boolean }[]
 ): ListEvaluationsSortParam | undefined => {
   // No column sort -> omit `sort`; the API then defaults to -created_at with pinned first.
-  if (sortingState.length === 0) return undefined;
+  if (sortingState.length === 0) {
+    return undefined;
+  }
   const fields = sortingState
     .map(resolveEvaluationSortField)
     .filter((field): field is string => field !== undefined);
-  if (fields.length === 0) return DEFAULT_SORT;
+  if (fields.length === 0) {
+    return DEFAULT_SORT;
+  }
   return fields.join(',') as ListEvaluationsSortParam;
 };
 
@@ -177,7 +221,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   compareVisible,
 }) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluationRow) =>
+    getEvaluationDetailRoute(workspace, experimentName, row.name)
+  );
   const toast = useToast();
   const experimentName = group.name;
   const experimentId = group.id;
@@ -195,7 +241,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   const rerun = useCallback(
     (evaluation: EvaluationRow) => {
       const agent = evaluation.agent_names?.[0];
-      if (agent) navigate(getAgentRunEvaluationRoute(workspace, agent, evaluation.name));
+      if (agent) {
+        navigate(getAgentRunEvaluationRoute(workspace, agent, evaluation.name));
+      }
     },
     [navigate, workspace]
   );
@@ -248,7 +296,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     workspace,
     experimentId,
     filter: dataViewState.apiFilter.filter,
-    search: dataViewState.debouncedSearchBar,
+    search: dataViewState.searchBar.state,
     page,
     pageSize,
     sort: sortParam,
@@ -268,8 +316,8 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
   // One score column per evaluator: the names found across the loaded rows, plus any evaluator
   // with an active filter (so its column survives a zero-result filter — see deriveEvaluatorNames).
   const evaluatorNames = useMemo(
-    () => deriveEvaluatorNames(orderedData, dataViewState.debouncedColumnFilters),
-    [orderedData, dataViewState.debouncedColumnFilters]
+    () => deriveEvaluatorNames(orderedData, dataViewState.columnFiltering.state),
+    [orderedData, dataViewState.columnFiltering.state]
   );
 
   // One column per metadata key: keys are lowercased so case variants (e.g. "status"
@@ -354,7 +402,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
               {name}
             </Link>
           );
-          if (!description) return nameLink;
+          if (!description) {
+            return nameLink;
+          }
           return (
             <Tooltip
               slotContent={
@@ -379,7 +429,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         size: 140,
         cell: ({ row }) => {
           const { source_link } = row.original;
-          if (!source_link) return <Text>-</Text>;
+          if (!source_link) {
+            return <Text>-</Text>;
+          }
           return <ChangesetBadge href={source_link} />;
         },
       }),
@@ -444,9 +496,13 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
             enableSorting: false,
             cell: ({ getValue }) => {
               const raw = getValue<unknown>();
-              if (raw == null) return <Text>-</Text>;
+              if (raw == null) {
+                return <Text>-</Text>;
+              }
               const str = typeof raw === 'object' ? JSON.stringify(raw) : String(raw);
-              if (str.length <= 50) return <Text>{str}</Text>;
+              if (str.length <= 50) {
+                return <Text>{str}</Text>;
+              }
               return (
                 <Tooltip
                   slotContent={<Text kind="body/regular/sm">{str}</Text>}
@@ -634,7 +690,7 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
     group.evaluation_count != null &&
     group.evaluation_count <= pageSize &&
     page === 1 &&
-    !dataViewState.debouncedSearchBar &&
+    !dataViewState.searchBar.state &&
     !hasActiveFilter;
   const completeEvaluationSet = groupFitsOnePage && !isLoading ? orderedData : undefined;
   const preloadPending = groupFitsOnePage && isLoading;
@@ -682,46 +738,54 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         dataViewState={dataViewState}
         makeColumns={makeColumns}
         searchField="name"
-        onRowClick={(row, _index, event) =>
-          openRow(event, getEvaluationDetailRoute(workspace, experimentName, row.name))
-        }
-        renderBulkActions={({ selectedRows, table }) => (
-          <>
-            <Button
-              kind="tertiary"
-              color="neutral"
-              size="small"
-              disabled={
-                selectedRows.length < MIN_COMPARED_EVALUATIONS ||
-                selectedRows.length > MAX_COMPARED_EVALUATIONS
-              }
-              title={`Select ${MIN_COMPARED_EVALUATIONS} to ${MAX_COMPARED_EVALUATIONS} evaluations to compare`}
-              onClick={() =>
-                setComparison({
-                  evaluations: selectedRows,
-                  clearSelection: () => table.resetRowSelection(),
-                })
-              }
-            >
-              <ChartBar />
-              Compare selected
-            </Button>
-            <Button
-              kind="tertiary"
-              color="neutral"
-              size="small"
-              onClick={() =>
-                setAddToGroupState({
-                  evaluations: selectedRows,
-                  clearSelection: () => table.resetRowSelection(),
-                })
-              }
-            >
-              <FolderClosed />
-              Add to experiment
-            </Button>
-          </>
-        )}
+        {...rowLinks}
+        renderBulkActions={({ selectedRows, table }) => {
+          const canCompare =
+            selectedRows.length >= MIN_COMPARED_EVALUATIONS &&
+            selectedRows.length <= MAX_COMPARED_EVALUATIONS;
+          return (
+            <>
+              <DisabledReasonTooltip
+                reason={
+                  canCompare
+                    ? undefined
+                    : `Select ${MIN_COMPARED_EVALUATIONS} to ${MAX_COMPARED_EVALUATIONS} evaluations to compare`
+                }
+              >
+                <Button
+                  kind="tertiary"
+                  color="neutral"
+                  size="small"
+                  disabled={!canCompare && 'focusable'}
+                  onClick={() =>
+                    canCompare &&
+                    setComparison({
+                      evaluations: selectedRows,
+                      clearSelection: () => table.resetRowSelection(),
+                    })
+                  }
+                >
+                  <ChartBar />
+                  Compare selected
+                </Button>
+              </DisabledReasonTooltip>
+              <Button
+                kind="tertiary"
+                color="neutral"
+                size="small"
+                onClick={() =>
+                  setAddToGroupState({
+                    evaluations: selectedRows,
+                    clearSelection: () => table.resetRowSelection(),
+                  })
+                }
+              >
+                <FolderClosed />
+                Add to experiment
+              </Button>
+            </>
+          );
+        }}
         toolbarSlotStart={
           columnLayout.hasUnsavedLayout ? (
             <Button
@@ -797,7 +861,9 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
       <Modal
         open={comparison !== null}
         onOpenChange={(open) => {
-          if (open) return;
+          if (open) {
+            return;
+          }
           comparison?.clearSelection();
           setComparison(null);
         }}

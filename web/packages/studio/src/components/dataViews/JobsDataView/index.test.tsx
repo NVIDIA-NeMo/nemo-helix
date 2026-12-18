@@ -64,6 +64,25 @@ const renderComponent = () =>
   });
 
 describe('JobsDataView', () => {
+  it('shows the recorded submitter and unknown for jobs without attribution', async () => {
+    server.use(
+      http.get(JOBS_URL, () =>
+        HttpResponse.json(
+          makeJobsPage([
+            makeJob({ created_by: 'alice@example.com' }),
+            makeJob({ id: 'legacy-job', name: 'legacy-job' }),
+          ])
+        )
+      )
+    );
+
+    renderComponent();
+
+    expect(await screen.findByText('alice@example.com')).toBeInTheDocument();
+    expect(screen.getByText('Unknown')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Created by' })).toBeInTheDocument();
+  });
+
   it('shows empty state when there are no jobs', async () => {
     server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([]))));
 
@@ -278,6 +297,22 @@ describe('JobsDataView', () => {
         history: `${getWorkspaceJobsRoute(WORKSPACE)}${query}`,
         routes: [{ path: ROUTES.workspace.jobs, element: <JobsDataView /> }],
       });
+
+    it('sends the creator filter to the server', async () => {
+      const requestUrls = captureRequests();
+      const filters = encodeURIComponent(
+        JSON.stringify([{ id: 'created_by', value: 'alice@example.com' }])
+      );
+      renderWithQuery(`?filters=${filters}`);
+
+      await waitFor(() => {
+        expect(
+          requestUrls.some(
+            (url) => new URL(url).searchParams.get('filter[created_by]') === 'alice@example.com'
+          )
+        ).toBe(true);
+      });
+    });
 
     it('hides system and customizer jobs by default via filter[source][$nin]', async () => {
       const requestUrls = captureRequests();

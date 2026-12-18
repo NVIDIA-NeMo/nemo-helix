@@ -38,13 +38,11 @@ jobs:
     - provider: cpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
     - provider: gpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
     # OpenShell job backend: runs CPU job steps as OpenShell sandboxes via a
     # local gateway. Opt-in per job (profile "openshell"); the sandbox runs the
     # jobs-launcher, which fetches the step config from the platform, so

@@ -95,7 +95,9 @@ export const JudgeModelSelect = <TFieldValues extends FieldValues = FieldValues>
 
   const handleOpenChange = (isOpen: boolean) => {
     setOpen(isOpen);
-    if (!isOpen) field.onBlur();
+    if (!isOpen) {
+      field.onBlur();
+    }
   };
 
   return (

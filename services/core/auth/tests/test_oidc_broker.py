@@ -19,12 +19,13 @@ import pytest
 import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from httpx2 import Response as Httpx2Response
 from nemo_helix_plugin.config import Runtime
 from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key, platform_token_issuer
 from nhx.common.auth.broker_tokens import validate_broker_access_token
+from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import TokenClaims, TokenClaimsExtractor
 from nhx.common.auth.token_resolver import ResolvedTokenKind, resolve_bearer_token
@@ -40,17 +41,17 @@ from nhx.common.config.base import (
 from nhx.common.http_clients import close_shared_http_clients, shared_async_http_client
 from nhx.core.auth.api.v2.authenticate import (
     AuthenticateDependencies,
+    callout_router,
     get_authenticate_dependencies,
-)
-from nhx.core.auth.api.v2.authenticate import (
-    router as authenticate_router,
 )
 from nhx.core.auth.app.bundle import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
+from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker import routes
 from nhx.core.auth.oidc_broker.crypto import client_secret_basic_header, pkce_challenge
 from nhx.core.auth.oidc_broker.routes import get_credential_store, get_identity_store, get_login_store
 from nhx.core.auth.oidc_broker.store import DBAuthLoginTransaction, LoginRecord, OidcLoginStore
+from nhx.core.auth.service import AuthService
 from nhx.core.entities.app.repository import (
     AccountCredentialConflictError,
     AccountCredentialRecord,
@@ -58,6 +59,7 @@ from nhx.core.entities.app.repository import (
 )
 from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.platform_runner.server import create_app
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -857,6 +859,58 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(
     assert client.get("/apis/auth/v2/session").status_code == 401
 
 
+@pytest.mark.parametrize("profile", ["public", "confidential"])
+def test_direct_login_to_protected_api_then_logout(profile, broker_app, broker_signing_key_file, monkeypatch):
+    broker, _transactions, credentials = broker_app
+    settings = (_public_broker_auth_config() if profile == "public" else _confidential_auth_config()).model_dump()
+    settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    settings["token_signing"]["private_key_file"] = str(broker_signing_key_file)
+    settings["oidc"]["workload"] = {"client_id": "workload"}
+    Configuration.set_override(AuthConfig.model_validate(settings))
+    Configuration.set_override(AuthServiceConfig.model_validate(settings))
+    monkeypatch.setattr(
+        "nhx.core.auth.oidc_broker.session_auth.get_credential_store", AsyncMock(return_value=credentials)
+    )
+    monkeypatch.setattr(JWTValidator, "jwks_uri", AsyncMock(return_value="https://idp.example.com/jwks"))
+    monkeypatch.setattr(JWTValidator, "jwks", AsyncMock(return_value={"keys": []}))
+
+    def pdp(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(200, json={"result": {"allowed": inputs["principal_id"] == "user-1"}})
+
+    app = create_app([AuthService()], http_client=httpx.AsyncClient(transport=httpx.MockTransport(pdp)))
+    app.dependency_overrides.update(broker.app.dependency_overrides)
+
+    @app.get("/apis/example/whoami")
+    async def whoami(request: Request):
+        return {"id": get_auth_client(request).principal.id}
+
+    client = TestClient(app, base_url="https://nemo.example.com")
+    assert client.get("/apis/example/whoami").status_code == 401
+    with respx.mock:
+        respx.post("https://idp.example.com/token").respond(200, json={"access_token": "provider-access"})
+        state, _ = _start_web_session_login(client, oidc_client=profile)
+        callback = client.get(
+            "/apis/auth/v2/login/callback", params={"code": "auth-code", "state": state}, follow_redirects=False
+        )
+    assert callback.status_code == 302 and callback.headers["location"] == "/studio/workspaces/example"
+    assert any(
+        h.startswith("nhx_session=") and "HttpOnly" in h and "Secure" in h
+        for h in callback.headers.get_list("set-cookie")
+    )
+    handle = client.cookies["nhx_session"]
+    response = client.get("/apis/example/whoami")
+    assert response.json() == {"id": "user-1"} and "authorization" not in response.headers
+    assert (
+        client.post(
+            "/apis/auth/v2/logout", headers={"Origin": "https://nemo.example.com", "X-Source": "NeMo Studio"}
+        ).status_code
+        == 204
+    )
+    client.cookies.set("nhx_session", handle)
+    assert client.get("/apis/example/whoami").status_code == 401
+
+
 def test_public_web_session_login_exchanges_without_client_secret(broker_app) -> None:
     client, _transactions, credentials = broker_app
     Configuration.set_override(_public_broker_auth_config())
@@ -918,6 +972,62 @@ def test_broker_authorization_expands_only_short_custom_scopes(broker_app, clien
         "openid profile email offline_access api://helix/platform:read api://helix/api.default "
         "api://helix/platform:write https://other.example.com/.default urn:example:scope"
     ]
+
+
+@pytest.mark.asyncio
+async def test_session_and_external_tokens_have_independent_validation(broker_app, monkeypatch) -> None:
+    monkeypatch.setattr("nhx.common.auth.access_keys._ACCESS_KEY_JWKS_CLIENTS", {})
+    config = get_auth_config()
+    public_client = OIDCPublicClientConfig(client_id="public")
+    config.oidc.public_client = public_client
+    platform = await get_platform_signing_key(config)
+    now = int(time.time())
+    claims = {
+        "iss": f"{platform_token_issuer(config)}/oidc-broker",
+        "aud": "https://nemo.example.com",
+        "sub": "user-1",
+        "iat": now,
+        "exp": now + 120,
+        "groups": [],
+        "nhx_actor_aliases": ["user-1"],
+    }
+    exchanged = jwt.encode(
+        {**claims, "nhx_exchange_source": "access_token", "nhx_actor_account_id": "account-1"},
+        platform.private_key,
+        algorithm="RS256",
+        headers={"kid": platform.kid, "typ": "nhx-oidc-exchange+jwt"},
+    )
+    session = jwt.encode(
+        {**claims, "nhx_actor_account_id": "account-1"},
+        platform.private_key,
+        algorithm="RS256",
+        headers={"kid": platform.kid, "typ": "nhx-oidc-broker+jwt"},
+    )
+    unbound_session = jwt.encode(
+        claims, platform.private_key, algorithm="RS256", headers={"kid": platform.kid, "typ": "nhx-oidc-broker+jwt"}
+    )
+
+    assert await validate_broker_access_token(config, session) is not None
+    assert await validate_broker_access_token(config, exchanged) is None
+
+    public_client.token_exchange = True
+
+    assert await validate_broker_access_token(config, exchanged) is not None
+    assert await validate_broker_access_token(config, session) is not None
+    assert await validate_broker_access_token(config, unbound_session) is None
+    verifier = AuthConfig.model_validate(
+        {
+            **config.model_dump(),
+            "token_signing": {"issuer": config.token_signing.issuer, "key_id": platform.kid},
+        }
+    )
+    with respx.mock:
+        respx.get(access_key_jwks_uri(verifier)).respond(200, json={"keys": [dict(platform.public_jwk)]})
+        assert await validate_broker_access_token(verifier, exchanged) is not None
+
+    public_client.bearer_token_source = "id_token"
+    assert await validate_broker_access_token(config, exchanged) is None
+    assert await validate_broker_access_token(config, session) is not None
 
 
 @pytest.mark.asyncio
@@ -1458,6 +1568,14 @@ def test_provider_refresh_claim_after_failure(
             record.public_metadata["provider_refresh_claim_until"] = int(time.time()) - 1
             retry = client.request(method, path, **args)
             assert retry.status_code == 401, retry.text
+            if flow == "browser":
+                assert retry.json() == {
+                    "detail": "Sign-in refresh outcome is unknown; sign in again",
+                    "code": "session_refresh_outcome_unknown",
+                }
+                assert retry.headers["Cache-Control"] == "no-store"
+            else:
+                assert retry.json() == {"detail": "Sign-in refresh outcome is unknown; sign in again"}
             assert provider.call_count == 2
         else:
             assert record.status == "ACTIVE"
@@ -1545,7 +1663,7 @@ async def test_concurrent_browser_requests_share_provider_renewal(
     broker_app, monkeypatch: pytest.MonkeyPatch, outcome: str, expected_status: int
 ) -> None:
     client, _transactions, credentials = broker_app
-    client.app.include_router(authenticate_router, prefix="/apis/auth")
+    client.app.include_router(callout_router, prefix="/apis/auth")
     client.app.dependency_overrides[get_authenticate_dependencies] = lambda: AuthenticateDependencies(
         workload_token_exchange_service=Mock(), access_key_registry=Mock(), issuer_boundary=Mock()
     )
@@ -1994,3 +2112,351 @@ def test_broker_redirects_advertise_302_location_responses(broker_app) -> None:
         assert "200" not in responses
         response = responses["302"]
         assert response["headers"]["Location"]["schema"] == {"type": "string"}
+
+
+@pytest.mark.parametrize("credential_type", ["broker_refresh", "web_session"])
+@pytest.mark.parametrize(
+    ("scope_prefix", "default_scopes", "granted_scopes", "provider_scopes", "expected_scope"),
+    [
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
+            ["platform:read", "platform:write"],
+            ["openid", "profile", "email", "api://nemo-helix/platform:read", "api://nemo-helix/platform:write"],
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            id="entra-prefixed-api-scopes-keeps-offline-access",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
+            ["platform:read"],
+            ["openid", "profile", "email", "api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="narrowed-api-scope-subset",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
+            [],
+            None,
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            id="empty-granted-scopes-falls-back-to-configured",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read platform:write openid profile email offline_access",
+            ["platform:read"],
+            None,
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="legacy-record-without-provider-scopes",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/.default openid profile email offline_access",
+            ["platform:read"],
+            ["openid", "profile", "email", "platform:read"],
+            "api://nemo-helix/.default openid profile email offline_access",
+            id="qualified-default-selector-preserved-when-expanded-by-provider",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            ["api://nemo-helix/platform:read"],
+            ["openid", "profile", "email", "api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="qualified-api-scopes-without-scope-prefix-uri-grant",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/platform:read api://nemo-helix/platform:write openid profile email offline_access",
+            ["platform:read"],
+            ["openid", "profile", "email", "platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="qualified-api-scopes-without-scope-prefix-short-grant",
+        ),
+        pytest.param(
+            "urn:zitadel:iam:org:project:role:/",
+            (
+                "openid email profile offline_access groups "
+                "urn:zitadel:iam:org:project:id:123:aud "
+                "urn:zitadel:iam:org:project:role:/platform:read "
+                "urn:zitadel:iam:org:project:role:/platform:write"
+            ),
+            [
+                "openid",
+                "email",
+                "profile",
+                "offline_access",
+                "urn:zitadel:iam:org:project:id:123:aud",
+                "platform:read",
+                "platform:write",
+            ],
+            [
+                "openid",
+                "email",
+                "profile",
+                "offline_access",
+                "urn:zitadel:iam:org:project:id:123:aud",
+                "urn:zitadel:iam:org:project:role:/platform:read",
+                "urn:zitadel:iam:org:project:role:/platform:write",
+            ],
+            (
+                "openid email profile offline_access "
+                "urn:zitadel:iam:org:project:id:123:aud "
+                "urn:zitadel:iam:org:project:role:/platform:read "
+                "urn:zitadel:iam:org:project:role:/platform:write"
+            ),
+            id="drops-ungranted-non-standard-scope-like-zitadel-groups",
+        ),
+        pytest.param(
+            None,
+            "api://nemo-helix/access_as_user api://nemo-helix/unused_scope openid profile email offline_access",
+            ["access_as_user"],
+            ["openid", "profile", "email", "access_as_user"],
+            "api://nemo-helix/access_as_user openid profile email offline_access",
+            id="keeps-granted-custom-scope-and-drops-ungranted-custom-scope",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read openid profile email offline_access",
+            ["platform:read"],
+            ["openid", "email", "api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid email offline_access",
+            id="drops-ungranted-profile-when-provider-reports-oidc-scopes",
+        ),
+        pytest.param(
+            "api://nemo-helix",
+            "platform:read openid profile email offline_access",
+            ["platform:read"],
+            ["api://nemo-helix/platform:read"],
+            "api://nemo-helix/platform:read openid profile email offline_access",
+            id="preserves-oidc-scopes-when-provider-report-omits-protocol-scopes",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_provider_refresh_includes_configured_and_granted_scopes_when_enabled(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+    credential_type: AccountCredentialType,
+    scope_prefix: str | None,
+    default_scopes: str,
+    granted_scopes: list[str],
+    provider_scopes: list[str] | None,
+    expected_scope: str,
+) -> None:
+    _client, _transactions, credentials = broker_app
+    config = get_auth_config().model_copy(deep=True)
+    assert config.oidc.confidential_client is not None
+    config.oidc.confidential_client.scope_prefix = scope_prefix
+    config.oidc.confidential_client.default_scopes = default_scopes
+    config.oidc.confidential_client.refresh_token_includes_scope = True
+    Configuration.set_override(config)
+
+    now = int(time.time())
+    public_metadata: dict[str, object] = {"principal_id": "user-1", "scopes": granted_scopes}
+    if provider_scopes is not None:
+        public_metadata["provider_scopes"] = provider_scopes
+    record = await credentials.create(
+        credential_type=credential_type,
+        handle="scope-handle",
+        owner_account_id="account-1",
+        account_identity_id="identity-1",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        public_metadata=public_metadata,
+        encrypted_payload=routes._encrypted_tokens({"refresh_token": "provider-refresh"}),
+    )
+    raw_claims: dict[str, object] = {"exp": now + 3600}
+    token_json: dict[str, object] = {
+        "access_token": "renewed-access",
+        "refresh_token": "provider-refresh-2",
+    }
+    if granted_scopes:
+        raw_claims["scp"] = " ".join(granted_scopes)
+        token_json["scope"] = " ".join(provider_scopes or granted_scopes)
+    monkeypatch.setattr(
+        JWTValidator,
+        "validate_token",
+        AsyncMock(
+            return_value=TokenClaims(
+                subject="user-1",
+                email="user@example.com",
+                groups=[],
+                scopes=granted_scopes,
+                raw_claims=raw_claims,
+            )
+        ),
+    )
+
+    with respx.mock:
+        token_route = respx.post("https://idp.example.com/token").mock(
+            return_value=httpx.Response(200, json=token_json)
+        )
+        broker_client = routes._broker_client("confidential")
+        await routes._renew_provider_grant(broker_client, record, credentials)
+
+    assert token_route.call_count == 1
+    assert parse_qs(token_route.calls[0].request.content.decode()) == {
+        "grant_type": ["refresh_token"],
+        "refresh_token": ["provider-refresh"],
+        "scope": [expected_scope],
+    }
+
+
+@pytest.mark.parametrize("client_name", ["confidential", "public"])
+@pytest.mark.asyncio
+async def test_provider_refresh_omits_scope_by_default_and_sends_when_opted_in(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+    client_name: routes.BrokerClientName,
+) -> None:
+    _client, _transactions, credentials = broker_app
+    config = get_auth_config().model_copy(deep=True)
+    if client_name == "public":
+        config.oidc.public_client = OIDCPublicClientConfig(
+            client_id="nemo-helix-public",
+            server_side_sessions=True,
+            authorization_endpoint="https://idp.example.com/authorize",
+            token_endpoint="https://idp.example.com/token",
+            default_scopes="platform:read openid profile email offline_access",
+            scope_prefix="api://nemo-helix/",
+            refresh_token_includes_scope=False,
+        )
+        assert config.oidc.confidential_client is not None
+        config.oidc.confidential_client.scope_prefix = "api://nemo-helix/"
+    else:
+        assert config.oidc.confidential_client is not None
+        config.oidc.confidential_client.default_scopes = "platform:read openid profile email offline_access"
+        config.oidc.confidential_client.scope_prefix = "api://nemo-helix/"
+        config.oidc.confidential_client.refresh_token_includes_scope = False
+    Configuration.set_override(config)
+
+    now = int(time.time())
+    monkeypatch.setattr(
+        JWTValidator,
+        "validate_token",
+        AsyncMock(
+            return_value=TokenClaims(
+                subject="user-1",
+                email="user@example.com",
+                groups=[],
+                scopes=["platform:read"],
+                raw_claims={"exp": now + 3600, "scp": "platform:read"},
+            )
+        ),
+    )
+
+    for include_scope in (False, True):
+        updated = get_auth_config().model_copy(deep=True)
+        if client_name == "public":
+            assert updated.oidc.public_client is not None
+            updated.oidc.public_client.refresh_token_includes_scope = include_scope
+        else:
+            assert updated.oidc.confidential_client is not None
+            updated.oidc.confidential_client.refresh_token_includes_scope = include_scope
+        Configuration.set_override(updated)
+
+        record = await credentials.create(
+            credential_type="broker_refresh",
+            handle=f"handle-{client_name}-{include_scope}",
+            owner_account_id="account-1",
+            account_identity_id="identity-1",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            public_metadata={
+                "principal_id": "user-1",
+                "scopes": ["platform:read"],
+                "provider_scopes": ["openid", "profile", "email", "api://nemo-helix/platform:read"],
+            },
+            encrypted_payload=routes._encrypted_tokens({"refresh_token": "provider-refresh"}),
+        )
+
+        with respx.mock:
+            token_route = respx.post("https://idp.example.com/token").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "access_token": "renewed-access",
+                        "refresh_token": "provider-refresh-2",
+                        "scope": "openid profile email api://nemo-helix/platform:read",
+                    },
+                )
+            )
+            broker_client = routes._broker_client(client_name)
+            await routes._renew_provider_grant(broker_client, record, credentials)
+
+        sent = parse_qs(token_route.calls[0].request.content.decode())
+        if include_scope:
+            assert sent["scope"] == ["api://nemo-helix/platform:read openid profile email offline_access"]
+        else:
+            assert "scope" not in sent
+
+
+@pytest.mark.asyncio
+async def test_provider_grant_metadata_records_provider_scopes_and_preserves_when_omitted_on_refresh(
+    broker_app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _client, _transactions, credentials = broker_app
+    config = get_auth_config().model_copy(deep=True)
+    assert config.oidc.confidential_client is not None
+    config.oidc.confidential_client.scope_prefix = "api://nemo-helix/"
+    config.oidc.confidential_client.default_scopes = "platform:read openid profile email offline_access groups"
+    config.oidc.confidential_client.refresh_token_includes_scope = True
+    Configuration.set_override(config)
+
+    now = int(time.time())
+    claims = TokenClaims(
+        subject="user-1",
+        email="user@example.com",
+        groups=[],
+        scopes=["platform:read"],
+        raw_claims={"exp": now + 3600, "scp": "platform:read"},
+    )
+    initial_grant = await routes._provider_grant_metadata(
+        claims,
+        {
+            "access_token": "initial-access",
+            "scope": "openid profile email api://nemo-helix/platform:read",
+        },
+        now,
+    )
+    assert initial_grant["scopes"] == ["platform:read"]
+    assert initial_grant["provider_scopes"] == [
+        "openid",
+        "profile",
+        "email",
+        "api://nemo-helix/platform:read",
+    ]
+
+    record = await credentials.create(
+        credential_type="broker_refresh",
+        handle="preserve-provider-scopes",
+        owner_account_id="account-1",
+        account_identity_id="identity-1",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        public_metadata={"principal_id": "user-1", **initial_grant},
+        encrypted_payload=routes._encrypted_tokens({"refresh_token": "provider-refresh-1"}),
+    )
+    monkeypatch.setattr(JWTValidator, "validate_token", AsyncMock(return_value=claims))
+
+    with respx.mock:
+        token_route = respx.post("https://idp.example.com/token").mock(
+            return_value=httpx.Response(
+                200,
+                json={"access_token": "renewed-access", "refresh_token": "provider-refresh-2"},
+            )
+        )
+        broker_client = routes._broker_client("confidential")
+        renewed = await routes._renew_provider_grant(broker_client, record, credentials)
+
+    assert parse_qs(token_route.calls[0].request.content.decode()) == {
+        "grant_type": ["refresh_token"],
+        "refresh_token": ["provider-refresh-1"],
+        "scope": ["api://nemo-helix/platform:read openid profile email offline_access"],
+    }
+    assert renewed.public_metadata["provider_scopes"] == [
+        "openid",
+        "profile",
+        "email",
+        "api://nemo-helix/platform:read",
+    ]

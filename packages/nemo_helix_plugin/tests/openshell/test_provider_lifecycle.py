@@ -14,7 +14,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from google.protobuf import json_format
 from google.protobuf.message import Message
+from pydantic import ValidationError
 
 grpc = pytest.importorskip("grpc")
 pytest.importorskip("openshell")
@@ -22,6 +24,7 @@ pytest.importorskip("openshell")
 from nemo_deployments_plugin.backends.openshell import authorization as deployment_authorization
 from nemo_deployments_plugin.backends.openshell import provisioning as deployment_provisioning
 from nemo_deployments_plugin.backends.openshell.credential_driver import wire
+from nemo_deployments_plugin.backends.openshell.credential_driver.delegated_access import DelegatedAccessExchange
 from nemo_deployments_plugin.backends.openshell.credential_driver.registry import BindingRegistry, ProviderOwner
 from nemo_deployments_plugin.backends.openshell.credential_driver.service import CredentialDriver
 from nemo_deployments_plugin.backends.openshell.policy import (
@@ -34,10 +37,15 @@ from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.jobs import endpoints as jobs_endpoints
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStatusUpdateRequest, HelixJobTaskUpdate, JobStatusDetailsUpdate
-from nemo_helix_plugin.openshell.isolation import restricted_platform_policy, validate_provider_environment
+from nemo_helix_plugin.openshell.isolation import (
+    bind_platform_access,
+    restricted_platform_policy,
+    validate_provider_environment,
+)
 from nemo_helix_plugin.openshell.provider_client import ProviderGatewayClient
 from nemo_helix_plugin.openshell.registration import RegistrationDenied, RegistrationTickets
 from nemo_helix_plugin.openshell.types import (
+    PLATFORM_ACCESS_TOKEN_ENV,
     GatewayCredentialConfig,
     GatewayProviderBinding,
     GatewayWorkload,
@@ -48,6 +56,7 @@ from nhx.core.jobs.controllers.backends.openshell import authorization as job_au
 from nhx.core.jobs.controllers.backends.openshell import provisioning as job_provisioning
 from openshell._proto import datamodel_pb2 as dm
 from openshell._proto import openshell_pb2 as pb
+from openshell._proto import sandbox_pb2 as sandbox_pb
 
 
 class Missing(grpc.RpcError):
@@ -864,3 +873,284 @@ async def test_backend_rejects_other_workload_kind_before_registration(setup):
         await setup.provisioner.prepare(binding(), **setup.kwargs)
     assert not setup.gateway.providers
     assert not setup.requests
+
+
+PROOF = "nhx_obo_v1.ZGVsZWdhdGlvbg.c2VjcmV0LXByb29mLW5ldmVyLWxvZy10aGlz"
+
+
+def platform_access(setup, *, profile: dict | None = None) -> dict:
+    """Configure an approved platform access profile and return the provisioner arguments."""
+
+    def discovery_only(request: httpx.Request) -> httpx.Response:
+        # Registration checks that Helix runs token exchange. It must never exchange the proof.
+        assert (request.method, request.url.path) == ("GET", "/apis/auth/discovery")
+        oidc = {
+            "workload_token_exchange_enabled": True,
+            "workload_client_id": "nemo-helix-workload",
+            "workload_token_endpoint": "https://helix.example/apis/auth/token",
+        }
+        return httpx.Response(200, json={"auth_enabled": True, "oidc": oidc})
+
+    setup.gateway.driver.delegated_access = DelegatedAccessExchange(
+        "https://helix.example", httpx.AsyncClient(transport=httpx.MockTransport(discovery_only))
+    )
+    setup.provisioner.config.platform_profile = "helix-platform"
+    setup.gateway.profile = pb.ProviderProfile(
+        **(
+            profile
+            or {
+                "credentials": [
+                    {"env_vars": [PLATFORM_ACCESS_TOKEN_ENV], "auth_style": "bearer", "stable_placeholder": True}
+                ]
+            }
+        )
+    )
+    return {key: setup.kwargs[key] for key in ("workload_workspace", "workload_id", "workload", "auth_context")}
+
+
+def platform_claims(setup, name: str):
+    provider = setup.gateway.providers[name]
+    owner = ProviderOwner(
+        workspace="gateway-team",
+        provider=name,
+        provider_id=provider.metadata.id,
+        credential_key=PLATFORM_ACCESS_TOKEN_ENV,
+    )
+    handle = provider.credential_handles[PLATFORM_ACCESS_TOKEN_ENV].handle
+    return owner, handle, setup.registry.resolve(owner, handle).claims
+
+
+async def test_platform_access_provider_hands_the_proof_only_to_the_driver(setup):
+    kwargs = platform_access(setup)
+
+    name = await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+
+    provider = setup.gateway.providers[name]
+    assert provider.type == "helix-platform"
+    _owner, _handle, claims = platform_claims(setup, name)
+    assert claims.workload_proof == PROOF
+    assert (claims.secret_workspace, claims.secret_name) == (None, None)
+    assert claims.principal_id == "user-1"
+    assert claims.workload == kwargs["workload"]
+    # The gateway record carries ownership labels and a handle, never the proof.
+    assert PROOF not in str(provider)
+    assert provider.metadata.labels["nemo-helix/sandbox"] == "sandbox-1"
+    assert not setup.requests, "Platform access reads no secret and asks no PDP"
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {
+            "endpoints": [{"host": "helix.example"}],
+            "credentials": [{"env_vars": ["NHX_PLATFORM_ACCESS_TOKEN"], "auth_style": "bearer"}],
+        },
+        {"credentials": [{"env_vars": ["API_TOKEN"], "auth_style": "bearer"}]},
+        {
+            "credentials": [
+                {"env_vars": ["NHX_PLATFORM_ACCESS_TOKEN"], "auth_style": "header", "header_name": "X-Token"}
+            ]
+        },
+        {"credentials": [{"env_vars": ["NHX_PLATFORM_ACCESS_TOKEN"], "auth_style": "bearer", "token_grant": {}}]},
+        {"credentials": [{"env_vars": ["NHX_PLATFORM_ACCESS_TOKEN"], "auth_style": "bearer", "refresh": {}}]},
+        {
+            "credentials": [
+                {"env_vars": ["NHX_PLATFORM_ACCESS_TOKEN"], "auth_style": "bearer"},
+                {"env_vars": ["OTHER"], "auth_style": "bearer"},
+            ]
+        },
+    ],
+)
+async def test_platform_access_requires_an_endpointless_static_bearer_profile(setup, profile):
+    kwargs = platform_access(setup, profile=profile)
+    with pytest.raises(setup.error_type, match="platform access profile"):
+        await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    assert not setup.gateway.providers
+
+
+@pytest.mark.parametrize(("renewal_mode", "accepted"), [("helix", False), ("gateway", True)])
+async def test_helix_renewal_requires_a_stable_platform_placeholder(setup, renewal_mode, accepted):
+    """The workload captures its placeholder once, so it must survive the provider updates Helix renewal makes."""
+    kwargs = platform_access(
+        setup, profile={"credentials": [{"env_vars": [PLATFORM_ACCESS_TOKEN_ENV], "auth_style": "bearer"}]}
+    )
+    setup.provisioner.config.renewal_mode = renewal_mode
+    if accepted:
+        await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    else:
+        with pytest.raises(setup.error_type, match="stable_placeholder"):
+            await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    assert bool(setup.gateway.providers) == accepted
+
+
+async def test_platform_provider_name_is_distinct_from_a_secret_provider_aliased_platform_access(setup):
+    (secret_provider,) = await setup.provisioner.prepare({"platform-access": binding()["service"]}, **setup.kwargs)
+
+    platform_provider = await setup.provisioner.prepare_platform_access(proof=PROOF, **platform_access(setup))
+
+    assert platform_provider != secret_provider
+    assert set(setup.gateway.providers) == {secret_provider, platform_provider}
+
+
+@pytest.mark.parametrize("change", ["unconfigured", "service-creator", "no-creator", "other-kind", "other-workspace"])
+async def test_platform_access_rejects_incomplete_context_before_registration(setup, change):
+    kwargs = platform_access(setup)
+    if change == "unconfigured":
+        setup.provisioner.config.platform_profile = None
+    elif change == "service-creator":
+        kwargs["auth_context"] = AuthContext(principal_id="service:jobs")
+    elif change == "no-creator":
+        kwargs["auth_context"] = None
+    elif change == "other-kind":
+        kind = "job" if kwargs["workload"].kind == "deployment" else "deployment"
+        kwargs["workload"] = kwargs["workload"].model_copy(update={"kind": kind})
+    else:
+        setup.provisioner.config.platform_profile_workspace = "another-gateway-workspace"
+    with pytest.raises(setup.error_type):
+        await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    assert not setup.gateway.providers
+
+
+async def test_leftover_platform_provider_is_replaced_and_its_proof_stops_resolving(setup):
+    kwargs = platform_access(setup)
+    name = await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    old_owner, old_handle, _claims = platform_claims(setup, name)
+    new_proof = PROOF[:-4] + "bmV3"
+
+    assert await setup.provisioner.prepare_platform_access(proof=new_proof, **kwargs) == name
+
+    assert list(setup.gateway.providers) == [name]
+    _owner, _handle, claims = platform_claims(setup, name)
+    assert claims.workload_proof == new_proof
+    with pytest.raises(RegistrationDenied):
+        setup.registry.resolve(old_owner, old_handle)
+
+
+async def test_cleanup_removes_the_platform_provider_and_its_proof(setup):
+    kwargs = platform_access(setup)
+    name = await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    owner, handle, _claims = platform_claims(setup, name)
+
+    await setup.provisioner.cleanup(workload_workspace="team", workload_id="sandbox-1")
+
+    assert not setup.gateway.providers
+    with pytest.raises(RegistrationDenied):
+        setup.registry.resolve(owner, handle)
+
+
+@pytest.mark.parametrize(
+    ("condition", "updates"),
+    [("due", 1), ("recent", 0), ("gateway-mode", 0), ("provisioning", 1), ("stopping", 0)],
+)
+async def test_platform_access_renewal_bumps_the_provider_without_resending_anything(setup, condition, updates):
+    kwargs = platform_access(setup)
+    setup.provisioner.config.renewal_mode = "gateway" if condition == "gateway-mode" else "helix"
+    name = await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    _owner, handle, _claims = platform_claims(setup, name)
+    setup.gateway.attached.add("sandbox-1")
+    if condition == "provisioning":
+        # A slow image pull can outlast the first token, so renewal does not wait for READY.
+        setup.gateway.phase = pb.SANDBOX_PHASE_PROVISIONING
+    elif condition == "stopping":
+        setup.gateway.phase = pb.SANDBOX_PHASE_STOPPING
+    if condition != "recent":
+        setup.provisioner.clock = lambda: 4000000000
+
+    await setup.provisioner.renew_platform_access(**kwargs)
+
+    assert len(setup.gateway.updates) == updates
+    for update in setup.gateway.updates:
+        assert not update.provider.credentials and not update.provider.credential_handles
+    # Renewal keeps the handle, so the same proof binding keeps resolving.
+    assert setup.gateway.providers[name].credential_handles[PLATFORM_ACCESS_TOKEN_ENV].handle == handle
+
+
+@pytest.mark.parametrize(("token_ttl", "elapsed", "updates"), [(300, 134, 0), (300, 135, 1), (90, 29, 0), (90, 30, 1)])
+async def test_platform_access_is_renewed_at_half_the_served_token_lifetime(
+    setup, monkeypatch, token_ttl, elapsed, updates
+):
+    """Each renewal closes the sandbox's open connections, so it follows the token, not the secret interval."""
+    kwargs = platform_access(setup)
+    setup.provisioner.config.renewal_mode = "helix"
+    setup.provisioner.clock = lambda: 1000
+    await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    setup.gateway.attached.add("sandbox-1")
+    for module in (job_provisioning, deployment_provisioning):
+        monkeypatch.setattr(module, "get_workload_access_token_ttl_seconds", lambda: token_ttl)
+    setup.provisioner.clock = lambda: 1000 + elapsed
+
+    await setup.provisioner.renew_platform_access(**kwargs)
+
+    assert len(setup.gateway.updates) == updates
+
+
+@pytest.mark.parametrize("loss", ["deleted", "detached"])
+async def test_platform_access_is_never_recreated_by_renewal(setup, loss):
+    kwargs = platform_access(setup)
+    setup.provisioner.config.renewal_mode = "helix"
+    name = await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    setup.gateway.attached.add("sandbox-1")
+    setup.provisioner.clock = lambda: 4000000000
+    if loss == "deleted":
+        del setup.gateway.providers[name]
+    else:
+        setup.gateway.detached = True
+
+    with pytest.raises(ProviderAccessRevoked):
+        await setup.provisioner.renew_platform_access(**kwargs)
+
+    assert not setup.gateway.updates
+    assert (name in setup.gateway.providers) == (loss == "detached")
+
+
+def test_credential_config_needs_an_injection_profile_or_a_platform_profile(tmp_path):
+    base = {"gateway_id": "gateway", "registration_key_file": tmp_path / "key"}
+
+    assert GatewayCredentialConfig.model_validate({**base, "platform_profile": "helix-platform"}).profiles == {}
+    with pytest.raises(ValidationError, match="platform_profile"):
+        GatewayCredentialConfig.model_validate(base)
+
+
+def platform_policy(**endpoint: object) -> sandbox_pb.SandboxPolicy:
+    return json_format.ParseDict(
+        {
+            "network_policies": {
+                "helix": {"endpoints": [{"host": "Helix.Example.", "port": 8443, "protocol": "rest", **endpoint}]},
+                "other": {
+                    "endpoints": [{"host": "service.example", "port": 8443}, {"host": "helix.example", "port": 9000}]
+                },
+            }
+        },
+        sandbox_pb.SandboxPolicy(),
+    )
+
+
+def test_platform_access_binds_only_the_helix_endpoint():
+    policy = platform_policy()
+
+    bound = bind_platform_access(policy, host="helix.example", port=8443, provider="nhx-platform")
+
+    providers = {
+        (endpoint.host, endpoint.port): endpoint.credential_binding.provider
+        for rule in bound.network_policies.values()
+        for endpoint in rule.endpoints
+    }
+    assert providers == {
+        ("Helix.Example.", 8443): "nhx-platform",
+        ("service.example", 8443): "",
+        ("helix.example", 9000): "",
+    }
+    assert policy == platform_policy(), "The executor's shared policy is not modified"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        platform_policy(tls="NETWORK_TLS_MODE_SKIP"),
+        platform_policy(tls="NETWORK_TLS_MODE_PASSTHROUGH"),
+        sandbox_pb.SandboxPolicy(),
+    ],
+)
+def test_platform_access_refuses_an_uninspected_or_missing_helix_endpoint(policy):
+    with pytest.raises(ValueError, match="Helix endpoint"):
+        bind_platform_access(policy, host="helix.example", port=8443, provider="nhx-platform")

@@ -155,6 +155,8 @@ export const getErrorMessage = (error: AxiosError | Error, fallbackMessage?: str
 
 export const swallowConflict = <T>(promise: Promise<T>): Promise<T | undefined> =>
   promise.catch((e: unknown) => {
-    if (e instanceof AxiosError && e.response?.status === 409) return undefined;
+    if (e instanceof AxiosError && e.response?.status === 409) {
+      return undefined;
+    }
     throw e;
   });

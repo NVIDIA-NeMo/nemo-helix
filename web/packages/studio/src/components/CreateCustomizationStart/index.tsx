@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Cube, Bookmark } from '@nemo/icons/icons';
 import { Banner, Flex, Spinner } from '@nvidia/foundations-react-core';
@@ -30,7 +31,6 @@ import {
   type CustomizationFormFields,
 } from '@studio/util/forms/customization';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FC } from 'react';
-import { Link } from 'react-router';
 
 // Inlines the customizer skill's references (~75 KB), so it loads only once AI is picked.
 const DescribeWithAiPanel = lazy(() =>
@@ -139,7 +139,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
     const result = await runTemplateSetup(template, resolution);
     // Only hand over values if there is still a picker to hand them over from. A failed or
     // conflicted run leaves the recipe active, so the conflict banner can resolve it.
-    if (!result || !mounted.current) return;
+    if (!result || !mounted.current) {
+      return;
+    }
 
     // Which fileset the job trains on is the whole point of the recipe, so a reuse is
     // stated rather than left silent. It goes to a toast because handing the values over
@@ -182,7 +184,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
       return;
     }
     const recipe = CUSTOMIZATION_TEMPLATES.find((template) => template.id === templateId);
-    if (recipe) void provision(recipe);
+    if (recipe) {
+      void provision(recipe);
+    }
   };
 
   if (isDescribing && AI_OPTION) {
@@ -196,7 +200,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
         }}
         canContinue={draftValues !== null}
         onContinue={() => {
-          if (draftValues) onContinue({ optionId: 'ai', initialValues: draftValues });
+          if (draftValues) {
+            onContinue({ optionId: 'ai', initialValues: draftValues });
+          }
         }}
         blockedHint="Draft settings that pass the checks to continue."
       >
@@ -209,15 +215,17 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
 
   return (
     <StartPage
-      heading="Fine-tune a Model"
-      headingDescription="Train a model on your own data. Describe what you need and let AI draft the settings, pick a ready-made recipe, or set everything up yourself."
       options={START_OPTIONS}
       // Templates are the likeliest way in, so their cards are always the panel here.
       value="template"
       onChange={(id) => {
         clearConflict();
-        if (id === 'ai') setIsDescribing(true);
-        if (id === 'scratch') onContinue({ optionId: 'scratch' });
+        if (id === 'ai') {
+          setIsDescribing(true);
+        }
+        if (id === 'scratch') {
+          onContinue({ optionId: 'scratch' });
+        }
       }}
       // Provisioning registers models and uploads a dataset. Every card stays locked until
       // it settles, so a finished setup can never hand over something the user moved off.

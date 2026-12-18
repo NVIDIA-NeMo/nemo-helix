@@ -9,6 +9,7 @@ import {
 import { markdownComponents } from '@nemo/common/src/components/MarkdownContent/components/markdownComponents';
 import { rehypeHeadingIds } from '@nemo/common/src/components/MarkdownContent/rehypeHeadingIds';
 import { remarkCallouts } from '@nemo/common/src/components/MarkdownContent/remarkCallouts';
+import { TextContent } from '@nvidia/foundations-react-core';
 import cn from 'classnames';
 import { type FC, useEffect, useRef } from 'react';
 import Markdown from 'react-markdown';
@@ -43,7 +44,9 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
   // browser look for the id document-wide, and record the hash without navigating.
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container) {
+      return;
+    }
 
     const handleClick = (event: MouseEvent) => {
       if (
@@ -57,16 +60,22 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
         return;
       }
       const link = event.target instanceof Element ? event.target.closest('a') : null;
-      if (!link || !container.contains(link)) return;
+      if (!link || !container.contains(link)) {
+        return;
+      }
       const href = link.getAttribute('href');
-      if (!href?.startsWith('#')) return;
+      if (!href?.startsWith('#')) {
+        return;
+      }
 
       // Never let a same-page link fall through to the browser: it would change
       // the page-wide hash and could jump to a matching id outside this content.
       event.preventDefault();
       const fragment = getFragment(href);
       const target = fragment ? findFragmentTarget(container, fragment) : undefined;
-      if (!fragment || !target) return;
+      if (!fragment || !target) {
+        return;
+      }
 
       target.scrollIntoView({ block: 'start' });
       focusFragmentTarget(target);
@@ -86,11 +95,17 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
     const scrollToLocationHash = () => {
       const container = containerRef.current;
       const fragment = getFragment(window.location.hash);
-      if (!container || !fragment) return;
+      if (!container || !fragment) {
+        return;
+      }
       const last = lastScrolledRef.current;
-      if (last?.fragment === fragment && last.element.isConnected) return;
+      if (last?.fragment === fragment && last.element.isConnected) {
+        return;
+      }
       const target = findFragmentTarget(container, fragment);
-      if (!target) return;
+      if (!target) {
+        return;
+      }
       target.scrollIntoView({ block: 'start' });
       lastScrolledRef.current = { fragment, element: target };
     };
@@ -103,8 +118,13 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
   const components = disableImages
     ? { ...markdownComponents, img: () => null }
     : markdownComponents;
+  // TextContent applies KUI typography and spacing to the semantic HTML that
+  // react-markdown emits; nested KUI components keep their own styles. It does
+  // not sanitize, which is fine because `skipHtml` drops raw HTML.
+  // `scroll-mt-6` on every id target (headings from rehypeHeadingIds, GFM
+  // footnotes) keeps in-page anchors clear of the top edge.
   return (
-    <div ref={containerRef} className={cn('max-w-none', className)}>
+    <TextContent ref={containerRef} className={cn('max-w-none [&_[id]]:scroll-mt-6', className)}>
       <Markdown
         remarkPlugins={[remarkGfm, remarkCallouts]}
         rehypePlugins={[rehypeHeadingIds]}
@@ -113,6 +133,6 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
       >
         {content}
       </Markdown>
-    </div>
+    </TextContent>
   );
 };

@@ -174,7 +174,7 @@ describe('DataDesignerTransformModal', () => {
     renderModal();
 
     // Messages needs an assistant turn, which nothing in this file matches.
-    await user.click(screen.getByRole('radio', { name: 'Messages' }));
+    await user.click(screen.getByRole('radio', { name: /^Messages/ }));
 
     expect(screen.getByText(/must have a source/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create transform job' })).toBeDisabled();

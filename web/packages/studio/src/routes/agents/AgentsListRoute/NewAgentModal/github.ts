@@ -102,7 +102,9 @@ const githubPathSegments = (locator: string): string[] | undefined => {
  */
 export const parseGitHubSource = (input: string): GitHubAgentSource => {
   const trimmed = input.trim();
-  if (!trimmed) throw new GitHubSourceError('Enter a GitHub repository URL.');
+  if (!trimmed) {
+    throw new GitHubSourceError('Enter a GitHub repository URL.');
+  }
 
   const hash = trimmed.indexOf('#');
   const fragmentPath = hash === -1 ? '' : trimSlashes(trimmed.slice(hash + 1));

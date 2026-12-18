@@ -22,6 +22,12 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     SubprocessJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
+from nemo_helix_plugin.jobs.group_types import (
+    CreateJobGroupMemberRequest,
+    FinalizeJobGroupQueryParams,
+    JobGroupMembersUpdateRequest,
+    JobGroupMembersUpdateResponse,
+)
 from nemo_helix_plugin.jobs.schemas import (
     HelixJobLog,
     HelixJobResultCreateRequest,
@@ -83,6 +89,32 @@ def get_execution_profiles() -> list[ExecutionProfile]: ...
 @post("/apis/jobs/v2/workspaces/{workspace}/jobs")
 @abstractmethod
 def create_job(*, workspace: str | None = None, body: CreateHelixJobRequest) -> HelixJobResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/members/{index}/job")
+@abstractmethod
+def create_job_group_member(
+    *, workspace: str | None = None, group: str, index: int, body: CreateJobGroupMemberRequest
+) -> HelixJobResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/admissions/{attempt}")
+@abstractmethod
+def admit_job_group_attempt(*, workspace: str | None = None, group: str, attempt: str) -> None: ...
+
+
+@patch("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/members")
+@abstractmethod
+def update_job_group_members(
+    *, workspace: str | None = None, group: str, body: JobGroupMembersUpdateRequest
+) -> JobGroupMembersUpdateResponse: ...
+
+
+@delete("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}")
+@abstractmethod
+def finalize_job_group_deletion(
+    *, workspace: str | None = None, group: str, query_params: FinalizeJobGroupQueryParams
+) -> None: ...
 
 
 @get("/apis/jobs/v2/workspaces/{workspace}/jobs")
@@ -157,6 +189,21 @@ def list_job_attempts(
 @get("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}")
 @abstractmethod
 def get_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> HelixJobAttemptResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}")
+@abstractmethod
+def prepare_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> HelixJobAttemptResponse: ...
+
+
+@post("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish")
+@abstractmethod
+def publish_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> None: ...
+
+
+@post("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel")
+@abstractmethod
+def cancel_job_attempt(*, workspace: str | None = None, job: str, attempt: str) -> None: ...
 
 
 @patch("/apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/status-details")

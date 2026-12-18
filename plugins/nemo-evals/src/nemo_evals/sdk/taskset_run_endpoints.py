@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunControllerStatus,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
@@ -22,6 +23,7 @@ from nemo_helix_plugin.schema import Page
 from typing_extensions import NotRequired, TypedDict
 
 _RUNS = "/apis/evals/v2/workspaces/{workspace}/agent-evaluate/runs"
+_RUN_CONTROLLER = "/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
 
 
 class ListRunsQueryParams(TypedDict, total=False):
@@ -31,12 +33,14 @@ class ListRunsQueryParams(TypedDict, total=False):
     mine: NotRequired[bool]
     page: NotRequired[int]
     page_size: NotRequired[int]
+    progress: NotRequired[bool]
 
 
 class ListRunTasksQueryParams(TypedDict, total=False):
     """Query of ``GET …/agent-evaluate/runs/{run_id}/tasks``; the client drops a ``None`` phase."""
 
     phase: NotRequired[MemberPhase | None]
+    include_model_usage: NotRequired[bool | None]
     page: NotRequired[int]
     page_size: NotRequired[int]
 
@@ -59,6 +63,12 @@ def list_runs(
 @abstractmethod
 def get_run(*, workspace: str | None = None, run_id: str) -> TasksetRunStatus:
     """One run's status."""
+
+
+@get(_RUN_CONTROLLER)
+@abstractmethod
+def get_run_controller(*, workspace: str | None = None) -> TasksetRunControllerStatus:
+    """Whether the run controller is keeping run progress current, and which runs here it could not."""
 
 
 @post(_RUNS + "/{run_id}/cancel")

@@ -360,7 +360,7 @@ async def test_a_jobs_token_must_name_the_job_its_build_is_bound_to(
         record.job_id = bound_to
         record = await entity_store.update(record)
     job_runtime.auth.as_workload(_BUILD.grant(digest, 1, record.id))
-    job_runtime.auth.workload_job_uid = token_names
+    job_runtime.auth.workload_job_id = token_names
 
     if method == "GET":
         response = await job_runtime.http.get(_BUILD.path(digest, 1))

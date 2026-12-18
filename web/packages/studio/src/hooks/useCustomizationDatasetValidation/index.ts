@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { validateFileFormat } from '@nemo/common/src/utils/fileValidation';
+import { runWithConcurrency } from '@nemo/common/src/utils/runWithConcurrency';
 import type { FilesetFileOutput } from '@nemo/sdk/generated/platform/schema';
 import { datasetFileContentQueryOptions } from '@studio/api/datasets/useDatasetFileContent';
 import {
@@ -61,30 +62,6 @@ const MAX_COMPLETENESS_ERRORS_PER_FILE = 10;
  * benefit. 4 leaves headroom for other in-flight queries on the page.
  */
 const PER_FILE_VALIDATION_CONCURRENCY = 4;
-
-/**
- * Run an async worker over an items array with bounded concurrency, preserving
- * input order in the result. Equivalent to Promise.all(items.map(worker)) but
- * with at most `concurrency` workers active at any time.
- */
-const runWithConcurrency = async <T, R>(
-  items: T[],
-  worker: (item: T) => Promise<R>,
-  concurrency: number
-): Promise<R[]> => {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const runOne = async (): Promise<void> => {
-    while (true) {
-      const i = cursor++;
-      if (i >= items.length) return;
-      results[i] = await worker(items[i]);
-    }
-  };
-  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, runOne);
-  await Promise.all(lanes);
-  return results;
-};
 
 export interface CustomizationDatasetValidationResult {
   isPending: boolean;
@@ -214,12 +191,16 @@ const forEachParsedRow = (
   let index = 0;
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed) {
+      continue;
+    }
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const result = visitor(parsed as Record<string, unknown>, index);
-        if (result === 'stop') return;
+        if (result === 'stop') {
+          return;
+        }
       }
     } catch {
       return;
@@ -277,7 +258,9 @@ const validateOne = async (
     }
     // Skip completeness when the schema didn't match — we don't know what to
     // require. The Schema check already surfaces a warning.
-    if (schema === null) return 'stop';
+    if (schema === null) {
+      return 'stop';
+    }
 
     const message = validateRowCompleteness(row, schema.variant);
     if (message !== null) {

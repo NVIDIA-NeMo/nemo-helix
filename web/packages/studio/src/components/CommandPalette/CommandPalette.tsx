@@ -11,10 +11,18 @@ import {
   useCommandRegistryActions,
   useCommandRegistryState,
 } from '@studio/components/CommandPalette/hooks';
+import { useRecents, type RecentEntry } from '@studio/components/CommandPalette/recents';
 import { ResourceTimestamp } from '@studio/components/CommandPalette/ResourceTimestamp';
 import { ShortcutKeys } from '@studio/components/CommandPalette/ShortcutKeys';
 import { ariaKeyShortcut, isShortcutActive } from '@studio/components/CommandPalette/shortcuts';
-import { COMMAND_SECTIONS, type ResolvedCommand } from '@studio/components/CommandPalette/types';
+import {
+  COMMAND_SECTIONS,
+  PAGE_COMMAND_PREFIX,
+  RECENT_COMMAND_PREFIX,
+  WORKSPACE_COMMAND_PREFIX,
+  type ResolvedCommand,
+} from '@studio/components/CommandPalette/types';
+import { usePrefetchOnHighlight } from '@studio/components/CommandPalette/usePrefetchOnHighlight';
 import {
   findResourceType,
   matchResourceTypes,
@@ -32,10 +40,11 @@ const RESOURCE_PREFIX = '/';
 /** `/agents sup` (type word, space, term) jumps straight into a scoped search for "sup". */
 const TYPED_SCOPE = /^\/(\S+)\s+(.*)$/s;
 
-/** A palette row before it becomes a KUI entry. */
+/** A palette row before it becomes a KUI entry: the command plus what Recent and prefetch need. */
 interface Row {
   id: string;
   title: string;
+  path?: string;
   keywords?: readonly string[];
   icon?: ReactNode;
   description?: ReactNode;
@@ -55,6 +64,7 @@ interface Section {
 const fromCommand = (command: ResolvedCommand): Row => ({
   id: command.id,
   title: command.title,
+  path: command.path,
   keywords: command.keywords,
   icon: command.icon,
   command,
@@ -63,17 +73,26 @@ const fromCommand = (command: ResolvedCommand): Row => ({
 
 const typeIcon = (type: ResourceType) => <type.icon className={iconColorClass} />;
 
+/** A page action means nothing on another page, which may reuse its id for its own action. */
+const isRecordable = (id: string) => !id.startsWith(PAGE_COMMAND_PREFIX);
+
+interface Props {
+  /** False while access to the workspace is unconfirmed or denied; Recent is hidden then. */
+  showRecent?: boolean;
+}
+
 /**
  * The palette has three modes, all driven by the input:
  * - commands (default): pages and actions, filtered client-side, no network;
  * - picking a type: the input starts with `/`, and the list shows resource types to scope to;
  * - scoped: one resource type is searched by name on the server as the user types.
  */
-export const CommandPalette: FC = () => {
+export const CommandPalette: FC<Props> = ({ showRecent = true }) => {
   const { commands, paletteOpen, isMac, singleKeyShortcutsEnabled } = useCommandRegistryState();
   const actions = useCommandRegistryActions();
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPathIfExists();
+  const { recents, addRecent } = useRecents(workspace);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<ResourceType | null>(null);
   const picking = scope === null && !!workspace && query.startsWith(RESOURCE_PREFIX);
@@ -140,6 +159,38 @@ export const CommandPalette: FC = () => {
     [enterScope]
   );
 
+  const recentRows = useMemo<Row[]>(() => {
+    if (query !== '' || scope || !showRecent) {
+      return [];
+    }
+    const byId = new Map(visible.map((command) => [command.id, command]));
+    return recents.flatMap((entry: RecentEntry): Row[] => {
+      if (!isRecordable(entry.id)) {
+        return [];
+      }
+      const live = byId.get(entry.id);
+      // Recent never shows icons: its rows mix kinds, and a section is all-icons or none.
+      if (live) {
+        return [
+          { ...fromCommand(live), id: `${RECENT_COMMAND_PREFIX}${live.id}`, icon: undefined },
+        ];
+      }
+      // A switch only exists while the workspace does, and must go through switching, not a link.
+      if (!entry.path || entry.id.startsWith(WORKSPACE_COMMAND_PREFIX)) {
+        return [];
+      }
+      const { path } = entry;
+      return [
+        {
+          id: `${RECENT_COMMAND_PREFIX}${entry.id}`,
+          title: entry.title,
+          path,
+          perform: () => navigate(path),
+        },
+      ];
+    });
+  }, [query, scope, showRecent, visible, recents, navigate]);
+
   const modeSections = useMemo<Section[]>(() => {
     if (scope) {
       return [
@@ -148,6 +199,7 @@ export const CommandPalette: FC = () => {
           rows: search.resources.map((resource) => ({
             id: resource.id,
             title: resource.name,
+            path: resource.path,
             icon: typeIcon(scope),
             end: resource.updatedAt ? (
               <ResourceTimestamp datetime={resource.updatedAt} />
@@ -161,24 +213,52 @@ export const CommandPalette: FC = () => {
       const matches = matchResourceTypes(query.slice(RESOURCE_PREFIX.length));
       return [{ heading: 'Search resources', rows: typeRows(matches, (type) => type.label) }];
     }
+    const [currentPage, ...rest] = COMMAND_SECTIONS.map((section) => ({
+      heading: section as string,
+      rows: visible.filter((command) => command.section === section).map(fromCommand),
+    }));
     return [
-      ...COMMAND_SECTIONS.map((section) => ({
-        heading: section as string,
-        rows: visible.filter((command) => command.section === section).map(fromCommand),
-      })),
+      { heading: 'Recent', rows: recentRows },
+      currentPage,
+      ...rest,
       // Last, so they never crowd out commands; "search agents" still finds them.
       {
         heading: 'Search resources',
         rows: workspace ? typeRows(RESOURCE_TYPES, (type) => `Search ${type.noun}s…`) : [],
       },
     ];
-  }, [scope, picking, query, search.resources, visible, typeRows, workspace, navigate]);
+  }, [scope, picking, query, search.resources, visible, recentRows, typeRows, workspace, navigate]);
 
   // An empty section would leave its heading behind and hide KUI's empty-state message.
   const sections = useMemo(
     () => modeSections.filter((section) => section.rows.length > 0),
     [modeSections]
   );
+
+  const select = useCallback(
+    (row: Row) => {
+      // Recent rows keep the underlying id, so picking one moves it back to the top.
+      const id = row.id.startsWith(RECENT_COMMAND_PREFIX)
+        ? row.id.slice(RECENT_COMMAND_PREFIX.length)
+        : row.id;
+      if (!row.keepOpen && showRecent && isRecordable(id)) {
+        addRecent({ id, title: row.title, path: row.path });
+      }
+      row.perform();
+    },
+    [addRecent, showRecent]
+  );
+
+  const pathsById = useMemo(
+    () =>
+      new Map(
+        sections.flatMap((section) =>
+          section.rows.flatMap((row) => (row.path ? [[row.id, row.path] as const] : []))
+        )
+      ),
+    [sections]
+  );
+  usePrefetchOnHighlight(paletteOpen, pathsById);
 
   const items = useMemo<CommandEntry[]>(
     () =>
@@ -204,25 +284,29 @@ export const CommandPalette: FC = () => {
                 if (row.keepOpen) {
                   event.preventDefault();
                 }
-                row.perform();
+                select(row);
               },
               attributes: {
                 CommandItem: {
                   'aria-keyshortcuts': shortcut ? ariaKeyShortcut(shortcut, isMac) : undefined,
+                  // Read by usePrefetchOnHighlight to find the highlighted row's path.
+                  ...({ 'data-command-id': row.id } as object),
                 },
               },
             };
           }),
         })
       ),
-    [sections, isMac, singleKeyShortcutsEnabled]
+    [sections, isMac, singleKeyShortcutsEnabled, select]
   );
 
   const emptyStateMessage = (() => {
     if (!scope) {
       return picking ? 'No resource type by that name' : 'No matching commands';
     }
-    if (search.isError) return `Couldn't load ${scope.label.toLowerCase()}`;
+    if (search.isError) {
+      return `Couldn't load ${scope.label.toLowerCase()}`;
+    }
     if (search.loading) {
       return 'Searching…';
     }

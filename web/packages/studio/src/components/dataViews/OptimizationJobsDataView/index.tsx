@@ -32,7 +32,9 @@ const paramsText = (trial: Trial): string =>
 const collectParamNames = (trials: Trial[]): string[] => {
   const names = new Set<string>();
   for (const trial of trials) {
-    for (const param of trial.params) names.add(param.name);
+    for (const param of trial.params) {
+      names.add(param.name);
+    }
   }
   return [...names];
 };
@@ -71,9 +73,15 @@ const compareNullable = (
   b: number | string | null,
   desc: boolean
 ): number => {
-  if (a === null && b === null) return 0;
-  if (a === null) return 1;
-  if (b === null) return -1;
+  if (a === null && b === null) {
+    return 0;
+  }
+  if (a === null) {
+    return 1;
+  }
+  if (b === null) {
+    return -1;
+  }
   const order =
     typeof a === 'string' || typeof b === 'string' ? String(a).localeCompare(String(b)) : a - b;
   return desc ? -order : order;
@@ -84,11 +92,21 @@ const sortValue = (
   sortId: string,
   numericParams: ReadonlySet<string>
 ): number | string | null => {
-  if (sortId === 'number') return trial.number;
-  if (sortId === 'duration') return trial.durationSeconds;
-  if (sortId === 'frontier') return trial.paretoOptimal ? 1 : 0;
-  if (sortId === 'state') return trial.state || null;
-  if (sortId === 'phase') return trial.phase;
+  if (sortId === 'number') {
+    return trial.number;
+  }
+  if (sortId === 'duration') {
+    return trial.durationSeconds;
+  }
+  if (sortId === 'frontier') {
+    return trial.paretoOptimal ? 1 : 0;
+  }
+  if (sortId === 'state') {
+    return trial.state || null;
+  }
+  if (sortId === 'phase') {
+    return trial.phase;
+  }
   if (sortId.startsWith(METRIC_SORT_PREFIX)) {
     const name = sortId.slice(METRIC_SORT_PREFIX.length);
     return trial.metrics.find((metric) => metric.name === name)?.value ?? null;
@@ -96,7 +114,9 @@ const sortValue = (
   if (sortId.startsWith(PARAM_SORT_PREFIX)) {
     const name = sortId.slice(PARAM_SORT_PREFIX.length);
     const value = paramValue(trial, name);
-    if (value === undefined || value === '') return null;
+    if (value === undefined || value === '') {
+      return null;
+    }
     return numericParams.has(name) ? Number(value) : value;
   }
   return null;
@@ -131,18 +151,20 @@ export const TrialsDataView: FC<TrialsDataViewProps> = memo(({ results, onDeploy
     ],
   });
 
-  const { debouncedSearchBar } = dataViewState;
+  const { state: searchBar } = dataViewState.searchBar;
   const sorting = dataViewState.sorting.state;
   const { pageIndex, pageSize } = dataViewState.pagination.state;
 
   const processedTrials = useMemo(() => {
-    const search = debouncedSearchBar.trim().toLowerCase();
+    const search = searchBar.trim().toLowerCase();
     const filtered = search
       ? trials.filter((trial) => searchableText(trial).includes(search))
       : trials;
 
     const [sort] = sorting;
-    if (!sort) return filtered;
+    if (!sort) {
+      return filtered;
+    }
     return [...filtered].sort((a, b) =>
       compareNullable(
         sortValue(a, sort.id, numericParams),
@@ -150,7 +172,7 @@ export const TrialsDataView: FC<TrialsDataViewProps> = memo(({ results, onDeploy
         !!sort.desc
       )
     );
-  }, [trials, debouncedSearchBar, sorting, numericParams]);
+  }, [trials, searchBar, sorting, numericParams]);
 
   const lastPageIndex = Math.max(0, Math.ceil(processedTrials.length / pageSize) - 1);
   const safePageIndex = Math.min(pageIndex, lastPageIndex);

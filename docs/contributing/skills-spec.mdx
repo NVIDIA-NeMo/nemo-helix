@@ -87,19 +87,17 @@ Without a coherent post-setup CTA, the user finishes A and never starts B. They 
 
 ## Required frontmatter fields
 
-Every skill ships with the following YAML frontmatter at the top of `SKILL.md`. Coding agents (Claude Code, Cursor, Codex, OpenCode) read these fields directly: `description` and `triggers` drive routing, `not-for` prevents collisions, `allowed-tools` tells the agent harness which tools the skill expects to invoke.
+Write the `name` and `description` so a coding agent can select a skill without loading its body. Include useful activation cues and boundaries in the description, not separate `triggers`, `not-for`, or `argument-hint` fields. Put detailed input instructions in the body. Other frontmatter can be harness-specific.
 
 | Field | Required | Purpose |
 |---|---|---|
 | `name` | Yes | Kebab-case identifier matching the directory name. |
-| `description` | Yes | One paragraph with embedded trigger phrases. Gives the router enough semantic surface to match user intent. |
-| `triggers` | Yes | Explicit list of natural-language phrases. Used by `scripts/skill-cli-lint.py` and the collision audit, not directly by the router. |
-| `not-for` | Yes | What this skill is NOT (other skills it could collide with, situations to bail out of). Prevents the wrong skill from firing as the catalog grows. |
+| `description` | Yes | Say what the skill does and when to choose it over a likely alternative. |
 | `compatibility` | Optional | Real constraints only (Python version, OS, GPU, required platform components). |
 | `maturity` | Yes | `alpha`, `beta`, `active`, or `deprecated`. Makes lifecycle explicit to users. |
 | `license` | Yes | Default `Apache-2.0`. |
 | `user-invocable` | Yes | `true` for skills users invoke directly; `false` for internal helpers. Distinguishes user-facing skills from internal helpers. |
-| `allowed-tools` | Yes | Comma-separated string of tool names this skill is permitted to use (e.g. `Bash, Read, Write, Edit`). Real safety signal: the agent harness honors this. |
+| `allowed-tools` | Yes | Space-separated tool names (e.g. `Bash Read Write Edit`), following the [Agent Skills format](https://agentskills.io/specification#allowed-tools-field). Permission enforcement depends on the harness. |
 | `metadata.author` | Yes | Who to contact about this skill (e.g. `NeMo Helix Team <nemo-helix@nvidia.com>`). Enforced by `.github/scripts/check_skill_frontmatter.py` in CI. |
 
 Library-prefix naming (`nemo-*`) is required for user-invocable skills (skills install into shared agent catalogs alongside skills from other plugins; the prefix prevents collisions). It's optional for internal helpers.
@@ -118,18 +116,12 @@ description: >
   Generates the agent YAML, creates the agent, deploys it, optionally
   wires guardrails and an eval suite. Use when the user says "build me an
   agent," "implement these requirements," or "deploy my agent."
-triggers:
-  - build the agent
-  - implement these requirements
-  - deploy my agent
-not-for:
-  - nemo-try-agent (use to test an already-deployed agent)
-  - nemo-agents-optimize (use to improve a deployed agent's metrics)
+  To test an already-deployed agent instead, use nemo-try-agent.
 compatibility: nemo-helix >= 0.1.0; macOS or Linux
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read, Write, Edit
+allowed-tools: Bash Read Write Edit
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
@@ -164,13 +156,11 @@ If user-invocable, the `nemo-*` prefix is required. If internal, optional.
 
 Required fields:
 - `name`
-- `description` (verbose, embed natural-language trigger phrases for the LLM router)
-- `triggers` (explicit list, ≥ 3 phrases, for the audit script)
-- `not-for` (≥ 2 sibling-skill names with the reason to use them instead)
+- `description` (concise, with natural-language cues and any important routing boundary)
 - `maturity` (alpha | beta | active | deprecated)
 - `license` (Apache-2.0 unless overridden)
 - `user-invocable` (true or false)
-- `allowed-tools` (comma-separated string of tools the skill expects to invoke)
+- `allowed-tools` (space-separated string of tools the skill expects to invoke)
 - `metadata.author` (who to contact about this skill)
 
 Optional:
@@ -193,7 +183,9 @@ Every skill needs four kinds of routing tests:
 - **Contextual:** user describes the intent with surrounding situation. `"I have an Ethos at agents/calculator-ethos/ETHOS.md and a working dev cluster. Take it from here."`
 - **Negative-control:** unrelated request that should NOT route to this skill. `"Set up a new Postgres database with seed data."`
 
-At least 3 examples per mode. `scripts/skill-test.py` runs them and fails if routing diverges.
+Use a single `expected_skill` by default. If the request genuinely admits two entry points, list the other valid skill in `also_accept`, e.g. `"also_accept": ["nemo-build-agent"]`. This applies only to that prompt, not all requests involving those skills.
+
+At least 3 examples per mode. `scripts/skill-test.py` recognizes explicit invocations first, then ranks names and descriptions by stemmed term overlap (BM25). It abstains when there is no evidence or a tie for first place. This is a smoke test, not a measurement of any particular harness. For a model-based check, give a selector only the catalog of names and descriptions plus unlabeled prompts, allow it to return no match, then compare its choices against the fixture labels without invoking any skill.
 
 ### 7. Add `references/` only if needed
 
@@ -203,7 +195,7 @@ If the skill body needs reference material (template files, troubleshooting tabl
 
 ```bash
 .venv/bin/python scripts/skill-cli-lint.py --root packages/nemo_helix_ext/src/nemo_helix_ext/skills/<your-skill>
-.venv/bin/python scripts/skill-test.py --skill <your-skill>
+uv run scripts/skill-test.py
 nemo skills list | grep <your-skill>
 nemo skills show <your-skill>
 ```

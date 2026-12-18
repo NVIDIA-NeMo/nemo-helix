@@ -108,7 +108,9 @@ export const VariableTextArea = forwardRef<VariableTextAreaHandle, VariableTextA
         return;
       }
       const view = viewRef.current;
-      if (!view) return;
+      if (!view) {
+        return;
+      }
       const next = new Set(variableNames);
       view.dispatch({ effects: setKnownVariables.of(next) });
       view.dom.setAttribute('data-known-variables', JSON.stringify([...next]));
@@ -123,7 +125,9 @@ export const VariableTextArea = forwardRef<VariableTextAreaHandle, VariableTextA
       () => ({
         insertVariable: (name: string) => {
           const view = viewRef.current;
-          if (!view) return;
+          if (!view) {
+            return;
+          }
           const { from, to } = view.state.selection.main;
           const insert = `{{${name}}}`;
           view.dispatch({
@@ -158,8 +162,12 @@ export const VariableTextArea = forwardRef<VariableTextAreaHandle, VariableTextA
             const attrs = attributes?.TextAreaElement;
             if (attrs) {
               for (const [key, val] of Object.entries(attrs)) {
-                if (val == null) continue;
-                if (typeof val === 'function') continue;
+                if (val == null) {
+                  continue;
+                }
+                if (typeof val === 'function') {
+                  continue;
+                }
                 view.contentDOM.setAttribute(key, String(val));
               }
             }

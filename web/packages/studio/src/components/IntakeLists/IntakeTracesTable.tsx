@@ -5,7 +5,7 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
 import type { Trace, TraceFilter, TraceSortField } from '@nemo/sdk/generated/platform/schema';
@@ -14,8 +14,6 @@ import { Text } from '@nvidia/foundations-react-core';
 import {
   isDefaultStartedAtFilter,
   makeDefaultStartedAtFilter,
-  type StartedAtFilterEntry,
-  useSeededStartedAtFilter,
 } from '@studio/components/IntakeLists/defaultStartedAtFilter';
 import { IntakeColumnsMenu } from '@studio/components/IntakeLists/IntakeColumnsMenu';
 import { IntakeTelemetryDataView } from '@studio/components/IntakeLists/IntakeTelemetryDataView';
@@ -45,21 +43,15 @@ export interface IntakeTracesTableProps {
   agentName?: string;
 }
 
-export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
-  // Seed the default started_at filter into the URL before the table mounts,
-  // so the dataview state initializes from it directly — one render, one
-  // request, no unfiltered first fetch.
+export const IntakeTracesTable: FC<IntakeTracesTableProps> = ({
+  workspace: workspaceProp,
+  slotEndPortalTargetId,
+  agentName,
+}) => {
   const [defaultStartedAtFilter] = useState(makeDefaultStartedAtFilter);
-  const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
-
-  if (!filtersSeeded) return null;
-  return <SeededIntakeTracesTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
-};
-
-const SeededIntakeTracesTable: FC<
-  IntakeTracesTableProps & { defaultStartedAtFilter: StartedAtFilterEntry }
-> = ({ workspace: workspaceProp, slotEndPortalTargetId, agentName, defaultStartedAtFilter }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: Trace) =>
+    getIntakeSessionTraceRoute(requestWorkspace, row.session_id, row.id)
+  );
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
   const hasWorkspace = Boolean(workspace);
@@ -67,11 +59,12 @@ const SeededIntakeTracesTable: FC<
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'started_at', desc: true }],
+    defaultColumnFilters: [defaultStartedAtFilter],
   });
 
-  // The seeded started_at default doesn't count as user filtering: an empty
+  // The started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) => !isDefaultStartedAtFilter(filter, defaultStartedAtFilter)
   );
 
@@ -119,9 +112,7 @@ const SeededIntakeTracesTable: FC<
       makeColumns={agentName ? makePinnedTraceColumns : makeTraceColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
       toolbarSlotEnd={<IntakeColumnsMenu />}
-      onRowClick={(trace, _index, event) =>
-        openRow(event, getIntakeSessionTraceRoute(requestWorkspace, trace.session_id, trace.id))
-      }
+      {...rowLinks}
       attributes={{
         DataViewRoot: {
           data: tracesResponse?.data ?? [],

@@ -25,6 +25,7 @@ from structlog.typing import EventDict
 from .otel import settings
 
 if TYPE_CHECKING:
+    from opentelemetry._logs import Logger
     from opentelemetry.sdk._logs import LoggerProvider, LogRecordProcessor
     from opentelemetry.sdk._logs.export import LogRecordExporter
     from opentelemetry.sdk.resources import Resource
@@ -233,6 +234,17 @@ def clear_loggers() -> None:
     _replace_root_handlers([])
 
 
+def get_otel_event_logger(name: str) -> Logger | None:
+    """Return the active OTLP logger for application events using the native OTel event name."""
+    if settings.otel_logs_exporter != "otlp":
+        return None
+    for handler in logging.getLogger().handlers:
+        provider: LoggerProvider | None = vars(handler).get("_nhx_otel_logger_provider")
+        if provider is not None:
+            return provider.get_logger(name)
+    return None
+
+
 class DiscardSensitiveMessages(logging.Filter):
     """
     Discards messages marked as sensitive via the `sensitive` flag.
@@ -390,6 +402,8 @@ def quiet_loggers() -> None:
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # OTel warns on every truncated or dropped attribute; OTLP already reports the dropped count.
+    logging.getLogger("opentelemetry.attributes").setLevel(logging.ERROR)
 
 
 def apply_extra_log_config() -> None:

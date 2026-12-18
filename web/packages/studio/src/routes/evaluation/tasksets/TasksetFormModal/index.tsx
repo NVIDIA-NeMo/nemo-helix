@@ -134,7 +134,9 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
     }
     await invalidateTasksets(queryClient, workspace);
     handleClose();
-    if (!taskset) navigate(getTasksetDetailRoute(workspace, name));
+    if (!taskset) {
+      navigate(getTasksetDetailRoute(workspace, name));
+    }
   };
 
   return (
@@ -179,7 +181,7 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
           loading={tasksPending}
           items={items}
           placeholder="Select tasks..."
-          emptyStateMessage={tasksPending ? 'Loading tasks...' : 'No tasks in this workspace.'}
+          emptyStateMessage="No tasks in this workspace."
           useControllerProps={{ name: 'tasks', control }}
           formFieldProps={{
             slotHelp: taskset

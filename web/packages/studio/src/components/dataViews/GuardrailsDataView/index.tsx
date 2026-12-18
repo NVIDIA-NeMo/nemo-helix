@@ -32,6 +32,8 @@ import { type ComponentProps, type FC, useCallback } from 'react';
 export interface GuardrailsDataViewProps {
   workspace: string;
   onRowClick: (config: GuardrailConfig, event: React.MouseEvent) => void;
+  /** The page a row opens; hovering or focusing the row starts loading its code. */
+  getRowHref?: (config: GuardrailConfig) => string | undefined;
   onRequestDuplicate?: (config: GuardrailConfig) => void;
   onRequestDelete?: (config: GuardrailConfig) => void;
   /** Opens the create-guardrail flow from the first-use empty state. */
@@ -42,6 +44,7 @@ export interface GuardrailsDataViewProps {
 export const GuardrailsDataView: FC<GuardrailsDataViewProps> = ({
   workspace,
   onRowClick,
+  getRowHref,
   onRequestDuplicate,
   onRequestDelete,
   onCreate,
@@ -185,6 +188,7 @@ export const GuardrailsDataView: FC<GuardrailsDataViewProps> = ({
         </Button>
       )}
       onRowClick={(row: GuardrailConfig, _index, event) => onRowClick(row, event)}
+      getRowHref={getRowHref}
       attributes={{
         DataViewSearchBar: { placeholder: 'Search Guardrail Configs...' },
         DataViewRoot: {

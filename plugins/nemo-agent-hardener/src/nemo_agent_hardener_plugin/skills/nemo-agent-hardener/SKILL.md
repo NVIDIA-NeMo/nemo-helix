@@ -8,22 +8,6 @@ description: >
   registering or uploading the agent, the manifest, the benign suite, attack/defend/validate, and the
   hardened image. Installs Agent Hardener's own skills, which hold the full instructions, and hands off to
   them.
-triggers:
-  - nemo-agent-hardener
-  - set up a VM for agent hardener
-  - war-game an agent
-  - red-team this agent
-  - harden the agent
-  - agent hardener
-  - attack a deployed agent
-  - prove the agent survives prompt-injection attempts
-  - war-game a LangGraph Dockerfile project
-  - war-game validation_failed result
-not-for:
-  - garak (use for a one-shot garak scan without hardening)
-  - guardrails-plugin (use to author guardrails directly, without a war-game)
-  - nemo-try-agent (use to chat with a deployed agent)
-  - nemo-status (use for a read-only platform dashboard)
 compatibility: >
   Needs uv (for `uvx`) and network access to GitHub. The skills it installs cover the rest: NeMo Helix
   from source, Docker, OpenShell and a model key. Not sandbox-safe: a war-game builds images, starts
@@ -31,7 +15,7 @@ compatibility: >
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---

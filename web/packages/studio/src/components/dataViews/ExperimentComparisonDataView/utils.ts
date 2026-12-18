@@ -38,7 +38,9 @@ export const scoreDelta = (
   row: EvaluationRow,
   baseline: EvaluationRow | undefined
 ): number | undefined => {
-  if (!baseline || row.name === baseline.name) return undefined;
+  if (!baseline || row.name === baseline.name) {
+    return undefined;
+  }
   const value = finiteValue(metric, row);
   const baselineValue = finiteValue(metric, baseline);
   return value === undefined || baselineValue === undefined ? undefined : value - baselineValue;
@@ -51,7 +53,9 @@ export const describeDelta = (
   direction: MetricDirection
 ): { text: string; tone: DeltaTone } => {
   const formatted = formatEvaluatorScore(delta);
-  if (Number(formatted) === 0) return { text: '0', tone: 'neutral' };
+  if (Number(formatted) === 0) {
+    return { text: '0', tone: 'neutral' };
+  }
   const improved = direction === 'max' ? delta > 0 : delta < 0;
   return { text: delta > 0 ? `+${formatted}` : formatted, tone: improved ? 'better' : 'worse' };
 };

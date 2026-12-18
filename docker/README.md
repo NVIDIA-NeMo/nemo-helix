@@ -18,3 +18,9 @@ docker buildx bake --print docker-cpu
 docker buildx bake --print nhx-automodel
 docker buildx bake --print nhx-unsloth
 ```
+
+When building a stable release locally, `BAKE_TAG=0.12.0 docker buildx bake
+nhx-api-docker` stamps the installed `nemo-helix` package as well as tagging the
+image. To keep a SHA or custom image tag, pass `NHX_PACKAGE_VERSION=0.12.0`
+separately. Raw Bake does not inspect the checkout's Git tags, and it does not
+interpret `local`, SHA, or timestamped RC tags as PyPI versions.

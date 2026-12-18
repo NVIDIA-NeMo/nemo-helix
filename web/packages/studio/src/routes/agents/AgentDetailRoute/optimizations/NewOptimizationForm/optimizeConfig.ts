@@ -57,10 +57,14 @@ export const gatewayAgentModel = (
   agentConfig: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined => {
   const model = selectedAgentModel(agentConfig);
-  if (!model) return undefined;
+  if (!model) {
+    return undefined;
+  }
   const { base_url: legacyBaseUrl, ...settings } = asRecord(model.settings) ?? {};
   const baseUrl = typeof model.base_url === 'string' ? model.base_url : legacyBaseUrl;
-  if (typeof baseUrl === 'string' && baseUrl.includes(GATEWAY_PATH_MARKER)) return undefined;
+  if (typeof baseUrl === 'string' && baseUrl.includes(GATEWAY_PATH_MARKER)) {
+    return undefined;
+  }
   return {
     ...model,
     ...(model.settings === undefined ? {} : { settings }),
@@ -91,7 +95,9 @@ const registeredModel = (workspace: string, model: string): Record<string, unkno
 };
 
 const originalJudgeModel = (workspace: string, model: unknown): Record<string, unknown> => {
-  if (typeof model === 'string') return registeredModel(workspace, model);
+  if (typeof model === 'string') {
+    return registeredModel(workspace, model);
+  }
   const inline = asRecord(model);
   if (
     typeof inline?.url !== 'string' ||

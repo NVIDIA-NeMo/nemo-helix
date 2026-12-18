@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { UploadModalProvider } from '@nemo/common/src/components/UploadModal/Context/UploadModalProvider';
 import { useUploadModalContext } from '@nemo/common/src/components/UploadModal/Context/useUploadModalContext';
 import { uploadModalInitialState } from '@nemo/common/src/components/UploadModal/Context/useUploadModalReducer';
@@ -12,7 +11,7 @@ import type {
 } from '@nemo/common/src/components/UploadModal/types';
 import { UploadPickerBody } from '@nemo/common/src/components/UploadModal/UploadPickerBody';
 import { useUploadSubmit } from '@nemo/common/src/components/UploadModal/useUploadSubmit';
-import { Flex, Stack } from '@nvidia/foundations-react-core';
+import { Flex, Stack, Button } from '@nvidia/foundations-react-core';
 import { type FC, type MouseEvent, useCallback, useEffect, useMemo, useRef } from 'react';
 
 type InlineUploadPickerProps = Pick<
@@ -73,24 +72,40 @@ const InlineUploadPickerContent: FC<InnerProps> = ({
   // the user editing the dataset name field.
   const committedRef = useRef<string | null>(null);
   const selectionKey = useMemo(() => {
-    if (!autoCommit) return null;
-    if (state.dataset?.type !== 'existing') return '';
+    if (!autoCommit) {
+      return null;
+    }
+    if (state.dataset?.type !== 'existing') {
+      return '';
+    }
     const hasNewFiles = state.selectedFiles.some((f) => f.type === 'new');
-    if (hasNewFiles) return '';
+    if (hasNewFiles) {
+      return '';
+    }
     const datasetKey = `existing:${state.dataset.dataset.workspace}/${state.dataset.dataset.name}`;
     const fileKeys = state.selectedFiles.map((f) => f.id).join('|');
-    if (!fileKeys) return '';
+    if (!fileKeys) {
+      return '';
+    }
     return `${datasetKey}#${fileKeys}`;
   }, [autoCommit, state.dataset, state.selectedFiles]);
 
   useEffect(() => {
-    if (!autoCommit) return;
-    if (!selectionKey) return;
-    if (committedRef.current === selectionKey) return;
+    if (!autoCommit) {
+      return;
+    }
+    if (!selectionKey) {
+      return;
+    }
+    if (committedRef.current === selectionKey) {
+      return;
+    }
     // Skip while a prior auto-commit is still in flight; on rapid selection
     // changes the next state update will re-trigger this effect after the
     // in-flight ``submit`` resolves.
-    if (isSubmitting) return;
+    if (isSubmitting) {
+      return;
+    }
     committedRef.current = selectionKey;
     void submit();
   }, [autoCommit, selectionKey, isSubmitting, submit]);
@@ -106,9 +121,15 @@ const InlineUploadPickerContent: FC<InnerProps> = ({
   const addButton = useMemo(
     () =>
       autoCommit ? null : (
-        <LoadingButton type="button" color="brand" loading={isSubmitting} onClick={handleAdd}>
+        <Button
+          type="button"
+          color="brand"
+          loading={isSubmitting}
+          disabled={isSubmitting}
+          onClick={handleAdd}
+        >
           {addButtonText}
-        </LoadingButton>
+        </Button>
       ),
     [autoCommit, isSubmitting, handleAdd, addButtonText]
   );

@@ -14,7 +14,14 @@ from datetime import datetime
 from typing import Annotated, Self
 
 from nhx.common.entities.values import DatetimeFilter, Filter, NumberFilter, map_entity_field
-from nhx.intake.entities.experiments import ColumnLayout, Experiment, ExperimentGroup, ParetoConfig
+from nhx.intake.entities.experiments import (
+    ColumnLayout,
+    Evaluation,
+    Experiment,
+    ExperimentType,
+    NullableExperimentType,
+    ParetoConfig,
+)
 from nhx.intake.experiments.compare import PairedComparison
 from nhx.intake.repository.evaluation_session import EvaluationSessionRow
 from nhx.intake.spans.domain import (
@@ -40,6 +47,13 @@ class ExperimentRequest(BaseModel):
     )
     summary: str | None = Field(
         default=None, description="Human- or agent-authored summary of the experiment's findings."
+    )
+    type: NullableExperimentType = Field(
+        default=None,
+        description=(
+            "Whether this Experiment groups evaluations of models or of agents. Display and filter hint "
+            "only. Omit on update to preserve the existing value; set null to clear it."
+        ),
     )
     metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata for the experiment.")
     default_sort: str = Field(
@@ -170,6 +184,9 @@ class EvaluationPatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_id: str | None = Field(
+        default=None, description="Reject the patch with 409 if the name now refers to a different Evaluation ID."
+    )
     experiment_ids: list[str] | None = Field(
         default=None,
         description=(
@@ -178,7 +195,11 @@ class EvaluationPatchRequest(BaseModel):
         ),
     )
     source_link: AnyUrl | None = Field(default=None, description="Optional URL for the source evaluation.")
-    metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata.")
+    metadata: dict[str, str] | None = Field(default=None, description="Replace all producer metadata. Null clears it.")
+    metadata_updates: dict[str, str] | None = Field(
+        default=None,
+        description="Set only these metadata keys, preserving other keys. Cannot be combined with metadata.",
+    )
     description: str | None = Field(default=None, description="Human-readable description.")
     parent_evaluation_id: str | None = Field(
         default=None,
@@ -190,6 +211,12 @@ class EvaluationPatchRequest(BaseModel):
         description="Human- or agent-authored explanation of the evaluation's outcome (e.g. why it was killed).",
     )
 
+    @model_validator(mode="after")
+    def _check_metadata_update(self) -> Self:
+        if self.metadata_updates is not None and "metadata" in self.model_fields_set:
+            raise ValueError("metadata and metadata_updates are mutually exclusive.")
+        return self
+
 
 class ExperimentResponse(BaseModel):
     """Experiment as served by the API."""
@@ -200,6 +227,10 @@ class ExperimentResponse(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: NullableExperimentType = Field(
+        default=None,
+        description="Whether this Experiment groups evaluations of models or of agents; null when not set.",
+    )
     metadata: dict[str, str] | None = None
     default_sort: str
     pareto: ParetoConfig = Field(default_factory=ParetoConfig)
@@ -224,11 +255,14 @@ class ExperimentResponse(BaseModel):
     updated_at: datetime | None = None
     evaluation_count: int = Field(
         default=0,
-        description="Number of live (non-soft-deleted) evaluations in this experiment.",
+        description=(
+            "Number of live (non-soft-deleted) evaluations in this experiment. Reported as 0 when the list "
+            "request passes `include_evaluation_count=false`, which skips the count."
+        ),
     )
 
     @classmethod
-    def from_entity(cls, entity: ExperimentGroup) -> ExperimentResponse:
+    def from_entity(cls, entity: Experiment) -> ExperimentResponse:
         return cls(
             id=entity.id,
             name=entity.name,
@@ -236,6 +270,7 @@ class ExperimentResponse(BaseModel):
             description=entity.description,
             insight_id=entity.insight_id,
             summary=entity.summary,
+            type=entity.type,
             metadata=entity.metadata,
             default_sort=entity.default_sort,
             pareto=entity.pareto,
@@ -355,7 +390,7 @@ class EvaluationResponse(BaseModel):
         return self.experiment_ids[0]
 
     @classmethod
-    def from_entity(cls, entity: Experiment) -> EvaluationResponse:
+    def from_entity(cls, entity: Evaluation) -> EvaluationResponse:
         return cls(
             id=entity.id,
             name=entity.name,
@@ -366,7 +401,7 @@ class EvaluationResponse(BaseModel):
             source_link=entity.source_link,
             metadata=entity.metadata,
             description=entity.description,
-            parent_evaluation_id=entity.parent_experiment_id,
+            parent_evaluation_id=entity.parent_evaluation_id,
             status=entity.status,
             root_cause=entity.root_cause,
             created_at=entity.created_at,
@@ -476,6 +511,9 @@ class ExperimentFilter(Filter):
     insight_id: str | None = Field(
         default=None,
         description="Filter experiments by the id of the insight that seeded them.",
+    )
+    type: ExperimentType | None = Field(
+        default=None, description="Filter experiments by what they group: 'model' or 'agent'."
     )
     is_favorite: bool | None = Field(default=None, description="Filter experiments by favorite status.")
     show_evaluations_over_time: bool | None = Field(

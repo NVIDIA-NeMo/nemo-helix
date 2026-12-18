@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import { type ComponentProps, useCallback } from 'react';
+import { prefetchRoute } from '@nemo/common/src/utils/prefetchRoute';
+import { type ComponentProps, useCallback, useRef } from 'react';
 
 const INTERACTIVE_ELEMENT_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [data-no-row-click]';
@@ -17,21 +18,32 @@ export type RowClickHandler<DataType> = (
   event: React.MouseEvent
 ) => void;
 
+/** The in-app path a row opens, or `undefined` when the row opens no page. */
+export type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
+
 function findRowFromEvent(
   target: EventTarget | null
 ): { tr: HTMLTableRowElement; index: number } | null {
   const el = target as HTMLElement | null;
-  if (!el) return null;
+  if (!el) {
+    return null;
+  }
   const tr = el.closest('tr[data-index]') as HTMLTableRowElement | null;
-  if (!tr) return null;
+  if (!tr) {
+    return null;
+  }
   const index = parseInt(tr.getAttribute('data-index')!, 10);
-  if (isNaN(index)) return null;
+  if (isNaN(index)) {
+    return null;
+  }
   return { tr, index };
 }
 
 function isInteractiveElement(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
-  if (!el) return false;
+  if (!el) {
+    return false;
+  }
   return el.closest(INTERACTIVE_ELEMENT_SELECTOR) !== null;
 }
 
@@ -46,11 +58,15 @@ function resolveRowData<T>(
 ): { item: T; index: number } | undefined {
   const target = tr.querySelector<HTMLElement>(KEYBOARD_TARGET_SELECTOR);
   const rawIndex = target?.getAttribute('data-row-index');
-  if (rawIndex == null) return undefined;
+  if (rawIndex == null) {
+    return undefined;
+  }
 
   const index = parseInt(rawIndex, 10);
   const parent = data[index];
-  if (!parent) return undefined;
+  if (!parent) {
+    return undefined;
+  }
 
   const subIndex = target?.getAttribute('data-sub-index');
   if (subIndex != null) {
@@ -106,22 +122,56 @@ function RowKeyboardTarget({
  *
  * When `onRowClick` is `undefined` all three are no-ops/empty, so the component
  * can be toggled with zero conditional logic.
+ *
+ * With `getRowHref`, it also returns `onMouseOver` and `onFocus` handlers that start loading the
+ * code of the page a row opens when the pointer enters the row or its keyboard target gets focus.
  */
 export function useRowClick<DataType>(
   onRowClick: RowClickHandler<DataType> | undefined,
-  data: DataType[]
+  data: DataType[],
+  getRowHref?: RowHrefGetter<DataType>
 ) {
+  // Pointer moves within a row fire many events; prefetch once per row entered.
+  const lastPrefetchedRow = useRef<HTMLTableRowElement | null>(null);
+  const prefetchRow = useCallback(
+    (e: React.SyntheticEvent) => {
+      if (!getRowHref) {
+        return;
+      }
+      const row = findRowFromEvent(e.target);
+      if (!row || row.tr === lastPrefetchedRow.current) {
+        return;
+      }
+      lastPrefetchedRow.current = row.tr;
+      const resolved = resolveRowData(data, row.tr);
+      const href = resolved && getRowHref(resolved.item);
+      if (href) {
+        // A path can carry a query or hash; the router matches the pathname alone.
+        prefetchRoute(href.split(/[?#]/)[0]);
+      }
+    },
+    [getRowHref, data]
+  );
+
   const activate = useCallback(
     (e: React.MouseEvent) => {
-      if (!onRowClick) return;
+      if (!onRowClick) {
+        return;
+      }
 
       // If the user is selecting text, don't trigger the row click
       const selection = window.getSelection();
-      if (selection && selection.toString().length > 0) return;
+      if (selection && selection.toString().length > 0) {
+        return;
+      }
 
-      if (isInteractiveElement(e.target)) return;
+      if (isInteractiveElement(e.target)) {
+        return;
+      }
       const row = findRowFromEvent(e.target);
-      if (!row) return;
+      if (!row) {
+        return;
+      }
 
       const resolved = resolveRowData(data, row.tr);
       if (resolved) {
@@ -133,8 +183,12 @@ export function useRowClick<DataType>(
 
   const onAuxClick: React.MouseEventHandler = useCallback(
     (e: React.MouseEvent) => {
-      if (e.button !== 1) return;
-      if (isInteractiveElement(e.target)) return;
+      if (e.button !== 1) {
+        return;
+      }
+      if (isInteractiveElement(e.target)) {
+        return;
+      }
       e.preventDefault();
       activate(e);
     },
@@ -143,14 +197,18 @@ export function useRowClick<DataType>(
 
   const wrapColumns = useCallback(
     (mc: MakeColumns<DataType>): MakeColumns<DataType> => {
-      if (!onRowClick) return mc;
+      if (!onRowClick) {
+        return mc;
+      }
 
       return (helper, prebuilt) => {
         const columns = mc(helper, prebuilt);
         let injected = false;
 
         return columns.map((col) => {
-          if (injected) return col;
+          if (injected) {
+            return col;
+          }
           injected = true;
 
           const originalCell = col.cell;
@@ -190,6 +248,8 @@ export function useRowClick<DataType>(
     wrapColumns,
     onClick: onRowClick ? activate : undefined,
     onAuxClick: onRowClick ? onAuxClick : undefined,
+    onMouseOver: getRowHref ? prefetchRow : undefined,
+    onFocus: getRowHref ? prefetchRow : undefined,
     className: onRowClick ? '[&_tbody_tr]:cursor-pointer' : '',
   };
 }

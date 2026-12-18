@@ -13,7 +13,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { resourceRefSchema, type ResourceRef } from '@nemo/common/src/types';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import {
@@ -60,14 +59,18 @@ export interface CreateDeploymentPrefill {
 
 function getResourceRefSearchParam(params: URLSearchParams, name: string): ResourceRef | undefined {
   const value = params.get(name);
-  if (!value) return undefined;
+  if (!value) {
+    return undefined;
+  }
   const parsed = resourceRefSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
 
 function valuesFromPrefill(prefill: CreateDeploymentPrefill | undefined): WizardFormValues {
   const base = defaultWizardValues();
-  if (!prefill) return base;
+  if (!prefill) {
+    return base;
+  }
   if (prefill.modelRef) {
     return {
       ...base,
@@ -110,7 +113,9 @@ export const NewDeploymentRoute: FC = () => {
   const initialValues = useMemo(() => {
     const params = new URLSearchParams(searchParamString);
     const modelRef = getResourceRefSearchParam(params, QUERY_PARAMETERS.model);
-    if (modelRef) return valuesFromPrefill({ modelRef });
+    if (modelRef) {
+      return valuesFromPrefill({ modelRef });
+    }
     const fileset = getResourceRefSearchParam(params, QUERY_PARAMETERS.fileset);
     return valuesFromPrefill(fileset ? { fileset } : undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -183,14 +188,21 @@ export const NewDeploymentRoute: FC = () => {
                         type="button"
                         disabled={isSubmitting}
                         onClick={() => {
-                          if (!isSubmitting) goToList();
+                          if (!isSubmitting) {
+                            goToList();
+                          }
                         }}
                       >
                         Cancel
                       </Button>
-                      <LoadingButton type="submit" loading={isSubmitting} disabled={isSubmitting}>
+                      <Button
+                        color="brand"
+                        type="submit"
+                        loading={isSubmitting}
+                        disabled={isSubmitting}
+                      >
                         Deploy
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Stack>
                 }

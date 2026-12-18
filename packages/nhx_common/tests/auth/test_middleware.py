@@ -14,8 +14,14 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.testclient import TestClient
+from nemo_helix_plugin.client.errors import (
+    InternalServerError,
+    NemoResponseValidationError,
+    NemoTransportError,
+    NotFoundError,
+)
 from nhx.common.auth.access_key_lifecycle import ACCESS_KEY_LIFECYCLE_CIRCUIT_FAILURE_THRESHOLD
 from nhx.common.auth.client import AuthClient, AuthorizationResult
 from nhx.common.auth.dependencies import get_auth_client
@@ -27,6 +33,7 @@ from nhx.common.auth.middleware import (
     is_auth_middleware_excluded_path,
 )
 from nhx.common.auth.models import Principal
+from nhx.common.auth.target import workspace_scoped_access
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
@@ -135,6 +142,46 @@ def access_key_lifecycle_middleware(auth_config_oidc_disabled, monkeypatch: pyte
                 yield middleware
 
     return make
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "resolve_target"),
+    [
+        ("POST", "/apis/jobs/v2/workspaces/default/job-groups", False),
+        ("PATCH", "/apis/files/v2/workspaces/default/filesets/example", False),
+        ("GET", "/apis/entities/v2/workspaces/default/entities/platform_job_group/example", False),
+        ("POST", "/apis/entities/v2/workspaces/default/entities/platform_job_group", True),
+        ("PUT", "/apis/entities/v2/workspaces/default/entities/platform_job_group/by-id/example", True),
+        ("DELETE", "/apis/entities/v2/workspaces/default/entities/platform_job_group/example", True),
+    ],
+)
+async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes(
+    auth_config_oidc_disabled: AuthConfig, method: str, path: str, resolve_target: bool
+) -> None:
+    Configuration.set_override(auth_config_oidc_disabled)
+    middleware = AuthorizationMiddleware(FastAPI())
+    auth_client = AsyncMock(spec=AuthClient)
+    auth_client.principal = Principal(id="service:jobs")
+    auth_client.http_client = None
+    auth_client.authorize_request.return_value = AuthorizationResult(allowed=True)
+    target = {"service": "entities", "entity_type": "platform_job_group"}
+    request = Request({"type": "http", "method": method, "path": path})
+
+    with patch("nhx.common.auth.middleware.match_authorization_target", return_value=target) as match:
+        assert await middleware._call_pdp(auth_client, request, None, anonymous_denial_is_401=False) is None
+
+    if resolve_target:
+        match.assert_called_once_with(request)
+    else:
+        match.assert_not_called()
+    auth_client.authorize_request.assert_awaited_once_with(
+        method=method,
+        path=path,
+        scopes=None,
+        http_client=auth_client.http_client,
+        target=target if resolve_target else None,
+    )
 
 
 def create_test_app(auth_config: AuthConfig) -> FastAPI:
@@ -1985,3 +2032,230 @@ class TestForbiddenDetail:
 
         assert response.status_code == 403
         assert response.json() == {"detail": "Forbidden"}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "workspace_id", "allowed"),
+    [
+        ("GET", "/api/scoped/team", "workspace-123", True),
+        ("GET", "/api/scoped/team/", "workspace-123", True),
+        ("GET", "/api/scoped/team", "workspace-456", False),
+        ("GET", "/api/scoped/-", "workspace-123", False),
+        ("GET", "/api/scoped/global", "workspace-123", False),
+        ("DELETE", "/api/scoped/team", "workspace-123", False),
+        ("GET", "/api/unmarked/team", "workspace-123", False),
+        ("GET", "/api/no-workspace", "workspace-123", False),
+    ],
+)
+async def test_access_key_limit_uses_the_matched_route(auth_config_enabled, method, path, workspace_id, allowed):
+    Configuration.set_override(auth_config_enabled)
+    app = FastAPI()
+    router = APIRouter()
+
+    @router.get("/scoped/global")
+    @router.get("/unmarked/{name}")
+    @router.get("/no-workspace", dependencies=[workspace_scoped_access()])
+    async def denied() -> None:
+        pass
+
+    @router.get("/scoped/{name}", dependencies=[workspace_scoped_access(workspace_parameter="name")])
+    async def scoped(name: str) -> str:
+        return name
+
+    app.include_router(router, prefix="/api")
+    middleware = AuthorizationMiddleware(app, service_name="entities")
+    client = MagicMock()
+    client.__aenter__ = AsyncMock()
+    client.__aexit__ = AsyncMock()
+    workspaces = MagicMock()
+    workspaces.get_workspace = AsyncMock(return_value=MagicMock(**{"data.return_value.id": workspace_id}))
+    request = Request({"type": "http", "method": method, "path": path, "app": app})
+    with (
+        patch("nhx.common.client_factory.get_async_nemo_client", return_value=client),
+        patch("nemo_helix_plugin.workspaces.client.AsyncWorkspacesClient.from_client", return_value=workspaces),
+    ):
+        resolved_id = await middleware._authorize_scoped_workspace(request, ["workspace-123"])
+
+    assert resolved_id == (workspace_id if allowed else None)
+    assert workspaces.get_workspace.await_count == int(method == "GET" and path.rstrip("/") == "/api/scoped/team")
+
+
+@pytest.mark.parametrize(
+    ("lookup_error", "status_code", "detail"),
+    [
+        (NotFoundError(httpx.Response(404)), 403, "Access key workspace restriction"),
+        (NemoTransportError(httpx.ReadTimeout("lookup timed out")), 503, "Access key workspace lookup unavailable"),
+        (InternalServerError(httpx.Response(500)), 503, "Access key workspace lookup unavailable"),
+        (
+            NemoResponseValidationError(httpx.Response(200), ValueError("invalid workspace response")),
+            503,
+            "Access key workspace lookup unavailable",
+        ),
+    ],
+)
+async def test_access_key_workspace_lookup_failure_denies_dispatch(
+    auth_config_enabled, lookup_error, status_code, detail
+):
+    Configuration.set_override(auth_config_enabled)
+    app = FastAPI()
+
+    @app.get("/apis/entities/v2/workspaces/{name}", dependencies=[workspace_scoped_access(workspace_parameter="name")])
+    async def workspace_route(name: str) -> str:
+        return name
+
+    middleware = AuthorizationMiddleware(app, service_name="entities")
+    client = MagicMock()
+    workspaces = MagicMock()
+    workspaces.get_workspace = AsyncMock(side_effect=lookup_error)
+    call_next = AsyncMock()
+    resolved = ResolvedBearerToken(
+        token_kind=ResolvedTokenKind.ACCESS_KEY,
+        claims=TokenClaims(
+            subject="user@example.com",
+            email=None,
+            groups=[],
+            scopes=[],
+            raw_claims={"nhx_access_key": {"resources": {"workspace": ["workspace-123"]}}},
+        ),
+    )
+    request = Request({"type": "http", "method": "GET", "path": "/apis/entities/v2/workspaces/team", "app": app})
+
+    with (
+        patch("nhx.common.client_factory.get_async_nemo_client", return_value=client),
+        patch("nemo_helix_plugin.workspaces.client.AsyncWorkspacesClient.from_client", return_value=workspaces),
+    ):
+        response = await middleware._handle_resolved_bearer_token(request, call_next, resolved)
+
+    assert response.status_code == status_code
+    assert detail.encode() in response.body
+    workspaces.get_workspace.assert_awaited_once_with(name="team")
+    call_next.assert_not_awaited()
+
+
+@pytest.mark.parametrize("provider", ["embedded", "opa"])
+async def test_workspace_limited_bearer_dispatch_never_crosses_sibling_key_boundary(auth_config_enabled, provider):
+    Configuration.set_override(auth_config_enabled.model_copy(update={"policy_decision_point_provider": provider}))
+    app = FastAPI()
+    dispatched = []
+
+    @app.api_route(
+        "/apis/entities/v2/workspaces/{workspace}", methods=["GET", "HEAD"], dependencies=[workspace_scoped_access()]
+    )
+    @app.get("/apis/files/v2/workspaces/{workspace}/filesets", dependencies=[workspace_scoped_access()])
+    @app.post("/apis/files/v2/workspaces/{workspace}/filesets")
+    @app.api_route(
+        "/apis/files/v2/workspaces/{workspace}/filesets/{name}",
+        methods=["GET", "PATCH"],
+        dependencies=[workspace_scoped_access()],
+    )
+    @app.api_route(
+        "/apis/files/v2/workspaces/{workspace}/filesets/{name}/-/{path:path}",
+        methods=["PUT", "DELETE"],
+        dependencies=[workspace_scoped_access()],
+    )
+    @app.get("/apis/jobs/v2/workspaces/{workspace}/jobs", dependencies=[workspace_scoped_access()])
+    @app.get("/apis/jobs/v2/workspaces/{workspace}/jobs/{name}", dependencies=[workspace_scoped_access()])
+    @app.post("/apis/jobs/v2/workspaces/{workspace}/jobs")
+    @app.api_route("/apis/jobs/v2/workspaces/{workspace}/jobs/{name}", methods=["PATCH", "DELETE"])
+    @app.post("/apis/jobs/v2/workspaces/{workspace}/jobs/{name}/{action}")
+    @app.api_route(
+        "/apis/models/v2/workspaces/{workspace}/models",
+        methods=["GET", "HEAD"],
+        dependencies=[workspace_scoped_access()],
+    )
+    @app.api_route(
+        "/apis/models/v2/workspaces/{workspace}/models/{name}",
+        methods=["GET", "HEAD"],
+        dependencies=[workspace_scoped_access()],
+    )
+    @app.delete("/apis/models/v2/workspaces/{workspace}/models/{name}")
+    async def operation(workspace: str, auth_client: AuthClient = Depends(get_auth_client)):
+        dispatched.append((workspace, auth_client.scoped_workspace_id()))
+        return {"workspace": workspace}
+
+    def pdp(request):
+        expected = "/v1/data/authz/allow" if provider == "opa" else "/apis/auth/v2/authz/allow"
+        assert request.url.path == expected
+        return httpx.Response(200, json={"result": {"allowed": True}})
+
+    async def authenticate(_self, token):
+        workspace_id = "workspace-123" if token == bearers["alpha"] else "workspace-456"
+        return ResolvedBearerToken(
+            token_kind=ResolvedTokenKind.ACCESS_KEY,
+            claims=TokenClaims(
+                subject="same-account",
+                email=None,
+                groups=[],
+                scopes=[],
+                raw_claims={"nhx_access_key": {"resources": {"workspace": [workspace_id]}}},
+            ),
+        )
+
+    def active_workspace(*, name):
+        workspace = {"alpha": "workspace-123", "beta": "workspace-456"}[name]
+        return MagicMock(**{"data.return_value.id": workspace})
+
+    bearers = {
+        name: jwt.encode({"nhx_token_type": "access_key", "jti": "ak_" + char * 32}, "", algorithm="none")
+        for name, char in [("alpha", "a"), ("beta", "b")]
+    }
+    config = auth_config_enabled.model_copy(
+        update={
+            "access_keys": auth_config_enabled.access_keys.model_copy(update={"enabled": True}),
+            "policy_decision_point_provider": provider,
+        }
+    )
+    Configuration.set_override(config)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(pdp)) as policy_client:
+        app.add_middleware(AuthorizationMiddleware, service_name="entities", http_client=policy_client)
+        service_client = MagicMock()
+        service_client.__aenter__ = AsyncMock()
+        service_client.__aexit__ = AsyncMock()
+        workspaces = MagicMock()
+        workspaces.get_workspace = AsyncMock(side_effect=active_workspace)
+        with (
+            patch.object(AuthorizationMiddleware, "_authenticate_access_key_lifecycle", authenticate),
+            patch("nhx.common.client_factory.get_async_nemo_client", return_value=service_client),
+            patch("nemo_helix_plugin.workspaces.client.AsyncWorkspacesClient.from_client", return_value=workspaces),
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for method, route in [
+                    ("GET", "/apis/entities/v2/workspaces/{workspace}"),
+                    ("HEAD", "/apis/entities/v2/workspaces/{workspace}"),
+                    ("GET", "/apis/models/v2/workspaces/{workspace}/models"),
+                    ("GET", "/apis/models/v2/workspaces/{workspace}/models/example"),
+                    ("GET", "/apis/files/v2/workspaces/{workspace}/filesets"),
+                    ("GET", "/apis/files/v2/workspaces/{workspace}/filesets/example"),
+                    ("PATCH", "/apis/files/v2/workspaces/{workspace}/filesets/example"),
+                    ("PUT", "/apis/files/v2/workspaces/{workspace}/filesets/example/-/data.json"),
+                    ("DELETE", "/apis/files/v2/workspaces/{workspace}/filesets/example/-/data.json"),
+                    ("GET", "/apis/jobs/v2/workspaces/{workspace}/jobs"),
+                    ("GET", "/apis/jobs/v2/workspaces/{workspace}/jobs/example"),
+                ]:
+                    for allowed, denied in [("alpha", "beta"), ("beta", "alpha")]:
+                        headers = {"Authorization": f"Bearer {bearers[allowed]}"}
+                        response = await client.request(method, route.format(workspace=allowed), headers=headers)
+                        assert response.status_code == 200
+                        response = await client.request(method, route.format(workspace=denied), headers=headers)
+                        assert response.status_code == 403
+
+                headers = {"Authorization": f"Bearer {bearers['alpha']}"}
+                for method, path in [
+                    ("POST", "/apis/jobs/v2/workspaces/alpha/jobs"),
+                    ("PATCH", "/apis/jobs/v2/workspaces/alpha/jobs/example"),
+                    ("DELETE", "/apis/jobs/v2/workspaces/alpha/jobs/example"),
+                    ("POST", "/apis/jobs/v2/workspaces/alpha/jobs/example/cancel"),
+                    ("POST", "/apis/jobs/v2/workspaces/alpha/jobs/example/pause"),
+                    ("POST", "/apis/jobs/v2/workspaces/alpha/jobs/example/resume"),
+                    ("POST", "/apis/jobs/v2/workspaces/alpha/jobs/example/rerun"),
+                    ("POST", "/apis/files/v2/workspaces/alpha/filesets"),
+                    ("DELETE", "/apis/files/v2/workspaces/alpha/filesets/example"),
+                    ("GET", "/apis/jobs/v2/workspaces/alpha/jobs/example/attempts"),
+                    ("POST", "/apis/models/v2/workspaces/alpha/models"),
+                    ("DELETE", "/apis/models/v2/workspaces/alpha/models/example"),
+                    ("GET", "/apis/models/v2/workspaces/alpha/models/example/adapters"),
+                ]:
+                    response = await client.request(method, path, headers=headers)
+                    assert response.status_code == 403
+
+    assert dispatched == [("alpha", "workspace-123"), ("beta", "workspace-456")] * 11

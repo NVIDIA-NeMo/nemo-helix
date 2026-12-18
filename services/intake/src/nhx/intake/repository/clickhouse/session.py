@@ -1,17 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""ClickHouse implementation of Intake session reads."""
+"""ClickHouse implementation of Intake sessions."""
 
 from __future__ import annotations
 
 from datetime import datetime
+from time import time_ns
 from typing import Any
 
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
-from nhx.intake.repository.session import SessionRepository
+from nhx.intake.repository.session import SessionRepository, TraceIndexCollisionError
 from nhx.intake.spans.domain import IntakeSession
+from nhx.intake.spans.span_attribute_catalog import SpanAttributeField, bag_keys, spec_for_field
 from nhx.intake.spans.span_rollups import summed_metric_columns, usage_sql
 from nhx.intake.spans.storage import float_or_none, int_or_none, normalize_span_status
 
@@ -27,6 +29,128 @@ class ClickHouseSessionRepository(SessionRepository):
         )
         rows = await self._executor.fetch_all(query)
         return _row_to_session(rows[0]) if rows else None
+
+    async def has_live_trace_index(self, *, workspace: str, session_id: str) -> bool:
+        return bool(
+            await self._executor.fetch_scalar(
+                ClickHouseQuery(
+                    name="sessions.live_index",
+                    statement=f"""
+                SELECT 1 FROM {self._executor.table(ClickHouseTable.TRACE_INDEX)} FINAL
+                PREWHERE workspace = %(workspace)s
+                WHERE session_id = %(session_id)s AND is_deleted = 0 LIMIT 1
+            """,
+                    parameters={"workspace": workspace, "session_id": session_id},
+                )
+            )
+        )
+
+    async def get_evaluation_names(
+        self, *, workspace: str, session_id: str, include_deleted: bool = False
+    ) -> list[str]:
+        # Inspect all current spans, including child-only and historical attribute
+        # spellings, so deleting one evaluation never bypasses another association.
+        keys = bag_keys(spec_for_field(SpanAttributeField.EVALUATION_NAME))
+        values = ", ".join(f"attributes_string[%(evaluation_key_{index})s]" for index in range(len(keys)))
+        rows = await self._executor.fetch_all(
+            ClickHouseQuery(
+                name="sessions.evaluation_names",
+                statement=f"""
+                    SELECT DISTINCT evaluation_name FROM (
+                        SELECT arrayJoin([{values}]) AS evaluation_name
+                        FROM {self._executor.table(ClickHouseTable.SPANS)} FINAL
+                        PREWHERE workspace = %(workspace)s AND session_id = %(session_id)s
+                        WHERE (%(include_deleted)s OR is_deleted = 0)
+                        UNION ALL
+                        SELECT evaluation_name
+                        FROM {self._executor.table(ClickHouseTable.TRACE_INDEX)} FINAL
+                        PREWHERE workspace = %(workspace)s
+                        WHERE session_id = %(session_id)s AND is_deleted = 0
+                    ) WHERE notEmpty(evaluation_name)
+                """,
+                parameters={
+                    "workspace": workspace,
+                    "session_id": session_id,
+                    "include_deleted": include_deleted,
+                    **{f"evaluation_key_{index}": key for index, key in enumerate(keys)},
+                },
+            )
+        )
+        return [str(row["evaluation_name"]) for row in rows]
+
+    async def delete_session(self, *, workspace: str, session_id: str) -> None:
+        collision_query = _session_trace_index_collision_query(
+            self._executor.table(ClickHouseTable.SPANS),
+            self._executor.table(ClickHouseTable.TRACE_INDEX),
+        ).bind(workspace=workspace, session_id=session_id)
+        if await self._executor.fetch_scalar(collision_query):
+            raise TraceIndexCollisionError(workspace, session_id)
+        # Share the cutoff so a newer span and its index row survive together.
+        # Delete matching rows directly: index replacement keys omit session_id,
+        # so inserting tombstones could overwrite a concurrently ingested owner.
+        parameters = {"workspace": workspace, "session_id": session_id, "cutoff_us": time_ns() // 1_000}
+        for table, name in (
+            (ClickHouseTable.SPANS, "sessions.delete"),
+            (ClickHouseTable.TRACE_INDEX, "sessions.delete_index"),
+        ):
+            await self._executor.execute(
+                ClickHouseQuery(
+                    name=name,
+                    statement=f"""
+                        DELETE FROM {self._executor.table(table)}
+                        WHERE workspace = %(workspace)s AND session_id = %(session_id)s
+                        AND event_ts <= fromUnixTimestamp64Micro(%(cutoff_us)s)
+                        SETTINGS lightweight_deletes_sync = 2
+                    """,
+                    parameters=parameters,
+                )
+            )
+
+
+def _session_trace_index_collision_query(spans_table: str, trace_index_table: str) -> ClickHouseQuery:
+    """Check for existing ownership conflicts on the affected index keys.
+
+    The index key omits session and source. Current spans retain those identities
+    even after index merges, while raw index history can retain an owner whose
+    root span no longer exists. Keep either kind of evidence and reject ambiguity.
+    """
+    return ClickHouseQuery(
+        name="sessions.trace_index_collision",
+        statement=f"""
+            WITH target_roots AS (
+                SELECT start_time, trace_id, external_span_id
+                FROM {spans_table} FINAL
+                PREWHERE workspace = %(workspace)s AND session_id = %(session_id)s
+                WHERE is_deleted = 0 AND external_parent_span_id = ''
+                UNION DISTINCT
+                SELECT root_started_at, trace_id, root_span_id
+                FROM {trace_index_table}
+                PREWHERE workspace = %(workspace)s
+                WHERE session_id = %(session_id)s
+            ), owners AS (
+                SELECT
+                    start_time AS root_started_at,
+                    trace_id,
+                    external_span_id AS root_span_id,
+                    session_id,
+                    source_format
+                FROM {spans_table} FINAL
+                PREWHERE workspace = %(workspace)s
+                    AND (start_time, trace_id, external_span_id) IN (SELECT * FROM target_roots)
+                UNION ALL
+
+                SELECT root_started_at, trace_id, root_span_id, session_id, source_format
+                FROM {trace_index_table}
+                PREWHERE workspace = %(workspace)s
+                    AND (root_started_at, trace_id, root_span_id) IN (SELECT * FROM target_roots)
+            )
+            SELECT 1
+            FROM owners
+            GROUP BY root_started_at, trace_id, root_span_id
+            HAVING uniqExact(session_id, source_format) > 1
+            LIMIT 1
+        """,
+    )
 
 
 def _session_detail_query(table: str) -> ClickHouseQuery:

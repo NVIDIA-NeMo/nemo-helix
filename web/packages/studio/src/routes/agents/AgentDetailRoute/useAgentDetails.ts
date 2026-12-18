@@ -158,7 +158,9 @@ export const useAgentDetails = ({
       .slice(0, AGENT_EVALUATIONS_PAGE_SIZE);
     for (const job of recentJobs) {
       const name = publishedEvaluationName(job);
-      if (name) byName.set(name, [...(byName.get(name) ?? []), job]);
+      if (name) {
+        byName.set(name, [...(byName.get(name) ?? []), job]);
+      }
     }
     return byName;
   }, [agentJobsData, agentName]);
@@ -204,7 +206,9 @@ export const useAgentDetails = ({
     );
     // Prefer the regularly refreshed list once Intake has indexed the agent name.
     for (const evaluation of pendingEvals) {
-      if (!evaluations.has(evaluation.name)) evaluations.set(evaluation.name, evaluation);
+      if (!evaluations.has(evaluation.name)) {
+        evaluations.set(evaluation.name, evaluation);
+      }
     }
     return [...evaluations.values()]
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
@@ -235,7 +239,9 @@ export const useAgentDetails = ({
   const experimentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const evaluation of evalResponses) {
-      for (const id of evaluation.experiment_ids) ids.add(id);
+      for (const id of evaluation.experiment_ids) {
+        ids.add(id);
+      }
     }
     return [...ids].sort();
   }, [evalResponses]);
@@ -247,7 +253,9 @@ export const useAgentDetails = ({
   });
 
   const agentEvals: AgentEvaluationRow[] = useMemo(() => {
-    if (!agentName) return [];
+    if (!agentName) {
+      return [];
+    }
     return evalResponses.map((evaluation) => ({
       ...evaluation,
       experiments: evaluation.experiment_ids.map((id) => {
@@ -264,7 +272,9 @@ export const useAgentDetails = ({
   }, [evalResponses, experimentsById, agentName]);
 
   const agentJobs: EvalJobRow[] = useMemo(() => {
-    if (!agentName) return [];
+    if (!agentName) {
+      return [];
+    }
     const matchingJobs = (agentJobsData ?? []).filter(
       (job) => targetNameForEvalJob(job) === agentName
     );

@@ -32,7 +32,6 @@ import {
   ControlledSelect,
   ControlledTextInput,
   FileUpload,
-  RadioCard,
 } from '@nemo/common';
 import {
   AccordionRoot,
@@ -40,6 +39,8 @@ import {
   Flex,
   Panel,
   PageHeader,
+  RadioGroupInput,
+  RadioGroupItem,
   RadioGroupRoot,
   Stack,
   Text,
@@ -54,6 +55,19 @@ const HARNESS_ITEMS = ['deepagents', 'hermes', 'langchain', 'langgraph', 'other'
   value,
   children: value,
 }));
+
+const MANIFEST_SOURCE_OPTIONS: { value: ManifestSource; label: string; description: string }[] = [
+  {
+    value: 'agent',
+    label: 'Registered agent',
+    description: 'An agent already registered on the platform.',
+  },
+  {
+    value: 'project',
+    label: 'Bring your own',
+    description: 'An image whose Dockerfile you own. We read it and ask only for the rest.',
+  },
+];
 
 export const NewAgentHardenerManifestRoute: FC = () => {
   const workspace = useWorkspace();
@@ -90,13 +104,17 @@ export const NewAgentHardenerManifestRoute: FC = () => {
   const inspectAgent = useInspectAgent();
   const { mutate: runInspectAgent } = inspectAgent;
   useEffect(() => {
-    if (!selectedAgent) return;
+    if (!selectedAgent) {
+      return;
+    }
     const generation = selectionGuard.begin();
     runInspectAgent(
       { workspace, agent: selectedAgent },
       {
         onSuccess: (facts) => {
-          if (!selectionGuard.isCurrent(generation)) return;
+          if (!selectionGuard.isCurrent(generation)) {
+            return;
+          }
           setValue('port', String(facts.port));
           setValue('secrets', facts.secrets.join(', '));
           setValue('egress', facts.egress.join(', '));
@@ -126,13 +144,17 @@ export const NewAgentHardenerManifestRoute: FC = () => {
       { workspace, manifestName: watch('name') || 'byo', file },
       {
         onSuccess: (ref) => {
-          if (!selectionGuard.isCurrent(generation)) return;
+          if (!selectionGuard.isCurrent(generation)) {
+            return;
+          }
           setProjectFileset(ref);
           inspectProject.mutate(
             { workspace, projectFileset: ref },
             {
               onSuccess: (facts) => {
-                if (!selectionGuard.isCurrent(generation)) return;
+                if (!selectionGuard.isCurrent(generation)) {
+                  return;
+                }
                 setDerived(facts);
                 setValue('dockerfile', facts.dockerfile);
                 setValue('startCommand', facts.start_command);
@@ -243,24 +265,26 @@ export const NewAgentHardenerManifestRoute: FC = () => {
             <form onSubmit={onSubmit}>
                 <Stack gap="density-xl">
                   <RadioGroupRoot
+                    kind="tile"
+                    orientation="horizontal"
                     name="manifest-source"
                     value={source}
                     onValueChange={(value: string) => setSource(value as ManifestSource)}
+                    data-testid="manifest-source"
                   >
-                    <Flex gap="density-md" data-testid="manifest-source">
-                      <RadioCard
-                        value="agent"
-                        checked={source === 'agent'}
-                        label="Registered agent"
-                        description="An agent already registered on the platform."
-                      />
-                      <RadioCard
-                        value="project"
-                        checked={source === 'project'}
-                        label="Bring your own"
-                        description="An image whose Dockerfile you own. We read it and ask only for the rest."
-                      />
-                    </Flex>
+                    {MANIFEST_SOURCE_OPTIONS.map((option) => (
+                      <RadioGroupItem key={option.value}>
+                        <Stack gap="density-xs">
+                          <Flex align="center" gap="2">
+                            <RadioGroupInput value={option.value} />
+                            <Text kind="body/bold/lg">{option.label}</Text>
+                          </Flex>
+                          <Text kind="body/regular/md" color="secondary" className="pl-6">
+                            {option.description}
+                          </Text>
+                        </Stack>
+                      </RadioGroupItem>
+                    ))}
                   </RadioGroupRoot>
 
                   {source === 'agent' ? (

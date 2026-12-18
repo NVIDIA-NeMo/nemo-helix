@@ -26,7 +26,9 @@ export const useFilePreview = () => {
       previewFile?.path,
     ],
     queryFn: async () => {
-      if (!previewFile) return null;
+      if (!previewFile) {
+        return null;
+      }
 
       // Use local content if available (e.g., for uploaded files)
       if (previewFile.content) {
@@ -53,7 +55,9 @@ export const useFilePreview = () => {
       }
       const response = await filesDownloadFile(workspace, name, previewFile.path);
 
-      if (!response) throw new Error('Failed to fetch file content');
+      if (!response) {
+        throw new Error('Failed to fetch file content');
+      }
       return await response.text();
     },
     staleTime: Infinity,

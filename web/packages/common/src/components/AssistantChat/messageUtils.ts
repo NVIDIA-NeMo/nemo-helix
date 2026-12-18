@@ -56,7 +56,9 @@ export const getFailedReply = (
 });
 
 const isTextPart = (part: unknown): part is TextMessagePart => {
-  if (typeof part !== 'object' || part === null) return false;
+  if (typeof part !== 'object' || part === null) {
+    return false;
+  }
   return 'type' in part && part.type === 'text' && 'text' in part && typeof part.text === 'string';
 };
 
@@ -70,7 +72,9 @@ export const getFailedReplyExplanation = (parts: readonly unknown[]): string | u
 };
 
 const isImagePart = (part: unknown): part is ImageMessagePart => {
-  if (typeof part !== 'object' || part === null) return false;
+  if (typeof part !== 'object' || part === null) {
+    return false;
+  }
   return (
     'type' in part &&
     part.type === 'image' &&
@@ -80,7 +84,9 @@ const isImagePart = (part: unknown): part is ImageMessagePart => {
 };
 
 export const getMessageText = (message: Pick<ThreadMessageLike, 'content'>): string => {
-  if (typeof message.content === 'string') return message.content;
+  if (typeof message.content === 'string') {
+    return message.content;
+  }
   return message.content
     .filter(isTextPart)
     .map((part) => part.text)
@@ -115,7 +121,9 @@ const getMessageImageParts = (message: {
 export const getUserMessageContent = (message: AppendMessage): UserMessageContentPart[] => {
   const content: UserMessageContentPart[] = [];
   const text = getMessageText(message).trim();
-  if (text) content.push({ type: 'text', text });
+  if (text) {
+    content.push({ type: 'text', text });
+  }
   content.push(...getMessageImageParts(message));
   return content;
 };
@@ -127,7 +135,9 @@ export const appendMessageToThreadMessage = (message: AppendMessage): ThreadMess
 });
 
 const getOpenAIMessage = (message: ThreadMessageLike): ChatCompletionMessageParam | undefined => {
-  if (!['assistant', 'system', 'user'].includes(message.role)) return undefined;
+  if (!['assistant', 'system', 'user'].includes(message.role)) {
+    return undefined;
+  }
 
   const text = getMessageText(message);
 
@@ -135,7 +145,9 @@ const getOpenAIMessage = (message: ThreadMessageLike): ChatCompletionMessagePara
     const imageParts = getMessageImageParts(message);
     if (imageParts.length > 0) {
       const content: ChatCompletionContentPart[] = [];
-      if (text) content.push({ type: 'text', text });
+      if (text) {
+        content.push({ type: 'text', text });
+      }
       for (const part of imageParts) {
         content.push({ type: 'image_url', image_url: { url: part.image } });
       }
@@ -143,7 +155,9 @@ const getOpenAIMessage = (message: ThreadMessageLike): ChatCompletionMessagePara
     }
   }
 
-  if (!text) return undefined;
+  if (!text) {
+    return undefined;
+  }
 
   return {
     role: message.role,
@@ -178,7 +192,9 @@ export const getOpenAIMessages = (
     .map(getOpenAIMessage)
     .filter((message): message is ChatCompletionMessageParam => message !== undefined);
 
-  if (!systemPrompt) return openAIMessages;
+  if (!systemPrompt) {
+    return openAIMessages;
+  }
 
   const withoutSystem = openAIMessages.filter((message) => message.role !== 'system');
   return [{ role: 'system', content: systemPrompt }, ...withoutSystem];
@@ -188,10 +204,14 @@ const getMessageIndex = (
   messages: readonly ThreadMessageLike[],
   messageId: string | null | undefined
 ): number => {
-  if (!messageId) return -1;
+  if (!messageId) {
+    return -1;
+  }
 
   const explicitIndex = messages.findIndex((message) => message.id === messageId);
-  if (explicitIndex !== -1) return explicitIndex;
+  if (explicitIndex !== -1) {
+    return explicitIndex;
+  }
 
   const fallbackIndex = Number(messageId);
   return Number.isInteger(fallbackIndex) &&
@@ -207,9 +227,13 @@ export const getEditedMessageIndex = (
   message: AppendMessage
 ): number => {
   const sourceIndex = getMessageIndex(messages, message.sourceId);
-  if (sourceIndex !== -1) return sourceIndex;
+  if (sourceIndex !== -1) {
+    return sourceIndex;
+  }
 
-  if (message.parentId === null) return 0;
+  if (message.parentId === null) {
+    return 0;
+  }
 
   const parentIndex = getMessageIndex(messages, message.parentId);
   return parentIndex === -1 ? -1 : parentIndex + 1;

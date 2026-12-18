@@ -181,6 +181,52 @@ link; success/skipped results do not alert. Missing webhooks or failed delivery
 fail the notification job rather than silently dropping alerts. PR and manual
 E2E runs do not send Slack alerts.
 
+`Nightly taskset runs e2e` groups submissions by auth and token exchange in
+the Actions summary. On a scheduled failure, it posts once to the same alerts
+webhook and links to the matrix on the tracking issue. The same-commit rerun
+edits that report only after Plan validates the commit. A passing rerun marks
+it `flaky`. A failed rerun marks it `regression` only if JUnit shows a failed
+taskset test in that attempt. A setup failure alone leaves the verdict pending.
+Slow green runs warn on the issue only. A normal green nightly closes it.
+Manual, scheduled and classifier runs share a queue per ref to serialize image
+publication. Ordinary manual runs only report to the Actions summary.
+Each attempt uses its own artifacts. A job that did not rerun has no new
+scenario evidence.
+
+After fixing missing configuration or a confirmed rejection, retry the original
+Report job. To prevent duplicates, the reporter clears each retry marker just
+before its request. A crash in that gap can leave an alert unsent or a report
+pending. The reporter skips uncertain sends on retry.
+
+- Before editing a marker or dispatching manually, wait for queued and running
+  Report jobs and classifiers for that run to finish. Reload the original bot
+  report (issue body or comment) to avoid overwriting a verdict or marker.
+- After a timeout, interruption or failed marker restoration, **confirm non-delivery**
+  in the logs and in Slack or Actions. Restore only the missing `<!-- taskset-ready:slack -->`
+  or `<!-- taskset-ready:dispatch -->` next to its hidden stage marker.
+  Retry the scheduled Report job. Never restore a marker for an uncertain send.
+- While the dispatch marker is present, only retry Report. Even a retry for
+  Slack can dispatch the classifier. Manually dispatch only if the marker is
+  absent, the verdict is pending and you confirmed no classifier started or
+  is queued. Use `main` with `classify_for` set to the scheduled run ID and
+  `source_sha` to its full SHA. Choose one recovery path per dispatch.
+- For verdict recovery, rerun the original classifier. If image prerequisites
+  or cluster setup failed, fix the cause first. If the verdict write failed,
+  rerun the taskset jobs so Report gets fresh JUnit evidence, even after a pass.
+  This produces a new result. If the verdict was saved and only its label is
+  missing, retry just the classifier's Report job to repair the label.
+- Deploy or roll back a report format change between daily 10:00 UTC runs.
+  After the day's run finishes, hold manual retries and confirm no publishers
+  or classifiers are queued or running. If the switch cannot finish before
+  the next run, defer it and repeat these checks.
+  Verify that each outstanding failure has a `flaky` or
+  `regression` verdict for its run ID on the tracking issue, including replies
+  for older reports. Check Slack delivery separately, even for classified runs.
+  Before switching versions, resolve pending verdicts and retry the original
+  scheduled Report job for confirmed Slack rejections. Never replay uncertain
+  sends. An old publisher can dispatch a classifier from `main` that uses an
+  incompatible report format.
+
 ## GitHub Apps
 
 - DCO app

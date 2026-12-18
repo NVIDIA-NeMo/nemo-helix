@@ -93,7 +93,9 @@ export const DatasetFileSelect: FC<DatasetFileSelectProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const files = useMemo(() => {
-    if (!value) return [];
+    if (!value) {
+      return [];
+    }
     return Array.isArray(value) ? value : [value];
   }, [value]);
 

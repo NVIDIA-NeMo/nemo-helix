@@ -7,7 +7,6 @@ set -xeo pipefail
 
 HELM_FOLDER=${HELM_FOLDER:-k8s/helm}
 HELM_RELEASE_NAME=${HELM_RELEASE_NAME:-nemo-helix}
-HELM_ENVOY_IMAGE=${HELM_ENVOY_IMAGE:-docker.io/envoyproxy/envoy:v1.37.0}
 OPENSHIFT_VERSION=${OPENSHIFT_VERSION:-4.1.0}
 
 # Cache dir for kubeconform so schemas are downloaded once per run instead of per file
@@ -17,46 +16,6 @@ KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-${PROJECT_ROOT}/.kubeconform-cache}"
 mkdir -p "${KUBECONFORM_CACHE}"
 lint_tmp=$(mktemp -d)
 trap 'rm -rf "${lint_tmp}"' EXIT
-
-validate_rendered_envoy_config() {
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "Docker is unavailable; skipping Envoy config validation" >&2
-    return
-  fi
-
-  docker pull "${HELM_ENVOY_IMAGE}"
-
-  local envoy_config_map="${lint_tmp}/envoy-configmap.yaml"
-  local envoy_config="${lint_tmp}/envoy.yaml"
-
-  helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
-    --set platformConfig.auth.enabled=true \
-    --show-only templates/proxy/envoy-configmap.yaml \
-    > "${envoy_config_map}"
-
-  awk '
-    $0 == "  envoy.yaml: |" { in_block = 1; next }
-    in_block && /^  [^[:space:]][^:]*:/ { exit }
-    in_block {
-      if ($0 == "") {
-        print ""
-        next
-      }
-      if (substr($0, 1, 4) != "    ") {
-        print "unexpected indentation while extracting envoy.yaml: " $0 > "/dev/stderr"
-        exit 1
-      }
-      print substr($0, 5)
-    }
-  ' "${envoy_config_map}" > "${envoy_config}"
-  test -s "${envoy_config}"
-
-  docker run --rm \
-    -v "${envoy_config}:/etc/envoy/envoy.yaml:ro" \
-    "${HELM_ENVOY_IMAGE}" \
-    --mode validate \
-    -c /etc/envoy/envoy.yaml
-}
 
 # Fetch chart dependencies so subchart templates (e.g. postgresql) are available during lint/template
 helm dependency update "${HELM_FOLDER}"
@@ -144,7 +103,7 @@ if grep -Fq 'ingress:' <<<"${model_adapters_disabled}"; then
   exit 1
 fi
 
-validate_rendered_envoy_config
+HELM_FOLDER="$HELM_FOLDER" HELM_RELEASE_NAME="$HELM_RELEASE_NAME" bash "$SCRIPT_DIR/helm/test-envoy.sh"
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.
 postgres_claim_tmp="${lint_tmp}/postgres-claim"
@@ -171,6 +130,16 @@ done
 
 diff -u "${postgres_claim_tmp}/claim-1.yaml" "${postgres_claim_tmp}/claim-2.yaml"
 diff -u "${postgres_claim_tmp}/claim-custom-1.yaml" "${postgres_claim_tmp}/claim-custom-2.yaml"
+
+# Even explicit null retains the removed key; migration requires omitting it.
+for puller in legacy-image null; do
+  if output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    --set "platformConfig.models.huggingface_model_puller=${puller}" 2>&1); then
+    echo "Helm accepted the removed models.huggingface_model_puller key" >&2
+    exit 1
+  fi
+  grep -Fq "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." <<<"${output}"
+done
 
 # Utilization-based autoscaling must reject missing CPU requests.
 api_autoscaling_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
@@ -330,6 +299,41 @@ for disabled_setting in platformConfig.auth.enabled=false api.enabled=false plat
     exit 1
   fi
 done
+
+# Workload identity auth auto-generates an RSA signing key Secret, protects upgrades,
+# and supports mounting a pre-existing Secret without generating one.
+token_signing_secret=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --show-only templates/token-signing-secret.yaml)
+grep -Fq 'name: nemo-helix-token-signing' <<<"${token_signing_secret}"
+grep -Eq '^  private-key\.pem: "[A-Za-z0-9+/=]+"$' <<<"${token_signing_secret}"
+
+token_signing_upgrade_error=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/35-workload-pod-reader.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg 2>&1) && {
+  echo "Token signing accepted missing Secret on upgrade" >&2
+  exit 1
+}
+grep -Fq "token signing Secret" <<<"${token_signing_upgrade_error}"
+
+token_signing_existing=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/38-token-signing-existing-secret.yaml" \
+  --is-upgrade --set envFromSecret=test-api-env \
+  --set postgresql.auth.existingSecret=test-pg)
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_existing}"; then
+  echo "Unexpected generated token signing Secret with secrets.tokenSigning.existingSecret.name" >&2
+  exit 1
+fi
+test "$(grep -c 'secretName: "pre-existing-token-signing"' <<<"${token_signing_existing}")" = 3
+test "$(grep -c 'key: "signing.pem"' <<<"${token_signing_existing}")" = 3
+
+token_signing_manual=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+  -f "${HELM_FOLDER}/ci/21-api-extra-volumes.yaml")
+if grep -Fq '# Source: nemo-helix/templates/token-signing-secret.yaml' <<<"${token_signing_manual}"; then
+  echo "Unexpected generated token signing Secret when workload.token_private_key_file is manually configured" >&2
+  exit 1
+fi
 
 # Validate the Helm chart by rendering templates with all values files in ci/ directory
 VAP_API_VERSION=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy

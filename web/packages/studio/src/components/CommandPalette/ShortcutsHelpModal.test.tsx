@@ -61,7 +61,9 @@ const openSheet = async ({ withToggler = false } = {}) => {
     routes: [{ path: '/workspaces/:workspace/*', element }],
   });
   await screen.findByText('ready');
-  if (withToggler) fireEvent.keyDown(document.body, { key: 't', ctrlKey: true });
+  if (withToggler) {
+    fireEvent.keyDown(document.body, { key: 't', ctrlKey: true });
+  }
   fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
   return screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
 };

@@ -20,6 +20,7 @@ Requires Docker (Intake is ClickHouse-backed) and a free :8123. The platform bin
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import shutil
@@ -316,10 +317,11 @@ async def test_publish_to_intake_round_trip(intake: AsyncIntakeClient) -> None:
     report = await publish_to_intake(
         _result(),
         client=intake,
-        experiment_id=EXPERIMENT_NAME,
+        evaluation_name=EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
         model_name="intake-it-model",
+        logs_fileset="run-logs",
     )
 
     assert report.trial_count == 2
@@ -338,6 +340,9 @@ async def test_publish_to_intake_round_trip(intake: AsyncIntakeClient) -> None:
     evaluation_context = trace.evaluation_context
     assert evaluation_context.evaluation_name == EXPERIMENT_NAME
     assert evaluation_context.test_case_name == "task-1"
+    root = await intake.spans.retrieve(t1.span_id, workspace=WORKSPACE, session_id=t1.session_id)
+    assert root.raw_attributes is not None
+    assert json.loads(root.raw_attributes)["extra"]["logs_fileset"] == f"{WORKSPACE}/run-logs"
 
     # --- trial-1 scores: every field, every data_type coercion.
     rows = await intake.spans.evaluator_results.list(t1.span_id, workspace=WORKSPACE)
@@ -412,7 +417,7 @@ async def test_publish_records_nan_and_failed_scores_as_failed_rows(intake: Asyn
     report = await publish_to_intake(
         _nan_result(),
         client=intake,
-        experiment_id=NAN_EXPERIMENT_NAME,
+        evaluation_name=NAN_EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
     )
@@ -469,7 +474,7 @@ async def test_republishing_the_same_result_is_idempotent(intake: AsyncIntakeCli
         return await publish_to_intake(
             _idempotency_result(),
             client=intake,
-            experiment_id=IDEMPOTENCY_EXPERIMENT_NAME,
+            evaluation_name=IDEMPOTENCY_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-agent",
         )
@@ -527,7 +532,7 @@ async def test_row_result_publishes_and_is_idempotent(intake: AsyncIntakeClient)
         return await publish_to_intake(
             adapted,
             client=intake,
-            experiment_id=ROW_EXPERIMENT_NAME,
+            evaluation_name=ROW_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-row-agent",
         )
@@ -605,7 +610,7 @@ async def test_publishing_a_trial_with_an_otlp_trace_lands_its_spans(intake: Asy
     report = await publish_to_intake(
         _otlp_result(),
         client=intake,
-        experiment_id=OTLP_EXPERIMENT_NAME,
+        evaluation_name=OTLP_EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
     )
@@ -634,7 +639,7 @@ async def test_republishing_an_otlp_result_replaces_rather_than_duplicates(intak
         return await publish_to_intake(
             _otlp_result(),
             client=intake,
-            experiment_id=OTLP_EXPERIMENT_NAME,
+            evaluation_name=OTLP_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-agent",
         )

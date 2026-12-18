@@ -76,7 +76,9 @@ export const CreateSampleAgentModal: FC<CreateSampleAgentModalProps> = ({
       submitButtonText="Create"
       onSubmit={(e) => {
         e.preventDefault();
-        if (model) createSample(model);
+        if (model) {
+          createSample(model);
+        }
       }}
       disabled={isPending}
       loading={isPending}

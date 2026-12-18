@@ -59,7 +59,7 @@ func TestLauncherAPIsUseWorkloadTokens(t *testing.T) {
 								return
 							}
 							if operation == "secrets" {
-								fmt.Fprint(w, `{"value":"registry-user"}`)
+								fmt.Fprint(w, `{"id":"registry-username-id","value":"registry-user"}`)
 							} else {
 								fmt.Fprint(w, `{"config":{"epochs":3}}`)
 							}
@@ -82,7 +82,7 @@ func TestLauncherAPIsUseWorkloadTokens(t *testing.T) {
 					t.Setenv(workloadIdentityTokenFileEnv, tokenPath)
 					command := `test "$REGISTRY_USER" = registry-user`
 					if operation == "secrets" {
-						t.Setenv("NEMO_JOB_SECRETS", "REGISTRY_USER=system/builder-registry-username")
+						t.Setenv("NEMO_JOB_SECRETS", "REGISTRY_USER=system/builder-registry-username#registry-username-id")
 					} else {
 						enableFetchStepConfig(t)
 						command = `test -f "$NEMO_JOB_STEP_CONFIG_FILE_PATH"`

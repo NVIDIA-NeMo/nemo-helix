@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Direct bearer ingress on the API monolith. Configure transport security separately.
+envoyProxy:
+  enabled: false
+secrets:
+  tokenSigning:
+    existingSecret:
+      name: helix-signing
+ingress:
+  enabled: true
+platformConfig:
+  platform:
+    base_url: https://helix.example.com
+  auth:
+    enabled: true
+    direct_bearer_ingress: true
+    oidc:
+      enabled: true
+      audience: helix
+      workload:
+        client_id: helix-workload

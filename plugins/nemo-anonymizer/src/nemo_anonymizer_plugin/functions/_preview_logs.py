@@ -15,7 +15,7 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 MessageCallback = Callable[[BaseModel], None]
-request_callback_cvar = ContextVar[MessageCallback | None]("request_callback_cvar", default=None)
+request_callback_cvar: ContextVar[MessageCallback | None] = ContextVar("request_callback_cvar", default=None)
 
 
 def attach_preview_handler() -> None:

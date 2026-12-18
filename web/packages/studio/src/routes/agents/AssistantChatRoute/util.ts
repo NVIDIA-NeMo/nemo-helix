@@ -17,16 +17,8 @@ import type {
   AssistantResponseHistoryPart,
   AssistantSessionHistory,
 } from '@studio/routes/agents/AssistantChatRoute/types';
-import { getAssistantChatRoute } from '@studio/routes/utils';
 
 export const ASSISTANT_SESSION_SEARCH_PARAM = 'session';
-
-export const getAssistantChatRouteForSession = (workspace: string, sessionId: string): string => {
-  const searchParams = new URLSearchParams({
-    [ASSISTANT_SESSION_SEARCH_PARAM]: sessionId,
-  });
-  return `${getAssistantChatRoute(workspace)}?${searchParams.toString()}`;
-};
 
 export const getSelectedAssistantSessionId = (search: string): string | undefined => {
   const sessionId = new URLSearchParams(search).get(ASSISTANT_SESSION_SEARCH_PARAM)?.trim();
@@ -38,7 +30,9 @@ const getAssistantMessagePart = (
   index: number,
   assistantMessageId: string
 ): ThreadAssistantMessagePart | undefined => {
-  if (part.type === 'text') return { type: 'text', text: part.text };
+  if (part.type === 'text') {
+    return { type: 'text', text: part.text };
+  }
   if (part.type === 'thinking') {
     return part.thinking
       ? createAssistantThinkingPart(
@@ -79,7 +73,9 @@ const combineAssistantRunMessages = (
   let pendingAssistantMessages: ThreadMessageLike[] = [];
 
   const flushPendingAssistantMessages = () => {
-    if (!pendingAssistantMessages.length) return;
+    if (!pendingAssistantMessages.length) {
+      return;
+    }
 
     if (!pendingAssistantMessages.some(hasStudioSummaryMarker)) {
       combinedMessages.push(...pendingAssistantMessages);
@@ -115,7 +111,9 @@ const combineAssistantRunMessages = (
 export const getAssistantHistoryMessages = (
   history: AssistantSessionHistory | undefined
 ): readonly ThreadMessageLike[] => {
-  if (!history) return [];
+  if (!history) {
+    return [];
+  }
 
   const messages = history.items
     .map((item, index): ThreadMessageLike | undefined => {
@@ -132,7 +130,9 @@ export const getAssistantHistoryMessages = (
         .map((part, partIndex) => getAssistantMessagePart(part, partIndex, messageId))
         .filter((part): part is ThreadAssistantMessagePart => part !== undefined);
       const groupedContent = groupConsecutiveAssistantSubtleToolCalls(content);
-      if (!groupedContent.length) return undefined;
+      if (!groupedContent.length) {
+        return undefined;
+      }
 
       return {
         id: messageId,
