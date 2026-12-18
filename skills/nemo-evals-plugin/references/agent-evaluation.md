@@ -91,7 +91,8 @@ Provide exactly one trial source:
 
 `AgentEvalTaskInput` is the job-spec twin of the standalone SDK's
 `AgentEvalTask`. The fields match; use `AgentEvalTaskInput` when building a
-spec for `submit`.
+spec for `submit`. Replace `<provider>/<model>` with a model available to the
+Codex adapter and store the `answer-exact` metric in the submission workspace.
 
 ```python
 from nemo_evals.api.schemas import MetricRef, TaskInputs
@@ -112,7 +113,8 @@ spec = AgentEvalInputSpec(
             config={
                 "metadata": {"name": "geography-smoke"},
                 "harness": {"adapter_id": "nvidia.fabric.codex"},
-            }
+            },
+            model="<provider>/<model>",
         )
     ),
     max_concurrent_tasks=2,
@@ -361,10 +363,22 @@ same matching rules. Filename patterns do not remove directories; directory
 patterns do not remove regular files. Omit the setting to keep every file.
 
 A submitted or reconnected `AgentEvaluatorJobResource` supports `get_job_status()`
-and `wait_until_done()`. Once the wait succeeds, `job.get_result()` returns an
-`AgentEvalSummary` with scores, counts and coverage. To inspect individual trials,
-use `bundle = job.download_artifacts("results") / "agent-eval-results"` and
-`read_trials(bundle)`. With `AsyncEvaluator.from_client(async_client)`, await
+and `wait_until_done()`. After a successful wait, `job.get_result()` reads the
+standalone summary. A job can complete even if publishing that copy failed.
+If it is missing, read the summary from the downloaded bundle unless
+`result_ignore_patterns` excluded `summary.json`.
+
+```python
+from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
+
+bundle = job.download_artifacts("results") / "agent-eval-results"
+summary = AgentEvalSummary.model_validate_json((bundle / "summary.json").read_bytes())
+print(summary.scores)
+```
+
+Reuse `bundle` if you already downloaded it. Downloads raise `FileExistsError`
+if `results/<job name>` exists. Choose a fresh parent directory for another copy.
+Use `read_trials(bundle)` to inspect trials. With `AsyncEvaluator.from_client(async_client)`, await
 submission, status, waiting and both reads. Save `job.name` to reconnect later
 with `evaluator.get_agent_eval_job_resource(job_name)`.
 

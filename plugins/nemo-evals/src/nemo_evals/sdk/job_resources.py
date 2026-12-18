@@ -124,6 +124,17 @@ def _extract_artifacts_tarball(payload: bytes, output_path: Path) -> Path:
     return output_path
 
 
+def _extract_agent_artifacts(payload: bytes, output_path: Path) -> Path:
+    """Reserve a fresh directory so same-named jobs cannot mix trial evidence."""
+    try:
+        output_path.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"Artifact directory {output_path} already exists. Choose a different download path."
+        ) from exc
+    return _extract_artifacts_tarball(payload, output_path)
+
+
 def _artifact_output_path(path: Path | str | None, job_name: str) -> Path:
     """Return the job-specific local directory for downloaded artifacts.
 
@@ -319,13 +330,13 @@ class AgentEvaluatorJobResource:
         return response.read()
 
     def get_result(self) -> AgentEvalSummary:
-        """Read the completed job's scores, coverage and counts without downloading trial evidence."""
+        """Read the optional standalone summary. If missing, check the bundle for ``summary.json``."""
         return AgentEvalSummary.model_validate_json(self._read_result(_AGENT_SUMMARY))
 
     def download_artifacts(self, path: Path | str | None = None) -> Path:
-        """Extract the completed job's bundle under ``path/<job name>`` and return that directory."""
+        """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
         payload = self._read_result(_AGENT_BUNDLE)
-        return _extract_artifacts_tarball(payload, _artifact_output_path(path, self.name))
+        return _extract_agent_artifacts(payload, _artifact_output_path(path, self.name))
 
 
 class EvaluatorJobResource:
@@ -525,13 +536,13 @@ class AsyncAgentEvaluatorJobResource:
         return await response.read()
 
     async def get_result(self) -> AgentEvalSummary:
-        """Read the completed job's scores, coverage and counts without downloading trial evidence."""
+        """Read the optional standalone summary. If missing, check the bundle for ``summary.json``."""
         return AgentEvalSummary.model_validate_json(await self._read_result(_AGENT_SUMMARY))
 
     async def download_artifacts(self, path: Path | str | None = None) -> Path:
-        """Extract the completed job's bundle under ``path/<job name>`` and return that directory."""
+        """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
         payload = await self._read_result(_AGENT_BUNDLE)
-        return await asyncio.to_thread(_extract_artifacts_tarball, payload, _artifact_output_path(path, self.name))
+        return await asyncio.to_thread(_extract_agent_artifacts, payload, _artifact_output_path(path, self.name))
 
 
 class AsyncEvaluatorJobResource:

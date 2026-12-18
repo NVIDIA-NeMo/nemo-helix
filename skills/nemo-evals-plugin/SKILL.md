@@ -208,9 +208,13 @@ with NemoClient.from_config() as client:
     job = evaluator.submit(spec=spec)
     print(job.name)
     job.wait_until_done()
-    print(job.get_result().scores)
     bundle = job.download_artifacts("evaluation-artifacts") / "agent-eval-results"
+    print(job.get_result().scores)
 ```
+
+Choose a fresh download directory for each job name. If the optional standalone
+summary is missing, [read the bundled summary](references/agent-evaluation.md#read-results)
+from `bundle / "summary.json"` unless the job excluded it.
 
 To reconnect, use `evaluator.get_agent_eval_job_resource(job_name)` in the same
 workspace. For offline rescoring, pass `trials` with matching task IDs and omit

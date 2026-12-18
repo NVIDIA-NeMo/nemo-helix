@@ -84,9 +84,9 @@ spec = AgentEvalInputSpec.model_validate_json(Path("agent-eval.json").read_bytes
 agent_job = evaluator.submit(spec=spec)
 print(agent_job.name)
 agent_job.wait_until_done()
+bundle = agent_job.download_artifacts("results") / "agent-eval-results"
 summary = agent_job.get_result()
 print(summary.trial_count, summary.scores)
-bundle = agent_job.download_artifacts("results") / "agent-eval-results"
 ```
 
 `AgentEvalInputSpec` accepts inline `AgentEvalTaskInput` objects, a list of stored task references,
@@ -95,9 +95,10 @@ or a Gym FileSet source. Supply one trial source in the spec. Use `target` for a
 Fabric (including Codex), Harbor or Gym. Use `trials` to rescore saved outputs with matching task IDs.
 The client supplies the deployment URL, credentials and workspace.
 
-The agent handle's `get_result()` returns an `AgentEvalSummary` with scores, counts and coverage.
-Use the [downloaded bundle](/documentation/evaluate-models/agent-eval/reading-results#results-from-platform-jobs)
-for individual trials and evidence.
+The agent handle's `get_result()` reads the optional standalone `AgentEvalSummary`.
+If that copy is missing, [read the summary from the bundle](/documentation/evaluate-models/agent-eval/reading-results#download-job-results).
+Downloads raise `FileExistsError` if `results/<job name>` exists. Use a fresh parent directory
+to keep each job's trials and evidence separate.
 
 ## AsyncEvaluator
 
@@ -149,8 +150,8 @@ async def submit_agent(spec: AgentEvalInputSpec) -> None:
         job = await AsyncEvaluator.from_client(client).submit(spec=spec)
         print(job.name)
         await job.wait_until_done()
-        print((await job.get_result()).scores)
         await job.download_artifacts("results")
+        print((await job.get_result()).scores)
 ```
 
 ## Reconnect to an agent evaluation

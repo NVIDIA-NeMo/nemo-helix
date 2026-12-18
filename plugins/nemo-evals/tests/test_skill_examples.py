@@ -181,11 +181,26 @@ def test_skill_python_examples_import_and_build_agent_spec() -> None:
     harness = spec.target.config["harness"]
     assert isinstance(harness, dict)
     assert harness["adapter_id"] == "nvidia.fabric.codex"
-    assert spec.target.model is None
+    assert spec.target.model == "<provider>/<model>"
 
-    reference = (_repo_root() / "skills/nemo-evals-plugin/references/agent-evaluation.md").read_text(encoding="utf-8")
-    assert "CodexRunnerTarget" not in reference
-    assert 'labels={"benchmark": "geography-smoke"}' in reference
+
+def test_inline_codex_guide_submits_the_configured_model() -> None:
+    reference = _repo_root() / "skills/nemo-evals-plugin/references/agent-evaluation.md"
+    markdown = reference.read_text(encoding="utf-8")
+    assert "CodexRunnerTarget" not in markdown
+    source = _fenced_block_containing(markdown, language="python", needle="evaluator.submit(spec=spec)")
+    evaluator = create_autospec(Evaluator, instance=True)
+    exec(
+        compile(source.replace("<provider>/<model>", "provider/model"), str(reference), "exec"),
+        {"evaluator": evaluator},
+    )
+
+    evaluator.submit.assert_called_once()
+    spec = evaluator.submit.call_args.kwargs["spec"]
+    assert isinstance(spec, AgentEvalInputSpec)
+    assert isinstance(spec.target, FabricRunnerTarget)
+    assert spec.target.model == "provider/model"
+    assert spec.labels == {"benchmark": "geography-smoke"}
 
 
 def test_skill_documents_sparse_agent_eval_output_contract() -> None:
@@ -619,8 +634,8 @@ def test_agent_submission_examples_use_the_cli_spec_and_wait_before_reading(
     assert submit.call_args.kwargs == {"spec": AgentEvalInputSpec.model_validate(payload)}
     assert job.method_calls == [
         call.wait_until_done(),
-        call.get_result(),
         call.download_artifacts("evaluation-artifacts"),
+        call.get_result(),
     ]
 
 

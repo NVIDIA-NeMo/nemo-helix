@@ -184,12 +184,16 @@ with NemoClient.from_config() as client:
     job = evaluator.submit(spec=spec)
     print(job.name)
     job.wait_until_done()
-    print(job.get_result().scores)
     bundle = job.download_artifacts("evaluation-artifacts") / "agent-eval-results"
+    print(job.get_result().scores)
 ```
 
-`get_result()` returns an `AgentEvalSummary`. The extracted bundle includes
-`trials.jsonl` and `scores.jsonl`. For a stored taskset, the shortcut
+Downloads require a fresh `evaluation-artifacts/<job name>` directory.
+`get_result()` reads the optional standalone `AgentEvalSummary`. If that copy
+is missing, [read the bundled summary](../../skills/nemo-evals-plugin/references/agent-evaluation.md#read-results)
+from `bundle / "summary.json"` unless the job excluded it.
+
+For a stored taskset, the shortcut
 `evaluator.submit(tasks=TasksetRef("my-suite"), trials=trials)` rescores saved
 trials. Pass a live Gym or Harbor runner as `target` to generate new trials.
 See the [agent evaluation guide](../../skills/nemo-evals-plugin/references/agent-evaluation.md)

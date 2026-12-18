@@ -136,6 +136,40 @@ async def test_async_submit_agent_spec(agent_spec: AgentEvalInputSpec, tmp_path:
         assert (directory / "agent-eval-results/trials.jsonl").is_file()
 
 
+async def test_same_named_jobs_cannot_mix_downloaded_evidence(tmp_path: Path) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        workspace = request.url.path.split("/workspaces/")[1].split("/")[0]
+        if request.url.path.endswith("/jobs/run"):
+            return httpx.Response(200, json={"id": f"id-{workspace}", "name": "run", "spec": {"task_count": 1}})
+        assert request.url.path.endswith(f"/id-{workspace}/results/agent-eval-results/download")
+        payload = BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            member = tarfile.TarInfo("agent-eval-results/trials.jsonl")
+            member.size = len(workspace)
+            archive.addfile(member, BytesIO(workspace.encode()))
+        return httpx.Response(200, content=payload.getvalue())
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = NemoClient(base_url="https://nhx.test", workspace="first", http_client=http_client)
+        first = Evaluator.from_client(client).get_agent_eval_job_resource("run")
+        directory = first.download_artifacts(tmp_path)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as async_http_client:
+            async_client = AsyncNemoClient(
+                base_url="https://nhx.test", workspace="second", http_client=async_http_client
+            )
+            second = await AsyncEvaluator.from_client(async_client).get_agent_eval_job_resource("run")
+            with pytest.raises(FileExistsError):
+                await second.download_artifacts(tmp_path)
+            other = await second.download_artifacts(tmp_path / "other")
+
+        with pytest.raises(FileExistsError):
+            first.download_artifacts(tmp_path / "other")
+
+    assert (directory / "agent-eval-results/trials.jsonl").read_text() == "first"
+    assert (other / "agent-eval-results/trials.jsonl").read_text() == "second"
+
+
 def _agent_transport(*polls: str | httpx.Response) -> httpx.MockTransport:
     """A fresh client knows only the name. All subsequent polls must use the returned ID."""
     responses = iter(polls)
