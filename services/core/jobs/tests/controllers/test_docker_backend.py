@@ -2291,9 +2291,11 @@ def test_gpu_cleanup_releases_deleted_step_container_without_terminal_sync(mock_
     }
 
     docker_client_mock.containers.list.return_value = [container_mock]
-    executor.check_step_is_terminal = MagicMock(return_value=True)
+    jobs = MagicMock()
+    jobs.get_job_step.side_effect = ClientNotFoundError(httpx.Response(404, text="missing"))
 
-    executor.cleanup_steps()
+    with patch.object(executor, "_jobs", jobs):
+        executor.cleanup_steps()
 
     assert executor.gpu_pool.gpu_to_workload_id[0] is None
     container_mock.remove.assert_called_once_with(force=True)
@@ -4041,7 +4043,7 @@ def test_cleanup_steps_with_multi_step_job_only_first_step_complete(docker_job, 
 
     # Mock check_step_is_terminal to return True for step1 (terminal)
     # and False for step2 (non-terminal)
-    def check_step_side_effect(job, step_name, workspace, attempt_id=None):
+    def check_step_side_effect(job, step_name, workspace, attempt_id=None, **_):
         if step_name == "step1":
             return True
         return False

@@ -2363,6 +2363,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                         step_name=step_name,
                         workspace=workspace,
                         attempt_id=attempt_id,
+                        missing_is_terminal=True,  # containers are owner-scoped, so a missing step is an orphan
                     )
                     cleanup_log_extra = {
                         "workspace": workspace,
