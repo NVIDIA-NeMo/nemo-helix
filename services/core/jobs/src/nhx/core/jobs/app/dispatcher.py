@@ -15,6 +15,7 @@ from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermi
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import CreateFilesetRequest
+from nemo_helix_plugin.jobs.lifecycle import JobAttribution
 from nemo_helix_plugin.jobs.types import JobControl, derive_job_fileset_name
 from nemo_helix_plugin.openshell.authorization import authorize_provider_references
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -74,6 +75,7 @@ from nhx.core.jobs.entities import (
     HelixJobTask,
     get_step_spec_name,
 )
+from nhx.core.jobs.job_lifecycle_events import emit_job_lifecycle_event
 from nhx.core.jobs.metrics import record_job_run_metrics
 from nhx.core.jobs.telemetry import (
     build_job_run_observation,
@@ -405,9 +407,13 @@ class JobDispatcher:
         job_req: CreateHelixJobRequest,
         workspace: str,
         auth_context: Optional[AuthContext] = None,
+        *,
+        submission_attribution: JobAttribution | None = None,
     ) -> HelixJobResponse:
         """Create a new job and its first step."""
-        return await self._create_job(job_req, workspace, auth_context=auth_context)
+        return await self._create_job(
+            job_req, workspace, auth_context=auth_context, submission_attribution=submission_attribution
+        )
 
     async def create_group_member(
         self,
@@ -433,6 +439,7 @@ class JobDispatcher:
         auth_context: Optional[AuthContext] = None,
         *,
         group_id: str | None = None,
+        submission_attribution: JobAttribution | None = None,
     ) -> HelixJobResponse:
         """Reserve the Job name through store uniqueness, then publish setup through its version fence."""
         job_name = job_req.name
@@ -488,6 +495,7 @@ class JobDispatcher:
             project=job_req.project,
             description=job_req.description,
             source=job_req.source,
+            submission_attribution=submission_attribution,
             spec=job_req.spec,
             platform_spec=platform_spec,
             control=control,
@@ -541,6 +549,7 @@ class JobDispatcher:
                     status=HelixJobStatus.CREATED,
                     spec=job.spec,
                     platform_spec=job.platform_spec,
+                    submission_attribution=job.submission_attribution,
                 ).with_auth_context(auth_context)
             )
             await self._start_attempt(job, attempt)
@@ -649,6 +658,9 @@ class JobDispatcher:
                 assert update.platform_spec is not None
                 if attempt is not None:
                     await self._preserve_attempt_identity(job, attempt)
+                if job.spec != update.spec or job.platform_spec != update.platform_spec:
+                    # A replacement definition has no verified submission for future attempts.
+                    job.submission_attribution = None
                 job.spec = update.spec
                 job.platform_spec = update.platform_spec
                 # A replacement definition runs as its author, without the original service's grants.
@@ -1639,11 +1651,24 @@ class JobDispatcher:
                 return
             job.status = attempt.status
             try:
-                await store.update(job)
+                await self._save_job_transition(store, job, attempt)
                 return
             except EntityConflictError:
                 if try_number > 0:
                     raise
+
+    @staticmethod
+    async def _save_job_transition(
+        store: EntityClient,
+        job: HelixJob,
+        attempt: HelixJobAttempt,
+        *,
+        previous_attribution: JobAttribution | None = None,
+    ) -> HelixJob:
+        """Persist a validated Job status or current-attempt change before emitting its event."""
+        saved_job = await store.update(job)
+        emit_job_lifecycle_event(saved_job, attempt, previous_attribution=previous_attribution)
+        return saved_job
 
     async def update_attempt_status_details(
         self,
@@ -1888,6 +1913,7 @@ class JobDispatcher:
                 status=HelixJobStatus.CREATED,
                 spec=job_entity.spec,
                 platform_spec=job_entity.platform_spec,
+                submission_attribution=job_entity.submission_attribution,
                 status_details=next_details,
             ).with_auth_context(auth_context)
         )
@@ -1897,7 +1923,9 @@ class JobDispatcher:
             job_entity.current_attempt_id = next_attempt.id
             job_entity.status = next_attempt.status
             job_entity.with_auth_context(auth_context)
-            job_entity = await self.store.update(job_entity)
+            job_entity = await self._save_job_transition(
+                self.store, job_entity, next_attempt, previous_attribution=attempt.submission_attribution
+            )
         except Exception:
             # No Step exists yet. Terminalize the prepared Attempt even if the
             # Job write committed but its response was lost; never delete it blindly.
@@ -1987,7 +2015,7 @@ class JobDispatcher:
             job.current_attempt_id = attempt.id
             job.status = attempt.status
             job.with_auth_context(auth_context)
-            job = await self.store.update(job)
+            job = await self._save_job_transition(self.store, job, attempt)
         if attempt.status == HelixJobStatus.CREATED and not await self.has_first_attempt_step(attempt):
             await self._start_attempt(job, attempt, resume=True)
 

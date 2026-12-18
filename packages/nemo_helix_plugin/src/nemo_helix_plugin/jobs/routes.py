@@ -61,9 +61,10 @@ from nemo_helix_plugin.jobs.api_factory import (
     job_route_factory,
 )
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
+from nemo_helix_plugin.jobs.lifecycle import JobSubmissionMetadata
 from nemo_helix_plugin.jobs.profile import stamp_profile
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -82,6 +83,8 @@ def add_job_routes(
     excluded_job_discriminator: str | None = None,
     acting_service: str | None = None,
     get_job_filter: NamedJobFilter | None = None,
+    attribute_submissions: bool = False,
+    submission_runner: Callable[[BaseModel], str | None] | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -124,6 +127,10 @@ def add_job_routes(
         acting_service: The plugin's platform service name, such as ``"evals"``. Required when *job_cls*
             overrides :meth:`~nemo_helix_plugin.job.NemoJob.service_attributes`: that service creates the job,
             acting for the submitter, and the Jobs service stores the attributes under its name.
+        attribute_submissions: Include lifecycle attribution with creates. Requires an acting service.
+            The route uses the delegated service client when caller-scoped authorization is available.
+        submission_runner: Optional callback for attributed submissions. Return a bounded runner label
+            from the validated canonical spec, or return ``None`` to omit the label.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -151,6 +158,10 @@ def add_job_routes(
     job_output = (job_cls.stored_spec_schema or job_cls.spec_schema) if job_cls.input_spec_schema is not None else None
     input_to_output = _adapt_to_spec(job_cls) if job_cls.input_spec_schema is not None else None
 
+    def submission_metadata(spec: BaseModel) -> JobSubmissionMetadata:
+        runner = submission_runner(spec) if submission_runner is not None else None
+        return JobSubmissionMetadata(job_type=job_cls.name, runner=runner)
+
     router = job_route_factory(
         service_name=resolved_service_name,
         job_type=job_type,
@@ -167,6 +178,7 @@ def add_job_routes(
         store_spec=_adapt_store_spec(job_cls),
         service_attributes=_adapt_service_attributes(job_cls),
         acting_service=acting_service,
+        submission_metadata=submission_metadata if attribute_submissions else None,
         job_discriminator=job_discriminator,
         excluded_job_discriminator=excluded_job_discriminator,
         get_job_filter=get_job_filter,

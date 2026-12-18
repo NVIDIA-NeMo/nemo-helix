@@ -31,6 +31,7 @@ from nemo_helix_plugin.client.errors import (
 )
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.execution_profiles import SubprocessJobExecutionProfile
+from nemo_helix_plugin.jobs.lifecycle import JobSubmissionMetadata
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,7 @@ async def task_job_request(
         source=TASK_JOB_SOURCE,
         # The controller creates the Job as service:evals for the run's submitter, so Jobs accepts the grant.
         service_attributes=encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL)),
+        custom_fields=JobSubmissionMetadata(job_type="taskset-task", runner="harbor").add_to_custom_fields(),
     )
 
 

@@ -60,6 +60,7 @@ from nemo_helix_plugin.in_memory_filter import InMemoryFilterRepository
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.docker import validate_gpu_available_for_docker
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError, HelixJobDependencyUnavailableError
+from nemo_helix_plugin.jobs.lifecycle import JOB_SUBMISSION_METADATA_KEY, JobSubmissionMetadata
 from nemo_helix_plugin.jobs.list_filter import BaseJobsListFilter
 from nemo_helix_plugin.jobs.openapi_utils import generate_openapi_extra_params
 from nemo_helix_plugin.jobs.providers import (
@@ -962,10 +963,7 @@ def _caller_checked_operations(
 
 
 def _caller_to_create_for() -> AuthContext | None:
-    """The caller a job that sets ``service_attributes`` is created for; ``None`` when the caller creates it.
-
-    With auth off, or with no request principal, the caller creates the job: Jobs ignores the attributes then.
-    """
+    """Return the authenticated request identity for a delegated Job creation."""
     return current_auth_context() if platform_auth_enabled() else None
 
 
@@ -1166,6 +1164,7 @@ def job_route_factory(
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
     get_job_filter: NamedJobFilter | None = None,
+    submission_metadata: Callable[[BaseModel], JobSubmissionMetadata] | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1237,6 +1236,10 @@ def job_route_factory(
         acting_service: The plugin's platform service name, such as ``"evals"``: the service that creates a job
             with ``service_attributes``, and the name the Jobs service stores them under. Not ``service_name``,
             which is the job's ``source``.
+        submission_metadata: Derives lifecycle attribution from the canonical spec. The route submits
+            attribution through the delegated service client after checking the original caller's scopes.
+            Already-delegated callers creating Jobs without grants keep their original client and quota,
+            with lifecycle attribution omitted. Requires an acting service and a caller-scoped authorizer.
 
     Example with separate input/output types:
         ```python
@@ -1276,6 +1279,8 @@ def job_route_factory(
 
     if service_attributes is not None and not acting_service:
         raise ValueError("service_attributes requires acting_service")
+    if submission_metadata is not None and not acting_service:
+        raise ValueError("submission_metadata requires acting_service")
 
     if legacy_job_filter is not None and job_discriminator is None:
         raise ValueError("legacy_job_filter requires job_discriminator")
@@ -1666,6 +1671,16 @@ def job_route_factory(
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
 
+            # A second delegation for telemetry would replace the original service's quota bucket.
+            # Check scopes before deferred writes when a grantless Job will delegate a direct caller.
+            if service_attributes is None and submission_metadata is not None and authorize is not None:
+                request_caller = _caller_to_create_for()
+                if request_caller is not None and request_caller.principal_on_behalf_of is None:
+                    caller = request_caller
+                    await _authorize_job_operations(
+                        authorize, platform_spec, workspace, request.output_location, allowed
+                    )
+
             # Writes the transformer deferred run only now: after every check and compile have passed.
             if deferred:
                 job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
@@ -1691,16 +1706,27 @@ def job_route_factory(
             # raises or the second check refuses, as they do when the Jobs create fails. The hook runs after them
             # because they produce the spec it is given. The compiled spec is checked again, for what they added.
             attributes: JobServiceAttributes | None = None
-            create_for: RuntimePrincipal | None = None
             if service_attributes is not None and acting_service is not None:
                 attributes = await _job_service_attributes(
                     service_attributes, job_spec, workspace, job_name, service_name
                 )
-                if attributes is not None and caller is not None:
-                    await _authorize_job_operations(
-                        authorize, platform_spec, workspace, request.output_location, allowed
-                    )
-                    create_for = caller.to_principal()
+
+            attribution: JobSubmissionMetadata | None = None
+            if (
+                caller is not None
+                and authorize is not None
+                and submission_metadata is not None
+                and (attributes is not None or caller.principal_on_behalf_of is None)
+            ):
+                try:
+                    attribution = submission_metadata(cast(BaseModel, job_spec))
+                except Exception:
+                    logger.debug("Could not resolve Job submission attribution for %s", service_name)
+
+            create_for: RuntimePrincipal | None = None
+            if caller is not None and (attributes is not None or attribution is not None):
+                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
+                create_for = caller.to_principal()
 
             stored: StoredJobSpec | None = None
             if store_spec is not None:
@@ -1727,6 +1753,11 @@ def job_route_factory(
             if request.ownership is not None:
                 create_fields["ownership"] = request.ownership
             custom_fields = stamp_job_telemetry_plugins(request.custom_fields, service_name)
+            custom_fields.pop(JOB_SUBMISSION_METADATA_KEY, None)
+            if attribution is not None:
+                # Attribution-only delegation preserves the quota of a direct caller.
+                attribution = attribution.model_copy(update={"use_submitter_quota": attributes is None})
+                custom_fields = attribution.add_to_custom_fields(custom_fields)
             if custom_fields:
                 create_fields["custom_fields"] = custom_fields
             if request.project:

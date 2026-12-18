@@ -300,6 +300,17 @@ async def _discard_resolved_agent_files(target: object, async_sdk: AsyncHelixCli
         await discard_registered_agent_files(client_from_platform(async_sdk, AsyncFilesClient), snapshot)
 
 
+def agent_eval_submission_runner(spec: BaseModel) -> str:
+    """Classify the validated agent evaluation spec for lifecycle telemetry."""
+    if not isinstance(spec, AgentEvalSpec):
+        return "unknown"
+    if isinstance(spec.target, GymRunnerTarget):
+        return "gym"
+    if isinstance(spec.target, HarborRunnerTarget):
+        return "harbor"
+    return "other"
+
+
 class _AgentEvalJobBase(NemoJob):
     """Run agent evaluation (``AgentEvaluator``) over tasks against a Model/Agent endpoint or runner."""
 

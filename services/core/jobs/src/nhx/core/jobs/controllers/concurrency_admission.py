@@ -33,16 +33,16 @@ OVERRIDE_PAGE_SIZE = 1000
 
 
 def quota_key(step: HelixJobStepWithContext) -> str | None:
-    """The per-user quota, round-robin and metric key: the user a service acts for when the Job carries a grant.
+    """Return the per-user quota, round-robin, and metric key.
 
-    An attempt with ``service_attributes`` counts against the user the platform service acts for.
-    Other steps use ``principal_id``. Editing a Job definition leaves the current attempt in its
-    original bucket.
+    An attempt with a service grant or an explicit submitter quota policy counts against the user
+    the platform service acts for. Other steps use ``principal_id``. Editing a Job definition leaves
+    the current attempt in its original bucket.
     """
     context = step.auth_context
     if context is None:
         return None
-    if context.service_attributes:
+    if context.service_attributes or context.use_submitter_quota:
         return context.principal_on_behalf_of or context.principal_id
     return context.principal_id
 

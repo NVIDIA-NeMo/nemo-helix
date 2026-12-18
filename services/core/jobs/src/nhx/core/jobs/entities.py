@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any, ClassVar, Dict, Optional, Self
 
 from nemo_helix_plugin.entity import NemoEntity
+from nemo_helix_plugin.jobs.lifecycle import JobAttribution
 from nemo_helix_plugin.jobs.types import JobControl
 from nhx.common.auth import AuthContext
 from nhx.common.entities.client import EntityBase
@@ -60,6 +61,7 @@ class HelixJob(EntityBase):
 
     # Core job fields
     source: str = Field(..., description="Source service that created this job")
+    submission_attribution: JobAttribution | None = None
     spec: Dict[str, Any] = Field(default_factory=dict, description="Job Spec")
     platform_spec: HelixJobSpec = Field(..., description="Platform job specification")
     control: JobControl = Field(
@@ -122,6 +124,7 @@ class HelixJobAttempt(EntityBase):
     job: str = Field(..., description="Parent job ID")
     seq: int = Field(default=0, description="Attempt sequence number")
     spec: Dict[str, Any] = Field(default_factory=dict, description="Job Spec (immutable copy)")
+    submission_attribution: JobAttribution | None = None
     platform_spec: HelixJobSpec = Field(..., description="Platform job specification (immutable copy)")
     status: HelixJobStatus = Field(default=HelixJobStatus.CREATED, description="Attempt status")
     status_details: Dict[str, Any] = Field(default_factory=dict, description="Details about the job status")

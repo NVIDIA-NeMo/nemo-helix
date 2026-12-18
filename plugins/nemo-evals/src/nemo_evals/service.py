@@ -21,8 +21,12 @@ from nemo_evals.api.v2 import tasksets as tasksets_routes
 from nemo_evals.authz import scope
 from nemo_evals.core import say_hello
 from nemo_evals.gateway.tokens import EVALS_SERVICE
-from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
-from nemo_evals.jobs.agent_evaluate import AgentEvalJob
+from nemo_evals.job_sources import (
+    AGENT_EVAL_JOB_SOURCE,
+    EVALUATE_JOB_SOURCE,
+    RETRIEVE_EVAL_JOB_SOURCE,
+)
+from nemo_evals.jobs.agent_evaluate import AgentEvalJob, agent_eval_submission_runner
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_evals.jobs.retrieve_eval import RetrieveEvalJob
 from nemo_evals.schema import HelloResponse
@@ -30,11 +34,11 @@ from nemo_helix_plugin.authz import CallerKind, Permission, PermissionSet, path_
 from nemo_helix_plugin.jobs.api_factory import JobRouteOption
 from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.service import NemoService, RouterSpec
+from pydantic import BaseModel
 
-#: The ``source`` tag for retrieve-eval job records. Same rationale as
-#: :data:`AGENT_EVAL_JOB_SOURCE`: BEIR retrieval specs share none of the row evaluate shape, so a
-#: distinct source keeps each collection's list endpoint from rendering the other type's spec.
-RETRIEVE_EVAL_JOB_SOURCE = "nemo-evals.retrieve-eval"
+
+def _other_runner(_spec: BaseModel) -> str:
+    return "other"
 
 
 class EvaluatorPerms(PermissionSet, namespace="evaluator"):
@@ -80,6 +84,8 @@ class EvaluatorPluginService(NemoService):
             get_job_filter=lambda job: (
                 job.source == EVALUATE_JOB_SOURCE or (job.source == "nemo-evaluator" and "dataset" in job.spec)
             ),
+            attribute_submissions=True,
+            submission_runner=_other_runner,
         )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
@@ -89,6 +95,8 @@ class EvaluatorPluginService(NemoService):
             AgentEvalJob,
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
+            attribute_submissions=True,
+            submission_runner=agent_eval_submission_runner,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
             acting_service=EVALS_SERVICE,
             get_job_filter=lambda job: job.source in (AGENT_EVAL_JOB_SOURCE, "nemo-evaluator.agent-evaluate"),
@@ -98,6 +106,9 @@ class EvaluatorPluginService(NemoService):
             service_name=RETRIEVE_EVAL_JOB_SOURCE,
             authz=scope,
             get_job_filter=lambda job: job.source in (RETRIEVE_EVAL_JOB_SOURCE, "nemo-evaluator.retrieve-eval"),
+            acting_service=EVALS_SERVICE,
+            attribute_submissions=True,
+            submission_runner=_other_runner,
         )
 
         @router.get("/healthz")

@@ -10,6 +10,7 @@ from nemo_evals.jobs.gateway_models import GATEWAY_URL_OVERRIDE_ENVVAR
 from nemo_evals.jobs.harbor_task_spec import HarborTaskJobSpec, PreparedHarborEnvironment, PreparedImage
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.task_jobs import task_job_request
+from nemo_helix_plugin.jobs.lifecycle import JobSubmissionMetadata
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 IMAGE = PreparedImage(image_ref="registry.invalid/agent@sha256:" + "a" * 64, preparation_key="k")
@@ -21,6 +22,9 @@ async def test_request_matches_the_jobs_api_contract(harbor_plan, harbor_run):
     request = await task_job_request(harbor_plan, harbor_run, 0, ENVIRONMENT)
     golden = CreateHelixJobRequest.model_validate_json(request.model_dump_json())
     assert golden == request
+    assert (
+        golden.custom_fields == JobSubmissionMetadata(job_type="taskset-task", runner="harbor").add_to_custom_fields()
+    )
     assert request.source == TASK_JOB_SOURCE and request.name == NAMES[0]
     assert HarborTaskJobSpec.model_validate(request.spec).task_index == 0
     assert request.platform_spec.steps[-1].config == request.spec
