@@ -110,8 +110,8 @@ If this prints `CONFIG_ERROR`, the CLI config exists but the active context cann
 If `NHX_URL` is set and its host is not `localhost`, `127.0.0.1`, or `::1`, the user has already run `nemo setup` against a remote cluster. Probe only that URL using `"${CA_ARGS[@]}"`. Do not use the local port and process scans below, and do not suggest `nemo setup` as an install step.
 
 ```bash
-for path in /health/ready /cluster-info; do
-  code=$(curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" "$NHX_URL$path" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
+for path in /health/ready /cluster-info /status; do
+  code=$(printf 'url = "%s"\n' "$NHX_URL$path" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
   echo "$path $code"
 done
 ```
@@ -133,7 +133,7 @@ LOCAL_PORT=$("${NEMO_PY:-python3}" -c 'import sys; from urllib.parse import urls
 lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN 2>/dev/null
 
 # 2. Functional check: does the platform readiness endpoint answer?
-curl -sS --connect-timeout 2 --max-time 5 "$NHX_URL/health/ready" -o /dev/null -w "%{http_code}\n" 2>/dev/null || echo "no-response"
+printf 'url = "%s"\n' "$NHX_URL/health/ready" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}\n" 2>/dev/null || echo "no-response"
 
 # 3. Conflict check: other platform processes / data dirs / configs on this host?
 ps -eo pid=,user=,comm=,args= 2>/dev/null \

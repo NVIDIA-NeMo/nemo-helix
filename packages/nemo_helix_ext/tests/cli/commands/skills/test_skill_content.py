@@ -103,6 +103,9 @@ class TestLoadHelixSkills:
         assert "--workspace default" not in normalized
         assert "write-capable retry" in normalized
         assert "OTHER_NEMO_SERVICES" in normalized
+        assert "SAVED_DATA_DIR" in skill.content
+        assert "INSECURE_URL_CREDENTIALS" in skill.content
+        assert "-K -" in skill.content
         assert "--cacert" in normalized
         assert "client_certificate_authority_from_env" in skill.content
         assert "display_url" in skill.content

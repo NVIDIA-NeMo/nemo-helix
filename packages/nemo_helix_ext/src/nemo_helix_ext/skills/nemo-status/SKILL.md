@@ -60,41 +60,51 @@ NEMO_BIN_DIR=$(CDPATH= cd "$(dirname "$NEMO_REAL")" && pwd -P)
 NEMO_PY="$NEMO_BIN_DIR/python"
 [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
 [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
-NHX_URL=$("$NEMO_PY" -c '
-from nemo_helix_ext.config.config import get_context
-print(str(get_context().cluster.base_url).rstrip("/"))
-') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
-NHX_DISPLAY_URL=$("$NEMO_PY" -c '
+CTX_OUT=$("$NEMO_PY" -c '
 import sys
-from nemo_helix_ext.config.urls import display_url
-print(display_url(sys.argv[1]))
-' "$NHX_URL")
-NHX_CA=$("$NEMO_PY" -c '
+from urllib.parse import urlsplit
 from nemo_helix_ext.config.config import get_context
+from nemo_helix_ext.config.urls import display_url
 from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
-print(client_certificate_authority_from_env(get_context().cluster.certificate_authority) or "")
-')
+c = get_context().cluster
+u = str(c.base_url).rstrip("/")
+p = urlsplit(u)
+if p.scheme == "http" and (p.username or p.password):
+    print("INSECURE_URL_CREDENTIALS", file=sys.stderr)
+    sys.exit(2)
+ca = client_certificate_authority_from_env(c.certificate_authority) or ""
+port = p.port or (443 if p.scheme == "https" else 80)
+for v in (u, display_url(u), ca, (p.hostname or "").lower(), str(port)):
+    print(v)
+') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
+{
+  IFS= read -r NHX_URL
+  IFS= read -r NHX_DISPLAY_URL
+  IFS= read -r NHX_CA
+  IFS= read -r NHX_HOST
+  IFS= read -r LOCAL_PORT
+} <<EOF
+$CTX_OUT
+EOF
 CA_ARGS=()
 [ -n "$NHX_CA" ] && CA_ARGS=(--cacert "$NHX_CA")
 echo "Platform: $NHX_DISPLAY_URL"
 
-NHX_HOST=$("$NEMO_PY" -c 'import sys; from urllib.parse import urlsplit; print((urlsplit(sys.argv[1]).hostname or "").lower())' "$NHX_URL")
 case "$NHX_HOST" in
   localhost|127.0.0.1|::1)
     # Local platform: two-step probe — lsof for ground truth, then curl for readiness.
-    LOCAL_PORT=$("$NEMO_PY" -c 'import sys; from urllib.parse import urlsplit; u = urlsplit(sys.argv[1]); print(u.port or (443 if u.scheme == "https" else 80))' "$NHX_URL")
     lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN >/dev/null 2>&1 || { echo "PLATFORM_DOWN (nothing on :$LOCAL_PORT)"; exit 1; }
-    HTTP=$(curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" "$NHX_URL/health/ready" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
+    HTTP=$(printf 'url = "%s"\n' "$NHX_URL/health/ready" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
     case "$HTTP" in
       200) echo "PLATFORM_UP (HTTP $HTTP)" ;;
       *)   echo "PLATFORM_WEDGED (listener present, /health/ready returned $HTTP)"; exit 1 ;;
     esac
     ;;
   *)
-    # Remote platform: skip lsof; hosted deployments may only expose /cluster-info on ingress.
+    # Remote platform: skip lsof; hosted deployments may expose /cluster-info or /status on ingress.
     UP=0
-    for path in /health/ready /cluster-info; do
-      code=$(curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" "$NHX_URL$path" -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
+    for path in /health/ready /cluster-info /status; do
+      code=$(printf 'url = "%s"\n' "$NHX_URL$path" | curl -sS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K - -o /dev/null -w "%{http_code}" 2>/dev/null || echo "no-response")
       [ "$code" = "200" ] && { echo "PLATFORM_UP (remote, $path HTTP 200)"; UP=1; break; }
       echo "$path $code"
     done
@@ -103,7 +113,7 @@ case "$NHX_HOST" in
 esac
 ```
 
-If this prints `CONFIG_ERROR`, the active context cannot be resolved (or an explicit `NHX_CONFIG_FILE` is missing). Report the error and stop. Do not probe localhost or suggest `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
+If this prints `CONFIG_ERROR`, the active context cannot be resolved (or an explicit `NHX_CONFIG_FILE` is missing, or an `http://` URL carries userinfo credentials). Report the error and stop. Do not probe localhost or suggest `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
 
 If it prints `REMOTE_UNREACHABLE`, report "remote platform unreachable" with `$NHX_DISPLAY_URL` and codes, then stop. Do not suggest `nemo-setup`: the user already configured this remote. Suggest checking network/VPN access and `nemo config view`.
 
@@ -111,10 +121,10 @@ If it prints `PLATFORM_DOWN` or `PLATFORM_WEDGED` for a local platform, report t
 
 Do NOT use `nemo services status` or `nemo services ls` for this check. Both report stale "running" state from a held instance lock after the underlying process has died. `lsof` is ground truth for a local platform.
 
-Only if the platform is up, run the remaining commands to capture the other dashboard rows. The CLI commands use the active context automatically. A hosted platform may return `404` for `/status`; if so, omit the Services and Controllers rows instead of reporting them as failed:
+Only if the platform is up, run the remaining commands **in the same shell call** (or re-run the context block above so `NEMO_BIN`, `NHX_URL`, `NHX_DISPLAY_URL`, and `CA_ARGS` are set) to capture the other dashboard rows. The CLI commands use the active context automatically. A hosted platform may return `404` for `/status`; if so, omit the Services and Controllers rows instead of reporting them as failed:
 
 ```bash
-curl -fsS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" "$NHX_URL/status"
+printf 'url = "%s"\n' "$NHX_URL/status" | curl -fsS --connect-timeout 2 --max-time 5 "${CA_ARGS[@]}" -K -
 "$NEMO_BIN" agents deployments list 2>/dev/null
 "$NEMO_BIN" inference providers list
 "$NEMO_BIN" models list | head -10
