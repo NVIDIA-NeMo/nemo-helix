@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
@@ -82,14 +81,15 @@ const AuthErrorView = ({
               </Button>
             )}
             {canSignOut && (
-              <LoadingButton
+              <Button
                 color="neutral"
                 kind="secondary"
                 loading={isSigningOut}
+                disabled={isSigningOut}
                 onClick={handleSignOut}
               >
                 {isSigningOut ? 'Signing out…' : 'Sign out'}
-              </LoadingButton>
+              </Button>
             )}
           </Flex>
         }

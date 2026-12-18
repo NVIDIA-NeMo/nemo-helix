@@ -4,11 +4,10 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal, type FormModalProps } from '@nemo/common/src/components/FormModal';
-import type { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import type { NotifyFn } from '@nemo/common/src/providers/toast/types';
 import { useNotify } from '@nemo/common/src/providers/toast/useNotify';
 import { handleFormErrorsGeneric } from '@nemo/common/src/utils/forms/error';
-import { Stack, Text } from '@nvidia/foundations-react-core';
+import { type Button, Stack, Text } from '@nvidia/foundations-react-core';
 import { type ComponentProps, type FC, type ReactNode, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
@@ -16,7 +15,7 @@ interface FormFields {
   confirmText: string;
 }
 
-type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
+type SubmitButtonColor = NonNullable<ComponentProps<typeof Button>['color']>;
 
 export interface ConfirmationModalProps extends Pick<
   FormModalProps,

@@ -1,8 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
-import { Badge, Banner, Card, Divider, Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Badge,
+  Banner,
+  Card,
+  Divider,
+  Flex,
+  Stack,
+  Text,
+  Button,
+} from '@nvidia/foundations-react-core';
 import {
   formatRange,
   type OptimizationBudget,
@@ -119,7 +127,7 @@ export const RunSummaryPanel: FC<RunSummaryPanelProps> = ({
           </Banner>
         )}
 
-        <LoadingButton
+        <Button
           color="brand"
           className="w-full"
           loading={isSubmitting}
@@ -127,7 +135,7 @@ export const RunSummaryPanel: FC<RunSummaryPanelProps> = ({
           onClick={onRun}
         >
           Run optimization
-        </LoadingButton>
+        </Button>
       </Stack>
     </Card>
   );
