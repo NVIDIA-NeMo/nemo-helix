@@ -80,14 +80,14 @@ from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 ctx = get_context()
 u = str(ctx.cluster.base_url).rstrip("/")
 p = urlsplit(u)
-if p.scheme == "http" and (p.username or p.password):
+if p.scheme == "http" and (p.username or p.password or p.query):
     print("INSECURE_URL_CREDENTIALS", file=sys.stderr)
     sys.exit(2)
 ca = client_certificate_authority_from_env(ctx.cluster.certificate_authority) or ""
 local_cfg = Config.load().get_config_file().local_services
 saved_data_dir = (local_cfg.data_dir or "") if local_cfg else ""
 port = p.port or (443 if p.scheme == "https" else 80)
-for v in (u, display_url(u), ca, p.scheme, (p.hostname or "").lower(), str(port), str(p.port or ""), saved_data_dir):
+for v in (u, display_url(u), ca, p.scheme, (p.hostname or "").lower(), str(port), str(p.port or ""), p.path, saved_data_dir):
     print(v)
 ') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
 {
@@ -98,6 +98,7 @@ for v in (u, display_url(u), ca, p.scheme, (p.hostname or "").lower(), str(port)
   IFS= read -r NHX_HOST
   IFS= read -r LOCAL_PORT
   IFS= read -r EXPLICIT_PORT
+  IFS= read -r NHX_PATH
   IFS= read -r SAVED_DATA_DIR
 } <<EOF
 $CTX_OUT
@@ -142,7 +143,7 @@ echo "HTTP_OK=$HTTP_OK LISTENING=$LISTENING PORT=$LOCAL_PORT"
 - **`LISTENING=yes` and `HTTP_OK=no`**: something is bound to `"$LOCAL_PORT"`, but `/health/ready` failed. Do not start a second instance. Inspect `"$NEMO_BIN" services logs -n 50` or route to `nemo-status`.
 - **`HTTP_OK=no` and `OTHER_NEMO_SERVICES` is non-empty**: another NeMo instance is already running on this host (possibly on another port) sharing `~/.local/share/nemo`. Stop and ask the user whether to keep that instance, stop it first, or run an isolated instance with a separate port and `NHX_DATA_DIR`.
 - **`HTTP_OK=no`, `LISTENING=no` or `LISTENING=unknown` (`lsof` unavailable), and no `OTHER_NEMO_SERVICES`**:
-  - Validate the listener target first: `nemo services start` serves plain HTTP on IPv4 loopback (`127.0.0.1`). If `NHX_SCHEME` is `https`, `NHX_HOST` is `::1`, or `EXPLICIT_PORT` is empty, stop and ask the user how that TLS/IPv6 endpoint or port is hosted (or ask them to switch to an explicit local HTTP URL such as `http://localhost:8080`) rather than launching a mismatched listener.
+  - Validate the listener target first: `nemo services start` serves plain HTTP on IPv4 loopback (`127.0.0.1`) at root paths. If `NHX_SCHEME` is `https`, `NHX_HOST` is `::1`, `EXPLICIT_PORT` is empty, or `NHX_PATH` has a non-root prefix (such as `/proxy`), stop and ask the user how that TLS, IPv6, portless, or prefixed endpoint is hosted (or ask them to switch to an explicit root HTTP URL such as `http://localhost:8080`) rather than launching a mismatched listener.
   - Probe whether this shell is allowed to bind a listening socket before starting services. If `LISTENING=unknown`, note that `lsof` is not installed so an existing non-NeMo listener on `"$LOCAL_PORT"` is not misdiagnosed:
 
 ```bash
@@ -150,7 +151,7 @@ echo "HTTP_OK=$HTTP_OK LISTENING=$LISTENING PORT=$LOCAL_PORT"
 ```
 
 - **`PermissionError: [Errno 1] Operation not permitted`** (for example inside the macOS Seatbelt sandbox): stop immediately. Do not retry on other ports or bypass the sandbox. Ask the user to either:
-  1. Run `nemo setup` (first time) or `nemo services start` (already configured) in their own terminal, then tell you once `curl -sf "$NHX_DISPLAY_URL/health/ready"` answers; or
+  1. Run `nemo setup` (first time, or whenever `local_services.data_dir` should be reused automatically) or `nemo services start --port "$LOCAL_PORT"` (prefixing `NHX_DATA_DIR="$SAVED_DATA_DIR"` whenever `SAVED_DATA_DIR` is non-empty and `NHX_DATA_DIR` is unset so the saved data directory is reopened instead of a fresh default store) in their own terminal, then tell you once `curl -sf "$NHX_DISPLAY_URL/health/ready"` answers; or
   2. Point at an existing remote platform via `nemo config use-context <name>` / `NHX_BASE_URL`.
 - **`LISTEN_OK`**:
   - Note that Docker is required for the default local operating mode (`nemo setup --start-services` / `nemo services start`) because deployments default to the Docker executor and Intake provisions local ClickHouse when `NHX_INTAKE_CLICKHOUSE_URL` is unset.
@@ -211,7 +212,7 @@ from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 c = get_context().cluster
 u = str(c.base_url).rstrip("/")
 p = urlsplit(u)
-if p.scheme == "http" and (p.username or p.password):
+if p.scheme == "http" and (p.username or p.password or p.query):
     print("INSECURE_URL_CREDENTIALS", file=sys.stderr)
     sys.exit(2)
 print(u); print(display_url(u)); print(client_certificate_authority_from_env(c.certificate_authority) or "")

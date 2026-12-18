@@ -69,7 +69,7 @@ from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 c = get_context().cluster
 u = str(c.base_url).rstrip("/")
 p = urlsplit(u)
-if p.scheme == "http" and (p.username or p.password):
+if p.scheme == "http" and (p.username or p.password or p.query):
     print("INSECURE_URL_CREDENTIALS", file=sys.stderr)
     sys.exit(2)
 ca = client_certificate_authority_from_env(c.certificate_authority) or ""

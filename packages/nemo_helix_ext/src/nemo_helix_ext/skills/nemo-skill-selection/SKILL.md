@@ -70,7 +70,7 @@ if [ -x .venv/bin/nemo ]; then NEMO_BIN=.venv/bin/nemo
 elif command -v nemo >/dev/null 2>&1; then NEMO_BIN=$(command -v nemo)
 else NEMO_BIN=""; fi
 
-NHX_URL=no-config; NHX_DISPLAY_URL=no-config; NHX_CA=""
+NHX_URL=no-config; NHX_DISPLAY_URL=no-config; NHX_CA=""; LOCAL_PORT=8080
 if [ -n "$NEMO_BIN" ]; then
   NEMO_REAL=$NEMO_BIN
   while [ -L "$NEMO_REAL" ]; do
@@ -81,17 +81,20 @@ if [ -n "$NEMO_BIN" ]; then
   NEMO_PY="$NEMO_BIN_DIR/python"; [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
   [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (no Python for $NEMO_BIN)"; exit 1; }
   CTX_OUT=$("$NEMO_PY" -c '
+import sys
+from urllib.parse import urlsplit
 from nemo_helix_ext.config.config import get_context
 from nemo_helix_ext.config.urls import display_url
 from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
-try:
-    c = get_context().cluster
-    u = str(c.base_url).rstrip("/")
-    print(u); print(display_url(u)); print(client_certificate_authority_from_env(c.certificate_authority) or "")
-except FileNotFoundError:
-    print("no-config\nno-config\n")
+c = get_context().cluster
+u = str(c.base_url).rstrip("/")
+p = urlsplit(u)
+if p.scheme == "http" and (p.username or p.password or p.query):
+    print("INSECURE_URL_CREDENTIALS", file=sys.stderr); sys.exit(2)
+port = p.port or (443 if p.scheme == "https" else 80)
+print(u); print(display_url(u)); print(client_certificate_authority_from_env(c.certificate_authority) or ""); print(port)
 ') || { echo "CONFIG_ERROR (see error above)"; exit 1; }
-  { IFS= read -r NHX_URL; IFS= read -r NHX_DISPLAY_URL; IFS= read -r NHX_CA; } <<EOF
+  { IFS= read -r NHX_URL; IFS= read -r NHX_DISPLAY_URL; IFS= read -r NHX_CA; IFS= read -r LOCAL_PORT; } <<EOF
 $CTX_OUT
 EOF
 fi
@@ -99,9 +102,9 @@ CA_ARGS=(); [ -n "$NHX_CA" ] && CA_ARGS=(--cacert "$NHX_CA")
 echo "$NHX_DISPLAY_URL"
 ```
 
-Keep this block and the remote/local probe below in one shell call; report only `NHX_DISPLAY_URL` (never raw `NHX_URL`).
+Keep this block and the remote/local probe below in one shell call; report only `NHX_DISPLAY_URL` (never raw `NHX_URL`). If `INSECURE_URL_CREDENTIALS` is printed, stop without probing and ask for an HTTPS context.
 
-If this prints `CONFIG_ERROR`, the CLI config exists but the active context cannot be resolved (for example, `NHX_CURRENT_CONTEXT` names a missing context). Stop and show the user the error. Do not fall through to the local scan, and do not route to `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
+If this prints `CONFIG_ERROR`, the active context cannot be resolved (or an explicit `NHX_CONFIG_FILE` is missing). Stop and show the user the error. Do not fall through to the local scan, and do not route to `nemo-setup`; suggest `nemo config view --all-contexts` and `nemo config use-context <name>`.
 
 `nemo --help` prints the same information on its first line (`Active context: <name> (workspace: <ws>, platform: <url>)`), and `nemo config view` shows the full active context.
 
@@ -126,8 +129,7 @@ done
 If `NHX_URL` is local (or `no-config`), run a host-wide platform scan. Three signals, in order — the first one that fires wins:
 
 ```bash
-[ "$NHX_URL" = no-config ] && NHX_URL=http://localhost:8080
-LOCAL_PORT=$("${NEMO_PY:-python3}" -c 'import sys; from urllib.parse import urlsplit; u = urlsplit(sys.argv[1]); print(u.port or (443 if u.scheme == "https" else 80))' "$NHX_URL")
+[ "$NHX_URL" = no-config ] && { NHX_URL=http://localhost:8080; LOCAL_PORT=8080; }
 
 # 1. Ground truth: is anything listening on the configured port?
 lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN 2>/dev/null

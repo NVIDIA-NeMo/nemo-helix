@@ -121,6 +121,7 @@ class TestLoadHelixSkills:
             if name != "nemo-try-agent":
                 assert "CDPATH=" in content, f"{name} must suppress CDPATH when resolving NEMO_BIN_DIR"
                 assert "display_url" in content, f"{name} must redact platform URLs before printing"
+                assert "INSECURE_URL_CREDENTIALS" in content, f"{name} must reject plain-HTTP URL credentials"
                 assert "client_certificate_authority_from_env" in content, (
                     f"{name} must honor CLI CA bundle precedence for probes"
                 )
