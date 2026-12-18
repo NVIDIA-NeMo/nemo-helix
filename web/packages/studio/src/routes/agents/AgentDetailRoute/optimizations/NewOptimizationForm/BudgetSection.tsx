@@ -1,8 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { Grid, RadioGroupRoot, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  Grid,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import type { OptimizationFormValues } from '@studio/routes/agents/AgentDetailRoute/optimizations/NewOptimizationForm/formValues';
 import {
   type BudgetId,
@@ -19,26 +26,25 @@ export const BudgetSection: FC = () => {
 
   return (
     <RadioGroupRoot
+      kind="tile"
       name="budget"
       value={budget}
       disabled={formState.isSubmitting}
-      className="w-full"
       onValueChange={(value) => setValue('budget', value as BudgetId, { shouldValidate: true })}
     >
       <Grid cols={{ base: 1, sm: 3 }} gap="4">
         {OPTIMIZATION_BUDGETS.map((option) => (
-          <RadioCard
-            key={option.id}
-            value={option.id}
-            checked={option.id === budget}
-            labelSide="left"
-            label={<Text kind="body/bold/md">{option.title}</Text>}
-            description={
+          <RadioGroupItem key={option.id}>
+            <Stack gap="density-xs" className="flex-1">
+              <Flex align="center" justify="between" gap="density-md">
+                <Text kind="body/bold/md">{option.title}</Text>
+                <RadioGroupInput value={option.id} />
+              </Flex>
               <Text kind="body/regular/sm" color="secondary">
                 {option.trials} trials · ~{option.estimatedMinutes} min
               </Text>
-            }
-          />
+            </Stack>
+          </RadioGroupItem>
         ))}
       </Grid>
     </RadioGroupRoot>

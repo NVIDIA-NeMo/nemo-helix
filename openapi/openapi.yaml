@@ -5663,7 +5663,8 @@ paths:
         '404':
           description: Evaluation not found
         '409':
-          description: Attempt to remove a baseline Evaluation from its Experiment
+          description: Evaluation ID or version mismatch, or attempt to remove a baseline
+            membership
         '422':
           description: Validation Error
           content:
@@ -16486,6 +16487,11 @@ components:
       type: object
     EvaluationPatchRequest:
       properties:
+        expected_id:
+          title: Expected Id
+          description: Reject the patch with 409 if the name now refers to a different
+            Evaluation ID.
+          type: string
         experiment_ids:
           title: Experiment Ids
           description: Replace the Experiments this Evaluation belongs to. Must be
@@ -16502,7 +16508,14 @@ components:
           format: uri
         metadata:
           title: Metadata
-          description: Free-form producer metadata.
+          description: Replace all producer metadata. Null clears it.
+          additionalProperties:
+            type: string
+          type: object
+        metadata_updates:
+          title: Metadata Updates
+          description: Set only these metadata keys, preserving other keys. Cannot
+            be combined with metadata.
           additionalProperties:
             type: string
           type: object

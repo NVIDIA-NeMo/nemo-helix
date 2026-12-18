@@ -10,9 +10,11 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
+import httpx
 import pytest
+import requests
 from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
 from nhx.common.auth import Principal
@@ -26,7 +28,6 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
     NHX_JOB_LOG_EXPORT_INTERVAL_MS_ENVVAR,
     NHX_JOB_LOG_EXPORT_MAX_BATCH_SIZE_ENVVAR,
-    SERVICE_JOBS_BEARER_HEADERS,
     SubprocessOtelLogger,
     _build_otlp_log_exporter,
     _UnixSocketOTLPSession,
@@ -39,7 +40,7 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     task_access_token_refresh_interval,
     write_task_access_token,
 )
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogRecordExportResult
 
 # The Go jobs-launcher runs the same cases, so the two parsers accept and reject the same inputs.
 _PARSER_CASES = json.loads(
@@ -451,15 +452,17 @@ def test_local_otel_logger_close_flushes_and_shuts_down():
     mock_provider.shutdown.assert_called_once()
 
 
-def test_build_otlp_log_exporter_keeps_default_http_exporter_for_tcp():
+def test_build_otlp_log_exporter_uses_service_principal_for_tcp():
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.OTLPLogExporter") as exporter:
         result = _build_otlp_log_exporter({}, "http://files.example/otlp/v1/logs")
 
     assert result is exporter.return_value
     exporter.assert_called_once_with(
         endpoint="http://files.example/otlp/v1/logs",
-        headers=SERVICE_JOBS_BEARER_HEADERS,
+        headers={"X-NHX-Principal-Id": "service:jobs"},
+        session=ANY,
     )
+    assert exporter.call_args.kwargs["session"].max_redirects == 0
 
 
 def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(tmp_path):
@@ -473,22 +476,69 @@ def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(
     provider = MagicMock()
     provider.get_access_token.return_value = "access-token"
 
-    with (
-        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.OTLPLogExporter") as exporter,
-        patch(
-            "nhx.core.jobs.controllers.backends.subprocess_runtime.resolve_workload_exchange_provider",
-            return_value=provider,
-        ) as resolve_provider,
-    ):
-        result = _build_otlp_log_exporter(env, "http://files.example/otlp/v1/logs")
+    endpoint = "https://files.example/otlp/v1/logs"
+    with patch(
+        "nhx.core.jobs.controllers.backends.subprocess_runtime.resolve_workload_exchange_provider",
+        return_value=provider,
+    ) as resolve_provider:
+        exporter = _build_otlp_log_exporter(env, endpoint)
+        try:
+            with _capture_log_request(exporter, endpoint) as send:
+                assert exporter.export([]) == LogRecordExportResult.SUCCESS
+        finally:
+            exporter.shutdown()
 
-    assert result is exporter.return_value
     resolve_provider.assert_called_once_with(base_url="http://auth.example", subject_token_file=subject_token_file)
     provider.get_access_token.assert_called_once_with()
-    exporter.assert_called_once_with(
-        endpoint="http://files.example/otlp/v1/logs",
-        headers={"Authorization": "Bearer access-token"},
-    )
+    assert send.call_args.args[0].headers["Authorization"] == "Bearer access-token"
+
+
+def _capture_log_request(exporter, endpoint):
+    session = exporter._client._transport._session
+    if isinstance(session, _UnixSocketOTLPSession):
+        return patch.object(session._client._transport, "handle_request", return_value=httpx.Response(200))
+    response = requests.Response()
+    response.status_code = 200
+    return patch.object(session.get_adapter(endpoint), "send", return_value=response)
+
+
+@pytest.mark.parametrize("transport", ["tcp", "uds"])
+def test_otlp_export_uses_fresh_controller_bearer_without_subject_file(transport, monkeypatch):
+    env = {
+        NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR: transport,
+        NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR: "/tmp/jobs.sock",
+        NHX_PRINCIPAL_ENVVAR: Principal(id="submitter").model_dump_json(),
+        "NHX_ACCESS_TOKEN_FILE": "/unused/task-token",
+    }
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "X-NHX-Principal-Id=ambient")
+    config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object()))
+    endpoint = "https://files.example/otlp/v1/logs" if transport == "tcp" else "http://nemo-helix.local/otlp/v1/logs"
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=config),
+        patch(
+            "nhx.common.auth.workload_tokens.issue_service_workload_access_token", side_effect=["first", "next"]
+        ) as mint,
+    ):
+        exporter = _build_otlp_log_exporter(env, endpoint)
+        try:
+            with _capture_log_request(exporter, endpoint) as send:
+                for token in ("first", "next"):
+                    assert exporter.export([]) == LogRecordExportResult.SUCCESS
+                    mint.assert_called_with(config, service_name="jobs", on_behalf_of=None)
+                    headers = send.call_args.args[0].headers
+                    assert headers["Authorization"] == f"Bearer {token}"
+                    assert "X-NHX-Principal-Id" not in headers
+        finally:
+            exporter.shutdown()
+
+
+def test_controller_bearer_requires_safe_files_endpoint():
+    config = SimpleNamespace(enabled=True, oidc=SimpleNamespace(workload=object()))
+    with (
+        patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=config),
+        pytest.raises(ValueError, match="cleartext remote"),
+    ):
+        _build_otlp_log_exporter({}, "http://files.example/otlp/v1/logs")
 
 
 def test_build_otlp_log_exporter_uses_unix_socket_session_for_uds():
@@ -503,7 +553,7 @@ def test_build_otlp_log_exporter_uses_unix_socket_session_for_uds():
     assert result is exporter.return_value
     kwargs = exporter.call_args.kwargs
     assert kwargs["endpoint"] == "http://nemo-helix.local/otlp/v1/logs"
-    assert kwargs["headers"] == SERVICE_JOBS_BEARER_HEADERS
+    assert kwargs["headers"] == {"X-NHX-Principal-Id": "service:jobs"}
     assert isinstance(kwargs["session"], _UnixSocketOTLPSession)
     kwargs["session"].close()
 
