@@ -3,6 +3,7 @@
 
 import { FileTag, type FileTagStatus } from '@nemo/common/src/components/FileTag';
 import { type RenderFileTagFn, FileUpload } from '@nemo/common/src/components/FileUpload';
+import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
 import type { ComponentProps, FC } from 'react';
 
 export interface DatasetFileUploadProps extends Omit<
@@ -52,11 +53,11 @@ export const DatasetFileUpload: FC<DatasetFileUploadProps> = ({
   const renderFileTag: RenderFileTagFn = (file, disabled, onRemove) => {
     return (
       <FileTag
-        key={`file-tag-${file.name}`}
         fileName={file.name}
+        description={formatFileSize(file.size)}
         status={status}
         disabled={disabled}
-        onClick={onRemove}
+        onRemove={onRemove}
         required={required}
       />
     );
