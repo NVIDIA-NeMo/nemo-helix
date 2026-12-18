@@ -66,7 +66,6 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         self._runai_config = RunaiExecutorConfig.model_validate(self._config)
         self._runai_client: RunaiClient | None = None
         self._project: m.Project | None = None
-        self._runai_lock = asyncio.Lock()
 
     def shutdown(self) -> None:
         if client := getattr(self, "_runai_client", None):
@@ -76,25 +75,27 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                 asyncio.run(client.aclose())
         super().shutdown()
 
-    async def _runai(self) -> RunaiClient:
-        async with self._runai_lock:
-            if self._runai_client is None:
-                cfg = self._runai_config
-                secret = await asyncio.to_thread(
-                    self._clients.core_v1.read_namespaced_secret,
-                    name=cfg.credentials_secret,
-                    namespace=cfg.effective_namespace,
-                    _request_timeout=self._clients.request_timeout,
-                )
-                data = {key: base64.b64decode(value).decode() for key, value in (secret.data or {}).items()}
-                if not {"client-id", "client-secret"} <= data.keys():
-                    raise RunaiConfigError(f"Secret '{cfg.credentials_secret}' needs keys client-id and client-secret")
-                self._runai_client = RunaiClient(cfg.base_url, data["client-id"], data["client-secret"], cfg.verify)
-            return self._runai_client
+    async def _credentials(self) -> tuple[str, str]:
+        cfg = self._runai_config
+        secret = await asyncio.to_thread(
+            self._clients.core_v1.read_namespaced_secret,
+            name=cfg.credentials_secret,
+            namespace=cfg.effective_namespace,
+            _request_timeout=self._clients.request_timeout,
+        )
+        data = {key: base64.b64decode(value).decode() for key, value in (secret.data or {}).items()}
+        if not {"client-id", "client-secret"} <= data.keys():
+            raise RunaiConfigError(f"Secret '{cfg.credentials_secret}' needs keys client-id and client-secret")
+        return data["client-id"], data["client-secret"]
+
+    def _runai(self) -> RunaiClient:
+        if self._runai_client is None:
+            self._runai_client = RunaiClient(self._runai_config.base_url, self._credentials, self._runai_config.verify)
+        return self._runai_client
 
     async def _find(self, workspace: str, name: str, namespace: str) -> tuple[RunaiClient, str, m.Workload | None]:
         """The client, project id and this deployment's workload (if any); never a foreign one of the same name."""
-        runai, cfg = await self._runai(), self._runai_config
+        runai, cfg = self._runai(), self._runai_config
         if self._project is None:
             self._project = await runai.get_project(cfg.project, cfg.cluster_id)
         project_namespace = self._project.namespace
@@ -162,6 +163,12 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
         try:
             secret_env = await resolve_deployment_secret_env(self._nemo_client, config)
             namespace = self._namespace(backend_config)
+            if (
+                namespace != self._runai_config.effective_namespace
+            ):  # Reads, deletes and orphan cleanup use the default.
+                raise RunaiConfigError(
+                    f"Run:ai deployments run in namespace '{self._runai_config.effective_namespace}'"
+                )
             identity = lb.deployment_identity_labels(
                 workspace, name, config.restart_policy, config_name=config_name, backoff_limit=config.backoff_limit
             )
@@ -200,7 +207,9 @@ class RunaiDeploymentBackend(K8sDeploymentBackend):
                 except RunaiApiError as exc:
                     if exc.status_code != 409:
                         raise
-                    await self._find(workspace, name, namespace)  # Lost a race: the winner must be this deployment.
+                    _, _, winner = await self._find(workspace, name, namespace)  # Lost a race: it must be ours.
+                    if winner is None:
+                        raise RunaiConfigError(f"Run:ai workload {workload_name} conflicts with an existing workload")
         except (RunaiConfigError, SecretResolutionError) as exc:
             return BackendStatusUpdate(status="FAILED", status_message=str(exc))
         except Exception as exc:

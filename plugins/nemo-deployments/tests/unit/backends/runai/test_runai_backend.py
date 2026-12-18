@@ -62,7 +62,8 @@ def _create(backend: be.RunaiDeploymentBackend) -> Any:
         (None, OWNER, None, 1, "STARTING"),
         (_workload(), OWNER, None, 0, "STARTING"),
         (_workload(), {}, None, 0, "FAILED"),  # a foreign workload is never adopted
-        (None, OWNER, RunaiApiError(409, "exists"), 1, "STARTING"),
+        ([None, _workload()], OWNER, RunaiApiError(409, "exists"), 1, "STARTING"),  # lost a race to ourselves
+        (None, OWNER, RunaiApiError(409, "exists"), 1, "FAILED"),  # the conflict is not our workload
         (None, OWNER, RunaiApiError(403, "denied"), 1, "FAILED"),
     ],
 )
@@ -75,11 +76,23 @@ async def test_create(
     created: int,
     status: str,
 ) -> None:
-    runai.find_inference.return_value = existing
+    if isinstance(existing, list):
+        runai.find_inference.side_effect = existing
+    else:
+        runai.find_inference.return_value = existing
     runai.get_inference_labels.return_value = owner
     runai.create_inference.side_effect = error
     assert (await _create(backend)).status == status
     assert runai.create_inference.await_count == created
+
+
+@pytest.mark.asyncio
+async def test_namespace_override_is_rejected(backend: be.RunaiDeploymentBackend, runai: AsyncMock) -> None:
+    update = await backend.create_deployment(
+        workspace="default", name="dep1", config_name="cfg", labels={}, backend_config={"k8s": {"namespace": "other"}}
+    )
+    assert (update.status, NS in update.status_message) == ("FAILED", True)
+    runai.create_inference.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -31,13 +31,12 @@ class RunaiClient:
     def __init__(
         self,
         base_url: str,
-        client_id: str,
-        client_secret: str,
+        credentials: Callable[[], Awaitable[tuple[str, str]]],
         verify: bool | str = True,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._credentials = {"grantType": "client_credentials", "clientID": client_id, "clientSecret": client_secret}
+        self._credentials = credentials  # Read on every token request, so rotated credentials are picked up.
         self._http = httpx.AsyncClient(base_url=base_url.rstrip("/"), verify=verify, timeout=30, transport=transport)
         self._token = ""
         self._expires_at = 0.0
@@ -49,9 +48,9 @@ class RunaiClient:
     async def _bearer(self, *, force: bool = False) -> str:
         async with self._lock:
             if force or time.monotonic() >= self._expires_at:
-                token = m.Token.model_validate(
-                    _check(await self._http.post("/api/v1/token", json=self._credentials)).json()
-                )
+                client_id, client_secret = await self._credentials()
+                body = {"grantType": "client_credentials", "clientID": client_id, "clientSecret": client_secret}
+                token = m.Token.model_validate(_check(await self._http.post("/api/v1/token", json=body)).json())
                 self._token = token.access_token
                 self._expires_at = time.monotonic() + max(token.expires_in - 60, 0)
             return self._token
