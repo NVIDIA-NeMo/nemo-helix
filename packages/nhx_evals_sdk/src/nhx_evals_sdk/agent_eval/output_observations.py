@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 from nhx_evals_sdk.agent_eval.scores import (
+    TRIAL_STATUS_DETAIL,
     AgentEvalScoreStatus,
     AgentEvalTaskScore,
     is_trial_failure,
 )
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.metrics.utils import metric_type_name
 
@@ -87,7 +89,11 @@ def project_output_observations(
             elif score.status is AgentEvalScoreStatus.FAILED:
                 state = "metric_failed"
             elif output is None:
-                state = "missing"
+                state = (
+                    "trial_failed"
+                    if score.metadata.get(TRIAL_STATUS_DETAIL) == AgentEvalTrialStatus.FAILED.value
+                    else "missing"
+                )
             else:
                 state = "observed"
             observations.append(

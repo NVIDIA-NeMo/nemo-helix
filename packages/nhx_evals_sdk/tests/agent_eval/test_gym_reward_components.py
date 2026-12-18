@@ -223,6 +223,26 @@ async def test_an_evaluation_scores_components_per_trial(tmp_path: Path) -> None
     assert per_trial[(tasks[1].id, "exact")] == 0.0
 
 
+async def test_explicit_zero_keeps_failed_attempt_in_component_pass_at_k(tmp_path: Path) -> None:
+    async def collect(examples: list[dict[str, Any]]) -> list[Any]:
+        return [
+            {**examples[0], "reward": 1.0, "reward_components": {"correctness": 1.0}, "response": "answer"},
+            {**examples[1], "_ng_failure_class": "model_timeout", "_ng_failure_counts_as_zero": True},
+        ]
+
+    runner = SandboxedGymAgentTaskRunner(
+        config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, num_repeats=2), collect=collect
+    )
+    result = await AgentEvaluator().run(tasks=_tasks(1), target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
+
+    means = {score.name: getattr(score, "mean", None) for score in result.summary.scores.scores}
+    assert means["gym_reward.reward"] == 0.5
+    assert means["gym_reward.correctness"] == 1.0
+    assert means["gym_reward.correctness.pass@1"] == 0.5
+    coverage = result.summary.metric_coverage["gym_reward"]["correctness"]
+    assert (coverage.scored, coverage.failed, coverage.missing) == (1, 1, 0)
+
+
 async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> None:
     # One capture and one empty answer: a Gym reward metric would publish pass@1 = 0.0 from the failure alone.
     tasks = _tasks(2)
