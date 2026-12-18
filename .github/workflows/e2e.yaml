@@ -1020,7 +1020,7 @@ jobs:
           auto-discovery: 'false'
           service: nemo-helix-e2e
           env: ci
-          extra-args: --skip-git-metadata-upload
+          extra-args: --skip-git-metadata-upload --xpath-tag test.suite=/testcase/@classname
 
   # E2E tests that run on the subprocess harness but need the prebuilt
   # DeepAgents image available in the local Docker daemon. Marked
