@@ -113,6 +113,42 @@ class _FakeFabricStream:
         self.aclose_completions += 1
 
 
+class _RecordingRuntime:
+    def __init__(self, sent: list[tuple[int, Any]], index: int) -> None:
+        self._sent = sent
+        self._index = index
+        self.stop_calls = 0
+        self.status = RuntimeStatus.ACTIVE
+
+    async def invoke(self, *, request: Any) -> SimpleNamespace:
+        self._sent.append((self._index, request.input))
+        return SimpleNamespace(
+            status="succeeded",
+            output={"response": "ok"},
+            error=None,
+            artifacts=None,
+            telemetry=None,
+            events=None,
+            metadata=None,
+            runtime_id=None,
+            invocation_id=None,
+            request_id=None,
+        )
+
+    async def stop(self) -> None:
+        self.stop_calls += 1
+        self.status = RuntimeStatus.STOPPED
+
+
+def _message(role: str, content: str) -> dict[str, str]:
+    return {"role": role, "content": content}
+
+
+def _session_turn(*messages: dict[str, str]) -> Any:
+    request = ChatCompletionRequest.model_validate({"messages": list(messages)})
+    return server._to_fabric_session_turn(request, session_id=SESSION_ID)
+
+
 @pytest.fixture()
 def mock_validate_agent_config(monkeypatch: pytest.MonkeyPatch) -> list[tuple[AgentConfig, Path]]:
     validation_calls: list[tuple[AgentConfig, Path]] = []
@@ -664,9 +700,10 @@ def test_chat_completion_with_session_id_reuses_session(
         resolve_calls.append(requested_session_id)
         return SimpleNamespace(session_id=requested_session_id, runtime=object())
 
-    async def invoke_session(session: Any, request: Any) -> FabricRuntimeResult:
-        assert request.caller_context == {"session_id": session_id}
-        assert request.relay_session_root == relay_session_root
+    async def invoke_session(session: Any, turn: Any) -> FabricRuntimeResult:
+        for sent in (turn.transcript_request, turn.latest_turn_request):
+            assert sent.caller_context == {"session_id": session_id}
+            assert sent.relay_session_root == relay_session_root
         return FabricRuntimeResult(status="succeeded", response="hello again")
 
     with TestClient(app) as client:
@@ -681,6 +718,108 @@ def test_chat_completion_with_session_id_reuses_session(
     assert response.status_code == 200
     assert response.headers[SESSION_ID_HEADER] == session_id
     assert resolve_calls == [session_id]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_session_runtime_follows_append_only_turns_and_restarts_when_the_transcript_diverges(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+    sent: list[tuple[int, Any]] = []
+    runtimes: list[_RecordingRuntime] = []
+
+    async def start_runtime() -> tuple[Any, None, StreamingMethod]:
+        runtime = _RecordingRuntime(sent, len(runtimes))
+        runtimes.append(runtime)
+        return runtime, None, StreamingMethod.BUFFERED
+
+    first_question = _message("user", "What is 2+3?")
+    follow_up = [first_question, _message("assistant", "5"), _message("user", "Multiply that by 10.")]
+    edited_question = _message("user", "What is 4+4?")
+    edited_follow_up = [edited_question, _message("assistant", "8"), _message("user", "Square it.")]
+    conversations = [
+        [first_question],
+        follow_up,
+        follow_up,
+        [edited_question],
+        edited_follow_up,
+        [_message("system", "Be terse."), *edited_follow_up],
+    ]
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "_start_runtime", start_runtime)
+        for messages in conversations:
+            response = client.post(
+                "/v1/chat/completions",
+                headers={SESSION_ID_HEADER: SESSION_ID},
+                json={"messages": messages, "stream": stream},
+            )
+            assert response.status_code == 200
+
+    assert sent == [
+        (0, "What is 2+3?"),
+        (0, "Multiply that by 10."),
+        (1, "user: What is 2+3?\n\nassistant: 5\n\nuser: Multiply that by 10."),
+        (2, "What is 4+4?"),
+        (2, "Square it."),
+        (3, "system: Be terse.\n\nuser: What is 4+4?\n\nassistant: 8\n\nuser: Square it."),
+    ]
+    assert [runtime.stop_calls for runtime in runtimes] == [1, 1, 1, 1]
+
+
+def test_session_chat_completion_rejects_a_transcript_not_ending_with_a_user_turn(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+
+    async def resolve_session(session_id: str) -> Any:
+        pytest.fail(f"invalid transcript resolved session {session_id!r}")
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "resolve_session", resolve_session)
+        response = client.post(
+            "/v1/chat/completions",
+            headers={SESSION_ID_HEADER: SESSION_ID},
+            json={
+                "messages": [
+                    {"role": "user", "content": "Look this up."},
+                    {"role": "tool", "content": "lookup result"},
+                ]
+            },
+        )
+
+    assert response.status_code == 422
+
+
+def test_chat_completion_without_session_id_replays_the_transcript_on_every_turn(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+    sent_inputs: list[Any] = []
+
+    async def invoke_once(request: Any) -> FabricRuntimeResult:
+        sent_inputs.append(request.input)
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    messages = [
+        {"role": "user", "content": "What is 2+3?"},
+        {"role": "assistant", "content": "5"},
+        {"role": "user", "content": "Multiply that by 10."},
+    ]
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "invoke_once", invoke_once)
+        for _ in range(2):
+            assert client.post("/v1/chat/completions", json={"messages": messages}).status_code == 200
+
+    transcript = "user: What is 2+3?\n\nassistant: 5\n\nuser: Multiply that by 10."
+    assert sent_inputs == [transcript, transcript]
 
 
 @pytest.mark.parametrize(
@@ -725,7 +864,7 @@ def test_session_chat_completion_runtime_error_returns_session_header(
     async def resolve_session(session_id: str) -> Any:
         return SimpleNamespace(session_id=session_id, runtime=object())
 
-    async def invoke_session(session: Any, request: Any) -> FabricRuntimeResult:
+    async def invoke_session(session: Any, turn: Any) -> FabricRuntimeResult:
         raise FabricRuntimeTimeoutError("timed out")
 
     with TestClient(app) as client:
@@ -878,9 +1017,10 @@ def test_streaming_chat_completion_reuses_supplied_session_id(
         resolve_calls.append(requested_session_id)
         return SimpleNamespace(session_id=requested_session_id, runtime=object())
 
-    def stream_session(session: Any, request: Any) -> _FakeStreamContext:
-        assert request.caller_context == {"session_id": session_id}
-        assert request.relay_session_root == relay_session_root
+    def stream_session(session: Any, turn: Any) -> _FakeStreamContext:
+        for sent in (turn.transcript_request, turn.latest_turn_request):
+            assert sent.caller_context == {"session_id": session_id}
+            assert sent.relay_session_root == relay_session_root
         return _FakeStreamContext(_FakeFabricStream(result=FabricRuntimeResult(status="succeeded", response="done")))
 
     with TestClient(app) as client:
@@ -1279,6 +1419,54 @@ def test_chat_completion_request_serializes_full_transcript() -> None:
     assert invocation_request.input == ("system: Be concise.\n\nassistant: How can I help?\n\nuser: Say hello.")
     assert invocation_request.caller_context == {"session_id": SESSION_ID}
     assert invocation_request.relay_session_root == SESSION_UUID
+
+
+def test_latest_turn_request_keeps_only_the_final_user_message() -> None:
+    request = ChatCompletionRequest.model_validate(
+        {
+            "messages": [
+                {"role": "system", "content": "Be concise."},
+                {"role": "user", "content": "What is 2+3?"},
+                {"role": "assistant", "content": "5"},
+                {"role": "user", "content": "Multiply that by 10."},
+            ]
+        }
+    )
+
+    invocation_request = server._to_fabric_invocation_request(request, session_id=SESSION_ID, latest_turn_only=True)
+
+    assert invocation_request.input == "Multiply that by 10."
+    assert invocation_request.caller_context == {"session_id": SESSION_ID}
+    assert invocation_request.relay_session_root == SESSION_UUID
+
+
+def test_session_turn_history_ignores_assistant_text_but_not_user_or_system_text() -> None:
+    turn = _session_turn(_message("user", "Hi"), _message("assistant", "Hello!"), _message("user", "Bye"))
+
+    rerendered = _session_turn(_message("user", "Hi"), _message("assistant", "Hello!\n\n"), _message("user", "Bye"))
+    edited = _session_turn(_message("user", "Hey"), _message("assistant", "Hello!"), _message("user", "Bye"))
+    with_system = _session_turn(
+        _message("system", "Be terse."),
+        _message("user", "Hi"),
+        _message("assistant", "Hello!"),
+        _message("user", "Bye"),
+    )
+
+    assert rerendered.prior_history == turn.prior_history
+    assert edited.prior_history != turn.prior_history
+    assert with_system.prior_history != turn.prior_history
+
+
+def test_only_an_append_only_follow_up_continues_from_a_turn() -> None:
+    first = _session_turn(_message("user", "Hi"))
+
+    follow_up = _session_turn(_message("user", "Hi"), _message("assistant", "Hello"), _message("user", "Bye"))
+    regenerated = _session_turn(_message("user", "Hi"))
+    edited = _session_turn(_message("user", "Hey"))
+
+    assert follow_up.prior_history == first.history_after_reply
+    assert regenerated.prior_history != first.history_after_reply
+    assert edited.prior_history != first.history_after_reply
 
 
 def test_stateless_chat_completion_request_serializes_full_transcript_without_session_context() -> None:
