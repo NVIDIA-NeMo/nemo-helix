@@ -1632,6 +1632,30 @@ def test_a_plan_with_container_storage_settings_round_trips() -> None:
     assert SandboxPlan.model_validate_json(plan.serialized()) == plan
 
 
+def test_the_rollout_protocol_defaults_to_sync_and_stays_out_of_the_plan() -> None:
+    """A worker from before the setting forbids unknown plan keys, so the default must not appear."""
+    plan = capable_plan()
+
+    assert plan.rollout_protocol == "sync"
+    assert "rollout_protocol" not in plan.serialized()
+    assert serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")["sandbox"]["rollout_protocol"] == "sync"
+
+
+def test_an_async_rollout_protocol_reaches_the_jobs_gym_session() -> None:
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    plan = capable_plan(sandbox_rollout_protocol="async")
+
+    assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+    payload = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
+    assert SandboxedGymServeConfig.model_validate(payload).sandbox.rollout_protocol == "async"
+
+
+def test_an_unknown_rollout_protocol_is_a_config_error() -> None:
+    with pytest.raises(ValueError, match="sandbox_rollout_protocol"):
+        EvaluatorConfig.model_validate({"sandbox_rollout_protocol": "fast"})
+
+
 @pytest.mark.parametrize("size", ["30", "512Mi", "40 Gi", "40gb"])
 def test_a_container_storage_size_that_is_not_a_quantity_of_at_least_1gi_is_a_config_error(size: str) -> None:
     with pytest.raises(ValueError, match="container_storage_size|Kubernetes quantity"):

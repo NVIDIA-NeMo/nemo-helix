@@ -3,8 +3,10 @@
 
 """The sandbox-backend Gym host provider, end to end on the local test backend.
 
-The mailbox has its own tests (``test_gym_host_mailbox.py``). These cover what the provider adds: creating the
-sandbox, copying the job's files in, launching the host, readiness, and cleanup.
+The mailbox and the port forwarder have their own tests (``test_gym_host_mailbox.py``,
+``test_port_forwarder.py``). These cover what the provider adds: creating the sandbox, copying the job's files
+in, launching the host, choosing how requests reach it, readiness, and cleanup. Tests marked with
+``BOTH_ROUTES`` run once through the mailbox and once through port connections.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -22,11 +25,19 @@ import time
 from collections.abc import AsyncGenerator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
-from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef, SandboxSpec, WorkloadNeeds
+from nhx_sandbox.core.backend import (
+    ExecRequest,
+    ExecResult,
+    PortConnection,
+    SandboxRef,
+    SandboxSpec,
+    WorkloadNeeds,
+)
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
@@ -48,10 +59,15 @@ SECRET = "not-a-real-key-7f3a"
 
 
 class RecordingBackend(LocalProcessBackend):
-    """The local backend, recording every command, so tests can check what a backend gets to see."""
+    """The local backend, recording every command, so tests can check what a backend gets to see.
 
-    def __init__(self, base_dir: Path) -> None:
+    ``ports`` decides whether it offers port connections, and with them whether the provider uses them.
+    """
+
+    def __init__(self, base_dir: Path, *, ports: bool = False) -> None:
         super().__init__(base_dir=base_dir)
+        self.capabilities = LocalProcessBackend.capabilities.model_copy(update={"port_connections": ports})
+        self.port_connections = 0
         self.requests: list[ExecRequest] = []
         self.closed = 0
         self.needs: list[WorkloadNeeds] = []
@@ -66,17 +82,29 @@ class RecordingBackend(LocalProcessBackend):
         self.requests.append(request)
         return await super().exec(ref, request)
 
+    async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        """Count the connection, then connect."""
+        self.port_connections += 1
+        return await super().connect_port(ref, port)
+
     async def aclose(self) -> None:
         """Count the close, then close."""
         self.closed += 1
         await super().aclose()
 
 
+#: Runs a test once on a backend without port connections (the mailbox) and once on one with them.
+BOTH_ROUTES = pytest.mark.parametrize("backend", [False, True], ids=["mailbox", "ports"], indirect=True)
+
+
 @pytest.fixture
-def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordingBackend:
-    """One recording backend, which the provider gets whatever backend name it asks for."""
+def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> RecordingBackend:
+    """One recording backend, which the provider gets whatever backend name it asks for.
+
+    Without port connections unless the test is parametrized with ``BOTH_ROUTES`` or its own ``backend`` values.
+    """
     (tmp_path / "sandboxes").mkdir()
-    shared = RecordingBackend(tmp_path / "sandboxes")
+    shared = RecordingBackend(tmp_path / "sandboxes", ports=getattr(request, "param", False))
 
     async def create_backend(name: str, options: Any) -> RecordingBackend:
         assert name == "local-test"
@@ -128,6 +156,8 @@ def _spec(tmp_path: Path, **overrides: Any) -> GymHostSpec:
         "egress_allow": (GymHostEgressRule(host="inference.example.com", port=443),),
         "runtime_http_port": _free_port(),
         "entrypoint": (sys.executable, "-I", str(FAKE_HOST)),
+        # Port connections require async; the mailbox ignores the protocol, so one default serves both routes.
+        "rollout_protocol": "async",
     }
     values.update(overrides)
     return GymHostSpec(**values)
@@ -161,6 +191,7 @@ def _post(handle: GymHostHandle, examples: list[dict[str, Any]]) -> dict[str, An
         return json.loads(response.read())
 
 
+@BOTH_ROUTES
 async def test_runs_a_rollout_and_cleans_up(tmp_path: Path, backend: RecordingBackend, state_dir: Path) -> None:
     provider = _provider(tmp_path)
     async with _running_host(provider, _spec(tmp_path)) as handle:
@@ -189,6 +220,7 @@ async def test_runs_a_rollout_and_cleans_up(tmp_path: Path, backend: RecordingBa
         os.kill(host_pid, 0)
 
 
+@BOTH_ROUTES
 async def test_a_host_that_exits_fails_readiness_with_its_output(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -204,6 +236,7 @@ async def test_a_host_that_exits_fails_readiness_with_its_output(
 FAKE_CA = "-----BEGIN CERTIFICATE-----\nMIIBplatformCAforTests\n-----END CERTIFICATE-----\n"
 
 
+@BOTH_ROUTES
 async def test_trusts_the_platforms_ca_when_the_job_does(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -234,6 +267,7 @@ async def test_trusts_the_platforms_ca_when_the_job_does(
         assert Path(bundle).read_text().endswith(FAKE_CA)
 
 
+@BOTH_ROUTES
 async def test_without_a_trusted_ca_the_host_keeps_its_images_roots(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -262,6 +296,7 @@ async def test_an_unreadable_trusted_ca_fails_the_host_and_leaves_no_sandbox(
     assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
 
 
+@BOTH_ROUTES
 async def test_a_job_that_staged_nothing_starts_without_job_storage(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -325,6 +360,7 @@ async def test_a_host_that_cant_be_connected_to_leaves_no_sandbox(
     assert backend.closed == 1
 
 
+@BOTH_ROUTES
 async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox_fails(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +377,11 @@ async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox
         await provider.destroy_host(handle)
     assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
     # The loopback server is closed too: nothing could close it once the host is untracked.
-    assert not host.shim._thread.is_alive()
+    if host.shim is not None:
+        assert not host.shim._thread.is_alive()
+    else:
+        assert host.forwarder is not None and host.forwarder._server is not None
+        assert not host.forwarder._server.is_serving()
 
 
 async def test_a_readiness_timeout_doesnt_wait_long_for_the_hosts_output(
@@ -444,6 +484,7 @@ def test_is_registered_by_name() -> None:
     assert isinstance(provider, SandboxBackendGymHostProvider)
 
 
+@BOTH_ROUTES
 async def test_a_host_that_exits_reports_its_output_with_the_jobs_secrets_masked(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
@@ -485,3 +526,280 @@ async def test_the_preflight_asks_about_the_longest_command(tmp_path: Path, back
     # The provider's preflight comes first; the local backend's create checks again with the spec alone.
     # The launch command's timeout, which is longer than a round's at the provider's 2 s wait.
     assert backend.needs[0].longest_command_s == sandbox_backend._START_TIMEOUT_S
+
+
+@pytest.mark.parametrize("backend", [False, True], ids=["mailbox", "ports"], indirect=True)
+async def test_the_preflight_counts_the_mailbox_wait_only_when_requests_use_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend
+) -> None:
+    """With port connections the mailbox only reads the host's status, so a long round wait mustn't refuse the host."""
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(tmp_path / "in-sandbox" / "state"),
+        python=sys.executable,
+        mailbox_wait_s=600.0,
+    )
+
+    async with _running_host(provider, _spec(tmp_path)):
+        pass
+
+    through_ports = backend.capabilities.port_connections
+    expected = sandbox_backend._START_TIMEOUT_S if through_ports else 600.0 + sandbox_backend._ROUND_OVERHEAD_S
+    assert backend.needs[0].longest_command_s == expected
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_port_connections_refuse_the_sync_protocol_before_creating_a_sandbox(
+    tmp_path: Path, backend: RecordingBackend
+) -> None:
+    """A dropped port connection would lose a whole sync batch, so the host is refused up front, with the fix."""
+    with pytest.raises(UnsupportedOperation, match="rollout_protocol set to async"):
+        await _provider(tmp_path).create_host(_spec(tmp_path, rollout_protocol="sync"))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
+async def test_the_mailbox_accepts_the_sync_protocol(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """Only port connections need async; mailbox hosts keep working on sync, as before."""
+    async with _running_host(_provider(tmp_path), _spec(tmp_path, rollout_protocol="sync")) as handle:
+        assert handle.host_id
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_port_connections_carry_requests_without_running_commands(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """With port connections, a request is bytes on a connection: no mailbox rounds, and nothing added to timeouts."""
+    provider = _provider(tmp_path)
+    spec = _spec(tmp_path)
+    # Several times the backend's read size, to check a large response arrives whole.
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_PADDING": str(3 * 2**20)}})
+    async with _running_host(provider, spec) as handle:
+        assert provider._require(handle).forwarder is not None
+        assert handle.transit_s == 0.0
+        await provider.wait_ready(handle, timeout_s=60)
+        commands_before = len(backend.requests)
+
+        replies = [await asyncio.to_thread(_post, handle, [{"task": n}]) for n in range(3)]
+
+        assert len(backend.requests) == commands_before
+    assert [reply["results"] for reply in replies] == [[{"echo": {"task": n}}] for n in range(3)]
+    assert all(reply["padding"] == "x" * 3 * 2**20 for reply in replies)
+    # Readiness checks and three rollouts, each on its own connection.
+    assert backend.port_connections >= 4
+
+
+async def test_without_port_connections_requests_go_through_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """The fallback: a backend without the capability gets the mailbox, its rounds and its transit time."""
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        assert provider._require(handle).shim is not None
+        assert handle.transit_s > 0
+        await provider.wait_ready(handle, timeout_s=60)
+        commands_before = len(backend.requests)
+
+        await asyncio.to_thread(_post, handle, [{"task": 1}])
+
+        assert any("exchange" in request.command for request in backend.requests[commands_before:])
+    assert backend.port_connections == 0
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_a_sandbox_that_refuses_port_connections_fails_readiness_at_once(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backend can offer port connections and still refuse them for one sandbox, such as by its profile."""
+
+    async def refuse(ref: SandboxRef, port: int) -> PortConnection:
+        raise UnsupportedOperation("this sandbox's profile doesn't allow port connections")
+
+    monkeypatch.setattr(backend, "connect_port", refuse)
+    provider = _provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        with pytest.raises(UnsupportedOperation, match="profile"):
+            await asyncio.wait_for(provider.wait_ready(handle, timeout_s=60), timeout=20)
+
+
+def test_the_port_readiness_check_does_not_follow_a_redirect() -> None:
+    """A host that redirects /health elsewhere the job can reach gets its 302 back, not the other server's ready."""
+
+    class _Ready(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            body = b'{"status": "ready"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), _Ready)
+
+    class _Redirect(_Ready):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/health")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    host = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    for server in (elsewhere, host):
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        response = sandbox_backend._get(f"http://127.0.0.1:{host.server_address[1]}/health", 5)
+    finally:
+        for server in (elsewhere, host):
+            server.shutdown()
+            server.server_close()
+    assert response.status == 302
+
+
+async def test_the_port_readiness_status_read_stops_at_the_deadline(tmp_path: Path) -> None:
+    """A status command slower than the time left ends the check at the deadline, as the mailbox route's does."""
+
+    async def slow_status() -> None:
+        await asyncio.sleep(60)
+
+    # Nothing listens on the forwarder's address, so the check falls back to reading the host's status.
+    forwarder = SimpleNamespace(url=f"http://127.0.0.1:{_free_port()}", last_error=None)
+    host = SimpleNamespace(
+        ref=SandboxRef(backend="local-test", id="s", name="s"), mailbox=SimpleNamespace(host_exit=slow_status)
+    )
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await _provider(tmp_path)._not_ready_through_port(cast(Any, host), cast(Any, forwarder), timeout_s=0.5)
+    assert time.monotonic() - started < 5
+
+
+@contextlib.contextmanager
+def _serving(handler: type[BaseHTTPRequestHandler]) -> Iterator[str]:
+    """``handler`` on a loopback port, as the URL of its /health."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/health"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _answering(status: int, body: bytes) -> type[BaseHTTPRequestHandler]:
+    class _Answer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    return _Answer
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_refuses_a_body_past_its_limit(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The body comes from the sandbox, so a status that carries one is no reason to read all of it."""
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    with _serving(_answering(status, b"x" * 101)) as url, pytest.raises(http.client.HTTPException, match="larger"):
+        sandbox_backend._get(url, 5)
+
+
+def test_the_port_readiness_check_closes_an_error_response_it_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized error body raises before the response is returned, so the connection is closed here.
+
+    The rest of the body is never read, and the raised error keeps the refused response alive as its context, so
+    only an explicit close ends the connection.
+    """
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    closed = threading.Event()
+
+    class _Oversized(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(503)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"x" * 1000)
+            self.wfile.flush()
+            self.connection.settimeout(5)
+            if self.rfile.read(1) == b"":
+                closed.set()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    with _serving(_Oversized) as url:
+        with pytest.raises(http.client.HTTPException, match="larger") as refused:
+            sandbox_backend._get(url, 5)
+        assert closed.wait(3), refused.value
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_refuses_a_body_shorter_than_its_content_length(status: int) -> None:
+    """A sized read returns a short body without raising, so a cut-off ready answer must not count as ready."""
+
+    class _CutOff(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(status)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ready"}')
+            self.close_connection = True
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    with _serving(_CutOff) as url, pytest.raises(http.client.IncompleteRead):
+        sandbox_backend._get(url, 5)
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_the_port_readiness_check_reads_a_body_of_exactly_its_limit(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox_backend, "_MAX_HEALTH_BODY_BYTES", 100)
+    with _serving(_answering(status, b"x" * 100)) as url:
+        response = sandbox_backend._get(url, 5)
+    assert (response.status, len(response.body)) == (status, 100)
+
+
+async def test_a_port_readiness_response_that_never_ends_stops_at_the_deadline(tmp_path: Path) -> None:
+    """A socket timeout limits each wait, so a sandbox sending a byte at a time must be stopped by the deadline."""
+    stop = threading.Event()
+
+    class _Trickle(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            while not stop.is_set():
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                time.sleep(0.1)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
+            """Keep the test output quiet."""
+
+    async def host_exit() -> None:
+        await asyncio.sleep(60)
+
+    with _serving(_Trickle) as health_url:
+        forwarder = SimpleNamespace(url=health_url.removesuffix("/health"), last_error=None)
+        host = SimpleNamespace(
+            ref=SandboxRef(backend="local-test", id="s", name="s"), mailbox=SimpleNamespace(host_exit=host_exit)
+        )
+        started = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                await _provider(tmp_path)._not_ready_through_port(cast(Any, host), cast(Any, forwarder), timeout_s=1)
+            assert time.monotonic() - started < 5
+        finally:
+            # Ends the reading thread, which readiness leaves running until the forwarder is closed.
+            stop.set()

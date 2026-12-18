@@ -8,7 +8,7 @@ import {
 import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
-  AnonymizerConfig,
+  AnonymizerConfigInput,
   ModelConfig,
   PreviewRequest,
   Rewrite,
@@ -178,7 +178,7 @@ const withTemplate = <T extends object>(base: T, template: string): T => {
   return trimmed ? { ...base, format_template: trimmed } : base;
 };
 
-const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfig['replace'] => {
+const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfigInput['replace'] => {
   const replace = ((): object => {
     switch (form.strategy) {
       case STRATEGY_REDACT:
@@ -201,7 +201,7 @@ const buildReplaceConfig = (form: AnonymizerFormData): AnonymizerConfig['replace
         return { kind: STRATEGY_SUBSTITUTE };
     }
   })();
-  return replace as AnonymizerConfig['replace'];
+  return replace as AnonymizerConfigInput['replace'];
 };
 
 const buildRewriteConfig = (form: AnonymizerFormData): Rewrite => {
@@ -233,7 +233,7 @@ const buildRewriteConfig = (form: AnonymizerFormData): Rewrite => {
 const buildDetectConfig = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[]
-): AnonymizerConfig['detect'] => {
+): AnonymizerConfigInput['detect'] => {
   if (form.entityMode !== ENTITY_MODE_CUSTOM) {
     return undefined;
   }
@@ -305,7 +305,7 @@ export const buildAnonymizerJobRequest = (
   defaultEntityLabels: string[] = [],
   { includeDefaultModelTimeout = true }: { includeDefaultModelTimeout?: boolean } = {}
 ): RunJobRequest => {
-  const config: AnonymizerConfig =
+  const config: AnonymizerConfigInput =
     form.strategy === STRATEGY_REWRITE
       ? { rewrite: buildRewriteConfig(form) }
       : { replace: buildReplaceConfig(form) };

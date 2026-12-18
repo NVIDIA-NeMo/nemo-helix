@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { TextInputSpinner } from '@nemo/common/src/components/form/TextInputSpinner';
 import { Close } from '@nemo/icons/icons';
 import { useModelsListModels as useListModels } from '@nemo/sdk/generated/platform/models';
 import {
@@ -73,12 +72,10 @@ export const SearchBaseModels = ({ workspace, selectedModels, setSelectedModels 
           }
         }}
       >
-        <ComboboxTrigger
-          placeholder="Search base models..."
-          slotEnd={isFetching && <TextInputSpinner />}
-        />
+        <ComboboxTrigger placeholder="Search base models..." />
         <ComboboxContent>
           <ComboboxListbox
+            loading={isFetching}
             emptyStateMessage={
               !debouncedBaseModelSearch
                 ? 'Start typing to search...'
