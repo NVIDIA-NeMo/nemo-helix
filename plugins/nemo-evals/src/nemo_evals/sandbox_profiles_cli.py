@@ -249,7 +249,8 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         restricted_sandbox_profile. Ask a workspace admin for the EvalsRestrictedSandbox role.
 
         RUNS ON is where the profile's sandboxes run: opensandbox, the platform's OpenSandbox server, or
-        the name of a sandbox backend. A backend runs single-container tasks only.
+        the name of a sandbox backend. A backend runs a compose task's services only if its operator
+        allowed helper containers on the profile.
 
         NETWORK is the profile's configured rule for tasks with public network access: the hosts their
         sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can

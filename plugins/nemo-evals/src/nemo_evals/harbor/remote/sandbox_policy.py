@@ -14,6 +14,7 @@ the defaults).
 - ``max_disk_mb`` (with ``enforce_disk_limit``) clamps task.toml's storage, and rejects only an override
   above it, so the sandbox never gets less disk than the run asked for.
 - ``max_gpus`` and ``gpu_types`` bound each sandbox's task.toml ``gpus`` and the GPU types it accepts.
+- ``max_helper_services`` and ``max_helper_shm_mib`` bound a compose task's helpers on a sandbox backend.
 """
 
 from decimal import Decimal
@@ -29,6 +30,7 @@ from nemo_evals.harbor.remote.profile import (
 )
 from nemo_evals.harbor.remote.resources import task_sandboxes
 from nemo_helix_plugin.config import NemoHelixConfig
+from nhx_sandbox.core.backend import SandboxServices
 from nhx_sandbox.harbor_opensandbox_services import ComposeServices, quantity_value
 
 
@@ -200,6 +202,26 @@ def task_network_violation(task_config: TaskConfig, policy: ResolvedHarborSandbo
         f"sandbox profile {policy.profile!r} uses its platform's network rules (platform_egress), which can't "
         f"enforce this task's {', '.join(narrower)} network mode"
     )
+
+
+def sandbox_services_violation(services: SandboxServices, policy: ResolvedHarborSandboxPolicy) -> str | None:
+    """Why a compose task's helpers exceed a backend profile's ``max_helper_services`` or ``max_helper_shm_mib``,
+    or None. An unset ``max_helper_shm_mib`` is left to the backend; a profile without ``max_helper_services``
+    refuses compose tasks before this is asked."""
+    count = len(services.services)
+    if policy.max_helper_services is not None and count > policy.max_helper_services:
+        return (
+            f"the task runs {count} compose services besides main; sandbox profile {policy.profile!r} allows "
+            f"max_helper_services={policy.max_helper_services}"
+        )
+    if policy.max_helper_shm_mib is not None:
+        for service in services.services:
+            if service.shm_size_mib is not None and service.shm_size_mib > policy.max_helper_shm_mib:
+                return (
+                    f"compose service {service.name} shm_size={service.shm_size_mib}MiB exceeds sandbox profile "
+                    f"{policy.profile!r}'s max_helper_shm_mib={policy.max_helper_shm_mib}"
+                )
+    return None
 
 
 def compose_resources_violation(services: ComposeServices, policy: ResolvedHarborSandboxPolicy) -> str | None:

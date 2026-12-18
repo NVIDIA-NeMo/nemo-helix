@@ -10,16 +10,17 @@ import json
 import posixpath
 import re
 import tarfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
 
-from harbor.models.task.config import EnvironmentConfig, TaskConfig, TaskOS
+from harbor.models.task.config import ArtifactConfig, EnvironmentConfig, TaskConfig, TaskOS
 from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config, task_has_any_separate_verifier
 from nemo_builder_plugin.identity import ImageIdentityError, Platform, normalize_reference, normalize_registry
 from nemo_evals.harbor.compose.models import ComposeBuild, ComposeService, ComposeTask
 from nemo_evals.image_builds.models import BuildImage
+from nhx_sandbox.harbor_backend_environment import artifact_folders, main_artifact_folders
 from pydantic import ValidationError
 
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml")
@@ -154,6 +155,60 @@ SERVICE_TYPE_PREFIX = "service/"
 def service_image_type(name: str) -> str:
     """The type of compose service ``name``'s image: ``db`` gives ``service/db``."""
     return f"{SERVICE_TYPE_PREFIX}{name}"
+
+
+#: The Builder label saying what an image is in a Harbor task: `agent`, `verifier` or `service`.
+HARBOR_IMAGE_LABEL = "harbor-image"
+
+
+#: The Builder label listing, comma-separated, the folders Harbor writes the task's artifacts to in the container.
+ARTIFACT_FOLDERS_LABEL = "harbor-artifact-folders"
+
+
+def task_artifacts(config: Mapping[str, Any]) -> list[str | ArtifactConfig]:
+    """The artifact entries of a stored ``task.toml``: its own and each step's.
+
+    Both the image build and the task Job read the task's artifact folders from these, so the folders a sandbox
+    asks to write are the ones its image's labels listed.
+    """
+    task_config = TaskConfig.model_validate(config)
+    steps = task_config.steps or []
+    return [*task_config.artifacts, *(artifact for step in steps for artifact in step.artifacts)]
+
+
+def builder_labels(image_type: str, artifacts: Sequence[str | ArtifactConfig] = ()) -> dict[str, str]:
+    """The Builder labels of the image of type ``image_type``: what it is in a Harbor task.
+
+    Builder passes labels to a remote build service without reading them, and the service may prepare an image for
+    the container that runs it. These tell it which container that is:
+
+    - ``harbor-image`` is ``agent`` (``main``), ``verifier`` (a separate verifier) or ``service`` (a compose service).
+    - ``role: helper``, Builder's own label for an image that isn't a workload's main container, is set on a compose
+      service's image too, so checks that start the image as a main container are skipped.
+    - ``harbor-artifact-folders`` lists, comma-separated, the folders the container must write for the task's
+      ``artifacts``, for a service whose images are read-only outside a few folders to make writable. The agent's
+      image lists ``main``'s folders (:func:`main_artifact_folders`), which the agent writes. A separate verifier's
+      lists every folder (:func:`artifact_folders`), since Harbor writes each artifact, a helper's too, back into
+      the verifier. A folder whose name has a comma can't be listed and is left out; a backend that needs it then
+      refuses the task.
+
+    Args:
+        image_type: The image's type in the plan: ``main``, ``verifier`` or a compose service's.
+        artifacts: The task's artifact entries, as :func:`task_artifacts` gives them.
+    """
+    if image_type == MAIN_SERVICE:
+        labels = {HARBOR_IMAGE_LABEL: "agent"}
+        folders = main_artifact_folders(artifacts)
+    elif image_type == VERIFIER_TYPE:
+        labels = {HARBOR_IMAGE_LABEL: "verifier"}
+        folders = artifact_folders(artifacts)
+    elif image_type.startswith(SERVICE_TYPE_PREFIX):
+        return {"role": "helper", HARBOR_IMAGE_LABEL: "service"}
+    else:
+        raise ValueError(f"unknown Harbor image type {image_type!r}")
+    if listed := ",".join(folder for folder in folders if "," not in folder):
+        labels[ARTIFACT_FOLDERS_LABEL] = listed
+    return labels
 
 
 def plan_images(config: Mapping[str, Any], archive: TaskArchive, *, allowed_registries: list[str]) -> list[BuildImage]:

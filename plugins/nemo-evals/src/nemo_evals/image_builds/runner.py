@@ -39,7 +39,13 @@ from nemo_evals.image_builds.models import (
     BuildImage,
     TaskImageBuildEntity,
 )
-from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, plan_images
+from nemo_evals.image_builds.planning import (
+    ImagePlanError,
+    TaskArchive,
+    builder_labels,
+    plan_images,
+    task_artifacts,
+)
 from nemo_evals.job_records import JobRecords, RecordConflictError
 from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NemoClientError, NemoTransportError
 from nemo_helix_plugin.files.client import AsyncFilesClient
@@ -270,11 +276,16 @@ async def downloaded_archive(files: AsyncFilesClient, source: HarborArchiveSourc
 async def _submit(
     builder: ImageBuilder, image: BuildImage, definition: HarborTaskDefinition, *, rebuild: bool = False
 ) -> None:
+    """Submit ``image``'s build or copy and record Builder's answer on it, or mark it failed if Builder refuses.
+
+    Every image carries labels saying what it is in the task, which a remote build service may act on.
+    """
+    labels = builder_labels(image.type, task_artifacts(definition.config))
     try:
         if image.image is not None:
-            builder_image = await _submit_copy(builder, image)
+            builder_image = await _submit_copy(builder, image, labels)
         else:
-            builder_image = await _submit_build(builder, image, definition, rebuild=rebuild)
+            builder_image = await _submit_build(builder, image, definition, labels, rebuild=rebuild)
     except NemoClientError as exc:
         image.status = "failed"
         image.error = f"Builder refused the build: {exc}"
@@ -284,7 +295,8 @@ async def _submit(
     apply_builder_image(image, builder_image)
 
 
-async def _submit_copy(builder: ImageBuilder, image: BuildImage) -> ContainerImage:
+async def _submit_copy(builder: ImageBuilder, image: BuildImage, labels: dict[str, str]) -> ContainerImage:
+    """Submit a copy of a published image, for the one platform it's published for when the task names none."""
     assert image.image is not None
     reference = str(normalize_reference(image.image))
     if image.platform is None:
@@ -292,16 +304,22 @@ async def _submit_copy(builder: ImageBuilder, image: BuildImage) -> ContainerIma
         image.platform = await published_platform(builder, reference)
     submitted = await ensure_build(
         builder,
-        name=copy_builder_name(reference, image.platform),
+        name=copy_builder_name(reference, image.platform, labels),
         source=ImageSource(image=reference),
         dockerfile=None,
         platform=image.platform,
+        labels=labels,
     )
     return submitted.images[0]
 
 
 async def _submit_build(
-    builder: ImageBuilder, image: BuildImage, definition: HarborTaskDefinition, *, rebuild: bool
+    builder: ImageBuilder,
+    image: BuildImage,
+    definition: HarborTaskDefinition,
+    labels: dict[str, str],
+    *,
+    rebuild: bool,
 ) -> ContainerImage:
     """Use the build of a context with the same files when there is one, from any task; submit this task's otherwise.
 
@@ -309,14 +327,18 @@ async def _submit_build(
     the default platform before it changed, and only Builder knows the default now.
     """
     assert image.context_path is not None and image.dockerfile is not None and image.context_digest is not None
-    name = builder_name(context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform)
+    name = builder_name(
+        context_digest=image.context_digest, dockerfile=image.dockerfile, platform=image.platform, labels=labels
+    )
     source = archive_source(definition.source.fileset_ref, image.context_path)
     if rebuild:
         submitted = await ensure_build(
-            builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform
+            builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform, labels=labels
         )
         return submitted.images[0]
-    return await adopt_or_build(builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform)
+    return await adopt_or_build(
+        builder, name=name, source=source, dockerfile=image.dockerfile, platform=image.platform, labels=labels
+    )
 
 
 async def refresh_images(builder: ImageBuilder, images: list[BuildImage]) -> bool:

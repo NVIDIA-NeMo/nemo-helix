@@ -22,6 +22,7 @@ from harbor.models.trial.config import AgentConfig, ResourceMode, TrialConfig
 from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 from nemo_builder_plugin.entities import ImageRuntimeConfig
+from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import HarborSandboxProfileConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.harbor.agent_setup_egress import INNER_AGENT_KWARG, SETUP_EGRESS_AGENT, SETUP_HOSTS_KWARG
@@ -53,6 +54,7 @@ from nemo_evals.jobs.harbor_task_dispatch import (
     image_entrypoints,
     image_workdirs,
     prepared_compose_services,
+    prepared_sandbox_services,
 )
 from nemo_evals.jobs.harbor_task_spec import (
     HarborTaskJobSpec,
@@ -72,6 +74,7 @@ from nhx_evals_sdk.values import ModelRef
 from nhx_sandbox import harbor_backend_environment
 from nhx_sandbox.backends import registry
 from nhx_sandbox.backends.registry import ENTRY_POINT_GROUP
+from nhx_sandbox.core.backend import SandboxServices
 from pydantic import ValidationError
 
 NOW = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
@@ -794,6 +797,168 @@ def test_a_backend_profile_runs_on_the_backend_with_the_runs_limits(task_spec, t
         "inject_skills": False,
     }
     assert configured.n_concurrent_trials == 1
+
+
+def _with_artifacts(spec: HarborTaskJobSpec, artifacts: list[Any]) -> HarborTaskJobSpec:
+    """``spec`` whose task's ``task.toml`` lists ``artifacts``."""
+    [task] = spec.spec.tasks
+    assert isinstance(task.spec, ResolvedHarborTaskDefinition)
+    definition = task.spec.model_copy(update={"config": {**task.spec.config, "artifacts": artifacts}})
+    tasks = [task.model_copy(update={"spec": definition})]
+    return spec.model_copy(update={"spec": spec.spec.model_copy(update={"tasks": tasks})})
+
+
+def _prepared_on_backend(
+    task_spec: HarborTaskJobSpec, tmp_path: Path, compose: str, artifacts: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> tuple[HarborTaskAgentEvalJob, HarborTaskJobSpec]:
+    """A task Job on a backend that prepared a compose task, its env values held in this process's environment."""
+    # Registered first, so the values the Job sets are removed again after the test.
+    for index in range(4):
+        monkeypatch.setenv(f"NEMO_COMPOSE_ENV_{index}", "")
+    task = write_compose_task(tmp_path / "t")
+    (task / "environment" / "docker-compose.yaml").write_text(compose)
+    spec = _with_artifacts(_on_backend(task_spec), artifacts).model_copy(update={"environment": COMPOSE_ENVIRONMENT})
+    job = HarborTaskAgentEvalJob()
+    job._task_spec = spec
+    job._prepared_tasks([MagicMock(spec=AgentEvalTask, metadata={HARBOR_TASK_DIR_KEY: str(task)})])
+    return job, spec
+
+
+def test_a_compose_task_on_a_backend_gets_its_services_and_helper_writable_folders(task_spec, tmp_path, monkeypatch):
+    """The services reach the backend as the generic spec's JSON text, on the images the run prepared, with main's
+    healthcheck as the argv the environment runs; the folders Harbor collects from a helper go beside them."""
+    compose = (
+        "services:\n"
+        "  main:\n    healthcheck:\n      test: ['CMD-SHELL', 'test -f /tmp/ready']\n"
+        "  db:\n    image: postgres:16\n"
+        "  api:\n    build: ./api\n    healthcheck:\n      test: ['CMD', 'curl', '-f', 'localhost']\n"
+    )
+    artifacts = [{"source": "/var/log/api/out.log", "service": "api"}, "/app/main.log"]
+    job, spec = _prepared_on_backend(task_spec, tmp_path, compose, artifacts, monkeypatch)
+
+    configured = configure_runtime(
+        HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), spec, sandbox_services=job._sandbox_services
+    )
+
+    assert job._compose_services is None
+    assert configured.environment is not None and configured.environment.import_path == BACKEND_ENVIRONMENT
+    kwargs = configured.environment.kwargs
+    assert isinstance(kwargs["services"], str)
+    services = SandboxServices.model_validate_json(kwargs["services"])
+    assert {service.name: service.image for service in services.services} == {
+        "db": SERVICE_DB.image_ref,
+        "api": SERVICE_API.image_ref,
+    }
+    assert services.services[1].readiness == ["curl", "-f", "localhost"]
+    assert services.main_readiness == ["sh", "-c", "test -f /tmp/ready"]
+    assert kwargs["helper_writable_paths"] == {"api": ["/var/log/api"]}
+
+
+def test_a_backends_compose_env_values_stay_out_of_the_config_harbor_stores(task_spec, tmp_path, monkeypatch):
+    """Harbor copies the kwargs into the job's stored config and results, so they carry templates; this process holds
+    the values, as for an OpenSandbox run."""
+    compose = (
+        "services:\n"
+        "  main:\n    environment:\n      DB_PASSWORD: main-pass\n"
+        "  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: pg-pass\n      PGDATA: /data\n"
+        "  api:\n    build: ./api\n"
+    )
+    job, spec = _prepared_on_backend(task_spec, tmp_path, compose, [], monkeypatch)
+
+    configured = configure_runtime(
+        HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), spec, sandbox_services=job._sandbox_services
+    )
+
+    assert configured.environment is not None
+    stored = configured.environment.kwargs["services"]
+    assert isinstance(stored, str)
+    assert "pg-pass" not in stored and "main-pass" not in stored
+    services = SandboxServices.model_validate_json(stored)
+    assert services.services[0].env == {"PGDATA": "${NEMO_COMPOSE_ENV_0}", "POSTGRES_PASSWORD": "${NEMO_COMPOSE_ENV_1}"}
+    assert services.main_env == {"DB_PASSWORD": "${NEMO_COMPOSE_ENV_2}"}
+    assert [os.environ[f"NEMO_COMPOSE_ENV_{index}"] for index in range(3)] == ["/data", "pg-pass", "main-pass"]
+
+
+def test_an_artifact_for_a_service_the_task_lacks_asks_nothing_of_its_helpers(task_spec, tmp_path, monkeypatch):
+    """Harbor only reports an artifact it can't collect, so one naming a missing service mustn't fail the trial."""
+    compose = "services:\n  db:\n    image: postgres:16\n  api:\n    build: ./api\n"
+    artifacts = [{"source": "/srv/cache/out.log", "service": "cache"}, {"source": "/out/db.log", "service": "db"}]
+    job, spec = _prepared_on_backend(task_spec, tmp_path, compose, artifacts, monkeypatch)
+
+    configured = configure_runtime(
+        HarborRuntimeConfig(jobs_dir=tmp_path, artifacts=["/app/run.log"]),
+        _ctx(),
+        spec,
+        sandbox_services=job._sandbox_services,
+    )
+
+    assert configured.environment is not None
+    assert configured.environment.kwargs["helper_writable_paths"] == {"db": ["/out"]}
+
+
+def test_a_task_on_a_backend_asks_for_its_artifact_folders_as_writable(task_spec, tmp_path):
+    """The agent's sandbox asks for main's folders only; a separate verifier, which Harbor writes every artifact back
+    into, asks for all of them."""
+    spec = _with_artifacts(_on_backend(task_spec), ["/app/out.json", {"source": "/var/log/api", "service": "api"}])
+
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), spec)
+
+    assert configured.environment is not None
+    assert configured.environment.kwargs["extra_writable_paths"] == ["/app"]
+    assert configured.environment.kwargs["verifier_writable_paths"] == ["/app", "/var/log/api"]
+
+
+def test_the_runs_own_artifacts_are_asked_for_in_the_agents_and_the_verifiers_sandbox(task_spec, tmp_path):
+    """The run's artifacts and trace folder are main's, and Harbor writes them back into a separate verifier too, so
+    both sandboxes ask for their folders: a backend that can't make them writable refuses the task up front."""
+    spec = _with_artifacts(_on_backend(task_spec), ["/app/out.json", {"source": "/var/log/api", "service": "api"}])
+    config = HarborRuntimeConfig(
+        jobs_dir=tmp_path, artifacts=["/run-level/out.json", "relative/out.json", "/app/again.log"], trace_dir="/traces"
+    )
+
+    configured = configure_runtime(config, _ctx(), spec)
+
+    assert configured.environment is not None
+    kwargs = configured.environment.kwargs
+    assert kwargs["extra_writable_paths"] == ["/traces", "/run-level", "/app"]
+    assert kwargs["verifier_writable_paths"] == ["/traces", "/run-level", "/app", "/var/log/api"]
+
+
+def test_a_run_with_only_its_own_artifacts_still_asks_for_their_folders(task_spec, tmp_path):
+    configured = configure_runtime(
+        HarborRuntimeConfig(jobs_dir=tmp_path, artifacts=["/run-level/out.json"]), _ctx(), _on_backend(task_spec)
+    )
+
+    assert configured.environment is not None
+    assert configured.environment.kwargs["extra_writable_paths"] == ["/run-level"]
+    assert configured.environment.kwargs["verifier_writable_paths"] == ["/run-level"]
+
+
+def test_a_task_without_absolute_artifacts_asks_for_no_extra_writable_folders(task_spec, tmp_path):
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), _on_backend(task_spec))
+
+    assert configured.environment is not None
+    assert "extra_writable_paths" not in configured.environment.kwargs
+    assert "verifier_writable_paths" not in configured.environment.kwargs
+
+
+def test_a_single_container_task_on_a_backend_gets_no_services(task_spec, tmp_path):
+    configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), _on_backend(task_spec))
+    assert configured.environment is not None
+    assert "services" not in configured.environment.kwargs
+    assert "helper_writable_paths" not in configured.environment.kwargs
+
+
+def test_backend_services_must_be_the_services_the_run_prepared(tmp_path):
+    task = write_compose_task(tmp_path / "t")
+    only_db = COMPOSE_ENVIRONMENT.model_copy(update={"compose_images": {"db": SERVICE_DB}})
+    with pytest.raises(ComposeError, match="compose_build_not_prepared"):
+        prepared_sandbox_services(task, only_db)
+    extra = COMPOSE_ENVIRONMENT.model_copy(
+        update={"compose_images": {**COMPOSE_ENVIRONMENT.compose_images, "cache": SERVICE_DB}}
+    )
+    with pytest.raises(ValueError, match="not the services the run prepared"):
+        prepared_sandbox_services(task, extra)
 
 
 def test_a_backend_gets_each_recorded_images_workdir(harbor_plan, harbor_run, tmp_path):

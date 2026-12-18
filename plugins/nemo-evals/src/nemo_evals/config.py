@@ -69,6 +69,26 @@ class HarborSandboxProfileConfig(BaseModel):
             "every task. Only with `backend`."
         ),
     )
+    max_helper_services: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Lets the profile run compose tasks on the backend, with at most this many compose services besides "
+            "`main` as helper containers. Unset, submit refuses every compose task "
+            "(`multi_container_not_yet_supported`): set it only for a backend that runs helper containers, to no "
+            "more than its sandboxes hold. Submit refuses a task with more before anything is built, and the "
+            "backend checks its own limit again when it creates the sandbox. Only with `backend`."
+        ),
+    )
+    max_helper_shm_mib: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Largest `shm_size`, in MiB, a compose service may ask for on the backend, checked at submit like "
+            "`max_helper_services`. Unset leaves it to the backend, which checks it when it creates the sandbox. "
+            "Only with `backend`."
+        ),
+    )
     connection: OpenSandboxClientSettings = Field(default_factory=OpenSandboxClientSettings)
     egress_allow: tuple[str, ...] = Field(
         default=(),
@@ -202,6 +222,11 @@ class HarborSandboxProfileConfig(BaseModel):
             if self.backend_options or self.platform_egress:
                 raise ValueError(
                     "backend_options and platform_egress need a backend: OpenSandbox profiles take neither"
+                )
+            if self.max_helper_services is not None or self.max_helper_shm_mib is not None:
+                raise ValueError(
+                    "max_helper_services and max_helper_shm_mib need a backend: an OpenSandbox profile bounds "
+                    "compose services with max_cpus and max_memory_mb"
                 )
             return self
 

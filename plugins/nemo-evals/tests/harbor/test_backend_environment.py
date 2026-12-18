@@ -114,6 +114,28 @@ def test_a_separate_verifier_keeps_task_toml_s_resources(make):
 
 
 @pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
+def test_the_agents_check_of_a_separate_verifier_sizes_it_as_the_verifiers_own_environment_would(make, tmp_path):
+    """The agent's environment checks the verifier's sandbox up front with this class's own sizing, not the agent's."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "task.toml").write_text(
+        f'[environment]\ndocker_image = "{IMAGE}"\n\n[verifier.environment]\ndocker_image = "{IMAGE}"\ncpus = 1\n'
+    )
+    agent = make(
+        task=EnvironmentConfig(docker_image=IMAGE, cpus=2),
+        agent_resource_overrides={"cpus": 4},
+        sandbox_resource_defaults={"cpus": 1, "memory_mb": 2048},
+    )
+
+    ((name, build),) = agent._separate_verifier_environments()
+    verifier = build()
+
+    assert name == "verifier"
+    assert isinstance(verifier, _RecordingEnvironment)
+    assert (verifier._resources().cpu, verifier._resources().memory_mib) == (1.0, 2048)
+    assert agent._resources().cpu == 4.0
+
+
+@pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
 async def test_the_gateway_ca_is_uploaded_then_trusted_by_every_later_command(make, tmp_path):
     """The CA goes as a file, never in a command's environment, which a full bundle could outgrow."""
     ca = tmp_path / "ca.crt"

@@ -166,17 +166,20 @@ By default a profile's sandboxes run on the platform's OpenSandbox server. A pro
 | `backend` | unset | The registered backend's name. Unset: the platform's OpenSandbox server |
 | `backend_options` | `{}` | The backend's own settings, passed to it as given. Only with `backend` |
 | `platform_egress` | `false` | Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`. Only with `backend`, and with no `egress_allow` or `agent_channel` hosts |
+| `max_helper_services` | unset | Lets the profile run compose tasks, with at most this many compose services besides `main`. At least `1`. Unset: submit refuses every compose task with `multi_container_not_yet_supported`. See [Compose tasks on a backend](#compose-tasks-on-a-backend). Only with `backend` |
+| `max_helper_shm_mib` | unset | Largest `shm_size`, in MiB, a compose service may ask for. Unset: left to the backend, which checks it when it creates the sandbox. Only with `backend` |
 
 - The package that registers the backend must be installed where the task Job runs Harbor: use a `dispatcher_image` that includes it.
 - A backend reads its credential from a file. Mount the Secret that holds it in a Jobs execution profile used only by task Jobs, and make that profile the only `dispatcher_profiles` entry, so other jobs don't get it. This isn't access control: anyone who can create jobs in a workspace can choose that profile. The OpenSandbox API key has the same exposure today. Use a credential that can only manage sandboxes.
 - In `backend_options`, give the file's path under an option ending in `_file` or `_path`, such as `token_file: /etc/sandbox-backend/token`. Don't put the credential itself there: run plans and Harbor's job files keep a copy of these options, so the config refuses anything that looks like a credential.
 - `connection`, `egress_verification`, `agent_setup_egress` and `gpu_types` only apply to OpenSandbox, so a backend profile refuses them.
-- A backend runs single-container tasks only. Submit refuses a compose task on a backend profile with `multi_container_not_yet_supported`.
+- A backend profile runs compose tasks only when it sets `max_helper_services`. Without it, submit refuses a compose task with `multi_container_not_yet_supported`.
 - On a backend that sets egress per sandbox, `egress_allow` and `agent_channel` work as on OpenSandbox. Agents install themselves under the sandbox's own rules: there's no setup window.
 - With agent layers on (the default), trials skip the agent install. With `agent_layers: false`, add the hosts the agent installs from to `egress_allow`, or its install fails.
 - A backend that can only apply its platform's network rules to every sandbox refuses every task unless the profile sets `platform_egress: true`. With it, `public` tasks run under the platform's rules, whatever they allow, and submit refuses `no-network` and `allowlist` tasks with `network_mode_unsupported`, since nothing would enforce them. Users see `platform rules` in the profile's NETWORK column. Don't set `platform_egress` for a backend that sets egress per sandbox: it refuses every task.
 - `nemo evals runs sandbox-profiles network` doesn't preview backend profiles yet.
 - If the backend can't make a task's working directory writable, the task fails before its sandbox is created.
+- For a task with a separate verifier, the backend checks the verifier's sandbox too before the agent's is created. If it refuses the verifier's, the trial fails with the backend's reason before the agent runs.
 - If the agent or verifier must run as a user the backend can't run as, the trial fails when that user runs its first command. For the verifier, that's after the agent has already run.
 
 ```yaml
@@ -194,6 +197,32 @@ platformConfig:
             agent_channel:
               - <api-service>.<namespace>.svc.cluster.local
 ```
+
+#### Compose tasks on a backend
+
+Set `max_helper_services` only for a backend that runs helper containers next to the main one, and no higher than its sandboxes hold. Whether a backend does is up to the backend, so profiles refuse compose tasks until you opt in. The backend checks its own limits again when it creates each sandbox; a trial it refuses fails before its sandbox exists.
+
+A compose task maps to one sandbox as follows:
+
+- `main` is the sandbox's main container. Its `environment` applies to every command in it. A backend starts `main` idle, so evals runs `main`'s `healthcheck` inside the main container after the sandbox starts, and starts the agent once it passes. A check that doesn't pass within the sandbox's ready timeout fails the trial.
+- Every other service is a helper container on the same network as `main`, reached by its service name. `depends_on` conditions set the start order: a service others wait on with `service_healthy` must pass its `healthcheck` first, and one they wait on with `service_completed_successfully` must exit 0 first.
+- Named volumes and `tmpfs` mounts become volumes the containers share, empty at start. `shm_size` is the helper's shared memory, checked against `max_helper_shm_mib`.
+- Variable values from `environment` are kept out of the run's stored config and results: the task Job holds them and fills them in when it creates the sandbox.
+- Artifacts a task collects from a helper need a backend that can reach into helpers. The helper's image needs `tar` to collect a folder, and the helper is asked to write `/tmp`, where the folder is packed.
+
+Submit refuses, with `invalid_compose_file`, what a backend can't run: a `command`, `entrypoint` or `working_dir` on `main`, `user`, `read_only`, `cap_drop` or `security_opt` on any service, and `main` and a service listening on the same port. It refuses more services than `max_helper_services`, or a larger `shm_size` than `max_helper_shm_mib`, with `resources_exceed_policy`.
+
+Submit accepts the task with a notice for what the backend decides itself:
+
+- A service's CPU and memory limits aren't applied: the backend sizes helpers.
+- A `tmpfs` mount's size limit isn't kept.
+- A service's `healthcheck` timing (`start_period`, `interval`, `retries`) isn't applied: the backend runs the check on its own schedule.
+
+Images built for a task carry labels that a remote build service may act on, for example to prepare an image for the container it runs in. Builder passes them on without reading them:
+
+- `harbor-image`, on every image: `agent` (`main`), `verifier` (a separate verifier's) or `service` (a compose service).
+- `role: helper`, on a compose service's image: it isn't a workload's main container.
+- `harbor-artifact-folders`, on the agent's and verifier's images: the folders, comma-separated, the container writes for the task's artifacts. The agent's image lists `main`'s; the verifier's lists every artifact's, since Harbor copies each artifact back into a separate verifier. A run's own `artifacts` and `trace_dir` aren't listed, because images are built before any run names them. Their folders are still asked for as writable in the agent's and verifier's sandboxes, so a backend that has to prepare a folder when it builds the image refuses such a run before any sandbox is created.
 
 ## What users see
 

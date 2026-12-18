@@ -107,6 +107,20 @@ class ResolvedHarborSandboxPolicy(BaseModel):
         exclude_if=lambda value: not value,
         description="The backend's sandboxes use their platform's network rules, from the profile.",
     )
+    max_helper_services: int | None = Field(
+        default=None,
+        ge=1,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Most compose services besides `main` a task may run on the backend; None refuses every compose task."
+        ),
+    )
+    max_helper_shm_mib: int | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Largest compose service `shm_size`, in MiB, on the backend; None leaves it to the backend.",
+    )
     connection: OpenSandboxConnection | None = Field(
         default=None, description="Where dispatchers reach the OpenSandbox server; None on a backend."
     )
@@ -160,6 +174,8 @@ class ResolvedHarborSandboxPolicy(BaseModel):
 
         if self.backend is None and (self.backend_options or self.platform_egress):
             raise ValueError("backend_options and platform_egress need a backend")
+        if self.backend is None and (self.max_helper_services is not None or self.max_helper_shm_mib is not None):
+            raise ValueError("max_helper_services and max_helper_shm_mib need a backend")
 
         # Only OpenSandbox reads a sandbox's egress back, so only an OpenSandbox plan says how it does.
         if (self.backend is None) != (self.egress_verification is not None):
