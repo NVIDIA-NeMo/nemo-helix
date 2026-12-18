@@ -6,6 +6,7 @@
 // and oidc-client-ts — and therefore Node builtins — into the vendor bundle
 // every plugin loads. The mutation comes off `host.sdk.platform` instead.
 
+import { rethrowApiError } from '@agent-hardener/api/apiError';
 import { useHelixSdk } from '@agent-hardener/api/platform';
 import { useNotify, useToast } from '@agent-hardener/host';
 import { CANCEL_JOB_DESCRIPTION, CJobCancellableStatuses, CancelConfirmationModal } from '@nemo/common';
@@ -87,7 +88,7 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
         description={CANCEL_JOB_DESCRIPTION}
         onClose={() => setIsModalOpen(false)}
         onCancel={async () => {
-          await mutateAsync({ workspace, name: jobName });
+          await rethrowApiError('Failed to cancel job', () => mutateAsync({ workspace, name: jobName }));
         }}
       />
     </>

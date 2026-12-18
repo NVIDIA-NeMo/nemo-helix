@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useHelixSdk } from '@agent-hardener/api/platform';
+import { rethrowApiError, toastApiError } from '@agent-hardener/api/apiError';
+import { endedJobFailure } from '@agent-hardener/api/jobFailure';
+import { usePolledJob } from '@agent-hardener/api/platform';
 import { ConfigDiff } from '@agent-hardener/components/ConfigDiff';
+import { JobFailureNotice } from '@agent-hardener/components/JobFailureNotice';
 import { SanityCheckReport } from '@agent-hardener/components/SanityCheckReport';
+import { NODES } from '@agent-hardener/components/swarm/swarmModel';
 import {
   cleanAttackPrompt,
   shortProbe,
@@ -20,7 +24,7 @@ import {
 import { useAgentHardenerApplyMitigation, useAgentHardenerGetManifest } from '@agent-hardener/generated/api';
 import { useNotify, useToast } from '@agent-hardener/host';
 import { ACCENT, tint } from '@agent-hardener/theme';
-import { AccordionSection, ConfirmationModal, getJobRefetchInterval } from '@nemo/common';
+import { AccordionSection, ConfirmationModal } from '@nemo/common';
 import {
   AccordionRoot,
   Badge,
@@ -50,6 +54,8 @@ interface HardenPanelProps {
   onSanityJobChange: (job: string | undefined) => void;
   composedGuardrails?: string;
   onComposedGuardrailsChange: (guardrails: string | undefined) => void;
+  // Defenders that abstained (node id -> reason), listed when no mitigations were produced.
+  notApplicable?: Record<string, string>;
 }
 
 interface DefenseGroup {
@@ -193,6 +199,7 @@ export const HardenPanel: FC<HardenPanelProps> = ({
   onSanityJobChange,
   composedGuardrails,
   onComposedGuardrailsChange,
+  notApplicable = {},
 }) => {
   const toast = useToast();
   const notify = useNotify();
@@ -209,14 +216,9 @@ export const HardenPanel: FC<HardenPanelProps> = ({
   const effectiveSanityJob = sanityJob ?? persistedJob;
   // The sanity job's status is what tells us a check died without writing a report — without it a
   // failed job leaves this panel spinning forever.
-  const { useJobsGetJob } = useHelixSdk();
-  const { data: sanityJobDetail } = useJobsGetJob(workspace, effectiveSanityJob ?? '', {
-    query: {
-      enabled: Boolean(effectiveSanityJob),
-      refetchInterval: (query) => getJobRefetchInterval(query.state.data?.status),
-    },
-  });
+  const { data: sanityJobDetail } = usePolledJob(workspace, effectiveSanityJob ?? '');
   const sanityStatus = sanityJobDetail?.status;
+  const sanityFailure = endedJobFailure(sanityJobDetail);
   const {
     report,
     isLoading: reportLoading,
@@ -253,9 +255,16 @@ export const HardenPanel: FC<HardenPanelProps> = ({
   if (defenses.length === 0 && !mitigations?.guardrails && !mitigations?.policy) {
     return (
       <Card className="p-6">
-        <Text kind="body/regular/md" className="text-subtle">
-          No mitigations were produced for this run.
-        </Text>
+        <Stack gap="density-xs">
+          <Text kind="body/regular/md" className="text-subtle">
+            No mitigations were produced for this run.
+          </Text>
+          {Object.entries(notApplicable).map(([id, reason]) => (
+            <Text key={id} kind="body/regular/sm" className="text-subtle">
+              {NODES.find((n) => n.id === id)?.title ?? id}: did not apply — {reason}
+            </Text>
+          ))}
+        </Stack>
       </Card>
     );
   }
@@ -300,8 +309,8 @@ export const HardenPanel: FC<HardenPanelProps> = ({
     }
     try {
       return await compose.mutateAsync({ mitigations, selectedDefenseIds: selectedIds });
-    } catch {
-      toast.error('Failed to compose the selected defenses.');
+    } catch (error) {
+      toastApiError(toast, 'Failed to compose the selected defenses')(error);
       return null;
     }
   };
@@ -337,25 +346,24 @@ export const HardenPanel: FC<HardenPanelProps> = ({
       });
       onSanityJobChange(job);
       toast.success('Sanity check started — replaying attacks against your selection…');
-    } catch {
-      toast.error('Failed to start the sanity check.');
+    } catch (error) {
+      toastApiError(toast, 'Failed to start the sanity check')(error);
     }
   };
 
+  // A failure rethrows with the backend's reason, which the ConfirmationModal shows.
   const applyGuardrails = async (): Promise<boolean> => {
     if (!effectiveComposedGuardrails) {
       return false;
     }
-    try {
-      await applyMitigation.mutateAsync({
+    await rethrowApiError('Failed to apply the guardrails', () =>
+      applyMitigation.mutateAsync({
         workspace,
         name: runName,
         data: { guardrails_toml: effectiveComposedGuardrails },
-      });
-      return true;
-    } catch {
-      return false;
-    }
+      })
+    );
+    return true;
   };
 
   const busy = compose.isPending || submitting;
@@ -503,12 +511,21 @@ export const HardenPanel: FC<HardenPanelProps> = ({
               </Flex>
             </>
           ) : missingReport ? (
-            <Flex align="center" gap="density-sm" className="p-4">
-              <Text kind="body/regular/md" className="text-feedback-danger">
-                The sanity check finished without producing a report — it may have failed or been
-                cancelled. Try running it again.
-              </Text>
-            </Flex>
+            <Stack gap="density-xs" className="p-4">
+              {sanityFailure && effectiveSanityJob ? (
+                <JobFailureNotice
+                  title="The sanity check did not complete"
+                  failure={sanityFailure}
+                  workspace={workspace}
+                  jobName={effectiveSanityJob}
+                />
+              ) : (
+                <Text kind="body/regular/md" className="text-feedback-danger">
+                  The sanity check finished without producing a report — it may have failed or been cancelled. Try
+                  running it again.
+                </Text>
+              )}
+            </Stack>
           ) : (
             <Flex align="center" gap="density-sm" className="p-4">
               <Spinner size="small" aria-label="Running sanity check" />

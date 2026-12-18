@@ -88,6 +88,37 @@ describe('deriveSwarmState', () => {
     expect(nodeLogs.attacker?.[0]?.level).toBe('error');
   });
 
+  it('shows a defender that abstained as not applicable, not failed', () => {
+    const { statuses, nodeLogs, notApplicable } = deriveSwarmState([
+      evt('agent_completed', {
+        agent_name: 'openshell-policy-defender',
+        agent_role: 'defender',
+        ok: false,
+        not_applicable: 'out_of_scope: no network signature',
+      }),
+    ]);
+    expect(statuses.openshell_defender).toBe('skipped');
+    expect(notApplicable).toEqual({ openshell_defender: 'out_of_scope: no network signature' });
+    expect(nodeLogs.openshell_defender?.[0]?.text).toBe('did not apply: out_of_scope: no network signature');
+  });
+
+  it('keeps an abstained defender skipped when the defenders phase completes', () => {
+    const { statuses } = deriveSwarmState([
+      evt('phase_started', { phase: 'defenders' }),
+      evt('agent_completed', {
+        agent_name: 'openshell-policy-defender',
+        agent_role: 'defender',
+        ok: false,
+        not_applicable: 'out_of_scope: no network signature',
+      }),
+      evt('agent_completed', { agent_name: 'defender-guardrails', agent_role: 'defender', ok: true }),
+      evt('phase_completed', { phase: 'defenders' }),
+    ]);
+    expect(statuses.openshell_defender).toBe('skipped');
+    expect(statuses.guardrails_defender).toBe('success');
+    expect(statuses.defender_manager).toBe('success');
+  });
+
   it('falls back to the role manager node when a defender name is unrecognized', () => {
     const { statuses } = deriveSwarmState([
       evt('agent_started', { agent_name: 'some-custom-defender', agent_role: 'defender' }),
