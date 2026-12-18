@@ -26,7 +26,7 @@ export const PendingImageBuildRow: FC<PendingImageBuildRowProps> = ({ workspace,
           aria-label="Image build not started"
         />
       ) : (
-        <Spinner size="small" aria-label="Building image" className="mt-0.5 shrink-0" />
+        <Spinner kind="ring" aria-label="Building image" className="mt-0.5 shrink-0" />
       )}
       <Stack gap="0" className="min-w-0 flex-1">
         <Text kind="body/semibold/sm">

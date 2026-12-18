@@ -76,7 +76,7 @@ export const ColumnFilterPanel = ({ defaultExpanded }: ColumnFilterPanelProps) =
       return null;
     }
     if (filter.loading) {
-      return <Spinner description="Loading filters..." size="small" />;
+      return <Spinner description="Loading filters..." kind="ring" />;
     }
     return filterMap[filter.type]?.(column, filter) ?? null;
   };
