@@ -77,7 +77,15 @@ else
 fi
 
 if [ -n "$NEMO_BIN" ]; then
-  NEMO_BIN_DIR=$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$NEMO_BIN")")
+  NEMO_REAL=$NEMO_BIN
+  while [ -L "$NEMO_REAL" ]; do
+    link=$(readlink "$NEMO_REAL")
+    case "$link" in
+      /*) NEMO_REAL=$link ;;
+      *)  NEMO_REAL="$(dirname "$NEMO_REAL")/$link" ;;
+    esac
+  done
+  NEMO_BIN_DIR=$(cd "$(dirname "$NEMO_REAL")" && pwd -P)
   NEMO_PY="$NEMO_BIN_DIR/python"
   [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
   [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
@@ -120,7 +128,7 @@ If `NHX_URL` is local (or `no-config`), run a host-wide platform scan. Three sig
 
 ```bash
 [ "$NHX_URL" = no-config ] && NHX_URL=http://localhost:8080
-LOCAL_PORT=$(python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).port or 8080)' "$NHX_URL")
+LOCAL_PORT=$("${NEMO_PY:-python3}" -c 'import sys; from urllib.parse import urlsplit; u = urlsplit(sys.argv[1]); print(u.port or (443 if u.scheme == "https" else 80))' "$NHX_URL")
 
 # 1. Ground truth: is anything listening on the configured port?
 lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN 2>/dev/null

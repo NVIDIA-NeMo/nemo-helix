@@ -102,12 +102,16 @@ class TestLoadHelixSkills:
         assert '"$NEMO_BIN" setup --auto' in normalized
         assert "--workspace default" not in normalized
         assert "write-capable retry" in normalized
+        assert "OTHER_NEMO_SERVICES" in normalized
+        assert "--cacert" in normalized
+        assert "except FileNotFoundError:" not in skill.content
 
     def test_onboarding_skills_support_global_cli_installs(self):
         skills = load_skills()
         for name in ("nemo-setup", "nemo-skill-selection", "nemo-status", "nemo-try-agent"):
             content = skills[name].content
             assert "command -v nemo" in content, f"{name} must support global CLI installs without .venv"
+            assert "os.path.realpath" not in content, f"{name} must resolve symlinks without ambient python3"
 
     def test_platform_skills_do_not_reference_retired_setup_skill_names_or_steps(self):
         stale_patterns = (

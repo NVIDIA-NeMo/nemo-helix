@@ -41,7 +41,15 @@ echo "CLI_OK ($NEMO_BIN)"
 ```bash
 # Honors NHX_BASE_URL and NHX_CURRENT_CONTEXT. Resolves to http://localhost:8080 when there is no config
 # file at the default path; the except branch covers NHX_CONFIG_FILE naming a missing file.
-NEMO_BIN_DIR=$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$NEMO_BIN")")
+NEMO_REAL=$NEMO_BIN
+while [ -L "$NEMO_REAL" ]; do
+  link=$(readlink "$NEMO_REAL")
+  case "$link" in
+    /*) NEMO_REAL=$link ;;
+    *)  NEMO_REAL="$(dirname "$NEMO_REAL")/$link" ;;
+  esac
+done
+NEMO_BIN_DIR=$(cd "$(dirname "$NEMO_REAL")" && pwd -P)
 NEMO_PY="$NEMO_BIN_DIR/python"
 [ -x "$NEMO_PY" ] || NEMO_PY="$NEMO_BIN_DIR/python3"
 [ -x "$NEMO_PY" ] || { echo "CONFIG_ERROR (could not locate Python for $NEMO_BIN)"; exit 1; }
@@ -73,7 +81,7 @@ If neither path returns `200`, report "remote platform unreachable" with the URL
 
 ```bash
 # Ground truth: anything listening on the configured port?
-LOCAL_PORT=$(python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).port or 8080)' "$NHX_URL")
+LOCAL_PORT=$("$NEMO_PY" -c 'import sys; from urllib.parse import urlsplit; u = urlsplit(sys.argv[1]); print(u.port or (443 if u.scheme == "https" else 80))' "$NHX_URL")
 lsof -iTCP:"$LOCAL_PORT" -sTCP:LISTEN >/dev/null 2>&1 || { echo "PLATFORM_DOWN (nothing on :$LOCAL_PORT)"; exit 1; }
 
 # Functional check: platform readiness endpoint answers?
