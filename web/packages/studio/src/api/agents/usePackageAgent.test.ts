@@ -12,14 +12,15 @@ const jobsUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/jobs/
 
 describe('usePackageAgent submit errors', () => {
   it('ignores a rejection from a superseded submission', async () => {
-    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const releases: (() => void)[] = [];
+    const gates = [0, 1].map(() => new Promise<void>((resolve) => releases.push(resolve)));
     const details = ['stale rejection', 'current rejection'];
     let calls = 0;
     server.use(
       http.get(jobsUrl, () => HttpResponse.json({ data: [], total: 0 })),
       http.post(jobsUrl, async () => {
         const index = calls++;
-        await gates[index].promise;
+        await gates[index];
         return HttpResponse.json({ detail: details[index] }, { status: 422 });
       })
     );
@@ -33,11 +34,11 @@ describe('usePackageAgent submit errors', () => {
     act(() => result.current.packageAgent({}));
     await waitFor(() => expect(calls).toBe(2));
 
-    gates[0].resolve();
+    releases[0]();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(result.current.submitError).toBeNull();
 
-    gates[1].resolve();
+    releases[1]();
     await waitFor(() => expect(result.current.submitError).not.toBeNull());
   });
 });
