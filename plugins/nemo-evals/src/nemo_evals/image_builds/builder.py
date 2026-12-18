@@ -111,7 +111,7 @@ async def ensure_build(
     A pending revision whose job has ended, or has none, counts as failed: Builder leaves it pending for good.
     So does one Builder refuses as another request's: the same name can mean another platform once the
     deployment's default changes. A submit that loses the race for a revision reads it again, as
-    :func:`adopt_or_build` does.
+    :func:`adopt_or_build` does, and uses it as it is while the submit that wrote it creates its job.
     """
     for attempt in range(_ADOPT_ATTEMPTS):
         newest, revision = await _newest(builder, name)
@@ -121,6 +121,13 @@ async def ensure_build(
                     name=name, revision=revision - 1, source=source, dockerfile=dockerfile, platform=platform
                 )
             except ConflictError:
+                job = newest.provenance.job.rpartition("/")[2]
+                if newest.status == "pending" and await builder.job_status(job) is None:
+                    # Within JOB_GRACE, so the submit that wrote it is creating its job, and Builder refuses this
+                    # one until then: use it rather than build the image again. If the job never appears, the
+                    # image fails when JOB_GRACE is up, as one adopt_or_build uses does.
+                    logger.info("%s-%d is waiting on another request's job; using it", name, revision - 1)
+                    return SubmitBuildResponse(job=job, images=[newest])
                 logger.info("Builder holds %s-%d for another request; submitting the next revision", name, revision - 1)
         try:
             return await builder.submit(

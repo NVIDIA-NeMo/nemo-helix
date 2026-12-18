@@ -9,13 +9,13 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import ClassVar, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_builder_plugin._perms import BuildPerms, ContainerImagePerms
 from nemo_builder_plugin.authz import scope
 from nemo_builder_plugin.backend import BackendRejectedError
 from nemo_builder_plugin.backends import load_backend
-from nemo_builder_plugin.client import AsyncBuilderClient
 from nemo_builder_plugin.completion import (
     Caller,
     CompleteRequest,
@@ -48,7 +48,7 @@ from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
-from nemo_helix_plugin.dependencies import get_nemo_client
+from nemo_helix_plugin.dependencies import RequestAuthorizer, get_nemo_client, get_request_authorizer
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import (
@@ -127,6 +127,7 @@ def _build_router() -> APIRouter:
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
         client: AsyncNemoClient = Depends(get_nemo_client),
         caller: Caller = Depends(current_caller),
+        authorize: RequestAuthorizer = Depends(get_request_authorizer),
     ) -> SubmitBuildResponse:
         """Submit a set of images to build.
 
@@ -164,13 +165,17 @@ def _build_router() -> APIRouter:
                 return False
             return True
 
-        builder_client = AsyncBuilderClient.from_client(client)
-
         async def image_readable(name: str) -> bool:
-            # Through the platform, as the caller: its policy checks the read permission and the token's scope.
+            # The policy, as Builder's own read route would ask it: the read permission, and the scopes the caller's
+            # request carried, which a call through the platform loses when no workload token is exchanged.
             try:
-                (await builder_client.get_container_image(workspace=workspace, name=name)).data()
-            except PermissionDeniedError:
+                await authorize(
+                    "GET",
+                    f"/apis/builder/v2/workspaces/{quote(workspace, safe='')}/container-images/{quote(name, safe='')}",
+                )
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
                 return False
             return True
 

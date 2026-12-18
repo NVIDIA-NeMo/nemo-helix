@@ -295,9 +295,10 @@ async def submit_build_set(
     if existing_job is not None:
         # Its push step acts for its creator, so it can complete only that person's waiting rows, and skips ready
         # ones: as when another member resubmits a build that's done or under way. A job someone else created under
-        # this name can't.
+        # this name can't. Nor did it fail a row someone else submitted: one this check failed, which the client's
+        # retry of the 409 would otherwise find no longer waiting.
         if submitter is not None and any(
-            _waiting(image) and image.created_by != existing_job.created_by for image in images
+            image.status != "ready" and image.created_by != existing_job.created_by for image in images
         ):
             await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
             raise BuildConflict(_held_by_another(plan.job_name))

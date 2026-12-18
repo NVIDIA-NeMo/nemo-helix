@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from nemo_builder_plugin import service
@@ -23,7 +23,7 @@ from nemo_builder_plugin.settle import settle
 from nemo_builder_plugin.submit import ExistingJob, JobsRefused, SubmitResult, UnreadableFilesets, UnreadableImages
 from nemo_helix_plugin.authz import CallerKind, get_path_rules
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.dependencies import get_nemo_client
+from nemo_helix_plugin.dependencies import get_nemo_client, get_request_authorizer
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError, get_entity_client
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 
@@ -40,6 +40,7 @@ def _app(
         app.include_router(spec.router, prefix=spec.prefix)
     app.dependency_overrides[get_entity_client] = lambda: entities
     app.dependency_overrides[current_caller] = lambda: caller
+    app.dependency_overrides[get_request_authorizer] = lambda: AsyncMock()
     # Every build job still running, unless a test says otherwise.
     jobs = job_status or AsyncMock(return_value=HelixJobStatus.ACTIVE)
     rows = builder or AsyncMock(update=AsyncMock(side_effect=lambda updated: updated))
@@ -542,32 +543,32 @@ class TestFilesetsAreCheckedAsTheCaller:
 
 
 class TestImagesAreCheckedAsTheCaller:
-    """Submit asks Builder's own read route, through the platform as the caller, so the policy checks the read
-    permission and the token's scope, neither of which submitting needs."""
+    """Submit asks the platform's policy whether the caller may read an image, as Builder's own read route would,
+    with the scopes the caller's request carried: submitting needs neither the read permission nor that scope."""
 
-    def _post(self, monkeypatch: pytest.MonkeyPatch, submit) -> tuple[int, str, list[httpx.Request]]:
-        requests: list[httpx.Request] = []
+    def _post(self, monkeypatch: pytest.MonkeyPatch, submit) -> tuple[int, str, list[tuple[str, str]]]:
+        asked: list[tuple[str, str]] = []
 
-        def platform(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            if request.url.path.endswith("/execution-profiles"):
-                return httpx.Response(200, json=[])
-            if request.url.path.endswith("/container-images/build-1-0"):
-                return httpx.Response(200, json=_row().model_dump(mode="json"))
-            return httpx.Response(403, json={"detail": "no"})
+        async def authorize(method: str, path: str) -> None:
+            asked.append((method, path))
+            if not path.endswith("/container-images/build-1-0"):
+                raise HTTPException(status_code=403, detail="no")
 
         monkeypatch.setattr(service, "load_backend", lambda *_args: None)
         monkeypatch.setattr(service, "submit_build_set", submit)
-        client = AsyncNemoClient(
-            base_url="http://platform.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(platform))
-        )
         app = _app(AsyncMock())
-        app.dependency_overrides[get_nemo_client] = lambda: client
+        app.dependency_overrides[get_nemo_client] = lambda: AsyncNemoClient(
+            base_url="http://platform.test",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=[]))),
+        )
+        app.dependency_overrides[get_request_authorizer] = lambda: authorize
         body = {"name": "build", "revision": 1, "build_specs": [{"source": {"fileset": "ctx"}}]}
         response = TestClient(app).post("/v2/workspaces/ws-a/builds", json=body)
-        return response.status_code, response.text, requests
+        return response.status_code, response.text, asked
 
-    def test_an_image_is_readable_only_when_the_read_route_returns_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_an_image_is_readable_only_when_the_policy_lets_the_caller_read_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         seen: dict[str, bool] = {}
 
         async def submit(*_args, image_readable, **_kwargs) -> SubmitResult:
@@ -575,13 +576,13 @@ class TestImagesAreCheckedAsTheCaller:
                 seen[name] = await image_readable(name)
             return SubmitResult(job="builder-build-1", images=[])
 
-        status, text, requests = self._post(monkeypatch, submit)
+        status, text, asked = self._post(monkeypatch, submit)
 
         assert status == 201, text
         assert seen == {"build-1-0": True, "build-1-1": False}
-        assert [r.url.path for r in requests if "/container-images/" in r.url.path] == [
-            "/apis/builder/v2/workspaces/ws-a/container-images/build-1-0",
-            "/apis/builder/v2/workspaces/ws-a/container-images/build-1-1",
+        assert asked == [
+            ("GET", "/apis/builder/v2/workspaces/ws-a/container-images/build-1-0"),
+            ("GET", "/apis/builder/v2/workspaces/ws-a/container-images/build-1-1"),
         ]
 
     def test_unreadable_images_are_a_403(self, monkeypatch: pytest.MonkeyPatch) -> None:

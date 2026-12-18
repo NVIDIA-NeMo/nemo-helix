@@ -525,6 +525,19 @@ class TestWhoseRowsAndJobs:
         assert {row.status for row in client.rows.values()} == {"failed"}
 
     @pytest.mark.asyncio
+    async def test_a_retry_of_that_refusal_is_refused_too(self) -> None:
+        """The platform client retries a 409. The first refusal failed the rows, and the job still can't be the
+        one that built them: its creator didn't submit them."""
+        client = FakeEntityClient()
+        jobs = FakeJobs(client.events)
+        jobs.user = "mallory"
+        await _submit(FakeEntityClient(), jobs, as_user="mallory")
+        with pytest.raises(BuildConflict):
+            await _submit(client, jobs)
+        with pytest.raises(BuildConflict, match="held by a job this request did not create"):
+            await _submit(client, jobs)
+
+    @pytest.mark.asyncio
     async def test_with_platform_auth_off_nobody_owns_anything(self) -> None:
         client = FakeEntityClient()
         jobs = FakeJobs(client.events)

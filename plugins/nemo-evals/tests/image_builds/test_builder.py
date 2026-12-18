@@ -61,8 +61,11 @@ class _Builder:
         job: str | None = "active",
         conflicting: frozenset[int] = frozenset(),
         appearing: frozenset[int] = frozenset(),
+        written: datetime | None = None,
     ) -> None:
         self.statuses = revisions
+        #: When every row was written; None leaves it unrecorded, as if long ago.
+        self.written = written
         self.job = job
         #: Revisions Builder holds for another request.
         self.conflicting = conflicting
@@ -74,7 +77,9 @@ class _Builder:
         revision = int(name.rsplit("-", 1)[1])
         if revision > len(self.statuses):
             return None
-        return _container_image(name, self.statuses[revision - 1])
+        image = _container_image(name, self.statuses[revision - 1])
+        image._created_at = self.written
+        return image
 
     async def job_status(self, job: str) -> str | None:
         return self.job
@@ -140,6 +145,19 @@ async def test_ensure_build_reads_again_after_losing_the_race_for_a_revision() -
     submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
 
     assert builder.submitted == [1, 1]
+    assert submitted.job == "builder-harbor-env-0123456789ab-1"
+
+
+async def test_ensure_build_uses_a_revision_whose_job_has_not_appeared_yet() -> None:
+    """Another member's submit wrote it moments ago and is creating its job, so Builder refuses this one: a build of
+    the next revision would build the same image twice. If the job never appears, the image fails once JOB_GRACE is
+    up, as one :func:`adopt_or_build` uses does."""
+    builder = _Builder(["pending"], job=None, conflicting=frozenset({1}), written=datetime.now(timezone.utc))
+
+    submitted = await ensure_build(builder, name="harbor-env-0123456789ab", source=_SOURCE, dockerfile="Dockerfile")
+
+    assert builder.submitted == [1]
+    assert [image.name for image in submitted.images] == ["harbor-env-0123456789ab-1"]
     assert submitted.job == "builder-harbor-env-0123456789ab-1"
 
 
