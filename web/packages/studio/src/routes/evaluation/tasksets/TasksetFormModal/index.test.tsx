@@ -92,7 +92,7 @@ describe('TasksetFormModal', () => {
     await userEvent.click(screen.getByRole('combobox', { name: 'Tasks' }));
 
     expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+    expect(screen.getAllByText('Loading tasks…')).not.toHaveLength(0);
   });
 
   it('offers a retry when the tasks fail to load', async () => {

@@ -143,6 +143,17 @@ describe('FilesetPicker', () => {
     expect(input).toHaveValue('');
   });
 
+  it('names what is loading while the filesets load', async () => {
+    vi.mocked(filesListFilesets).mockReturnValue(new Promise(() => {}));
+    const { input } = renderPicker({ noun: { one: 'dataset', many: 'datasets' } });
+
+    await userEvent.click(input);
+
+    expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getAllByText('Loading datasets…')).not.toHaveLength(0);
+    expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
+  });
+
   it('says when the workspace has no filesets of this purpose', async () => {
     vi.mocked(filesListFilesets).mockResolvedValue(listResponse([]));
     const { input } = renderPicker();
