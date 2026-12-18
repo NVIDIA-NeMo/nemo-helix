@@ -503,23 +503,34 @@ you lower it. Only Kubernetes and Volcano executors apply `ephemeral-storage`.
 ### Pre-warm the image before a large run
 
 On Kubernetes, a colocated Gym job pod cannot start until its node has pulled `nhx-gym-tasks`. A node
-that has never run Gym pays the full pull on its first job: about 100 seconds in internal testing,
-against seconds on a node with the image cached. A large run that fans out across fresh nodes pays it
-on every node. Sandboxed runs use `nhx-tasks` and `nhx-gym-host`, not this image.
+that has never run Gym pays the full pull on its first job: about 100 seconds on a cold node, against
+seconds when the image is cached. A large run that fans out across fresh nodes pays it on every node.
+Sandboxed runs use `nhx-tasks` and `nhx-gym-host`, not this image.
 
-To pay the cost before the run, pull the image onto every node that can run Gym jobs.
+To pay the cost before the run, pull the images onto every node that can run Gym jobs.
 
-1. Resolve the image. It is `evals.gym_tasks_image` when set, and otherwise
-   `<platform.image_registry>/nhx-gym-tasks:<platform.image_tag>`. With the Helm defaults that is
-   `nvcr.io/nvidia/nemo-helix/nhx-gym-tasks:<chart appVersion>`.
-2. Start a DaemonSet in the release namespace. Copy the job profile's (`cpu/gym` by default)
-   `node_selector`, `affinity`, `tolerations`, and `pod_security_context` into the corresponding pod
-   fields so the DaemonSet can run wherever Gym jobs can. Include both `platform.image_pull_secrets` and the
-   profile's `image_pull_secrets`. This example uses no placement constraints or custom run identity,
-   matching the chart defaults, and uses the installation guide's `nvcrimagepullsecret`.
+1. Resolve the images. The job image is `evals.gym_tasks_image` when set, and otherwise
+   `<platform.image_registry>/nhx-gym-tasks:<platform.image_tag>`. The job pod also pulls the launcher
+   image, which the chart sets to `nvcr.io/nvidia/nemo-helix/nhx-api:<chart appVersion>`. With the Helm
+   defaults, both tags are the chart's app version, shown as `APP VERSION` by
+   `helm list -n "$NHX_NAMESPACE"`.
+2. Start a DaemonSet in the release namespace (`NHX_NAMESPACE` from the
+   [install guide](/documentation/kubernetes-deployment/setup/helm/install)). The example uses the chart
+   defaults. For a customized job profile (`cpu/gym` by default), copy its settings into the pod spec:
+
+   | Job profile field | DaemonSet pod field |
+   |---|---|
+   | `node_selector`, `affinity`, `tolerations` | `nodeSelector`, `affinity`, `tolerations` |
+   | `pod_security_context` | `securityContext` |
+   | `service_account_name` | `serviceAccountName` |
+   | `platform.image_pull_secrets` and the profile's `image_pull_secrets` | `imagePullSecrets` |
+
+   Without a `nodeSelector` the DaemonSet caches the image on every schedulable node, including nodes
+   that never run Gym.
 
    ```bash
    export GYM_TASKS_IMAGE="nvcr.io/nvidia/nemo-helix/nhx-gym-tasks:<tag>"
+   export LAUNCHER_IMAGE="nvcr.io/nvidia/nemo-helix/nhx-api:<tag>"
 
    cat <<EOF | kubectl apply -n "$NHX_NAMESPACE" -f -
    apiVersion: apps/v1
@@ -537,23 +548,20 @@ To pay the cost before the run, pull the image onto every node that can run Gym 
        spec:
          imagePullSecrets:
            - name: nvcrimagepullsecret
-         securityContext:
-           seccompProfile:
-             type: RuntimeDefault
+         initContainers:
+           - name: launcher
+             image: $LAUNCHER_IMAGE
+             command: ["python", "-c", "pass"]
          containers:
            - name: prewarm
              image: $GYM_TASKS_IMAGE
              command: ["/app/.venv/bin/python", "-c", "import signal; signal.pause()"]
-             securityContext:
-               allowPrivilegeEscalation: false
-               capabilities:
-                 drop: [ALL]
              resources:
                requests: {cpu: 10m, memory: 32Mi}
    EOF
    ```
 
-3. Wait for every pod to become ready. A pod is ready only after its node has pulled the image:
+3. Wait for every pod to become ready. A pod is ready only after its node has pulled both images:
 
    ```bash
    kubectl -n "$NHX_NAMESPACE" rollout status ds/nhx-gym-tasks-prewarm --timeout=15m
