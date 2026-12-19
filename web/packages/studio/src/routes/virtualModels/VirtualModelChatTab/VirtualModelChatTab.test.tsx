@@ -1,8 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { getVirtualModelHandler } from '@studio/mocks/handlers/virtualModels';
+import { server } from '@studio/mocks/node';
 import { VirtualModelChatTab } from '@studio/routes/virtualModels/VirtualModelChatTab';
 import { fireEvent, render, screen } from '@studio/tests/util/render';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 
 const modelChatSpy = vi.fn();
 
@@ -93,5 +98,54 @@ describe('VirtualModelChatTab', () => {
         promptData: { inference_params: { temperature: 0.4, max_tokens: 4096 } },
       })
     );
+  });
+
+  it("offers the default model's reasoning controls and sends the picked one", async () => {
+    server.use(
+      getVirtualModelHandler({ default_model_entity: 'nvidia/llama-70b' }),
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/nvidia/models/llama-70b`, () =>
+        HttpResponse.json({
+          workspace: 'nvidia',
+          name: 'llama-70b',
+          metadata: { reasoning: { effort_levels: ['low', 'high'] } },
+        })
+      )
+    );
+    render(<VirtualModelChatTab />);
+    await openParams();
+
+    await userEvent.click(await screen.findByRole('combobox', { name: /Reasoning/ }));
+    await userEvent.click(await screen.findByRole('option', { name: 'high' }));
+
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { effort: 'high' } })
+    );
+  });
+
+  it('offers only the reasoning efforts every model the VirtualModel routes to accepts', async () => {
+    const efforts: Record<string, string[]> = {
+      'llama-70b': ['low', 'medium', 'high'],
+      nano: ['low', 'high'],
+    };
+    server.use(
+      getVirtualModelHandler({
+        default_model_entity: 'nvidia/llama-70b',
+        models: [{ model: 'nvidia/nano' }],
+      }),
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/nvidia/models/:name`, ({ params }) =>
+        HttpResponse.json({
+          workspace: 'nvidia',
+          name: params.name,
+          metadata: { reasoning: { effort_levels: efforts[params.name as string] } },
+        })
+      )
+    );
+    render(<VirtualModelChatTab />);
+    await openParams();
+
+    await userEvent.click(await screen.findByRole('combobox', { name: /Reasoning/ }));
+
+    expect(await screen.findByRole('option', { name: 'high' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'medium' })).not.toBeInTheDocument();
   });
 });

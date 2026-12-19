@@ -24,6 +24,7 @@ interface ModelChatProps extends Pick<
   | 'workspace'
   | 'baseURL'
   | 'promptData'
+  | 'reasoning'
   | 'tools'
   | 'extraHeaders'
   | 'assistantName'

@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { WorkspaceModelSelectProps } from '@nemo/common/src/components/ModelSelectV2';
-import type { InferenceParams, PromptData } from '@nemo/sdk/generated/platform/schema';
+import type { InferenceParams, ModelEntity, PromptData } from '@nemo/sdk/generated/platform/schema';
 import {
   CHAT_INFERENCE_PARAM_FIELDS,
   CHAT_INFERENCE_PARAM_METADATA,
 } from '@studio/components/chat/params';
 import { ModelChatPanel } from '@studio/components/ModelChatPanel';
+import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { server } from '@studio/mocks/node';
 import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 
 // Capture the props that ModelChat receives so we can assert on workspace/model
@@ -33,6 +36,12 @@ vi.mock('@nemo/common/src/components/ModelSelectV2', () => ({
     modelSelectSpy(props);
     return <div data-testid="mock-model-select" />;
   },
+}));
+
+const modelEntityMock = vi.hoisted(() => vi.fn<() => ModelEntity | undefined>());
+
+vi.mock('@nemo/common/src/api/models/useModelEntity', () => ({
+  useModelEntity: modelEntityMock,
 }));
 
 const panelState = (id: number, modelURN: string | null, overrides = {}) => ({
@@ -263,5 +272,152 @@ describe('ModelChatPanel — inference params', () => {
     expect(lastChatPropsFor('model-1').promptData).toEqual({
       inference_params: { temperature: 0.7, max_tokens: 512 },
     });
+  });
+});
+
+describe('ModelChatPanel — max tokens', () => {
+  const withOutputLimit = (max_output_tokens: number) =>
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { max_output_tokens },
+    } as ModelEntity);
+
+  beforeEach(() => {
+    modelChatSpy.mockClear();
+    modelSelectSpy.mockClear();
+  });
+
+  afterEach(() => {
+    modelEntityMock.mockReset();
+  });
+
+  it("caps Max Tokens at the model's output limit", () => {
+    withOutputLimit(32768);
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsFieldMetadata?.max_tokens?.max).toBe(32768);
+  });
+
+  it("keeps chat's usual ceiling for a model that reports only a context window", () => {
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { context_length: 1048576 },
+    } as ModelEntity);
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsFieldMetadata?.max_tokens?.max).toBe(
+      CHAT_INFERENCE_PARAM_METADATA.max_tokens.max
+    );
+  });
+
+  it('sends a value chosen above a smaller model limit at that limit', () => {
+    withOutputLimit(32768);
+    renderPanel('nvidia/llama-70b');
+    act(() => lastSelectProps().onInferenceParamsChange?.({ temperature: 0.7, max_tokens: 32768 }));
+
+    withOutputLimit(8192);
+    act(() => lastSelectProps().onInferenceParamsChange?.({ temperature: 0.5 }));
+
+    expect(lastSelectProps().inferenceParams?.max_tokens).toBe(8192);
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        promptData: { inference_params: { temperature: 0.5, max_tokens: 8192 } },
+      })
+    );
+  });
+});
+
+describe('ModelChatPanel — reasoning', () => {
+  const reasoningControls = { effort_levels: ['low', 'high'] };
+
+  const serveReasoning = (reasoning: NonNullable<ModelEntity['metadata']>['reasoning']) => {
+    const entity = {
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { reasoning },
+    } as ModelEntity;
+    modelEntityMock.mockReturnValue(entity);
+    server.use(
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models/:name`, () =>
+        HttpResponse.json(entity)
+      )
+    );
+  };
+
+  const reasoningLoaded = () =>
+    waitFor(() => expect(lastSelectProps().paramsReasoning?.controls).toBeDefined());
+
+  beforeEach(() => {
+    modelChatSpy.mockClear();
+    modelSelectSpy.mockClear();
+    serveReasoning(reasoningControls);
+  });
+
+  afterEach(() => {
+    modelEntityMock.mockReset();
+  });
+
+  it("offers the selected model's reasoning controls in the params menu", async () => {
+    renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
+
+    expect(lastSelectProps().paramsReasoning).toEqual(
+      expect.objectContaining({ controls: reasoningControls, value: undefined })
+    );
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: undefined })
+    );
+  });
+
+  it('sends the picked reasoning setting with the next chat request', () => {
+    renderPanel('nvidia/llama-70b');
+
+    act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
+
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ effort: 'high' });
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { effort: 'high' } })
+    );
+  });
+
+  it('keeps the reasoning budget below Max Tokens in the input and the request', async () => {
+    serveReasoning({ thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 32768 } });
+    renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
+
+    expect(lastSelectProps().paramsReasoning?.controls?.budget?.maximum).toBe(511);
+
+    act(() => lastSelectProps().paramsReasoning?.onChange({ enabled: true, max_tokens: 2048 }));
+
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ enabled: true, max_tokens: 511 });
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { enabled: true, max_tokens: 511 } })
+    );
+  });
+
+  it('drops the reasoning setting when the panel switches models', () => {
+    const panel = (modelURN: string) => (
+      <TestProviders>
+        <MemoryRouter>
+          <ModelChatPanel
+            panel={panelState(0, modelURN)}
+            fallbackWorkspace="route-workspace"
+            onToggle={vi.fn()}
+            onRemove={vi.fn()}
+            onModelChange={vi.fn()}
+          />
+        </MemoryRouter>
+      </TestProviders>
+    );
+    const { rerender } = render(panel('nvidia/llama-70b'));
+    act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
+
+    rerender(panel('nvidia/other-model'));
+
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'other-model', reasoning: undefined })
+    );
   });
 });

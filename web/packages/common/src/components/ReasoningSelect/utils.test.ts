@@ -1,7 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { clampBudget, reasoningOptions } from '@nemo/common/src/components/ReasoningSelect/utils';
+import {
+  budgetBelowMaxTokens,
+  capReasoningBudget,
+  clampBudget,
+  reasoningOptions,
+  sharedReasoningControls,
+} from '@nemo/common/src/components/ReasoningSelect/utils';
 
 const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
   reasoningOptions(controls).map((option) => option.label);
@@ -55,5 +61,122 @@ describe('clampBudget', () => {
     expect(clampBudget(9000, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
       4096
     );
+  });
+});
+
+describe('budgetBelowMaxTokens', () => {
+  it('lowers the budget maximum below max_tokens', () => {
+    expect(
+      budgetBelowMaxTokens({ budget: { field: 'b', minimum: 1, maximum: 8192 } }, 512)?.budget
+    ).toEqual({ field: 'b', minimum: 1, maximum: 511 });
+  });
+
+  it('keeps a budget maximum already below max_tokens', () => {
+    expect(budgetBelowMaxTokens({ budget: { field: 'b', maximum: 256 } }, 512)?.budget).toEqual({
+      field: 'b',
+      maximum: 256,
+    });
+  });
+
+  it('leaves controls without a budget unchanged', () => {
+    const controls = { effort_levels: ['low'] };
+    expect(budgetBelowMaxTokens(controls, 512)).toBe(controls);
+  });
+
+  it("drops the budget when max_tokens leaves no room above the model's minimum", () => {
+    expect(
+      budgetBelowMaxTokens(
+        { effort_levels: ['low'], budget: { field: 'thinking_budget', minimum: 1024 } },
+        512
+      )
+    ).toEqual({ effort_levels: ['low'] });
+  });
+});
+
+describe('capReasoningBudget', () => {
+  it('lowers a budget at or above max_tokens', () => {
+    expect(capReasoningBudget({ effort: 'low', max_tokens: 512 }, 512)).toEqual({
+      effort: 'low',
+      max_tokens: 511,
+    });
+  });
+
+  it('keeps a budget below max_tokens', () => {
+    const setting = { max_tokens: 100 };
+    expect(capReasoningBudget(setting, 512)).toBe(setting);
+  });
+
+  it("drops the budget rather than lower it under the model's minimum", () => {
+    expect(capReasoningBudget({ enabled: true, max_tokens: 2048 }, 512, 1024)).toEqual({
+      enabled: true,
+    });
+  });
+});
+
+describe('sharedReasoningControls', () => {
+  it("returns one model's controls unchanged", () => {
+    const controls = { effort_levels: ['low'] };
+    expect(sharedReasoningControls([controls])).toBe(controls);
+  });
+
+  it("is unknown when any model's controls are unknown", () => {
+    expect(sharedReasoningControls([{ effort_levels: ['low'] }, undefined])).toBeUndefined();
+  });
+
+  it('offers only the choices every model accepts', () => {
+    const shared = sharedReasoningControls([
+      { effort_levels: ['none', 'low', 'high'], thinking_toggle: 'enable_thinking' },
+      { effort_levels: ['low', 'medium'] },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'low']);
+  });
+
+  it('keeps On and Off when every model can switch reasoning', () => {
+    const shared = sharedReasoningControls([
+      { thinking_toggle: 'enable_thinking' },
+      { system_prompt_switch: { on: '/think', off: '/no_think' } },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'Off', 'On']);
+  });
+
+  it('narrows the budget to the range every model accepts', () => {
+    expect(
+      sharedReasoningControls([
+        { budget: { field: 'reasoning_budget', minimum: 1, maximum: 32768 } },
+        { budget: { field: 'thinking_budget', minimum: 1024, maximum: 8192 } },
+      ])?.budget
+    ).toEqual({ field: 'reasoning_budget', minimum: 1024, maximum: 8192 });
+  });
+
+  it('offers an effort one model lists as a level and another as a flag', () => {
+    const shared = sharedReasoningControls([
+      { effort_levels: ['low', 'medium', 'high'] },
+      { effort_flags: { low: 'low_effort', high: null } },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'low', 'high']);
+  });
+
+  it('offers no Off when any model always reasons', () => {
+    const shared = sharedReasoningControls([
+      { always_on: true, upstream_validates: true },
+      { upstream_validates: true },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default']);
+  });
+
+  it('drops the budget when the models share no budget range', () => {
+    expect(
+      sharedReasoningControls([
+        { budget: { field: 'b', maximum: 512 } },
+        { budget: { field: 'b', minimum: 1024 } },
+      ])?.budget
+    ).toBeUndefined();
+  });
+
+  it('drops the budget unless every model has one', () => {
+    expect(
+      sharedReasoningControls([{ budget: { field: 'b', maximum: 8192 } }, { effort_levels: [] }])
+        ?.budget
+    ).toBeUndefined();
   });
 });

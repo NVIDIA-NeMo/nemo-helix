@@ -22,6 +22,7 @@ import { guardrailsHandlers } from '@studio/mocks/handlers/guardrails';
 import { insightsHandlers } from '@studio/mocks/handlers/insights';
 import { modelsHandlers } from '@studio/mocks/handlers/models';
 import { secretsHandlers } from '@studio/mocks/handlers/secrets';
+import { virtualModelsHandlers } from '@studio/mocks/handlers/virtualModels';
 import { workspacesHandlers } from '@studio/mocks/handlers/workspaces';
 import {
   mockEvaluationSessionsPage,
@@ -786,6 +787,7 @@ export const handlers = [
   ...deploymentsHandlers,
   ...evaluatorHandlers,
   ...modelsHandlers,
+  ...virtualModelsHandlers,
   ...secretsHandlers,
   ...filesetsHandlers,
   ...guardrailsHandlers,

@@ -250,21 +250,28 @@ export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
 export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
-export const MAX_MODEL_MAX_TOKENS = 65536;
+/** Max Tokens ceiling for a model that reports no output limit. */
+export const DEFAULT_MAX_TOKENS_CEILING = 32768;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
 export const DEFAULT_MODEL_TOP_P = 0.95;
 
-export const defaultMaxTokens = (maxOutputTokens?: number): number =>
-  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxOutputTokens ?? DEFAULT_MODEL_MAX_TOKENS);
+export const defaultMaxTokens = (maxTokensLimit?: number): number =>
+  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxTokensLimit ?? DEFAULT_MODEL_MAX_TOKENS);
 
-export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
+/** The max_tokens a role sends: its chosen value or the default, kept within the model's output limit. */
+export const roleMaxTokens = (chosen: number | undefined, maxTokensLimit?: number): number => {
+  const maxTokens = chosen ?? defaultMaxTokens(maxTokensLimit);
+  return Math.min(maxTokens, maxTokensLimit ?? maxTokens);
+};
+
+export const anonymizerParamMetadata = (maxTokensLimit?: number) => ({
   temperature: { default: DEFAULT_MODEL_TEMPERATURE },
   top_p: { default: DEFAULT_MODEL_TOP_P },
   max_tokens: {
-    default: defaultMaxTokens(maxOutputTokens),
-    max: maxOutputTokens ?? MAX_MODEL_MAX_TOKENS,
+    default: defaultMaxTokens(maxTokensLimit),
+    max: maxTokensLimit ?? DEFAULT_MAX_TOKENS_CEILING,
   },
 });
 

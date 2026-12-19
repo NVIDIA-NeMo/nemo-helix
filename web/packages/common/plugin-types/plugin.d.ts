@@ -435,6 +435,22 @@ interface MessageContentProps {
   markdownTableOptions?: MarkdownTableOptions;
   renderAsMarkdown?: boolean;
 }
+//#endregion
+//#region src/components/ReasoningSelect/types.d.ts
+/** The inference gateway's unified `reasoning` request field. */
+interface ReasoningSetting {
+  enabled?: boolean;
+  effort?: string;
+  max_tokens?: number;
+}
+interface ReasoningSelectProps {
+  /** The selected model's reasoning controls; absent when the model has none known. */
+  controls?: ModelReasoning;
+  loading?: boolean;
+  value?: ReasoningSetting;
+  onChange: (value: ReasoningSetting | undefined) => void;
+  disabled?: boolean;
+}
 declare namespace shared_d_exports {
   export { AllModels, ChatModel, ComparisonFilter, CompoundFilter, ErrorObject, FunctionDefinition, FunctionParameters, Metadata, Reasoning, ReasoningEffort, ResponseFormatJSONObject, ResponseFormatJSONSchema, ResponseFormatText, ResponsesModel };
 }
@@ -679,6 +695,8 @@ interface AssistantChatProps {
    * Optional prompt data used for system prompt and inference parameter defaults.
    */
   promptData?: PromptData;
+  /** The inference gateway's reasoning setting, sent with every request when set. */
+  reasoning?: ReasoningSetting;
   /**
    * Optional OpenAI-compatible tools for the request.
    */
@@ -10864,22 +10882,6 @@ interface InferenceParametersProps {
   fieldMetadata?: Partial<Record<InferenceParameterField, Partial<FieldMetadata>>>;
   /** The fields to show, for callers whose request only carries some of them. Defaults to all. */
   fields?: readonly InferenceParameterField[];
-}
-//#endregion
-//#region src/components/ReasoningSelect/types.d.ts
-/** The inference gateway's unified `reasoning` request field. */
-interface ReasoningSetting {
-  enabled?: boolean;
-  effort?: string;
-  max_tokens?: number;
-}
-interface ReasoningSelectProps {
-  /** The selected model's reasoning controls; absent when the model has none known. */
-  controls?: ModelReasoning;
-  loading?: boolean;
-  value?: ReasoningSetting;
-  onChange: (value: ReasoningSetting | undefined) => void;
-  disabled?: boolean;
 }
 //#endregion
 //#region src/components/ModelSelectV2/types.d.ts
