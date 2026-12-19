@@ -287,10 +287,19 @@ export const useFeedback = (sessionId: string | null) => {
       const filter = encodeURIComponent(
         JSON.stringify({ session_id: sessionId, kind: 'feedback' })
       );
-      const page = await request<{ data: { value: string; span_id?: string }[] }>(
-        `${annotationsPath(workspaceId)}?filter=${filter}&sort=-created_at&page_size=100`
-      );
-      return page.data.find((row) => !row.span_id)?.value ?? null;
+      // Newest first, a page at a time, until the conversation's own review turns up: a session with
+      // many span thumbs can fill the first page.
+      for (let page = 1; ; page += 1) {
+        const { data, pagination } = await request<{
+          data: { value: string; span_id?: string }[];
+          pagination?: { total_pages: number } | null;
+        }>(
+          `${annotationsPath(workspaceId)}?filter=${filter}&sort=-created_at&page=${page}&page_size=100`
+        );
+        const review = data.find((row) => !row.span_id);
+        if (review) return review.value;
+        if (!data.length || page >= (pagination?.total_pages ?? 1)) return null;
+      }
     },
     enabled: !!sessionId,
   });
