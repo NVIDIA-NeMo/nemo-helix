@@ -52,7 +52,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S, PINNED_GYM_REVISION
+from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
@@ -350,9 +350,15 @@ def resolve_sandbox_plan(
         bundle = SandboxAgentBundle.model_validate(host_provider_options["agent_bundle"])
         host_provider_options["agent_bundle"] = bundle.model_dump(mode="json")
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER:
-        # Readiness refuses a host that reports another Gym, so a stale runtime image cannot accept replies
-        # this runner would reject. Set unconditionally: a provider option must not opt out of the contract.
-        host_provider_options["required_gym_revision"] = PINNED_GYM_REVISION
+        # The Helix wheel can still install nemo-sandboxed-gym 0.2.0, which predates revision checks.
+        revision = getattr(gym_host_models, "PINNED_GYM_REVISION", None)
+        if not revision:
+            raise SandboxUnavailableError(
+                "OpenSandbox requires Gym revision checks. Upgrade nemo-sandboxed-gym to a release "
+                "that supports required_gym_revision."
+            )
+        # A provider option must not opt out of the readiness check.
+        host_provider_options["required_gym_revision"] = revision
         try:
             host_disk_request_gib(resources, host_provider_options.get("create") or {})
         except ValueError as exc:
@@ -597,7 +603,7 @@ def serve_config(
 
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
-        chunk_deadline_s = float(DEFAULT_HOST_TTL_S)
+        chunk_deadline_s = float(gym_host_models.DEFAULT_HOST_TTL_S)
     else:
         chunk_deadline_s = target.collection_timeout_s + _HOST_DEADLINE_GRACE_S
 

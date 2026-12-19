@@ -320,6 +320,16 @@ def test_opensandbox_hosts_must_report_the_pinned_gym_revision() -> None:
     assert "required_gym_revision" not in docker.host_provider_options
 
 
+def test_only_opensandbox_requires_revision_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The published nemo-sandboxed-gym 0.2.0 has no PINNED_GYM_REVISION.
+    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
+
+    assert resolve_sandbox_plan(capable_config(sandboxed_gym_default=False), target()) is None
+    assert capable_plan(sandbox_host_provider="docker").host_provider == "docker"
+    with pytest.raises(SandboxUnavailableError, match="Upgrade nemo-sandboxed-gym"):
+        capable_plan(sandbox_host_provider_options={"required_gym_revision": "unverified"})
+
+
 def test_sandbox_server_protocol_does_not_change_the_docker_host_provider() -> None:
     plan = resolve_sandbox_plan(
         capable_config(

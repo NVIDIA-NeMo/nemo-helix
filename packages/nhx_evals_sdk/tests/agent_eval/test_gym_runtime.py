@@ -26,6 +26,7 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import psutil
@@ -1391,20 +1392,9 @@ async def test_terminate_still_interrupts_gym_when_process_inspection_is_denied(
 
 
 @pytest.mark.asyncio
-async def test_terminate_returns_when_an_uninspected_component_holds_stdout(monkeypatch, caplog) -> None:
-    # Without process inspection the component in its own session survives the kill and keeps the pipe
-    # open, and asyncio's wait() resolves only at pipe EOF. Teardown must still return.
-    class DeniedProcess:
-        def __init__(self, pid: int) -> None:
-            self.pid = pid
-
-        def children(self) -> list[Any]:
-            raise PermissionError(1, "Operation not permitted")
-
-    denied = SimpleNamespace(
-        Process=DeniedProcess, NoSuchProcess=psutil.NoSuchProcess, Error=psutil.Error, pid_exists=psutil.pid_exists
-    )
-    monkeypatch.setattr(gym_process, "psutil", denied)
+async def test_terminate_returns_when_an_uninspected_component_holds_stdout(monkeypatch) -> None:
+    # The uninspected component runs in its own session and inherits the supervisor's stdout.
+    monkeypatch.setattr(gym_process, "_component_groups", lambda pid: [])
     monkeypatch.setattr(gym_process, "KILL_WAIT_S", 0.2)
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -1419,14 +1409,36 @@ async def test_terminate_returns_when_an_uninspected_component_holds_stdout(monk
     assert proc.stdout is not None
     component = int(await asyncio.wait_for(proc.stdout.readline(), timeout=5))
     try:
-        with caplog.at_level(logging.WARNING):
-            await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.1), timeout=3)
+        await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.1), timeout=3)
         assert proc.returncode == -signal.SIGKILL
-        assert "output pipe is still held open" in caplog.text
+        # Whether wait() also waits for EOF depends on the Python patch version.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(proc.stdout.read(1), timeout=0.1)
     finally:
         with suppress(ProcessLookupError):
             os.killpg(component, signal.SIGKILL)
-        await proc.wait()
+        if proc.returncode is None:
+            proc.kill()
+        await asyncio.wait_for(proc.communicate(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_terminate_warns_when_wait_stalls_after_sigkill(monkeypatch, caplog) -> None:
+    # Model older asyncio versions where a pipe held by a grandchild can keep wait() pending.
+    async def stuck_wait() -> int:
+        return await asyncio.Future()
+
+    proc = Mock(spec=asyncio.subprocess.Process, pid=123, returncode=None, wait=stuck_wait)
+    signals = []
+    monkeypatch.setattr(gym_process, "os", SimpleNamespace(getpgid=lambda pid: pid))
+    monkeypatch.setattr(gym_process, "_component_groups", lambda pid: [])
+    monkeypatch.setattr(gym_process, "_signal_group", lambda pgid, sig: signals.append(sig))
+    monkeypatch.setattr(gym_process, "KILL_WAIT_S", 0.01)
+
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(gym_process.terminate(proc, grace_s=0.01), timeout=3)
+    assert signals == [signal.SIGINT, signal.SIGKILL]
+    assert "output pipe is still held open" in caplog.text
 
 
 @pytest.mark.asyncio

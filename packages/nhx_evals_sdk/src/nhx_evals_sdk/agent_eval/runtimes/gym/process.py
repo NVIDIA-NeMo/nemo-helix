@@ -32,8 +32,7 @@ _GYM_CLI = "gym"
 #: Bound on `gym env validate`. It merges config without starting anything and returns in about a
 #: second; this only exists so a wedged invocation cannot stall the run before it begins.
 VALIDATE_TIMEOUT_S = 120.0
-#: How long teardown waits after SIGKILL. The kill is immediate; the wait covers pipe EOF, which a leaked
-#: grandchild can withhold, and log draining is bounded separately.
+#: Bound the wait after SIGKILL. Older asyncio versions can wait for pipe EOF as well as process exit.
 KILL_WAIT_S = 5.0
 #: Where Gym's Hydra run directories are redirected, relative to the run's work dir.
 #: Token-count keys read to decide whether a model was called at all. Both vocabularies, because
@@ -248,8 +247,8 @@ async def terminate(proc: asyncio.subprocess.Process, *, grace_s: float = 30.0) 
             if component.is_running() or not psutil.pid_exists(component.pid):
                 _signal_group(component.pid, signal.SIGKILL)
         _signal_group(pgid, signal.SIGKILL)
-        # asyncio's wait() resolves only once every pipe closes. A survivor outside the killed groups
-        # (Ray's detached gcs_server, or a component we could not inspect) can hold stdout forever.
+        # A detached component can keep stdout open indefinitely. Newer asyncio versions return
+        # on process exit, so drain_pumps also bounds the wait for EOF independently.
         try:
             await asyncio.wait_for(proc.wait(), timeout=KILL_WAIT_S)
         except asyncio.TimeoutError:
