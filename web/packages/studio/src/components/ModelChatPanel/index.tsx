@@ -6,20 +6,20 @@ import {
   WorkspaceModelSelect,
   type ModelSelection,
 } from '@nemo/common/src/components/ModelSelectV2';
-import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
-import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import {
-  hasModelProvider,
-  modelOutputTokenLimit,
-  toInferenceModelName,
-  UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT,
-} from '@nemo/common/src/utils/models';
+  budgetBelowMaxTokens,
+  capReasoningBudget,
+  type ReasoningSetting,
+} from '@nemo/common/src/components/ReasoningSelect';
+import { getPartsFromReference } from '@nemo/common/src/namedEntity';
+import { hasModelProvider, toInferenceModelName } from '@nemo/common/src/utils/models';
 import { Collapse, Trash } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import {
   capMaxTokens,
   CHAT_INFERENCE_PARAM_FIELDS,
+  chatMaxTokensLimit,
   chatParamMetadataForModel,
   DEFAULT_CHAT_INFERENCE_PARAMS,
   mergeChatParams,
@@ -94,14 +94,20 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
   const modelWorkspace = parts?.workspace || fallbackWorkspace;
 
   const modelEntity = useModelEntity(panel.modelURN);
-  const outputTokenLimit = modelOutputTokenLimit(modelEntity) ?? UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT;
-  const paramMetadata = useMemo(
-    () => chatParamMetadataForModel(outputTokenLimit),
-    [outputTokenLimit]
-  );
+  const maxTokensLimit = chatMaxTokensLimit(modelEntity?.metadata?.max_output_tokens);
+  const paramMetadata = useMemo(() => chatParamMetadataForModel(maxTokensLimit), [maxTokensLimit]);
   const cappedParams = useMemo(
-    () => capMaxTokens(inferenceParams, outputTokenLimit),
-    [inferenceParams, outputTokenLimit]
+    () => capMaxTokens(inferenceParams, maxTokensLimit),
+    [inferenceParams, maxTokensLimit]
+  );
+  const maxTokens = cappedParams.max_tokens ?? paramMetadata.max_tokens.default;
+  const reasoningControls = useMemo(
+    () => budgetBelowMaxTokens(modelEntity?.metadata?.reasoning, maxTokens),
+    [modelEntity?.metadata?.reasoning, maxTokens]
+  );
+  const sentReasoning = useMemo(
+    () => capReasoningBudget(reasoning, maxTokens),
+    [reasoning, maxTokens]
   );
   const adapter = useMemo(
     () =>
@@ -195,8 +201,8 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
             setInferenceParams((prev) => mergeChatParams(prev, next))
           }
           paramsReasoning={{
-            controls: modelEntity?.metadata?.reasoning,
-            value: reasoning,
+            controls: reasoningControls,
+            value: sentReasoning,
             onChange: (setting) => setReasoningChoice({ modelKey, setting }),
           }}
         />
@@ -226,7 +232,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
                 : undefined
           }
           promptData={{ ...panel.promptData, inference_params: cappedParams }}
-          reasoning={reasoning}
+          reasoning={sentReasoning}
           composerMode={composerMode}
           slotComposerEnd={slotComposerEnd}
           composerSeed={composerSeed}

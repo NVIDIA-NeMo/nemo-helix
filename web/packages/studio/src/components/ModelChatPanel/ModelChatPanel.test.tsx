@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { WorkspaceModelSelectProps } from '@nemo/common/src/components/ModelSelectV2';
-import { UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT } from '@nemo/common/src/utils/models';
 import type { InferenceParams, ModelEntity, PromptData } from '@nemo/sdk/generated/platform/schema';
 import {
   CHAT_INFERENCE_PARAM_FIELDS,
-  chatParamMetadataForModel,
+  CHAT_INFERENCE_PARAM_METADATA,
 } from '@studio/components/chat/params';
 import { ModelChatPanel } from '@studio/components/ModelChatPanel';
 import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
@@ -213,7 +212,7 @@ describe('ModelChatPanel — inference params', () => {
         showParams: true,
         paramsIconOnly: true,
         paramsFields: CHAT_INFERENCE_PARAM_FIELDS,
-        paramsFieldMetadata: chatParamMetadataForModel(UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT),
+        paramsFieldMetadata: CHAT_INFERENCE_PARAM_METADATA,
         inferenceParams: { temperature: 0.7, max_tokens: 512 },
       })
     );
@@ -297,6 +296,19 @@ describe('ModelChatPanel — max tokens', () => {
     expect(lastSelectProps().paramsFieldMetadata?.max_tokens?.max).toBe(32768);
   });
 
+  it("keeps chat's usual ceiling for a model that reports only a context window", () => {
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { context_length: 1048576 },
+    } as ModelEntity);
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsFieldMetadata?.max_tokens?.max).toBe(
+      CHAT_INFERENCE_PARAM_METADATA.max_tokens.max
+    );
+  });
+
   it('sends a value chosen above a smaller model limit at that limit', () => {
     withOutputLimit(32768);
     renderPanel('nvidia/llama-70b');
@@ -350,6 +362,26 @@ describe('ModelChatPanel — reasoning', () => {
     expect(lastSelectProps().paramsReasoning?.value).toEqual({ effort: 'high' });
     expect(modelChatSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ reasoning: { effort: 'high' } })
+    );
+  });
+
+  it('keeps the reasoning budget below Max Tokens in the input and the request', () => {
+    modelEntityMock.mockReturnValue({
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: {
+        reasoning: { thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 32768 } },
+      },
+    } as ModelEntity);
+    renderPanel('nvidia/llama-70b');
+
+    expect(lastSelectProps().paramsReasoning?.controls?.budget?.maximum).toBe(511);
+
+    act(() => lastSelectProps().paramsReasoning?.onChange({ enabled: true, max_tokens: 2048 }));
+
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ enabled: true, max_tokens: 511 });
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { enabled: true, max_tokens: 511 } })
     );
   });
 

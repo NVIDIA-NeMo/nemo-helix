@@ -94,14 +94,14 @@ describe('RoleModelSelect reasoning', () => {
     ).toBe(true);
   });
 
-  it('caps max tokens at the context window when the output limit is unknown', async () => {
+  it('does not treat the context window as an output limit', async () => {
     const { getForm } = renderRole({ context_length: 8192 });
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();
-    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBe(8192);
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBeUndefined();
   });
 
-  it('prefers the output limit over the context window', async () => {
+  it('stores the output limit', async () => {
     const { getForm } = renderRole({ context_length: 131072, max_output_tokens: 4096 });
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();

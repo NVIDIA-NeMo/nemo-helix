@@ -115,13 +115,6 @@ export const toInferenceModelName = (model: ModelEntity, adapter?: Adapter | nul
 export const toInferenceModelEntityId = (model: ModelEntity, adapter?: Adapter | null): string =>
   `${model.workspace}/${toInferenceModelName(model, adapter)}`;
 
-/** Max Tokens ceiling for a model that reports neither an output limit nor a context window. */
-export const UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT = 65536;
-
-/** Most tokens the model can generate: its output limit, else its context window. */
-export const modelOutputTokenLimit = (model?: ModelEntity): number | undefined =>
-  model?.metadata?.max_output_tokens ?? model?.metadata?.context_length ?? undefined;
-
 /**
  * Build a model config for evaluation related types like targets and metrics
  * @param model_id - The model URN to build the config for

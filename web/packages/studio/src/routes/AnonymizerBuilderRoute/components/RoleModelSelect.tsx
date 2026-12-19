@@ -5,12 +5,9 @@ import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
+import { budgetBelowMaxTokens } from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
-import {
-  ADAPTERS_INFIX,
-  modelOutputTokenLimit,
-  toInferenceModelEntityId,
-} from '@nemo/common/src/utils/models';
+import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
 import { CopyGeneric } from '@nemo/icons/icons';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
@@ -19,6 +16,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   anonymizerParamMetadata,
   ROLE_LABELS,
+  roleMaxTokens,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import type { RoleModelsFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
@@ -85,11 +83,16 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     { query: { enabled: Boolean(baseModel?.name), retry: false } }
   );
 
-  const maxOutputTokens = modelOutputTokenLimit(modelEntity);
+  const maxOutputTokens = modelEntity?.metadata?.max_output_tokens ?? undefined;
   const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
   useEffect(() => {
     setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
   }, [maxOutputTokens, role, setValue]);
+  const maxTokens = roleMaxTokens(params?.max_tokens, maxOutputTokens);
+  const reasoningControls = useMemo(
+    () => budgetBelowMaxTokens(modelEntity?.metadata?.reasoning, maxTokens),
+    [modelEntity?.metadata?.reasoning, maxTokens]
+  );
 
   const isServed = useCallback(
     (model: ModelEntity) => servedModelIds.has(toInferenceModelEntityId(model)),
@@ -141,7 +144,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
             inferenceParams={params}
             onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
             paramsReasoning={{
-              controls: modelEntity?.metadata?.reasoning,
+              controls: reasoningControls,
               loading: modelEntityLoading,
               value: reasoning,
               onChange: (next) => setValue(`roleModels.${role}.reasoning`, next),

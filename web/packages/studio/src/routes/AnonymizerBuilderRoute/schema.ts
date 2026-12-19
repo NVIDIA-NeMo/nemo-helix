@@ -5,7 +5,10 @@ import {
   INFERENCE_PARAMETER_FIELDS,
   type InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
-import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
+import {
+  capReasoningBudget,
+  type ReasoningSetting,
+} from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
   AnonymizerConfigInput,
@@ -25,7 +28,7 @@ import {
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
-  defaultMaxTokens,
+  roleMaxTokens,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
   ENTITY_MODE_AUTO,
@@ -272,14 +275,15 @@ const buildRoleParams = (
   }
 
   // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
-  const reasoningBody = reasoning ? { extra_body: { reasoning } } : {};
-  const maxTokens = overrides.max_tokens ?? defaultMaxTokens(maxOutputTokens);
+  const maxTokens = roleMaxTokens(overrides.max_tokens, maxOutputTokens);
+  const cappedReasoning = capReasoningBudget(reasoning, maxTokens);
+  const reasoningBody = cappedReasoning ? { extra_body: { reasoning: cappedReasoning } } : {};
   return {
     ...defaultTimeout,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
     ...overrides,
-    max_tokens: Math.min(maxTokens, maxOutputTokens ?? maxTokens),
+    max_tokens: maxTokens,
     ...reasoningBody,
   };
 };

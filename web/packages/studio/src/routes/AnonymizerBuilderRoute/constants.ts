@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT } from '@nemo/common/src/utils/models';
 import { RiskTolerance } from '@nemo/sdk/generated/anonymizer/schema/RiskTolerance';
 import type { Tag } from '@nvidia/foundations-react-core';
 import type { ComponentProps } from 'react';
@@ -251,6 +250,8 @@ export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
 export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
+/** Max Tokens ceiling for a model that reports no output limit. */
+export const ANONYMIZER_MAX_TOKENS_CEILING = 32768;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
@@ -259,12 +260,18 @@ export const DEFAULT_MODEL_TOP_P = 0.95;
 export const defaultMaxTokens = (maxOutputTokens?: number): number =>
   Math.min(DEFAULT_MODEL_MAX_TOKENS, maxOutputTokens ?? DEFAULT_MODEL_MAX_TOKENS);
 
+/** The max_tokens a role sends: its chosen value or the default, kept within the model's output limit. */
+export const roleMaxTokens = (chosen: number | undefined, maxOutputTokens?: number): number => {
+  const maxTokens = chosen ?? defaultMaxTokens(maxOutputTokens);
+  return Math.min(maxTokens, maxOutputTokens ?? maxTokens);
+};
+
 export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   temperature: { default: DEFAULT_MODEL_TEMPERATURE },
   top_p: { default: DEFAULT_MODEL_TOP_P },
   max_tokens: {
     default: defaultMaxTokens(maxOutputTokens),
-    max: maxOutputTokens ?? UNKNOWN_MODEL_OUTPUT_TOKEN_LIMIT,
+    max: maxOutputTokens ?? ANONYMIZER_MAX_TOKENS_CEILING,
   },
 });
 

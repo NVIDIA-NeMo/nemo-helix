@@ -331,6 +331,22 @@ describe('buildAnonymizerJobRequest', () => {
     expect(replace?.inference_parameters).toMatchObject({ max_tokens: 32000 });
   });
 
+  it('lowers a reasoning budget to fit below max tokens', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      ...models[REPLACE_ROLE],
+      params: { max_tokens: 2048 },
+      reasoning: { enabled: true, max_tokens: 8192 },
+    };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.spec.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters).toMatchObject({
+      max_tokens: 2048,
+      extra_body: { reasoning: { enabled: true, max_tokens: 2047 } },
+    });
+  });
+
   it('drops a reasoning setting from the GLiNER detector', () => {
     const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
     models[DETECTOR_ROLE] = {

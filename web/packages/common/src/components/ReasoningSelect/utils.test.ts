@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { clampBudget, reasoningOptions } from '@nemo/common/src/components/ReasoningSelect/utils';
+import {
+  budgetBelowMaxTokens,
+  capReasoningBudget,
+  clampBudget,
+  reasoningOptions,
+} from '@nemo/common/src/components/ReasoningSelect/utils';
 
 const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
   reasoningOptions(controls).map((option) => option.label);
@@ -55,5 +60,39 @@ describe('clampBudget', () => {
     expect(clampBudget(9000, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
       4096
     );
+  });
+});
+
+describe('budgetBelowMaxTokens', () => {
+  it('lowers the budget maximum below max_tokens', () => {
+    expect(
+      budgetBelowMaxTokens({ budget: { field: 'b', minimum: 1, maximum: 8192 } }, 512)?.budget
+    ).toEqual({ field: 'b', minimum: 1, maximum: 511 });
+  });
+
+  it('keeps a budget maximum already below max_tokens', () => {
+    expect(budgetBelowMaxTokens({ budget: { field: 'b', maximum: 256 } }, 512)?.budget).toEqual({
+      field: 'b',
+      maximum: 256,
+    });
+  });
+
+  it('leaves controls without a budget unchanged', () => {
+    const controls = { effort_levels: ['low'] };
+    expect(budgetBelowMaxTokens(controls, 512)).toBe(controls);
+  });
+});
+
+describe('capReasoningBudget', () => {
+  it('lowers a budget at or above max_tokens', () => {
+    expect(capReasoningBudget({ effort: 'low', max_tokens: 512 }, 512)).toEqual({
+      effort: 'low',
+      max_tokens: 511,
+    });
+  });
+
+  it('keeps a budget below max_tokens', () => {
+    const setting = { max_tokens: 100 };
+    expect(capReasoningBudget(setting, 512)).toBe(setting);
   });
 });

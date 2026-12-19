@@ -54,6 +54,29 @@ export const withoutBudget = (
   return kept;
 };
 
+/** The model's reasoning controls with the budget held below max_tokens, so an answer still fits. */
+export const budgetBelowMaxTokens = (
+  controls: ModelReasoning | undefined,
+  maxTokens: number
+): ModelReasoning | undefined => {
+  if (!controls?.budget) {
+    return controls;
+  }
+  const maximum = Math.min(controls.budget.maximum ?? Number.POSITIVE_INFINITY, maxTokens - 1);
+  return { ...controls, budget: { ...controls.budget, maximum } };
+};
+
+/** The setting with its reasoning budget lowered below max_tokens, for a budget set before max_tokens dropped. */
+export const capReasoningBudget = (
+  setting: ReasoningSetting | undefined,
+  maxTokens: number
+): ReasoningSetting | undefined => {
+  if (setting?.max_tokens === undefined || setting.max_tokens < maxTokens) {
+    return setting;
+  }
+  return { ...setting, max_tokens: maxTokens - 1 };
+};
+
 export const clampBudget = (tokens: number, budget: ReasoningBudget): number =>
   Math.min(Math.max(tokens, budget.minimum ?? 1), budget.maximum ?? Number.POSITIVE_INFINITY);
 
