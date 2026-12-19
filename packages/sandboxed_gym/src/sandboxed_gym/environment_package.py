@@ -3,6 +3,8 @@
 
 """Typed contracts and layered validation for Gym environment FileSets."""
 
+import hashlib
+import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -626,3 +628,20 @@ def _require_contained(root: Path, candidate: Path, relative_path: str) -> None:
     """Raise if ``candidate`` resolved outside the environment root."""
     if not candidate.is_relative_to(root):
         raise EnvironmentPackageError(f"environment path escapes its root: {relative_path}")
+
+
+def environment_inventory(root: Path) -> dict[str, str]:
+    """Hash regular files with POSIX paths, independently of local timestamps and modes."""
+    result = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise EnvironmentPackageError("Package cannot contain symlinks")
+        if path.is_file():
+            with path.open("rb") as stream:
+                result[path.relative_to(root).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return result
+
+
+def inventory_digest(files: dict[str, str]) -> str:
+    """SHA-256 over the sorted, compact JSON inventory."""
+    return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
