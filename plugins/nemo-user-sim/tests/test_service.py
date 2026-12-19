@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_user_sim_plugin.jobs.spec import UNSUPPORTED_PROBES
 from nemo_user_sim_plugin.service import UserSimService, run_name
+from nemo_user_sim_plugin.studio import get_studio_spec
 from usersim.engine.core.probes import known_probes
 
 
@@ -30,6 +31,14 @@ def test_job_routes_are_mounted():
     # Evaluation runs only as a simulate job's second step, so it has no collection of its own.
     jobs = {path.split("/")[7] for path in _app().openapi()["paths"] if "/jobs/" in path}
     assert jobs == {"simulate", "export"}
+
+
+def test_studio_spec_points_at_the_bundle():
+    # The bundle is built from web/, not committed, so only where Studio looks for it is checked.
+    spec = get_studio_spec()
+
+    assert spec.name == "user-sim"
+    assert spec.bundle_path is not None and spec.bundle_path.parts[-3:] == ("web", "dist", "index.js")
 
 
 def test_probe_catalog_covers_every_probe_a_job_accepts():
