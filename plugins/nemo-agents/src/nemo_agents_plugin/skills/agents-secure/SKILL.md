@@ -102,6 +102,9 @@ The script emits a single JSON object on stdout:
 }
 ```
 
+Detected values are masked in both `masked_preview` and `context`; the rest of
+the `context` window is copied from the telemetry as-is.
+
 False-positive guards are baked in (SSN- or phone-shaped values that are
 themselves part of a `request_id`/`trace_id`-style value, digit runs embedded
 in longer numbers such as Unix epochs, and credit cards that fail Luhn).
