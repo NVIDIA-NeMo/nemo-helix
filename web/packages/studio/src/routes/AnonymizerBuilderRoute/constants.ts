@@ -257,21 +257,21 @@ export const DEFAULT_MAX_TOKENS_CEILING = 32768;
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
 export const DEFAULT_MODEL_TOP_P = 0.95;
 
-export const defaultMaxTokens = (maxOutputTokens?: number): number =>
-  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxOutputTokens ?? DEFAULT_MODEL_MAX_TOKENS);
+export const defaultMaxTokens = (maxTokensLimit?: number): number =>
+  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxTokensLimit ?? DEFAULT_MODEL_MAX_TOKENS);
 
 /** The max_tokens a role sends: its chosen value or the default, kept within the model's output limit. */
-export const roleMaxTokens = (chosen: number | undefined, maxOutputTokens?: number): number => {
-  const maxTokens = chosen ?? defaultMaxTokens(maxOutputTokens);
-  return Math.min(maxTokens, maxOutputTokens ?? maxTokens);
+export const roleMaxTokens = (chosen: number | undefined, maxTokensLimit?: number): number => {
+  const maxTokens = chosen ?? defaultMaxTokens(maxTokensLimit);
+  return Math.min(maxTokens, maxTokensLimit ?? maxTokens);
 };
 
-export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
+export const anonymizerParamMetadata = (maxTokensLimit?: number) => ({
   temperature: { default: DEFAULT_MODEL_TEMPERATURE },
   top_p: { default: DEFAULT_MODEL_TOP_P },
   max_tokens: {
-    default: defaultMaxTokens(maxOutputTokens),
-    max: maxOutputTokens ?? DEFAULT_MAX_TOKENS_CEILING,
+    default: defaultMaxTokens(maxTokensLimit),
+    max: maxTokensLimit ?? DEFAULT_MAX_TOKENS_CEILING,
   },
 });
 

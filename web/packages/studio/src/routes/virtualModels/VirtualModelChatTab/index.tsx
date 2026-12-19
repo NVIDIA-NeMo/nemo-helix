@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ParamsDropdown } from '@nemo/common/src/components/ModelSelectV2/ParamsDropdown';
+import type { VirtualModel } from '@nemo/sdk/generated/platform/schema';
 import { useGetVirtualModel } from '@nemo/sdk/generated/platform/virtual-models';
 import { Block, Flex, Stack } from '@nvidia/foundations-react-core';
 import {
@@ -15,9 +16,17 @@ import { ModelChat } from '@studio/components/ModelChat';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import { type FC, useState } from 'react';
+import { type FC, useMemo, useState } from 'react';
 
 const PARAM_METADATA = chatParamMetadataWithMaxTokens(4096);
+
+const routableModels = (virtualModel: VirtualModel | undefined): string[] => {
+  const models = [
+    virtualModel?.default_model_entity,
+    ...(virtualModel?.models ?? []).map((entry) => entry.model),
+  ];
+  return [...new Set(models.filter((model): model is string => Boolean(model)))];
+};
 
 export const VirtualModelChatTab: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -25,9 +34,9 @@ export const VirtualModelChatTab: FC = () => {
 
   const [inferenceParams, setInferenceParams] = useState(() => chatParamDefaults(PARAM_METADATA));
   const { data: virtualModel } = useGetVirtualModel(workspace, virtualModelName);
-  const defaultModel = virtualModel?.default_model_entity;
+  const routedModels = useMemo(() => routableModels(virtualModel), [virtualModel]);
   const { selectProps: reasoningSelectProps, reasoning } = useChatReasoning({
-    modelUrns: defaultModel ? [defaultModel] : [],
+    modelUrns: routedModels,
     resetKey: `${workspace}/${virtualModelName}`,
     maxTokens: inferenceParams.max_tokens ?? PARAM_METADATA.max_tokens.default,
   });

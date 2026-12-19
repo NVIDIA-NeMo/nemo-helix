@@ -63,7 +63,8 @@ export const roleModelSchema = z.object({
   provider: z.string().default(''),
   params: z.custom<Partial<InferenceParams>>().optional(),
   reasoning: z.custom<ReasoningSetting>().optional(),
-  maxOutputTokens: z.number().optional(),
+  maxTokensLimit: z.number().optional(),
+  reasoningBudgetMinimum: z.number().optional(),
 });
 
 export type RoleModel = z.infer<typeof roleModelSchema>;
@@ -263,7 +264,8 @@ const buildRoleParams = (
   role: string,
   overrides: Partial<InferenceParams> = {},
   reasoning: ReasoningSetting | undefined,
-  maxOutputTokens: number | undefined,
+  maxTokensLimit: number | undefined,
+  reasoningBudgetMinimum: number | undefined,
   includeDefaultTimeout = true
 ): Record<string, unknown> => {
   const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
@@ -275,8 +277,8 @@ const buildRoleParams = (
   }
 
   // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
-  const maxTokens = roleMaxTokens(overrides.max_tokens, maxOutputTokens);
-  const cappedReasoning = capReasoningBudget(reasoning, maxTokens);
+  const maxTokens = roleMaxTokens(overrides.max_tokens, maxTokensLimit);
+  const cappedReasoning = capReasoningBudget(reasoning, maxTokens, reasoningBudgetMinimum);
   const reasoningBody = cappedReasoning ? { extra_body: { reasoning: cappedReasoning } } : {};
   return {
     ...defaultTimeout,
@@ -299,7 +301,8 @@ export const buildRoleModelConfig = (
     role,
     roleModel?.params,
     roleModel?.reasoning,
-    roleModel?.maxOutputTokens,
+    roleModel?.maxTokensLimit,
+    roleModel?.reasoningBudgetMinimum,
     includeDefaultTimeout
   ) as ModelConfig['inference_parameters'],
 });

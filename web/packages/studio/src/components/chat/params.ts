@@ -5,7 +5,8 @@ import type {
   FieldMetadata,
   InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
-import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
+import { modelMaxTokensLimit } from '@nemo/common/src/utils/models';
+import type { InferenceParams, ModelMetadata } from '@nemo/sdk/generated/platform/schema';
 
 /** The chat runtime only puts temperature and max_tokens on the wire, so only those are offered. */
 export const CHAT_INFERENCE_PARAM_FIELDS = [
@@ -41,9 +42,9 @@ export const chatParamMetadataWithMaxTokens = (maxTokens: number): ChatParamMeta
   max_tokens: { ...CHAT_INFERENCE_PARAM_METADATA.max_tokens, default: maxTokens },
 });
 
-/** The Max Tokens ceiling for a model: its output limit, or chat's usual ceiling when it reports none. */
-export const chatMaxTokensLimit = (maxOutputTokens: number | null | undefined): number =>
-  maxOutputTokens ?? DEFAULT_MAX_TOKENS_CEILING;
+/** The Max Tokens ceiling for a model, with chat's usual ceiling for one that reports no output limit. */
+export const chatMaxTokensLimit = (metadata: ModelMetadata | null | undefined): number =>
+  modelMaxTokensLimit(metadata, DEFAULT_MAX_TOKENS_CEILING);
 
 /** Chat's bounds with Max Tokens capped at what the model can generate. */
 export const chatParamMetadataForModel = (maxTokensLimit: number): ChatParamMetadata => ({

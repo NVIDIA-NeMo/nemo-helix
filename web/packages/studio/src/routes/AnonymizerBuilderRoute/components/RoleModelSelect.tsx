@@ -7,7 +7,11 @@ import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSele
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { budgetBelowMaxTokens } from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
-import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
+import {
+  ADAPTERS_INFIX,
+  modelMaxTokensLimit,
+  toInferenceModelEntityId,
+} from '@nemo/common/src/utils/models';
 import { CopyGeneric } from '@nemo/icons/icons';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
@@ -15,6 +19,7 @@ import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   anonymizerParamMetadata,
+  DEFAULT_MAX_TOKENS_CEILING,
   ROLE_LABELS,
   roleMaxTokens,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
@@ -83,12 +88,16 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     { query: { enabled: Boolean(baseModel?.name), retry: false } }
   );
 
-  const maxOutputTokens = modelEntity?.metadata?.max_output_tokens ?? undefined;
-  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
+  const maxTokensLimit = modelEntity
+    ? modelMaxTokensLimit(modelEntity.metadata, DEFAULT_MAX_TOKENS_CEILING)
+    : undefined;
+  const reasoningBudgetMinimum = modelEntity?.metadata?.reasoning?.budget?.minimum ?? undefined;
+  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxTokensLimit), [maxTokensLimit]);
   useEffect(() => {
-    setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
-  }, [maxOutputTokens, role, setValue]);
-  const maxTokens = roleMaxTokens(params?.max_tokens, maxOutputTokens);
+    setValue(`roleModels.${role}.maxTokensLimit`, maxTokensLimit);
+    setValue(`roleModels.${role}.reasoningBudgetMinimum`, reasoningBudgetMinimum);
+  }, [maxTokensLimit, reasoningBudgetMinimum, role, setValue]);
+  const maxTokens = roleMaxTokens(params?.max_tokens, maxTokensLimit);
   const reasoningControls = useMemo(
     () => budgetBelowMaxTokens(modelEntity?.metadata?.reasoning, maxTokens),
     [modelEntity?.metadata?.reasoning, maxTokens]

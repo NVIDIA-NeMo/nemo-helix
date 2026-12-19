@@ -82,6 +82,15 @@ describe('budgetBelowMaxTokens', () => {
     const controls = { effort_levels: ['low'] };
     expect(budgetBelowMaxTokens(controls, 512)).toBe(controls);
   });
+
+  it("drops the budget when max_tokens leaves no room above the model's minimum", () => {
+    expect(
+      budgetBelowMaxTokens(
+        { effort_levels: ['low'], budget: { field: 'thinking_budget', minimum: 1024 } },
+        512
+      )
+    ).toEqual({ effort_levels: ['low'] });
+  });
 });
 
 describe('capReasoningBudget', () => {
@@ -95,6 +104,12 @@ describe('capReasoningBudget', () => {
   it('keeps a budget below max_tokens', () => {
     const setting = { max_tokens: 100 };
     expect(capReasoningBudget(setting, 512)).toBe(setting);
+  });
+
+  it("drops the budget rather than lower it under the model's minimum", () => {
+    expect(capReasoningBudget({ enabled: true, max_tokens: 2048 }, 512, 1024)).toEqual({
+      enabled: true,
+    });
   });
 });
 
@@ -131,6 +146,31 @@ describe('sharedReasoningControls', () => {
         { budget: { field: 'thinking_budget', minimum: 1024, maximum: 8192 } },
       ])?.budget
     ).toEqual({ field: 'reasoning_budget', minimum: 1024, maximum: 8192 });
+  });
+
+  it('offers an effort one model lists as a level and another as a flag', () => {
+    const shared = sharedReasoningControls([
+      { effort_levels: ['low', 'medium', 'high'] },
+      { effort_flags: { low: 'low_effort', high: null } },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'low', 'high']);
+  });
+
+  it('offers no Off when any model always reasons', () => {
+    const shared = sharedReasoningControls([
+      { always_on: true, upstream_validates: true },
+      { upstream_validates: true },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default']);
+  });
+
+  it('drops the budget when the models share no budget range', () => {
+    expect(
+      sharedReasoningControls([
+        { budget: { field: 'b', maximum: 512 } },
+        { budget: { field: 'b', minimum: 1024 } },
+      ])?.budget
+    ).toBeUndefined();
   });
 
   it('drops the budget unless every model has one', () => {

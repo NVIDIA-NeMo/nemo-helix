@@ -85,7 +85,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
   const modelWorkspace = parts?.workspace || fallbackWorkspace;
 
   const modelEntity = useModelEntity(panel.modelURN);
-  const maxTokensLimit = chatMaxTokensLimit(modelEntity?.metadata?.max_output_tokens);
+  const maxTokensLimit = chatMaxTokensLimit(modelEntity?.metadata);
   const paramMetadata = useMemo(() => chatParamMetadataForModel(maxTokensLimit), [maxTokensLimit]);
   const cappedParams = useMemo(
     () => capMaxTokens(inferenceParams, maxTokensLimit),

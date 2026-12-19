@@ -47,13 +47,15 @@ export const useChatReasoning = ({
     }),
   });
   const loading = entities.some((entity) => entity.isLoading);
-  const controls = budgetBelowMaxTokens(
-    sharedReasoningControls(
-      entities.map((entity) => entity.data?.metadata?.reasoning ?? undefined)
-    ),
-    maxTokens
+  const sharedControls = sharedReasoningControls(
+    entities.map((entity) => entity.data?.metadata?.reasoning ?? undefined)
   );
-  const reasoning = useMemo(() => capReasoningBudget(chosen, maxTokens), [chosen, maxTokens]);
+  const controls = budgetBelowMaxTokens(sharedControls, maxTokens);
+  const budgetMinimum = sharedControls?.budget?.minimum ?? undefined;
+  const reasoning = useMemo(
+    () => capReasoningBudget(chosen, maxTokens, budgetMinimum),
+    [chosen, maxTokens, budgetMinimum]
+  );
 
   return {
     selectProps: {

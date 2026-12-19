@@ -121,4 +121,31 @@ describe('VirtualModelChatTab', () => {
       expect.objectContaining({ reasoning: { effort: 'high' } })
     );
   });
+
+  it('offers only the reasoning efforts every model the VirtualModel routes to accepts', async () => {
+    const efforts: Record<string, string[]> = {
+      'llama-70b': ['low', 'medium', 'high'],
+      nano: ['low', 'high'],
+    };
+    server.use(
+      getVirtualModelHandler({
+        default_model_entity: 'nvidia/llama-70b',
+        models: [{ model: 'nvidia/nano' }],
+      }),
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/nvidia/models/:name`, ({ params }) =>
+        HttpResponse.json({
+          workspace: 'nvidia',
+          name: params.name,
+          metadata: { reasoning: { effort_levels: efforts[params.name as string] } },
+        })
+      )
+    );
+    render(<VirtualModelChatTab />);
+    await openParams();
+
+    await userEvent.click(await screen.findByRole('combobox', { name: /Reasoning/ }));
+
+    expect(await screen.findByRole('option', { name: 'high' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'medium' })).not.toBeInTheDocument();
+  });
 });

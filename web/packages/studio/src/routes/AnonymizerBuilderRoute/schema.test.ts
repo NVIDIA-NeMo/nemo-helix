@@ -311,7 +311,7 @@ describe('buildAnonymizerJobRequest', () => {
 
   it('lowers the default max tokens to the model output limit', () => {
     const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
-    models[REPLACE_ROLE] = { ...models[REPLACE_ROLE], maxOutputTokens: 4096 };
+    models[REPLACE_ROLE] = { ...models[REPLACE_ROLE], maxTokensLimit: 4096 };
     const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
     const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
     const replace = req.spec.model_configs?.find((config) => config.alias === replaceAlias);
@@ -323,7 +323,7 @@ describe('buildAnonymizerJobRequest', () => {
     models[REPLACE_ROLE] = {
       ...models[REPLACE_ROLE],
       params: { max_tokens: 60000 },
-      maxOutputTokens: 32000,
+      maxTokensLimit: 32000,
     };
     const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
     const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
@@ -344,6 +344,23 @@ describe('buildAnonymizerJobRequest', () => {
     expect(replace?.inference_parameters).toMatchObject({
       max_tokens: 2048,
       extra_body: { reasoning: { enabled: true, max_tokens: 2047 } },
+    });
+  });
+
+  it("drops a reasoning budget that max tokens would push under the model's minimum", () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      ...models[REPLACE_ROLE],
+      params: { max_tokens: 512 },
+      reasoning: { enabled: true, max_tokens: 2048 },
+      reasoningBudgetMinimum: 1024,
+    };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.spec.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters).toMatchObject({
+      max_tokens: 512,
+      extra_body: { reasoning: { enabled: true } },
     });
   });
 
@@ -450,7 +467,7 @@ describe('anonymizerFormSchema', () => {
   it('flags only the model picker for a role that has settings but no model', () => {
     const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
     models[REPLACE_ROLE] = {
-      maxOutputTokens: undefined,
+      maxTokensLimit: undefined,
     } as AnonymizerFormData['roleModels'][string];
     const result = parse({ roleModels: models });
     expect(result.success).toBe(false);
