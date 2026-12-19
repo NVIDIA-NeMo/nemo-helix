@@ -58,14 +58,33 @@ async def publish_conversation(intake: Any | None, workspace: str, payload: dict
     return {"status": "published", "session_id": session_id, "reason": None}
 
 
+# How many times an export reads the reviews while waiting for two reads in a row to agree.
+REVIEW_READS = 4
+
+
 async def review_feedback(intake: Any, workspace: str, session_ids: set[str]) -> dict[str, str]:
     """A reviewer's latest Studio feedback, ``positive`` or ``negative``, per session in ``session_ids``.
+
+    Intake has no snapshot read, and a review saved or replaced while its pages are being read can be
+    missed. So the reviews are read until two reads in a row agree, and the export uses the reviews as
+    they stood for that last read. An Intake error propagates, and so do reviews that never settle:
+    exporting without the reviews would ship conversations a reviewer rejected.
+    """
+    previous = None
+    for _ in range(REVIEW_READS):
+        feedback = await _read_feedback(intake, workspace, session_ids)
+        if feedback == previous:
+            return feedback
+        previous = feedback
+    raise RuntimeError("Reviews kept changing while the export read them. Run the export again.")
+
+
+async def _read_feedback(intake: Any, workspace: str, session_ids: set[str]) -> dict[str, str]:
+    """One read of the reviews.
 
     Studio records a thumbs click as a ``feedback`` annotation. One left on a single span in the trace
     view isn't the conversation's review, so it's skipped. Rows are read newest first and the first one
     per session wins, as in Studio's viewer, so the two agree even when two reviews share a timestamp.
-    An Intake error propagates: exporting without the reviews would ship conversations a reviewer
-    rejected.
     """
     query = {"filter": {"kind": "feedback"}, "sort": "-created_at"}
     feedback: dict[str, str] = {}

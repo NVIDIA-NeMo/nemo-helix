@@ -66,6 +66,8 @@ nemo user-sim doctor
    nemo user-sim training-data <run> --fileset bank-support-sft --wait
    ```
 
+   The export uses the reviews as they stand when it runs. Export again to pick up a thumbs that changed later.
+
 By default an agent in a simulation only gets UserSim's simulated tools; its own tools are cut off. `--use-agent-tools` on `run`, or **Use the agent's own tools** in Studio, keeps its own tools (its MCP servers) for that run. Turn on `--use-agent-tools` only when the agent's tools are safe to call for real, like search. Leave it off for tools that book, refund or change things. The run's page then shows **Agent's own tools: on**. `plugins/nemo-user-sim/examples/tax-season` has a sample agent that searches with Tavily and ten topics to run it on.
 
 Start with 20 users to check the setup works, then scale up to 2000. Each conversation calls the agent several times plus a simulated user, a judge and a summarizer, so a large run against a slow agent can take over an hour.

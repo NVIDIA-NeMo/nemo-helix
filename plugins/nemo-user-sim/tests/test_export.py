@@ -67,6 +67,40 @@ async def test_feedback_on_one_span_is_not_the_conversations_review():
     assert await review_feedback(Intake(), "default", {"a", "b"}) == {"a": "negative"}
 
 
+def _intake_reading(*reads):
+    """An Intake whose feedback rows are ``reads[0]`` on the first read, ``reads[1]`` on the next, and so on."""
+
+    class Intake:
+        calls = 0
+
+        async def list_annotations(self, *, workspace, query_params):
+            rows = reads[min(self.calls, len(reads) - 1)]
+            self.calls += 1
+
+            async def annotations():
+                for session_id, value in rows:
+                    yield SimpleNamespace(session_id=session_id, value=value, span_id=None)
+
+            return annotations()
+
+    return Intake()
+
+
+async def test_a_review_changed_while_export_reads_is_read_again():
+    # The reviewer turns an approval into a rejection after the first read started.
+    intake = _intake_reading([("a", "positive")], [("a", "negative")])
+
+    assert await review_feedback(intake, "default", {"a"}) == {"a": "negative"}
+    assert intake.calls == 3  # the changed read, then two that agree
+
+
+async def test_export_fails_when_reviews_never_settle():
+    intake = _intake_reading([("a", "positive")], [("a", "negative")], [("a", "positive")], [("a", "negative")])
+
+    with pytest.raises(RuntimeError, match="kept changing"):
+        await review_feedback(intake, "default", {"a"})
+
+
 async def test_export_fails_rather_than_ignore_reviews_it_cant_read():
     class Intake:
         async def list_annotations(self, *, workspace, query_params):
