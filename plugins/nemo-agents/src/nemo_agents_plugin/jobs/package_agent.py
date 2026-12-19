@@ -351,7 +351,8 @@ class PackageAgentJob(NemoJob):
     def _require_installable_contract(env: Mapping[str, str]) -> None:
         """Reject the submission when the build would install a nemo-helix no index serves.
 
-        *env* layers the profile's env over this process's, as the job sees it.
+        *env* layers the profile's env over this process's, as the job sees it. The caller sees a
+        short reason; the full remedy, which names host tooling, goes to the server log.
         """
         from nemo_agents_plugin.container.builder import resolve_env_wheel, wheel_contract_version
         from nemo_agents_plugin.container.template import get_contract_version, require_installable_contract_version
@@ -359,9 +360,18 @@ class PackageAgentJob(NemoJob):
         try:
             wheel = resolve_env_wheel(env)
             contract_version = wheel_contract_version(wheel) if wheel is not None else get_contract_version()
+        except ValueError as exc:
+            logger.warning("Rejected package job: %s", exc)
+            raise HelixJobCompilationError(
+                "The nemo-helix wheel configured for image builds is missing or invalid."
+            ) from exc
+        try:
             require_installable_contract_version(contract_version, pins_contract_version=wheel is None, env=env)
         except ValueError as exc:
-            raise HelixJobCompilationError(str(exc)) from exc
+            logger.warning("Rejected package job: %s", exc)
+            raise HelixJobCompilationError(
+                f"This platform runs an unreleased nemo-helix ({contract_version}) that agent images can't install."
+            ) from exc
 
     @staticmethod
     def _require_namespaceable_workspace(workspace: str) -> None:

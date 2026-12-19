@@ -290,7 +290,7 @@ class TestCompile:
     async def test_dev_contract_without_a_wheel_fails_at_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
         with _patch_profiles([_subprocess_profile()]):
-            with pytest.raises(HelixJobCompilationError, match=f"export {WHEEL_ENV}={WHEEL_LATEST}"):
+            with pytest.raises(HelixJobCompilationError, match=r"unreleased nemo-helix \(0\.12\.0\.post12"):
                 await self._compile()
 
     @pytest.mark.parametrize("host_version", [_DEV_VERSION, "0.0.0"])
@@ -325,7 +325,7 @@ class TestCompile:
         monkeypatch.setattr("nemo_agents_plugin.container.builder._source_checkout_dist_dir", lambda: tmp_path / "dist")
         monkeypatch.setenv(WHEEL_ENV, WHEEL_LATEST)
         with _patch_profiles([_subprocess_profile()]):
-            with pytest.raises(HelixJobCompilationError, match="no nemo-helix wheels"):
+            with pytest.raises(HelixJobCompilationError, match="wheel configured for image builds is missing"):
                 await self._compile()
 
     async def test_missing_sdk_does_not_promise_a_retry(self) -> None:
