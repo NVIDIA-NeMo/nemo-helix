@@ -5,16 +5,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from nhx_evals_sdk.agent_eval.reward_keys import GYM_OMITTED_KEY
 from nhx_evals_sdk.agent_eval.scores import (
+    TRIAL_STATUS_DETAIL,
     AgentEvalScoreStatus,
     AgentEvalTaskScore,
     is_trial_failure,
 )
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.metrics.protocol import MetricOutput
 from nhx_evals_sdk.metrics.utils import metric_type_name
 
@@ -80,14 +83,26 @@ def project_output_observations(
         for output in score.outputs:
             outputs.setdefault(output.name, output)
 
+        failed_state: ObservationState | None = None
+        if is_trial_failure(score):
+            # Gym keeps intentional skips as failed trials for diagnostics. Their outputs
+            # are unmeasured, so they contribute no misses to scalar or component pass@k.
+            metadata = score.metadata.get("trial_metadata")
+            omitted = isinstance(metadata, Mapping) and metadata.get(GYM_OMITTED_KEY) is True
+            failed_state = "missing" if omitted else "trial_failed"
+        elif score.status is AgentEvalScoreStatus.FAILED:
+            failed_state = "metric_failed"
+
         for output_name in output_names:
             output = outputs.get(output_name)
-            if is_trial_failure(score):
-                state: ObservationState = "trial_failed"
-            elif score.status is AgentEvalScoreStatus.FAILED:
-                state = "metric_failed"
+            if failed_state is not None:
+                state: ObservationState = failed_state
             elif output is None:
-                state = "missing"
+                state = (
+                    "trial_failed"
+                    if score.metadata.get(TRIAL_STATUS_DETAIL) == AgentEvalTrialStatus.FAILED.value
+                    else "missing"
+                )
             else:
                 state = "observed"
             observations.append(

@@ -52,7 +52,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
+from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S, PINNED_GYM_REVISION
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
@@ -132,7 +132,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     config: dict[str, Any] = {"config_paths": config_paths}
 
     if target.resources_server is not None and target.bind_resources_server:
-        # The CLI's `+{agent}.responses_api_agents.{agent}.resources_server.name={server}`, as data.
+        # Some templates (Codex, ReWOO) start with a null reference, so supply both fields.
         # Keyed on the *instance*, with or without an environment FileSet: `SessionBackedGymRunner`
         # stamps rows with `agent_ref_name or agent` either way, so keying this on `agent` instead
         # would bind a resources server onto an instance no row routes to, and leave the one they do
@@ -141,7 +141,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         agent_instance = target.agent_ref_name or target.agent
         config[agent_instance] = {
             "responses_api_agents": {
-                target.agent: {"resources_server": {"name": target.resources_server}},
+                target.agent: {"resources_server": {"type": "resources_servers", "name": target.resources_server}},
             }
         }
 
@@ -350,6 +350,9 @@ def resolve_sandbox_plan(
         bundle = SandboxAgentBundle.model_validate(host_provider_options["agent_bundle"])
         host_provider_options["agent_bundle"] = bundle.model_dump(mode="json")
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER:
+        # Readiness refuses a host that reports another Gym, so a stale runtime image cannot accept replies
+        # this runner would reject. Set unconditionally: a provider option must not opt out of the contract.
+        host_provider_options["required_gym_revision"] = PINNED_GYM_REVISION
         try:
             host_disk_request_gib(resources, host_provider_options.get("create") or {})
         except ValueError as exc:

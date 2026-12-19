@@ -35,7 +35,7 @@ Gym owns execution **and** scoring through either interface. Both produce the sa
 
 For a local SDK run, this runner is **not** zero-dependency — it shells out to the `gym` CLI:
 
-- **CPython 3.13.14** — `nemo-gym` declares `Requires-Python: >=3.13.14`
+- **CPython 3.13.14 or newer in the 3.13 series** — `nemo-gym` declares `Requires-Python: >=3.13.14`
 - **NeMo Gym**, installed into its own `uv` environment — see [Install NeMo Gym](#install-nemo-gym)
 - **The target environment's own dependencies** — each resources-server ships its own
   `requirements.txt` (the `mcqa` example needs `tiktoken`)
@@ -48,20 +48,21 @@ For a local SDK run, this runner is **not** zero-dependency — it shells out to
 
 ```bash
 uv venv ~/gym-env --python 3.13.15
-uv pip install --python ~/gym-env/bin/python "nemo-gym==0.5.0" tiktoken
+uv pip install --no-config --python ~/gym-env/bin/python \
+  "nemo-gym[ray] @ git+https://github.com/NVIDIA-NeMo/Gym.git@b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 
-NeMo Gym 0.5.0 requires Python 3.13.14 or newer. Pin the Gym version so the local runner matches the
-NeMo Helix job image. Install Gym into **its own environment** and put that environment's `bin` on `PATH`. Gym imports Ray
-at module load, and `nemo-helix` excludes Ray by constraint, so the two generally cannot share a
-virtualenv.
+This commit matches the Gym CLI in the Helix job and sandbox host images. Install it in
+**its own environment** and put that environment's `bin` on `PATH`. The runner reads the
+head server address from the startup log and checks `/readyz` before collecting rollouts.
+
+The `--no-config` flag keeps the Helix workspace from excluding Ray, which some Gym servers require.
 
 <Note>
 
-`uv` downloads CPython 3.13.14 on demand, so no separate install is needed. A `uv` older than that
-build carries no 3.13.14 in its embedded list and fails with `No interpreter found for Python
-3.13.14`; upgrade `uv` rather than dropping to an earlier Python.
+The Git install requires Git and access to the Gym repository. If `uv` cannot find the
+requested Python build, update `uv` and retry.
 
 Gym starts each component server with `uv run` at the same floor, so a missing interpreter surfaces
 later as `Process <name> finished unexpectedly!`, with the real error only in the environment log.
@@ -71,8 +72,8 @@ later as `Process <name> finished unexpectedly!`, with the real error only in th
 The runner resolves `gym` from `PATH` only — there is deliberately no setting pointing at a checkout
 or another venv, because this config becomes a serialized job spec when Gym runs as a platform job,
 and a local path means nothing on the other side of that boundary. In a colocated job image, the
-image owns `PATH` and this resolves normally. A sandboxed job runs the CLI in a separate
-`nhx-gym-host` image instead.
+image owns `PATH` and this resolves normally. Sandboxed jobs use Gym's Python helpers inside
+`nhx-gym-host` to start servers and collect rollouts.
 
 ## Credentials for local SDK runs
 
@@ -163,21 +164,22 @@ So `num_repeats=2` over a 5-row dataset yields 5 tasks and 10 trials.
 | `agent_config` | yes | agent config passed to `gym env start`, resolved relative to the Gym install, e.g. `responses_api_agents/simple_agent/configs/simple_agent.yaml` |
 | `resources_server` | no | resources server to select, e.g. `mcqa`. Omit for a Gym agent that scores its own rollouts; registered platform agents require one. |
 | `model_type` | no | `inference_provider` for OpenAI-compatible **chat** endpoints; `openai_model` uses the OpenAI **Responses API** and fails against chat-only endpoints |
-| `bind_resources_server` | no | auto-bind the agent's `resources_server.name` via a Hydra override, for a composable agent whose config leaves it unset (`simple_agent`). Set `False` for a self-contained agent that already binds its own |
+| `bind_resources_server` | no | bind the agent's `resources_server.name` for agents such as `simple_agent`. Set `False` for an agent that already binds its own. Configure the environment verifier separately. |
 | `num_repeats` | no | attempts per row; each attempt becomes one trial |
 | `concurrency` | no | concurrent rollouts during collection — tune to your model endpoint's limits |
 | `hydra_params` | no | parameters merged into Gym's Hydra config, e.g. `{"model": {"temperature": 0.7}}` |
 | `env_vars` | no | environment variables set on the `gym` invocation |
 | `env_secrets` | no | `{ENV_NAME: secret-ref}` for values that must not be written down — local runs look for `MY_WORKSPACE_*` first, then the bare variable name; submitted jobs use platform secrets |
-| `reward_key` | no | key read from each rollout record (default `reward`) |
-| `scoring` | no | `gym` (default) scores the verifier's reward. `external` captures rollouts for grading outside Helix: no reward is reported, a rollout that answered without failing counts as captured, and the run fails only if none did. A task with a view on the Gym reward is rejected |
+| `reward_key` | no | finite numeric field to read from a scored rollout (default `reward`). Changing the selector leaves Gym's reply requirements in place. |
+| `scoring` | no | `gym` (default) reports the selected reward. `external` captures nonblank answers without a reported failure for grading outside Helix. It suppresses scores, rejects tasks with a view on the Gym reward and fails the run if no answers were captured. |
 | `startup_timeout_s` | no | max wait for `gym env start` readiness |
 | `collection_timeout_s` | no | max wait for collection; `None` is unbounded |
-| `shutdown_grace_s` | no | grace period for the Gym subprocess group to exit on `SIGTERM`, letting Ray shut down cleanly, before escalating to `SIGKILL` |
+| `shutdown_grace_s` | no | time for Gym to shut down its servers after `SIGINT` before the runner sends `SIGKILL` |
 
-Anything `GymRuntimeConfig` does not expose can go through `hydra_params`, which is flattened to
-Hydra's override grammar and applied to `gym env start`. For the full set of knobs, see the
-[NeMo Gym documentation](https://github.com/NVIDIA-NeMo/Gym).
+Use `hydra_params` for additional [NeMo Gym settings](https://github.com/NVIDIA-NeMo/Gym).
+Evals scores individual rollout records and honors Gym's explicit `count_as_zero` failures.
+It rejects enabling `count_failure_classes_as_zero` or `count_missing_rollouts_as_zero`
+because those settings change only Gym's aggregate metrics.
 
 Platform job specs use `GymRunnerTarget`, the serializable counterpart of the local
 `GymRuntimeConfig`. Submitting a runner builds one, and the deployment-specific settings come from a
@@ -207,6 +209,90 @@ needs neither `resources_server` nor `bind_resources_server`:
 
 See [Run a Custom Gym Environment](/documentation/evaluate-models/agent-eval/gym-custom-environment).
 
+## Migrate to native Gym routing and replies
+
+Helix Evals now uses [Gym `b4c8b03`](https://github.com/NVIDIA-NeMo/Gym/tree/b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25)
+directly. Update existing configurations and flat rollout producers together.
+
+### Set the verifier and model route explicitly
+
+`bind_resources_server` binds the **agent**. The environment keeps its own verifier.
+The earlier `simple_agent` example uses a separate relay. To grade MCQA with an already
+declared `custom_grader`, select the bundled `mcqa_simple_agent` in `GymRuntimeConfig` and
+override its environment's verifier. The agent keeps its original `mcqa` binding.
+
+```yaml
+agent: mcqa_simple_agent
+agent_config: resources_servers/mcqa/configs/mcqa.yaml
+resources_server: mcqa
+bind_resources_server: false
+hydra_params:
+  mcqa_environment_server:
+    environment_servers:
+      single_agent_turn_legacy:
+        resources_server:
+          type: resources_servers
+          name: custom_grader
+```
+
+For a sandboxed job, use `source.component: simple_agent`, `source.instance: mcqa_simple_agent`
+and the same YAML path in `source.config`. Keep the other settings above.
+
+Stock Codex uses `policy_model`. A key or URL alone leaves that route in place. For host-run
+Codex with a direct Responses API endpoint, disable the model server explicitly. Supply policy
+settings separately if other components need them. DeepSWE runs Codex inside the task sandbox
+and needs a reachable Gym model server.
+
+```yaml
+env_secrets:
+  DIRECT_API_KEY: default/direct-model-key
+hydra_params:
+  codex_agent:
+    responses_api_agents:
+      codex_agent:
+        model_server: null
+        model: my-model
+        openai_base_url: https://provider.example/v1
+        openai_api_key: ${oc.env:DIRECT_API_KEY}
+```
+
+Use nested mappings in `hydra_params` for portability. The CLI reads dots as Hydra paths.
+Sandbox dictionaries keep keys such as `istio.io/dataplane-mode` literal. Put literal dotted
+keys in the underlying YAML when targeting the CLI.
+
+### Return valid flat rollouts
+
+Rows built from `responses_create_params` require an object response and a finite JSON number
+for `reward`. Only `execute_only: true` allows an absent reward. A present reward must still be
+numeric, including zero. Strings, booleans and null are invalid. Native Gym taskset rows, which
+carry a `task_id` mapping and `task_input`, are not supported yet.
+
+| Use case | Previously accepted | Return now |
+| --- | --- | --- |
+| Default scoring | `{"response":"Paris","score":"0.8"}` | `{"response":{"output":"Paris"},"reward":0.8}` |
+| `reward_key="score"` | `{"score":0.8}` | `{"response":{},"reward":0.8,"score":0.8}` |
+| Score only | `{"reward":0}` | `{"response":{},"reward":0}` |
+| External grading | `{"response":"Paris"}` | `{"response":{"output":"Paris"},"execute_only":true}` |
+
+- `reward_key` selects a finite numeric field. Missing or invalid selections stay unscored.
+  With `execute_only: true` and no reward, the trial completes without a score or components.
+  A valid reward enables normal scoring.
+- `scoring="external"` leaves verification unchanged and never sets `execute_only`. Helix
+  captures nonblank answers without a reported failure, including scored replies, and suppresses
+  rewards, components and aggregates. A job with no usable captures fails.
+- Helix strips source fields prefixed with `_ng_` or `_nhx_` except `_ng_model_sampling`,
+  `_ng_skip_token_capture` and `_ng_taskset`. Helix logs one warning per materialized dataset
+  listing up to 10 unrecognized reserved field names. Use other prefixes for custom fields.
+- A producer requesting `_ng_no_persist` without
+  a failure yields a skipped attempt. Helix keeps its diagnostic and excludes the attempt
+  from reward means and pass@k.
+
+Sandboxed runs record invalid replies as failed trials and continue. With failure routing
+enabled, the CLI stops early if every reply so far from one server is invalid and their count
+reaches the smaller of that server's request count and `environment_protocol_violation_stop_after`
+(default `3`). Set it to `0` to disable early stopping. With failure routing off, the CLI stops
+at the first invalid reply. Gym also fails collection if every attempt was omitted.
+
 ## Attempts and concurrency
 
 `num_repeats` sets how many attempts each row gets, and every attempt becomes one trial — five rows
@@ -225,8 +311,8 @@ rate limits. Tune `concurrency` to that endpoint.
 
 Three timeouts bound the subprocess: `startup_timeout_s` (default 600s) for `gym env start`
 readiness, `collection_timeout_s` (default `None`, unbounded) for the run itself, and
-`shutdown_grace_s` (default 30s) before the Gym process group is escalated from `SIGTERM` to
-`SIGKILL`. A collection timeout scales with dataset size x `num_repeats` / `concurrency`, so set one
+`shutdown_grace_s` (default 30s) before the runner sends `SIGKILL` to remaining Gym process groups.
+A collection timeout scales with dataset size x `num_repeats` / `concurrency`, so set one
 only once you know roughly how long a run takes.
 
 ## Read the results
@@ -329,7 +415,8 @@ The runner uses Gym's **two-step** flow, which reads a dataset file directly —
 preparation and no HuggingFace downloads:
 
 1. `gym env start …` brings up the resources-server, agent, and model servers.
-2. `gym eval run --no-serve --input <dataset> …` collects rollouts against them.
+2. Once the head server reports ready on `/readyz`, `gym eval run --no-serve --input <dataset> …`
+   collects rollouts on the port Gym bound, including when the requested port was busy.
 
 The dataset handed to step 2 is **not** your source file. The runner materializes a normalized one
 into the run's work directory, one row per requested task, with `_ng_task_index` stamped explicitly.

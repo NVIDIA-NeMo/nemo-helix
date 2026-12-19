@@ -30,9 +30,11 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset, s
 from nhx_evals_sdk.agent_eval.runtimes.gym.process import (
     LOG_TAIL_LINES,
     VALIDATE_TIMEOUT_S,
+    bound_head,
     drain_pumps,
     gym_executable,
     gym_invocation_env,
+    head_ready,
     pending_servers,
     pump_stream,
     terminate,
@@ -308,9 +310,9 @@ class GymAgentTaskRunner:
 
         await self._validate_config(gym, selection, subprocess_env, work_dir)
 
+        # Remove the previous run's log so readiness cannot cache a stale head port.
+        env_log.unlink(missing_ok=True)
         env_cmd = [gym, "env", "start", *selection]
-        # start_new_session=True puts `gym env start` in its own process group so teardown can signal
-        # the *whole* Ray-cluster + uvicorn tree, not just the direct child (else they orphan).
         # stderr is merged into stdout here (unlike `eval run`, which splits them) because readiness
         # detection scans a single chronological transcript and Gym's readiness line is not guaranteed
         # to land on a particular stream.
@@ -319,11 +321,16 @@ class GymAgentTaskRunner:
             env=subprocess_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            # Isolate the Gym supervisor so teardown can signal it without affecting Helix.
+            # Gym starts each component in its own process group.
             start_new_session=True,
         )
         env_pump = asyncio.create_task(pump_stream(env_proc.stdout, env_log, label="gym env start"))
         try:
-            await self._wait_for_servers(env_log, env_proc, env_pump)
+            port = await self._wait_for_servers(env_log, env_proc, env_pump)
+            # The collector is a separate process. It cannot see a port change in the supervisor.
+            selection = [arg for arg in selection if not arg.startswith("++head_server.port=")]
+            selection.append(f"++head_server.port={port}")
             await self._collect_rollouts(gym, selection, input_path, output_path, work_dir, subprocess_env)
         finally:
             await terminate(env_proc, grace_s=cfg.shutdown_grace_s)
@@ -424,30 +431,37 @@ class GymAgentTaskRunner:
 
     async def _wait_for_servers(
         self, env_log: Path, env_proc: asyncio.subprocess.Process, env_pump: asyncio.Task[None]
-    ) -> None:
-        """Wait until ``gym env start`` reports every composed server ready.
-
-        Keys off Gym's own readiness line (``All N / N servers ready!``), which it prints only after
-        HTTP-health-checking each server it composed. So the caller never has to know or guess the
-        server count — Gym derives it from the config and health-checks for us.
-        """
+    ) -> int:
+        """Return this supervisor's bound head port once both components and models are ready."""
         cfg = self._config
         loop = asyncio.get_running_loop()
-        ready = re.compile(r"All \d+ / \d+ servers ready")
         deadline = loop.time() + cfg.startup_timeout_s
         text = ""
+        head = None
         while loop.time() < deadline:
             if env_proc.returncode is not None:
                 # Let the pump write what Gym printed last, which is usually the reason it exited.
                 await drain_pumps([env_pump], grace_s=cfg.shutdown_grace_s, what="gym env start")
                 text = env_log.read_text(encoding="utf-8", errors="replace") if env_log.exists() else ""
                 raise RuntimeError(self._early_exit_message(text, env_log, env_proc.returncode))
-            text = env_log.read_text(encoding="utf-8", errors="replace") if env_log.exists() else ""
-            if "required uv version" in text.lower():
-                raise RuntimeError(f"`gym env start` hit the uv required-version gate; see {env_log}")
-            if ready.search(text):
-                return
-            await asyncio.sleep(2)
+            if head is None and env_log.exists():
+                text = env_log.read_text(encoding="utf-8", errors="replace")
+                if "required uv version" in text.lower():
+                    raise RuntimeError(f"`gym env start` hit the uv required-version gate; see {env_log}")
+                head = bound_head(text)
+            if head is not None:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        if await head_ready(*head) and env_proc.returncode is None:
+                            return head[1]
+                except TimeoutError:
+                    break
+            await asyncio.sleep(min(2, deadline - loop.time()))
+        if head is not None:
+            raise TimeoutError(
+                f"Gym head at {head[0]}:{head[1]} did not report ready on /readyz within "
+                f"startup_timeout_s={cfg.startup_timeout_s}s. Check model endpoint reachability and {env_log}."
+            )
         raise TimeoutError(self._startup_timeout_message(text, env_log))
 
     def _startup_timeout_message(self, env_log_text: str, env_log: Path) -> str:

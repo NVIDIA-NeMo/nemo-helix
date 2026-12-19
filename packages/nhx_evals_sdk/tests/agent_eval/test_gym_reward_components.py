@@ -223,6 +223,41 @@ async def test_an_evaluation_scores_components_per_trial(tmp_path: Path) -> None
     assert per_trial[(tasks[1].id, "exact")] == 0.0
 
 
+@pytest.mark.parametrize(
+    ("failure", "reward_mean", "pass_rate"),
+    [
+        ({"_ng_failure_class": "skipped", "_ng_omitted": True}, 1.0, 1.0),
+        ({"_ng_failure_class": "model_timeout"}, 1.0, 0.5),
+        ({"_ng_failure_class": "model_timeout", "_ng_failure_counts_as_zero": True}, 0.5, 0.5),
+    ],
+)
+async def test_pass_at_k_excludes_intentional_omissions_but_counts_failed_attempts(
+    tmp_path: Path, failure: dict[str, Any], reward_mean: float, pass_rate: float
+) -> None:
+    async def collect(examples: list[dict[str, Any]]) -> list[Any]:
+        return [
+            {**examples[0], "reward": 1.0, "reward_components": {"correctness": 1.0}, "response": {"output": "answer"}},
+            {**examples[1], **failure},
+        ]
+
+    runner = SandboxedGymAgentTaskRunner(
+        config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, num_repeats=2), collect=collect
+    )
+    result = await AgentEvaluator().run(tasks=_tasks(1), target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
+
+    means = {score.name: getattr(score, "mean", None) for score in result.summary.scores.scores}
+    error = result.trials[1].error
+    assert error and error.type == failure["_ng_failure_class"]
+    assert means["gym_reward.reward"] == reward_mean
+    assert means["gym_reward.correctness"] == 1.0
+    for name in ("reward", "correctness"):
+        assert means[f"gym_reward.{name}.pass@1"] == pass_rate
+        assert result.summary.score(f"gym_reward.{name}.pass@2").nan_count == int("_ng_omitted" in failure)
+    coverage = result.summary.metric_coverage["gym_reward"]["correctness"]
+    expected = (1, 0, 1) if "_ng_omitted" in failure else (1, 1, 0)
+    assert (coverage.scored, coverage.failed, coverage.missing) == expected
+
+
 async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> None:
     # One capture and one empty answer: a Gym reward metric would publish pass@1 = 0.0 from the failure alone.
     tasks = _tasks(2)

@@ -584,6 +584,12 @@ def _offline_spec(
     return build_gym_host_spec(cfg, broker)
 
 
+@pytest.mark.parametrize("value", ["", "/job/work/overrides.txt"])
+def test_gym_host_spec_keeps_the_image_override_path_private(value: str) -> None:
+    with pytest.raises(ValueError, match="NHX_GYM_HOST_OVERRIDES"):
+        _offline_spec(environment_offline=False, host_env={"NHX_GYM_HOST_OVERRIDES": value})
+
+
 def test_gym_host_spec_forwards_an_offline_environment():
     """Only the caller who built the package knows the wheelhouse is a complete closure.
 

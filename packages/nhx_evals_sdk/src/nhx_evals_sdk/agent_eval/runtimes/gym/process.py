@@ -17,9 +17,12 @@ import re
 import signal
 from collections import deque
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from shutil import which
 
+import psutil
+from httpx import AsyncClient, HTTPError
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymRuntimeConfig
 
 logger = logging.getLogger(__name__)
@@ -29,6 +32,9 @@ _GYM_CLI = "gym"
 #: Bound on `gym env validate`. It merges config without starting anything and returns in about a
 #: second; this only exists so a wedged invocation cannot stall the run before it begins.
 VALIDATE_TIMEOUT_S = 120.0
+#: How long teardown waits after SIGKILL. The kill is immediate; the wait covers pipe EOF, which a leaked
+#: grandchild can withhold, and log draining is bounded separately.
+KILL_WAIT_S = 5.0
 #: Where Gym's Hydra run directories are redirected, relative to the run's work dir.
 #: Token-count keys read to decide whether a model was called at all. Both vocabularies, because
 #: Gym's model servers report in either depending on the adapter: the Responses API spells them
@@ -59,6 +65,41 @@ def gym_executable() -> str:
             "ships its own requirements.txt, installed from that server's directory."
         )
     return resolved
+
+
+# Gym prefixes child output with "(instance)". Only the supervisor's own Uvicorn
+# announcement identifies the head, which may have moved after a bind conflict.
+_HEAD_BIND = re.compile(r"^INFO:[ \t]+Uvicorn running on http://([^\s/@?#]+):(\d+)\s", re.MULTILINE)
+
+
+def bound_head(text: str) -> tuple[str, int] | None:
+    """Use the last head binding before Gym announces that its components have started."""
+    ready = re.search(r"^All \d+ / \d+ servers ready!", text, re.MULTILINE)
+    if not ready:
+        return None
+    bindings = _HEAD_BIND.findall(text, 0, ready.start())
+    if not bindings:
+        raise RuntimeError(
+            "Gym started its components without reporting the head server address. "
+            "Check the Uvicorn startup line in gym_env.log and the installed Gym version."
+        )
+    host, port = bindings[-1]
+    return {"0.0.0.0": "127.0.0.1", "[::]": "[::1]"}.get(host, host), int(port)
+
+
+async def head_ready(host: str, port: int) -> bool:
+    """Gym marks the head ready only after its upstream model endpoints answer."""
+    async with AsyncClient(trust_env=False, timeout=2.0) as client:
+        try:
+            response = await client.get(f"http://{host}:{port}/readyz")
+            if response.status_code in (404, 405):
+                raise RuntimeError(
+                    f"Gym head at {host}:{port} does not support GET /readyz (HTTP {response.status_code}). "
+                    "Upgrade NeMo Gym on PATH to the revision in the Gym runner installation guide."
+                )
+            return response.status_code == 200 and response.json() == {"status": "ok"}
+        except (HTTPError, ValueError):
+            return False
 
 
 _PENDING_SERVERS_RE = re.compile(r"(\d+)\s*/\s*(\d+) servers ready\. Waiting for servers to spin up: \[([^\]]*)\]")
@@ -163,18 +204,32 @@ def _signal_group(pgid: int, sig: int) -> None:
         pass
 
 
+def _component_groups(pid: int) -> list[psutil.Process]:
+    """Snapshot Gym's direct child group leaders before SIGINT can orphan their workers."""
+    try:
+        children = psutil.Process(pid).children()
+    except psutil.NoSuchProcess:
+        return []
+    except (psutil.Error, OSError) as error:
+        # Best-effort: a sandboxed host can deny the PID scan itself with a plain PermissionError.
+        # Gym must still receive SIGINT, and teardown must not replace the run's own result.
+        logger.warning("Cannot inspect Gym component groups for PID %s: %s", pid, error)
+        return []
+    groups = []
+    for child in children:
+        with suppress(ProcessLookupError):
+            if os.getpgid(child.pid) == child.pid:
+                groups.append(child)
+    return groups
+
+
 async def terminate(proc: asyncio.subprocess.Process, *, grace_s: float = 30.0) -> None:
-    """Tear down a backgrounded Gym subprocess *and its whole process group*.
+    """Give Gym a chance to shut down gracefully via SIGINT.
 
-    ``gym env start`` fans out into a Ray cluster + uvicorn servers, and Gym stops them from a
-    ``KeyboardInterrupt`` handler (``finally: self.shutdown()``) — so we send **SIGINT** (not SIGTERM,
-    which would bypass that handler and orphan Ray's detached ``gcs_server``). The child is spawned with
-    ``start_new_session=True`` and leads its own group, so SIGINT to the group mimics Ctrl-C exactly;
-    SIGKILL to the group is the escalation if Gym's graceful shutdown overstays ``grace_s``.
+    Gym starts each component in a separate process group. Record these groups
+    before shutdown so we can kill remaining servers if the supervisor times out.
 
-    Known limitation: Ray daemonizes ``gcs_server`` into its *own* session, outside this group, so the
-    escalation SIGKILL cannot reach it — clean Ray teardown depends on Gym's SIGINT ``shutdown()``
-    completing within ``grace_s``. POSIX-only (``killpg`` / ``getpgid`` / ``start_new_session`` / SIGINT).
+    Detached Ray daemons still depend on Gym's graceful shutdown.
     """
     if proc.returncode is not None:
         return
@@ -182,12 +237,25 @@ async def terminate(proc: asyncio.subprocess.Process, *, grace_s: float = 30.0) 
         pgid = os.getpgid(proc.pid)
     except ProcessLookupError:
         return
+    components = _component_groups(proc.pid)
+    # Keep using Ctrl-C. The pinned `gym env start` also converts SIGTERM to KeyboardInterrupt.
     _signal_group(pgid, signal.SIGINT)
     try:
         await asyncio.wait_for(proc.wait(), timeout=grace_s)
     except asyncio.TimeoutError:
+        for component in components:
+            # A group can outlive its leader. Skip a PID reused during the grace period.
+            if component.is_running() or not psutil.pid_exists(component.pid):
+                _signal_group(component.pid, signal.SIGKILL)
         _signal_group(pgid, signal.SIGKILL)
-        await proc.wait()
+        # asyncio's wait() resolves only once every pipe closes. A survivor outside the killed groups
+        # (Ray's detached gcs_server, or a component we could not inspect) can hold stdout forever.
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=KILL_WAIT_S)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Gym PID %s was killed but its output pipe is still held open; continuing teardown", proc.pid
+            )
 
 
 def gym_invocation_env(config: GymRuntimeConfig, secret_env: Mapping[str, str] | None = None) -> dict[str, str]:
