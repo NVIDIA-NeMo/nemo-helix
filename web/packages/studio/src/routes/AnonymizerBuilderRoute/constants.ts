@@ -251,7 +251,7 @@ export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
 /** Max Tokens ceiling for a model that reports no output limit. */
-export const ANONYMIZER_MAX_TOKENS_CEILING = 32768;
+export const DEFAULT_MAX_TOKENS_CEILING = 32768;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
@@ -271,7 +271,7 @@ export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   top_p: { default: DEFAULT_MODEL_TOP_P },
   max_tokens: {
     default: defaultMaxTokens(maxOutputTokens),
-    max: maxOutputTokens ?? ANONYMIZER_MAX_TOKENS_CEILING,
+    max: maxOutputTokens ?? DEFAULT_MAX_TOKENS_CEILING,
   },
 });
 

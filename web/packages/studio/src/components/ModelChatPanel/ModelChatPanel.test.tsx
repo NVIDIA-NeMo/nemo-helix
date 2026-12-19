@@ -8,9 +8,12 @@ import {
   CHAT_INFERENCE_PARAM_METADATA,
 } from '@studio/components/chat/params';
 import { ModelChatPanel } from '@studio/components/ModelChatPanel';
+import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { server } from '@studio/mocks/node';
 import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 
 // Capture the props that ModelChat receives so we can assert on workspace/model
@@ -329,22 +332,36 @@ describe('ModelChatPanel — max tokens', () => {
 describe('ModelChatPanel — reasoning', () => {
   const reasoningControls = { effort_levels: ['low', 'high'] };
 
+  const serveReasoning = (reasoning: NonNullable<ModelEntity['metadata']>['reasoning']) => {
+    const entity = {
+      name: 'llama-70b',
+      workspace: 'nvidia',
+      metadata: { reasoning },
+    } as ModelEntity;
+    modelEntityMock.mockReturnValue(entity);
+    server.use(
+      http.get(`${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models/:name`, () =>
+        HttpResponse.json(entity)
+      )
+    );
+  };
+
+  const reasoningLoaded = () =>
+    waitFor(() => expect(lastSelectProps().paramsReasoning?.controls).toBeDefined());
+
   beforeEach(() => {
     modelChatSpy.mockClear();
     modelSelectSpy.mockClear();
-    modelEntityMock.mockReturnValue({
-      name: 'llama-70b',
-      workspace: 'nvidia',
-      metadata: { reasoning: reasoningControls },
-    } as ModelEntity);
+    serveReasoning(reasoningControls);
   });
 
   afterEach(() => {
     modelEntityMock.mockReset();
   });
 
-  it("offers the selected model's reasoning controls in the params menu", () => {
+  it("offers the selected model's reasoning controls in the params menu", async () => {
     renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
 
     expect(lastSelectProps().paramsReasoning).toEqual(
       expect.objectContaining({ controls: reasoningControls, value: undefined })
@@ -365,15 +382,10 @@ describe('ModelChatPanel — reasoning', () => {
     );
   });
 
-  it('keeps the reasoning budget below Max Tokens in the input and the request', () => {
-    modelEntityMock.mockReturnValue({
-      name: 'llama-70b',
-      workspace: 'nvidia',
-      metadata: {
-        reasoning: { thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 32768 } },
-      },
-    } as ModelEntity);
+  it('keeps the reasoning budget below Max Tokens in the input and the request', async () => {
+    serveReasoning({ thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 32768 } });
     renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
 
     expect(lastSelectProps().paramsReasoning?.controls?.budget?.maximum).toBe(511);
 

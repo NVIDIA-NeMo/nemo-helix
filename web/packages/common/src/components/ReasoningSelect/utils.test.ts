@@ -6,6 +6,7 @@ import {
   capReasoningBudget,
   clampBudget,
   reasoningOptions,
+  sharedReasoningControls,
 } from '@nemo/common/src/components/ReasoningSelect/utils';
 
 const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
@@ -94,5 +95,48 @@ describe('capReasoningBudget', () => {
   it('keeps a budget below max_tokens', () => {
     const setting = { max_tokens: 100 };
     expect(capReasoningBudget(setting, 512)).toBe(setting);
+  });
+});
+
+describe('sharedReasoningControls', () => {
+  it("returns one model's controls unchanged", () => {
+    const controls = { effort_levels: ['low'] };
+    expect(sharedReasoningControls([controls])).toBe(controls);
+  });
+
+  it("is unknown when any model's controls are unknown", () => {
+    expect(sharedReasoningControls([{ effort_levels: ['low'] }, undefined])).toBeUndefined();
+  });
+
+  it('offers only the choices every model accepts', () => {
+    const shared = sharedReasoningControls([
+      { effort_levels: ['none', 'low', 'high'], thinking_toggle: 'enable_thinking' },
+      { effort_levels: ['low', 'medium'] },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'low']);
+  });
+
+  it('keeps On and Off when every model can switch reasoning', () => {
+    const shared = sharedReasoningControls([
+      { thinking_toggle: 'enable_thinking' },
+      { system_prompt_switch: { on: '/think', off: '/no_think' } },
+    ]);
+    expect(labels(shared!)).toEqual(['Model default', 'Off', 'On']);
+  });
+
+  it('narrows the budget to the range every model accepts', () => {
+    expect(
+      sharedReasoningControls([
+        { budget: { field: 'reasoning_budget', minimum: 1, maximum: 32768 } },
+        { budget: { field: 'thinking_budget', minimum: 1024, maximum: 8192 } },
+      ])?.budget
+    ).toEqual({ field: 'reasoning_budget', minimum: 1024, maximum: 8192 });
+  });
+
+  it('drops the budget unless every model has one', () => {
+    expect(
+      sharedReasoningControls([{ budget: { field: 'b', maximum: 8192 } }, { effort_levels: [] }])
+        ?.budget
+    ).toBeUndefined();
   });
 });

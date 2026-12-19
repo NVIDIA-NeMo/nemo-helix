@@ -5,6 +5,7 @@ export { ReasoningSelect } from '@nemo/common/src/components/ReasoningSelect/Rea
 export {
   budgetBelowMaxTokens,
   capReasoningBudget,
+  sharedReasoningControls,
 } from '@nemo/common/src/components/ReasoningSelect/utils';
 export type {
   ReasoningSelectProps,

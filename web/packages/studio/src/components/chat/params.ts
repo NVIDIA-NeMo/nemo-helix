@@ -19,12 +19,12 @@ type ChatParamMetadata = Record<
 >;
 
 /** Max Tokens ceiling for a model that reports no output limit. */
-const CHAT_MAX_TOKENS_CEILING = 4096;
+const DEFAULT_MAX_TOKENS_CEILING = 4096;
 
 /** Chat's bounds differ from the shared ones: greedy decoding (0) is allowed, tokens move by 32. */
 export const CHAT_INFERENCE_PARAM_METADATA: ChatParamMetadata = {
   temperature: { min: 0, max: 2, step: 0.05, default: 0.7 },
-  max_tokens: { min: 32, max: CHAT_MAX_TOKENS_CEILING, step: 32, default: 512 },
+  max_tokens: { min: 32, max: DEFAULT_MAX_TOKENS_CEILING, step: 32, default: 512 },
 };
 
 /** The params a chat surface starts from, and resets to, given its metadata. */
@@ -43,7 +43,7 @@ export const chatParamMetadataWithMaxTokens = (maxTokens: number): ChatParamMeta
 
 /** The Max Tokens ceiling for a model: its output limit, or chat's usual ceiling when it reports none. */
 export const chatMaxTokensLimit = (maxOutputTokens: number | null | undefined): number =>
-  maxOutputTokens ?? CHAT_MAX_TOKENS_CEILING;
+  maxOutputTokens ?? DEFAULT_MAX_TOKENS_CEILING;
 
 /** Chat's bounds with Max Tokens capped at what the model can generate. */
 export const chatParamMetadataForModel = (maxTokensLimit: number): ChatParamMetadata => ({
