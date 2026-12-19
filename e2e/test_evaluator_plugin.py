@@ -789,8 +789,8 @@ GYM_MCQA_FIXTURE = (
 )
 
 
-def _gym_task_payloads(limit: int) -> list[dict[str, object]]:
-    tasks = discover_gym_tasks(GYM_MCQA_FIXTURE)[:limit]
+def _gym_task_payloads(limit: int, dataset: Path | list[bytes] = GYM_MCQA_FIXTURE) -> list[dict[str, object]]:
+    tasks = discover_gym_tasks(dataset)[:limit]
     bundled_reward = bundle_metric(GymRewardMetric(), InlineMetricBundlePackager()).model_dump(mode="json")
     return [
         {
@@ -816,7 +816,7 @@ def _download_agent_eval_bundle(client: NemoClient, workspace: str, job_name: st
     with tarfile.open(archive_path) as bundle:
         bundle.extractall(extract_dir, filter="data")
     trials_files = list(extract_dir.rglob("trials.jsonl"))
-    assert trials_files, f"trials.jsonl missing under {extract_dir}"
+    assert len(trials_files) == 1, f"Expected one trials.jsonl under {extract_dir}, got {trials_files}"
     return trials_files[0].parent
 
 

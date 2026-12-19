@@ -277,6 +277,79 @@ does not require GPUs or OpenSandbox.
 | `S3_BUCKET` / `S3_ENDPOINT_URL` | Override the asset bucket or S3 endpoint | manifest bucket |
 | `HF_TOKEN` | Hugging Face token for models pulled at runtime | (optional for public repos) |
 
+### Manual Gym upgrade matrix
+
+#### Deploy and compare two revisions
+
+Use a test cluster with namespace isolation, the chart's NetworkPolicies enforced, an RWX
+storage class, and access to the published Linux amd64 CI images. The helper uses Helm,
+kubectl, Docker Buildx and both commits from your local Git repository. It does not switch
+branches, build images or require a locally running Helix.
+
+```bash
+# Set CONTEXT, PREFIX, RWX_CLASS and CANDIDATE to your cluster, namespace prefix,
+# shared storage class and local Git ref for the upgrade.
+pair=(uv run --frozen python e2e/k8s/scripts/gym_matrix.py
+  --context "$CONTEXT" --prefix "$PREFIX" --storage-class "$RWX_CLASS"
+  --baseline origin/main --candidate "$CANDIDATE")
+results=$(mktemp -d)
+"${pair[@]}" check   # resolve both image pairs and render both charts locally
+"${pair[@]}" deploy  # create or upgrade the isolated releases and verify them
+"${pair[@]}" run --results "$results"  # one mock GPQA job on each side
+```
+
+- `deploy` creates `<prefix>-gym-matrix-baseline` and `<prefix>-gym-matrix-candidate`.
+  It refuses unrelated namespaces. Each gets a 20 GiB shared claim, a 50 GiB PostgreSQL
+  claim (override the default class with `--database-class`) and ephemeral ClickHouse.
+  Auth, ingress, HTTPRoute and sandboxed Gym are off. The NGC key is a placeholder.
+  Use only in isolated test namespaces. No real inference credentials are required.
+- `verify` checks an existing pair. `run` verifies both sides before submitting jobs,
+  forwards each API on a temporary loopback port, and reads the selected examples
+  from a short-lived pod pinned to that side's task digest. The pytest client uses the
+  current checkout. The charts, lock checks, APIs and workers use the selected commits.
+- Start with the default smoke. For wider coverage pass `--cases pilot` or
+  `--cases remaining` explicitly. Each paired run requires a fresh results directory.
+  The releases and storage remain available for subsequent runs. To retire the pair,
+  review the two namespaces and their data before removing them.
+
+#### Use manually managed deployments
+
+Compare two **colocated** Kind deployments using the same test changes in both checkouts.
+Start with [the Kind Gym job](../.github/workflows/e2e.yaml) and [Kind values](k8s/values/kind.yaml)
+for each revision. Use the matching API and task images, mock inference enabled and sandboxed
+Gym disabled. The default local subprocess executor can discard the task image. Component
+startup may need package downloads. No GPU, real model or API key is needed for the CPU cases.
+
+Set `NHX_BASE_URL` to the external API, `NHX_E2E_INTERNAL_BASE_URL` to the API reachable
+from task pods, `NHX_E2E_KUBE_CONTEXT` and `NHX_E2E_KUBE_NAMESPACE` to that cluster and
+`NHX_GYM_MATRIX_IMAGE` to the exact task image reference in its pod spec. Pull the same
+platform image into Docker locally. The test checks the installed Gym revision against
+the checkout's task lock and the running pod's image ID against the local image.
+
+```bash
+# Once per comparison. Keep this absolute path across checkouts.
+export NHX_GYM_MATRIX_DIR="$(mktemp -d)"
+# Run this control once per deployment.
+uv run --frozen pytest --run-e2e --no-cov e2e/test_evaluator_plugin.py::test_gym_agent_evaluate_job_completes
+
+# Start on main. Repeat on the upgrade checkout with side=candidate and its deployment settings.
+side=baseline
+selection=pilot
+NHX_GYM_RUN_MATRIX=1 NHX_GYM_MATRIX_SIDE="$side" NHX_GYM_MATRIX_CASES="$selection" \
+  uv run --frozen pytest -p no:rerunfailures --run-e2e -m gym_matrix --no-cov -ra \
+  e2e/test_gym_resource_server_matrix.py --junitxml="$NHX_GYM_MATRIX_DIR/$side-$selection.xml"
+```
+
+Run `pilot` (7 pairs) first, then `remaining` (35 runnable pairs). `all` includes five documented
+skips. Filter by server, historical agent or exact pair ID, e.g. `arc_agi+simple_agent`.
+Run serially. Each pair starts a fresh job and the full sweep can take hours.
+
+The candidate replays the baseline input, including when the packaged example changes.
+Inspect `comparison.csv`, per-side JSON records and append-only `attempts.jsonl`. Keep
+raw artifacts local. Resolve missing rows, failures, unexpected skips, routing changes
+and score differences before claiming compatibility. Use a fresh directory for a new
+revision or image. This suite does not exercise the separate OpenSandbox host.
+
 ### Sandboxed Gym evaluation
 
 The `gym_sandbox_e2e` tests in `e2e/test_evaluator_plugin.py` run a FileSet-backed `wheels-v1` Gym
