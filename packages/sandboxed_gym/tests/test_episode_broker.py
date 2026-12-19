@@ -894,3 +894,37 @@ def test_insufficient_profile_limits_refuse_before_backend(backend):
         assert response.status_code == 400
         assert "5490" in response.text and "5489" in response.text
         assert not getattr(backend, "last_exec", None)
+
+
+def test_observer_gets_dispatch_even_when_exec_reply_is_lost(caplog):
+    events = []
+
+    class Recorder:
+        async def reserve(self, episode_id, image):
+            events.append(("reserve", image))
+            return "verifier"
+
+        async def exec_started(self, episode_id, command):
+            events.append(("start", command))
+
+        def exec_returned(self, episode_id, command):
+            events.append(("return", command))
+
+        def closed(self, episode_id):
+            events.append(("closed", None))
+
+    class LostReply(RecordingBackend):
+        async def exec(self, *args, **kwargs):
+            events.append(("delivery", args[1]))
+            raise ConnectionResetError
+
+    backend = LostReply()
+    app = build_broker_app(backend=backend, config=make_config(), token=TOKEN, observer=Recorder())
+    with TestClient(app) as client, caplog.at_level("INFO", logger="sandboxed_gym.audit"):
+        client.headers.update({BROKER_AUTH_HEADER: TOKEN})
+        episode = create_episode(client, metadata={"phase": "agent"})
+        assert backend.specs[0].metadata["nemo-rl-sandbox-role"] == "verifier"
+        assert _audit_events(caplog)[0]["role"] == "verifier"
+        assert client.post(f"/episodes/{episode}/exec", json={"command": "run"}).status_code == 502
+        client.delete(f"/episodes/{episode}")
+    assert events == [("reserve", APPROVED_IMAGE), ("start", "run"), ("delivery", "run"), ("closed", None)]

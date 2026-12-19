@@ -3180,3 +3180,98 @@ def test_model_free_environment_uses_only_package_servers(tmp_path):
     del config[runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]["model_config"]
     composed = runtime._compose_gym_config_with_environment_package(config, package)
     assert composed["config_paths"] == [str(path) for path in package.config_paths]
+
+
+class _SingleDeliveryHelper:
+    def __init__(self, mode):
+        self.mode = mode
+        self.posts = 0
+        self.shards = []
+
+    def run_examples(self, *, examples, head_server_config, **options):
+        assert options["retry_requests"] is False
+        assert options["route_failures_to_sidecar"] is True
+        assert options["scope_rollout_ids"] is False
+        self.shards.append(options["record_shard"])
+
+        async def dispatch(row):
+            self.posts += 1
+            result = {"reward": 1, "response": {"output": []}}
+            merged = row | result
+            if self.mode == "conflict":
+                merged["_ng_task_index"] += 1
+            if self.mode == "missing":
+                return row, result
+            if self.mode == "delivered":
+                merged["_ng_failure_events"] = [
+                    dict(boundary="collection", operation="scored_despite_failure", failure_kind="transport_peer_drop")
+                ]
+            options["record_sink"]("rollout", merged)
+            if self.mode == "duplicate":
+                options["record_sink"]("rollout", merged)
+            return row, result
+
+        return [dispatch(row) for row in examples]
+
+
+@pytest.mark.parametrize("change", [{"_ng_rollout_id": "other-id"}, {"_ng_task_index": 13}])
+async def test_collector_rejects_duplicate_indices_or_id_before_dispatch(tmp_path, monkeypatch, change):
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    monkeypatch.setenv("NHX_GYM_RECORD_ROLLOUTS", "1")
+    helper = _SingleDeliveryHelper("ok")
+    row = {"_ng_task_index": 12, "_ng_rollout_index": 3, "_ng_rollout_id": "external-id"}
+    result = await runtime._collect_rollout_results([row], None, helper)
+    assert result[0]["_ng_rollout_id"] == "external-id"
+    with pytest.raises(runtime.InvalidRolloutEvidence, match="duplicate rollout dispatch"):
+        await runtime._collect_rollout_results([row | change], None, helper)
+    assert helper.posts == 1
+
+
+@pytest.mark.parametrize(("task", "rid"), [(10**260, "short"), (1, "a" * 300)])
+def test_collector_bounds_directory_names_without_changing_identity(tmp_path, monkeypatch, task, rid):
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    row = {"_ng_task_index": task, "_ng_rollout_index": 0, "_ng_rollout_id": rid}
+    evidence = runtime.RolloutEvidence([row])
+    assert evidence.identity == row
+    root = tmp_path / "collector"
+    assert evidence.options()["record_output_dir"].parent == root
+    reservations = list(root.iterdir())
+    assert len(reservations) == 2
+    assert all(path.is_dir() for path in reservations)
+
+
+@pytest.mark.parametrize("rollout_id", ["../outside", "bad/id", "", "é"])
+def test_collector_rejects_invalid_ids_before_reserving(tmp_path, monkeypatch, rollout_id):
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    row = {"_ng_task_index": 1, "_ng_rollout_index": 0, "_ng_rollout_id": rollout_id}
+    with pytest.raises(runtime.InvalidRolloutEvidence, match="Invalid rollout ID"):
+        runtime.RolloutEvidence([row])
+    assert not list((tmp_path / "collector").glob("*"))
+
+
+@pytest.mark.parametrize("mode", ["ok", "delivered", "missing", "conflict", "duplicate"])
+async def test_single_delivery_collector_correlates_before_capture(tmp_path, mode, monkeypatch):
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    monkeypatch.setenv("NHX_GYM_RECORD_ROLLOUTS", "1")
+    helper = _SingleDeliveryHelper(mode)
+
+    async def run(i):
+        return await runtime._collect_rollout_results(
+            [{"_ng_task_index": i, "_ng_rollout_index": 0}], None, helper, route_failures_to_sidecar=True
+        )
+
+    if mode in {"conflict", "duplicate"}:
+        with pytest.raises(ValueError):
+            await run(1)
+        return
+    results, other = await asyncio.gather(run(1), run(2))
+    assert (results[0]["_ng_rollout_id"], other[0]["_ng_rollout_id"]) == ("1-0", "2-0")
+    assert helper.posts == 2 and len(set(helper.shards)) == 2
+    assert bool(results[0].get("_nhx_collector_record")) == (mode != "missing")
+    assert ("reward" in results[0]) == (mode == "ok")
+    if mode == "delivered":
+        assert results[0]["_nhx_collector_record"]["reward"] == 1
+        assert results[0]["_ng_failure_class"] == "unconfirmed_collection"
+    with pytest.raises(ValueError, match="duplicate"):
+        await run(1)
+    assert helper.posts == 2

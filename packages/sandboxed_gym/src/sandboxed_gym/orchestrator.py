@@ -50,6 +50,7 @@ from sandboxed_gym.runtime.gym_host_runtime import (
     UV_OFFLINE_ENV_KEY,
     encode_job_env,
 )
+from sandboxed_gym.runtime.rollout_evidence import InvalidRolloutEvidence
 from sandboxed_gym.serve_config import (
     SandboxedGymServeConfig,
     SandboxedGymSessionDescriptor,
@@ -638,8 +639,14 @@ class SandboxedGymSession:
         # Held across retries and their backoff: a failed attempt may still be running on the host, such as an
         # async batch whose submit answer was lost, so freeing its slot could put more chunks in flight than
         # rollout_max_in_flight allows.
-        async with semaphore:
-            results = await self._attempt_chunk(label, chunk, request_id)
+        try:
+            async with semaphore:
+                results = await self._attempt_chunk(label, chunk, request_id)
+        except InvalidRolloutEvidence:
+            if checkpoint is not None:
+                # An empty result for a dispatched row is a durable validation failure.
+                await checkpoint(chunk, [])
+            raise
         # Checkpointing replaces collector evidence with the SDK scoring projection.
         # Decide on the original evidence and refill only after a successful save.
         refill = self.cfg.sandbox.rollout_admission_window_s is not None and _can_refill(results)
@@ -1024,6 +1031,8 @@ class SandboxedGymSession:
         inside its results answer, classifies it the same way without parsing it a second time.
         """
         if isinstance(decoded, dict) and "error" in decoded:
+            if isinstance(decoded["error"], dict) and decoded["error"].get("code") == "invalid_rollout_evidence":
+                raise InvalidRolloutEvidence("Host rejected rollout identity")
             # A 200 carrying an error: the host had already committed its status line when it
             # failed, so this is the only channel it had left.
             raise RolloutTransportError(
