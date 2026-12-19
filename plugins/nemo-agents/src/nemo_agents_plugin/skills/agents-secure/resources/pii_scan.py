@@ -156,8 +156,9 @@ def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-_PEM_NL = r"(?:\r?\n|(?:\\r)?\\n)"
-_PEM_LINE = rf"(?:{_PEM_NL}+[ \t]*(?:(?:Proc-Type|DEK-Info):[^\r\n\\\"]*|(?:[A-Za-z0-9+/=]|\\/)+[ \t]*))"
+_PEM_NL = r"(?:\r\n|\r|\n|\\r\\n|\\r|\\n)"
+_PEM_BODY = r"(?:[A-Za-z0-9+/=]|\\/)(?:[A-Za-z0-9+/= \t]|\\/)*"
+_PEM_LINE = rf"(?:{_PEM_NL}+[ \t]*(?:(?:Proc-Type|DEK-Info):[^\r\n\\\"]*|{_PEM_BODY}))"
 _PEM_END = rf"(?:{_PEM_NL}+[ \t]*-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----)"
 
 PATTERNS: tuple[PatternSpec, ...] = (
@@ -259,7 +260,7 @@ PATTERNS: tuple[PatternSpec, ...] = (
         # or JSON-escaped newlines/slashes), and optional END footer.
         regex=re.compile(
             r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
-            r"(?:[ \t]*(?:[A-Za-z0-9+/=]|\\/)+)?[ \t]*" + _PEM_LINE + r"*" + _PEM_END + r"?"
+            rf"(?:[ \t]*{_PEM_BODY})?[ \t]*" + _PEM_LINE + r"*" + _PEM_END + r"?"
         ),
         mask=_mask_key_body,
     ),

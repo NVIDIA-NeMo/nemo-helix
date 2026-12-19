@@ -151,6 +151,24 @@ def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixtur
             '-----END RSA PRIVATE KEY-----"}\n',
             "MIIEpAIBAAKCAQEA7s1k",
         ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----\r"
+            "MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\r"
+            "-----END RSA PRIVATE KEY-----\r",
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
+        (
+            '{"key": "-----BEGIN RSA PRIVATE KEY-----\\r'
+            "MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\\r"
+            '-----END RSA PRIVATE KEY-----"}\n',
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            "MC4C MIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\n"
+            "-----END RSA PRIVATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
     ],
     ids=[
         "indented-pem",
@@ -158,6 +176,9 @@ def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixtur
         "json-escaped-slash",
         "trailing-whitespace-raw-nl",
         "trailing-whitespace-escaped-nl",
+        "cr-only-raw",
+        "cr-only-escaped",
+        "intra-line-whitespace",
     ],
 )
 def test_private_key_variants_are_masked(
