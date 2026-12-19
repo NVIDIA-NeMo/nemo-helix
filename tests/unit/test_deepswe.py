@@ -296,3 +296,49 @@ def test_submission_uses_approved_order_even_when_store_sorts_members():
     received.tasks.pop()
     with pytest.raises(ValueError):
         submit.ordered_refs(received, tasks)
+
+
+def test_live_package_is_distinct_and_installed_only_after_verification(tmp_path, package, monkeypatch):
+    import yaml
+    from sandboxed_gym.runtime import codex_runtime as rt
+    from sandboxed_gym.runtime import gym_host_runtime as host
+
+    source = tmp_path / "source"
+    root = tmp_path / "live"
+    runtime = tmp_path / "codex"
+    for name in rt.FILES:
+        item = runtime / name
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.write_bytes(b"binary")
+    (runtime / rt.LINK).symlink_to(rt.TARGET)
+    args = (root, source, source, ("a",), 1, ds.DeadlineBudget(), tmp_path / ds.WHEEL_NAME)
+    with pytest.raises(ValueError, match="pinned"):
+        ds.package_environment(*args, runtime=runtime)
+    monkeypatch.setattr(ds, "RUNTIME_PIN", ds.runtime_digest(runtime))
+    root = tmp_path / "live2"
+    ds.package_environment(root, *args[1:], runtime=runtime)
+    files = ds.inventory(root)
+    ds.verify(root, files, ("a",))
+    assert rt.ARCHIVE in files and not any("golden" in f for f in files)
+    config = yaml.safe_load((root / ds.LIVE_CONFIG).read_text())
+    agent = config["deepswe_codex_agent"]["responses_api_agents"]["codex_agent"]
+    relay = config["deepswe_codex_environment_server"]["environment_servers"]["single_agent_turn_legacy"]
+    assert agent["concurrency"] == relay["max_concurrent_episodes"] == 1
+    assert agent["codex_version"] == "0.144.4" and agent["reasoning_effort"] == "xhigh"
+    assert agent["resources_server"] == relay["resources_server"]
+    assert agent["timeout"] == 5400 and agent["session_close_timeout_seconds"] == 60
+    resources = yaml.safe_load((root / ds.SERVER_CONFIG).read_text())["deepswe_codex_resources_server"][
+        "resources_servers"
+    ]["deepswe"]
+    assert not resources["enforce_agent_no_network"] and "sandbox_model_server" not in resources
+    assert agent["model_server"]["name"] == "policy_model" and resources["sandbox_provider"] == "sandbox"
+    assert not resources["is_verifying_golden_patch"] and resources["allowed_agents"] == ["codex_agent"]
+    assert resources["outcome_policy"]["by_stage"]["verification"]["by_failure_kind"]["deepswe:test_deadline"] == "fail"
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    monkeypatch.setenv("DEEPSWE_CODEX_RUNTIME", str(tmp_path / "runtime"))
+    loaded = host.load_environment_package(root)
+    with pytest.raises(ValueError):
+        host._verify_staged_package(loaded, "0" * 64)
+    assert not (tmp_path / "runtime").exists()
+    host._verify_staged_package(loaded, ds.digest(files))
+    assert (tmp_path / "runtime/node/bin/node").read_bytes() == b"binary"

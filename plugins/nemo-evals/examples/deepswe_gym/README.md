@@ -71,3 +71,11 @@ Build `e2e/deepswe.Dockerfile` with the matching worker image digest as `WORKER_
 - Supply `DRIVER_NAMESPACE`, `DRIVER_JOB_NAME` and `DRIVER_JOB_UID` from Job metadata. The golden driver reads the owning Job and creates a namespace ConfigMap to reserve the run ID. Keep that claim if the response is lost.
 
 To check a completed run, point `DEEPSWE_REPORT` at its JSON report, set `DEEPSWE_RUN_ID` and leave `DEEPSWE_DIAGNOSTIC` unset. Run the same pytest command without the submit switch. This verifies the original Job, attempt, checkpoints, scores and closure without creating a FileSet, submitting or cancelling. The two modes are mutually exclusive.
+
+## Prepare the live variant offline
+
+On x86_64 Linux with glibc, run `bash "$GYM/responses_api_agents/codex_agent/install_codex_runtime.sh" "$RUNTIME" 0.144.4` in a clean build directory. Pass `--runtime "$RUNTIME"` to the same builder with a new output directory. The allowlist covers Node 22.19.0, Codex 0.144.4, ripgrep 15.1.0 and launch files. The builder excludes downloads, caches and task assets from the runtime archive. Check the approval digest before publication.
+
+The host verifies the FileSet and extracts the runtime before Gym starts. For live agents, the provider sends Gym’s repacked archive in 8 MiB parts over the existing broker. Each encoded request fits a 16 MiB body limit. The agent uses `cat`, `sha256sum` and `mv` to publish the archive only after verification. Allow room for both the parts and the assembled archive during staging. The broker defaults and golden profile stay unchanged.
+
+Before enabling live submission, check two simultaneous transfers on the target deployment, including proxy limits, memory, staging time and offline startup.
