@@ -33,7 +33,7 @@ from nhx.common.auth.middleware import (
     is_auth_middleware_excluded_path,
 )
 from nhx.common.auth.models import Principal
-from nhx.common.auth.target import workspace_scoped_access
+from nhx.common.auth.target import listed_workspaces_access, match_listed_workspaces, workspace_scoped_access
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
@@ -166,7 +166,7 @@ async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes
     auth_client.http_client = None
     auth_client.authorize_request.return_value = AuthorizationResult(allowed=True)
     target = {"service": "entities", "entity_type": "platform_job_group"}
-    request = Request({"type": "http", "method": method, "path": path})
+    request = Request({"type": "http", "method": method, "path": path, "query_string": b""})
 
     with patch("nhx.common.auth.middleware.match_authorization_target", return_value=target) as match:
         assert await middleware._call_pdp(auth_client, request, None, anonymous_denial_is_401=False) is None
@@ -181,6 +181,7 @@ async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes
         scopes=None,
         http_client=auth_client.http_client,
         target=target if resolve_target else None,
+        listed_workspaces=None,
     )
 
 
@@ -2078,6 +2079,32 @@ async def test_access_key_limit_uses_the_matched_route(auth_config_enabled, meth
 
     assert resolved_id == (workspace_id if allowed else None)
     assert workspaces.get_workspace.await_count == int(method == "GET" and path.rstrip("/") == "/api/scoped/team")
+
+
+@pytest.mark.parametrize(
+    ("path", "query", "listed"),
+    [
+        ("/api/listed/-", b"workspaces=ws1,default,ws1", ["ws1", "default"]),
+        ("/api/listed/-", b"other=x", None),
+        ("/api/renamed/-", b"names=ws1", ["ws1"]),
+        ("/api/unmarked/-", b"workspaces=ws1", None),
+        ("/api/missing", b"workspaces=ws1", None),
+    ],
+)
+def test_listed_workspaces_come_from_the_marked_route_query(path, query, listed):
+    app = FastAPI()
+    router = APIRouter()
+
+    @router.get("/listed/{workspace}", dependencies=[listed_workspaces_access()])
+    @router.get("/renamed/{workspace}", dependencies=[listed_workspaces_access(query_parameter="names")])
+    @router.get("/unmarked/{workspace}")
+    async def route(workspace: str) -> str:
+        return workspace
+
+    app.include_router(router, prefix="/api")
+    request = Request({"type": "http", "method": "GET", "path": path, "query_string": query, "app": app})
+
+    assert match_listed_workspaces(request) == listed
 
 
 @pytest.mark.parametrize(

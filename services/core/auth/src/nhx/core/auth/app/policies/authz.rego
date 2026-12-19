@@ -42,9 +42,28 @@ import data.common.valid_service_principal
 allow := result if {
 	allow_request
 	not deny_request
+	result := {
+		"allowed": true,
+		"headers": {"X-NHX-Authorized": "true"},
+		"listed_workspaces": permitted_listed_workspaces,
+	}
+} else := result if {
+	allow_request
+	not deny_request
 	result := {"allowed": true, "headers": {"X-NHX-Authorized": "true"}}
 } else := result if {
 	result := {"allowed": false, "headers": {"X-NHX-Authorized": "false"}}
+}
+
+# A route can name extra workspaces to list in a query parameter. Keep, in request order, the
+# ones where the route's own permissions hold; the handler lists only these.
+permitted_listed_workspaces := [workspace |
+	workspace := input.listed_workspaces[_]
+	workspace != "-"
+	route_permissions_satisfied(workspace)
+] if {
+	is_array(input.listed_workspaces)
+	every workspace in input.listed_workspaces { is_string(workspace) }
 }
 
 # A restricted service needs an explicit grant on the matched method.

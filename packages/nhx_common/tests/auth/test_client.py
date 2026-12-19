@@ -149,6 +149,38 @@ class TestHasPermissionsFormatValidation:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pdp_listed", "permitted"),
+        [(["default", "ws1"], ["ws1", "default"]), (["other", "ws1"], ["ws1"]), (None, []), ("ws1", [])],
+    )
+    async def test_authorize_request_keeps_policy_permitted_listed_workspaces_in_request_order(
+        self, auth_config, principal, pdp_listed, permitted
+    ):
+        result = {"allowed": True} if pdp_listed is None else {"allowed": True, "listed_workspaces": pdp_listed}
+        async with httpx.AsyncClient() as http_client:
+            with patch.object(http_client, "post", new_callable=AsyncMock) as post:
+                post.return_value = httpx.Response(
+                    200, json={"result": result}, request=httpx.Request("POST", "http://pdp/allow")
+                )
+                client = AuthClient(principal=principal, config=auth_config, http_client=http_client)
+                out = await client.authorize_request(
+                    "GET", "/apis/models/v2/workspaces/-/models", listed_workspaces=["ws1", "default"]
+                )
+
+        assert post.call_args.kwargs["json"]["input"]["listed_workspaces"] == ["ws1", "default"]
+        assert out.listed_workspaces == permitted
+
+    def test_permitted_listed_workspaces_uses_the_policy_result(self, auth_config, principal):
+        client = AuthClient(principal=principal, config=auth_config, listed_workspaces=["default"])
+
+        assert client.permitted_listed_workspaces(["ws1", "default"]) == ["default"]
+
+    def test_permitted_listed_workspaces_keeps_every_workspace_with_auth_disabled(self, principal):
+        client = AuthClient(principal=principal, config=AuthConfig(enabled=False))
+
+        assert client.permitted_listed_workspaces(["ws1", "default"]) == ["ws1", "default"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("granted_scopes", [[], ["platform:read"]])
     async def test_authorize_request_uses_only_the_verified_access_grant(self, auth_config, principal, granted_scopes):
         claims = TokenClaims(subject=principal.id, email=None, groups=[], scopes=granted_scopes, raw_claims={})

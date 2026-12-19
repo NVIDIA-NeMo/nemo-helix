@@ -41,6 +41,7 @@ class AuthorizationResult:
     actor_aliases: list[str] = field(default_factory=list)
     subject_account_id: Optional[str] = None
     subject_aliases: list[str] = field(default_factory=list)
+    listed_workspaces: Optional[list[str]] = None
 
     def apply_to_principal(self, principal: Principal) -> Principal:
         """Return ``principal`` with account context from the PDP response applied."""
@@ -56,6 +57,14 @@ class AuthorizationResult:
         if not update:
             return principal
         return principal.model_copy(update=update)
+
+
+def _permitted_listed_workspaces(requested: list[str] | None, permitted: object) -> list[str] | None:
+    if requested is None:
+        return None
+    if not isinstance(permitted, list):
+        return []
+    return [workspace for workspace in requested if workspace in permitted]
 
 
 class AuthClient(BaseModel):
@@ -91,6 +100,10 @@ class AuthClient(BaseModel):
         ),
     )
     access_key_workspace_id: str | None = Field(default=None, description="Immutable ID of the authorized workspace.")
+    listed_workspaces: Optional[list[str]] = Field(
+        default=None,
+        description="Workspaces from the route's listed-workspaces query parameter that the policy permitted, in order.",
+    )
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
@@ -245,6 +258,7 @@ class AuthClient(BaseModel):
         http_client: Optional[httpx.AsyncClient] = None,
         *,
         target: AuthorizationTarget | None = None,
+        listed_workspaces: list[str] | None = None,
     ) -> AuthorizationResult:
         """Check if the current principal is authorized to make a request.
 
@@ -288,6 +302,8 @@ class AuthClient(BaseModel):
         }
         if target is not None:
             auth_input["target"] = target
+        if listed_workspaces is not None:
+            auth_input["listed_workspaces"] = listed_workspaces
         if self.principal.effective_email:
             auth_input["principal_email"] = self.principal.effective_email
         if self.principal.effective_groups:
@@ -352,7 +368,15 @@ class AuthClient(BaseModel):
             actor_aliases=[str(alias) for alias in actor_aliases if isinstance(alias, str)],
             subject_account_id=result.get("subject_account_id"),
             subject_aliases=[str(alias) for alias in subject_aliases if isinstance(alias, str)],
+            listed_workspaces=_permitted_listed_workspaces(listed_workspaces, result.get("listed_workspaces")),
         )
+
+    def permitted_listed_workspaces(self, requested: list[str]) -> list[str]:
+        """Return the requested workspaces the policy permitted for this route, in request order."""
+        if not self.auth_enabled:
+            return requested
+        permitted = set(self.listed_workspaces or [])
+        return [workspace for workspace in requested if workspace in permitted]
 
     async def _pdp_query(self, pdp_endpoint: str, auth_input: dict[str, Any], check_name: str) -> dict[str, Any]:
         """Send one PDP request and return its extensible JSON result object."""
