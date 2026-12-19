@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
-import { Banner, Stack, Text } from '@nvidia/foundations-react-core';
+import { Banner, Stack } from '@nvidia/foundations-react-core';
 import type { AgentSpecSource } from '@studio/api/agents/useAgentSpecFileset';
 import { DetailPanel } from '@studio/components/DetailPanel';
 import type { PendingImageBuild } from '@studio/routes/agents/AgentDetailRoute/BuildThenDeploy';
@@ -54,7 +54,7 @@ export const DeploymentsTab: FC<DeploymentsTabProps> = ({
   <Stack gap="5" className="w-full">
     {buildError ? (
       <Banner kind="inline" status="error" onClose={onDismissBuildError}>
-        <Text className="whitespace-pre-line">{buildError}</Text>
+        {buildError}
       </Banner>
     ) : null}
     <DetailPanel title="Deployments" flush>
