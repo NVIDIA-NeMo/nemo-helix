@@ -428,6 +428,20 @@ class TasksetRunsConfig(BaseModel):
 MIN_CONTAINER_STORAGE_BYTES = 2**30
 
 
+class GymSandboxLimits(BaseModel):
+    """Operator limits for an execution profile running long Gym episodes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host_ttl_s: int = Field(gt=0)
+    episode_ttl_s: int = Field(gt=0)
+    max_exec_timeout_s: int = Field(gt=0)
+    max_request_bytes: int = Field(gt=0)
+    min_dispatch_budget_s: int | None = Field(default=None, gt=0)
+    egress_allow: tuple[str, ...] | None = None
+    restricted: bool = False
+
+
 class SandboxDockerProfile(BaseModel):
     """What a Gym job that sets ``docker: true`` runs with, on top of the deployment's sandbox settings.
 
@@ -530,6 +544,12 @@ class EvaluatorConfig(NemoConfig):
         "These overrides select execution mode only and do not bypass sandbox capability, credential "
         "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
+    sandboxed_gym_limits: dict[str, GymSandboxLimits] = Field(
+        default_factory=dict,
+        description="Gym execution profile limits. Selected profiles refuse oversized timeout requests and "
+        "use the OpenSandbox server proxy. Optional egress lists must be subsets of the deployment allowlist.",
+    )
+
     sandboxed_gym_checkpoint_profiles: tuple[str, ...] = Field(
         default=(),
         description="Sandboxed Gym profiles that save each rollout as a private job result. "

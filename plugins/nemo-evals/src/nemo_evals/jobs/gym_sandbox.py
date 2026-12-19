@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
+from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, GymSandboxLimits, SandboxDockerProfile
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
 from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
@@ -271,6 +271,7 @@ class SandboxPlan(BaseModel):
     approved_images: tuple[str, ...] = ()
     # Left out of the serialized plan while at their defaults (see `serialized`), so a worker from before they
     # existed still accepts a plan that does not use them.
+    limits: GymSandboxLimits | None = None
     checkpoint_rollouts: bool = False
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
@@ -282,6 +283,7 @@ class SandboxPlan(BaseModel):
         at_default = {
             name
             for name, is_default in (
+                ("limits", self.limits is None),
                 ("checkpoint_rollouts", not self.checkpoint_rollouts),
                 ("container_storage_bytes", self.container_storage_bytes is None),
                 ("container_storage_discard", not self.container_storage_discard),
@@ -338,11 +340,36 @@ def resolve_sandbox_plan(
         container_storage_bytes = (
             quantity_bytes(docker.container_storage_size) if docker.container_storage_size is not None else None
         )
+    limits = config.sandboxed_gym_limits.get(profile or "default")
+    if limits is not None:
+        if limits.min_dispatch_budget_s is not None:
+            if target.collection_timeout_s is None or target.collection_timeout_s <= limits.min_dispatch_budget_s:
+                raise SandboxUnavailableError(
+                    f"Dispatch requires more than {limits.min_dispatch_budget_s}s remaining, "
+                    f"collection_timeout_s={target.collection_timeout_s}"
+                )
+            if rollout_parallelism(target.concurrency)[0] != 1 or target.num_repeats != 1:
+                raise SandboxUnavailableError(
+                    "Bounded rollout admission requires single-row requests and num_repeats=1"
+                )
+        if limits.egress_allow is not None:
+            if not set(limits.egress_allow).issubset(egress_allow):
+                raise SandboxUnavailableError("Profile egress_allow cannot widen deployment egress")
+            egress_allow = limits.egress_allow
+        if (
+            config.sandbox_episode_backend == OPENSANDBOX_PROVIDER
+            and config.sandbox_host_provider != OPENSANDBOX_PROVIDER
+        ):
+            raise SandboxUnavailableError("This profile requires an OpenSandbox host for OpenSandbox episodes")
+        if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and not sandbox_server_protocol:
+            raise SandboxUnavailableError("A bounded OpenSandbox profile requires sandbox_server_protocol")
     # In-cluster OpenSandbox speaks http. If we leave this unset, the host probes the
     # sandbox over https and the readiness wait times out.
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and sandbox_server_protocol:
         connection = dict(host_provider_options.get("connection") or {})
         connection["protocol"] = sandbox_server_protocol
+        if limits is not None:
+            connection["use_server_proxy"] = True
         host_provider_options["connection"] = connection
     if host_provider_options.get("agent_bundle") is not None:
         # Only the OpenSandbox server runs the agent-bundle init container.
@@ -362,6 +389,7 @@ def resolve_sandbox_plan(
     if checkpoint_rollouts and (target.num_repeats != 1 or rollout_parallelism(target.concurrency)[0] != 1):
         raise SandboxUnavailableError("Gym checkpoints require num_repeats=1 and one example per request")
     return SandboxPlan(
+        limits=limits,
         checkpoint_rollouts=checkpoint_rollouts,
         host_provider=config.sandbox_host_provider,
         runtime_image=runtime_image,
@@ -624,6 +652,31 @@ def serve_config(
     env[ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] = "1"
 
     environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
+    host_limits: dict[str, Any] = {}
+    broker_limits: dict[str, Any] = {}
+    if limits := plan.limits:
+        host_limits.update(ttl_s=limits.host_ttl_s, max_request_bytes=limits.max_request_bytes)
+        if limits.min_dispatch_budget_s is not None:
+            if target.collection_timeout_s is None:
+                raise SandboxUnavailableError("Bounded admission requires collection_timeout_s")
+            host_limits.update(
+                rollout_max_attempts=1,
+                rollout_admission_window_s=target.collection_timeout_s - limits.min_dispatch_budget_s,
+            )
+        broker_limits.update(
+            max_ttl_s=limits.episode_ttl_s,
+            default_ttl_s=min(300, limits.episode_ttl_s),
+            max_exec_timeout_s=limits.max_exec_timeout_s,
+            default_exec_timeout_s=min(180, limits.max_exec_timeout_s),
+            max_request_bytes=limits.max_request_bytes,
+            reject_excess_timeouts=True,
+            derive_resource_limits=True,
+        )
+        if plan.episode_backend == OPENSANDBOX_PROVIDER:
+            # Never copy host-specific credentials or headers into the episode backend.
+            broker_limits["backend_options"] = {
+                "connection": {"protocol": host_provider_options["connection"]["protocol"], "use_server_proxy": True}
+            }
     return {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
@@ -632,6 +685,7 @@ def serve_config(
         # GRPO leaves this off: its documented wheels-v1 contract vendors Gym's own closure.
         "reuse_image_gym_install": True,
         "sandbox": {
+            **host_limits,
             "image": plan.runtime_image,
             "env_mount_path": environment_mount_path,
             "dataset_mount_path": job_mount_path(plan, "dataset"),
@@ -655,6 +709,7 @@ def serve_config(
         },
         "episode_broker": {
             "job_id": sandbox_id,
+            **broker_limits,
             "backend": plan.episode_backend,
             "allow_insecure_memory_backend": plan.allow_insecure_memory_backend,
             "approved_images": plan.approved_images,
