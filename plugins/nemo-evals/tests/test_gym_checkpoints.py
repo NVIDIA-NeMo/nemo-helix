@@ -246,3 +246,62 @@ async def test_refill_across_checkpoint_projection(tmp_path, monkeypatch, size, 
     assert len(store.files) == len(results) == size
     assert all("_nhx_collector_record" not in item for item in results)
     assert set(store.read().rows) == set(range(size))
+
+
+async def test_host_identity_error_registers_failure_before_worker_exit(tmp_path, monkeypatch):
+    import concurrent.futures
+    import time
+
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.orchestrator import SandboxedGymSession
+    from sandboxed_gym.runtime.gym_host_runtime import Handler
+    from sandboxed_gym.runtime.rollout_evidence import RolloutEvidence
+
+    monkeypatch.setenv("NHX_WORK_PATH", str(tmp_path))
+    RolloutEvidence([row(0)])
+    future = concurrent.futures.Future()
+    with pytest.raises(ValueError) as err:
+        RolloutEvidence([row(0)])
+    future.set_exception(err.value)
+    handler = Handler.__new__(Handler)
+    payload = handler._await_results(future, time.monotonic())
+    assert json.loads(payload)["error"]["code"] == "invalid_rollout_evidence"
+    cfg = SandboxedGymServeConfig.model_validate(
+        dict(
+            job_id="job",
+            sandbox=dict(
+                image="runtime:dev",
+                network_policy={"egress_allow": []},
+                environment_pvc_claim="env",
+                workspace_pvc_claim="work",
+                rollout_chunk_size=1,
+                rollout_max_attempts=1,
+                rollout_max_in_flight=1,
+                rollout_admission_window_s=160,
+            ),
+        )
+    )
+    session = SandboxedGymSession(cfg=cfg, broker_server=Mock(), broker=Mock(), host_provider=Mock(), host=Mock())
+    monkeypatch.setattr(session, "_post_chunk", lambda _: session._decode_results(payload))
+    store = Store(tmp_path)
+    with pytest.raises(ValueError):
+        await session.arun_rollouts([row(0)], checkpoint=store.writer())
+    assert store.calls == [f"validation-failed-{POD}"]
+
+
+@pytest.mark.parametrize(
+    "event", [{}, {"operation": "scored_despite_failure"}, {"boundary": "invalid", "failure_kind": "x"}]
+)
+def test_malformed_collector_event_cannot_score(event):
+    from nemo_evals.jobs.gym_checkpoints import _for_scoring
+    from sandboxed_gym.runtime.rollout_evidence import RolloutEvidence
+
+    merged = {"reward": 1, "_ng_failure_events": [event]}
+    result = _for_scoring({"reward": 1, "_nhx_collector_record": merged})
+    assert "reward" not in result
+    evidence = RolloutEvidence.__new__(RolloutEvidence)
+    evidence.record = merged
+    evidence.identity = {}
+    result = {"reward": 1}
+    evidence.attach({}, result)
+    assert result["_ng_failure_class"] == "unconfirmed_collection"
