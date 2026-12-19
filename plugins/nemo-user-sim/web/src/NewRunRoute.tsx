@@ -172,6 +172,8 @@ const NewRunForm = ({ from }: { from?: { job: string; spec: SimulateRequest } })
   const ready = !!target && probes.length > 0 && Number(users) >= 1 && Number(users) <= 2000;
 
   const choose = (next: string | null) => {
+    // Running an agent's own tools was agreed to for that agent, so another agent starts unchecked.
+    if (next !== target) setOwnTools(false);
     setTarget(next);
     setChosen(null);
     setAllProbes(false);
