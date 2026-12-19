@@ -586,8 +586,8 @@ def aggregate_scores_from_gym(
 ) -> list[AggregateScore]:
     """Map Gym's run-level ``agent_metrics`` onto typed aggregate scores named ``runner.gym.<metric>``.
 
-    ``scored_natively`` names further metrics to skip, like ``reward``: reward components the SDK scores
-    per trial as ``gym_reward.<component>`` and so already aggregates itself.
+    In addition to ``reward``, skip the selected reward field and any components in ``scored_natively``.
+    The SDK aggregates these per trial under ``gym_reward.*``.
 
     Reads ``agent_metrics``, not ``key_metrics``: ``key_metrics`` is a *subset* of it chosen by the
     resources-server, and the default selection (``get_key_metrics``) keeps only the ``mean/*`` entries —

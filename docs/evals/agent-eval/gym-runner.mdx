@@ -171,7 +171,7 @@ So `num_repeats=2` over a 5-row dataset yields 5 tasks and 10 trials.
 | `env_vars` | no | environment variables set on the `gym` invocation |
 | `env_secrets` | no | `{ENV_NAME: secret-ref}` for values that must not be written down — local runs look for `MY_WORKSPACE_*` first, then the bare variable name; submitted jobs use platform secrets |
 | `reward_key` | no | finite numeric field to read from a scored rollout (default `reward`). Changing the selector leaves Gym's reply requirements in place. |
-| `scoring` | no | `gym` (default) reports the selected reward. `external` captures nonblank answers without a reported failure for grading outside Helix. It suppresses scores, rejects tasks with a view on the Gym reward and fails the run if no answers were captured. |
+| `scoring` | no | `gym` (default) reports the selected reward. `external` captures nonblank answers without a reported failure for grading outside Helix. It suppresses Gym scores and rejects tasks with a view on the Gym reward. Inspect `result.trials` for capture errors. |
 | `startup_timeout_s` | no | max wait for `gym env start` readiness |
 | `collection_timeout_s` | no | max wait for collection; `None` is unbounded |
 | `shutdown_grace_s` | no | time for Gym to shut down its servers after `SIGINT` before the runner sends `SIGKILL` |
@@ -286,7 +286,9 @@ carry a `task_id` mapping and `task_input`, are not supported yet.
   A valid reward enables normal scoring.
 - `scoring="external"` leaves verification unchanged and never sets `execute_only`. Helix
   captures nonblank answers without a reported failure, including scored replies, and suppresses
-  rewards, components and aggregates. A job with no usable captures fails.
+  Gym rewards, components and aggregates. Local SDK runs can return a result even when no
+  answers were captured. Check each trial's `status` and `error` before grading. Platform jobs
+  that produce trials fail if none yields a usable capture or metric score.
 - Helix strips source fields prefixed with `_ng_` or `_nhx_` except `_ng_model_sampling`,
   `_ng_skip_token_capture` and `_ng_taskset`. Helix logs one warning per materialized dataset
   listing up to 10 unrecognized reserved field names. Use other prefixes for custom fields.
@@ -377,9 +379,9 @@ rollouts. A trial that doesn't report a component has no score for it, rather th
 # gym_reward.relaxed
 ```
 
-Since the SDK scores those components itself, it drops Gym's own aggregates of them, as it does
-for `reward`. Other `runner.gym.*` metrics, including any a server computes in `compute_metrics`,
-are imported as before.
+The SDK skips Gym's aggregates for `reward`, the field selected by `reward_key`, and components
+it scores per trial. This keeps execution-only replies without a reward out of the selected
+reward mean. The SDK imports other `runner.gym.*` metrics and leaves Gym's aggregate file unchanged.
 
 To rescore saved trials without a runner, name the components on the metric:
 `GymRewardMetric(reward_components=("exact", "relaxed"))`.

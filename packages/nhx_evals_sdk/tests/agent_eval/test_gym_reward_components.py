@@ -19,7 +19,12 @@ from typing import Any
 
 import pytest
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
-from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+from nhx_evals_sdk.agent_eval.runtimes.gym import (
+    GymAgentTaskRunner,
+    GymRewardMetric,
+    GymRuntimeConfig,
+    discover_gym_tasks,
+)
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
@@ -258,10 +263,66 @@ async def test_pass_at_k_excludes_intentional_omissions_but_counts_failed_attemp
     assert (coverage.scored, coverage.failed, coverage.missing) == expected
 
 
-async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> None:
-    # One capture and one empty answer: a Gym reward metric would publish pass@1 = 0.0 from the failure alone.
+def test_selected_reward_skips_scalar_and_incomplete_stat_family() -> None:
+    metrics = {"score": 0.5, "mean/score": 0.5, "max/score": 1.0, "arena/score": 0.7}
+    aggregations = {"simple_agent": {"agent_metrics": metrics}}
+    imported = aggregate_scores_from_gym(aggregations, scored_natively=frozenset({"score"}))
+    assert [score.name for score in imported] == ["runner.gym.arena/score"]
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize("reward_key", ["score", "reward"])
+async def test_selected_reward_excludes_execution_only_replies_from_aggregates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool, reward_key: str
+) -> None:
+    # Gym profiles both numeric scores, but only the first reply has a reward and qualifies for scoring.
+    rows = [
+        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {"output": "a"}, "reward": 0, "score": 1},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "response": {"output": "b"}, "execute_only": True, "score": 0},
+    ]
+    family = {"mean": 0.5, "max": 1.0, "min": 0.0, "median": 0.5, "std": math.sqrt(0.5)}
+    metrics = {f"{stat}/score": value for stat, value in family.items()}
+    metrics.update({"mean/reward": 0.0, "steps": 2.0})
+    sidecar = tmp_path / "gym_run" / "rollouts_aggregate_metrics.json"
+    payload = json.dumps([{"agent_ref": {"name": "simple_agent"}, "agent_metrics": metrics}])
+
+    if sandboxed:
+
+        async def collect(examples):
+            sidecar.write_text(payload)
+            return rows
+
+        runner = SandboxedGymAgentTaskRunner(
+            config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, reward_key=reward_key), collect=collect
+        )
+    else:
+        config = GymRuntimeConfig(
+            agent="simple_agent", agent_config="cfg.yaml", resources_server="mcqa", reward_key=reward_key
+        )
+        runner = GymAgentTaskRunner(config=config)
+
+        async def collect_cli(input_path, rollouts_path, work_dir, resolved_env):
+            sidecar.write_text(payload)
+            rollouts_path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+
+        monkeypatch.setattr(runner, "_run_two_step", collect_cli)
+
+    result = await AgentEvaluator().run(tasks=_tasks(), target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
+    reward = result.summary.score("gym_reward.reward")
+    assert (reward.headline_value, reward.count) == (1.0 if reward_key == "score" else 0.0, 1)
+    imported = {s.name: s.headline_value for s in result.summary.scores.scores if s.name.startswith("runner.gym.")}
+    expected = {"runner.gym.steps": 2.0}
+    if reward_key == "reward":
+        expected["runner.gym.score"] = 0.5
+    assert imported == expected
+    assert sidecar.read_text() == payload
+
+
+@pytest.mark.parametrize("first_answer", ["Paris", " "])
+async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path, first_answer: str) -> None:
+    # The SDK returns trial errors even when neither answer can be captured.
     tasks = _tasks(2)
-    answers = {0: "Paris", 1: ""}
+    answers = {0: first_answer, 1: ""}
 
     async def collect(examples: list[dict[str, Any]]) -> list[Any]:
         return [
@@ -280,7 +341,7 @@ async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> 
     result = await AgentEvaluator().run(tasks=tasks, target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
 
     errors = {trial.task_id: trial.error.type if trial.error else None for trial in result.trials}
-    assert errors == {tasks[0].id: None, tasks[1].id: "empty_capture"}
+    assert errors == {tasks[0].id: None if first_answer.strip() else "empty_capture", tasks[1].id: "empty_capture"}
     assert not [score.name for score in result.summary.scores.scores if score.name.startswith("gym_reward")]
     assert not result.scores
 

@@ -137,11 +137,12 @@ class GymAgentTaskRunner:
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` mapped onto typed aggregate scores, namespaced ``runner.gym.<metric>``.
 
-        Satisfies :class:`RunAggregationsProvider`. ``reward`` is skipped: the SDK already scores it
-        natively as ``gym_reward.reward``, and two differently-derived numbers under one name invites
-        exactly the confusion the namespace is there to prevent.
+        The SDK scores the selected reward and its components using only eligible trials.
+        Gym can include execution-only replies when aggregating a custom reward field.
         """
-        return aggregate_scores_from_gym(self._run_aggregations, scored_natively=self._component_names)
+        return aggregate_scores_from_gym(
+            self._run_aggregations, scored_natively=self._component_names | {self._config.reward_key}
+        )
 
     def runner_info(self) -> RunnerInfo:
         """Identify this runner and the Gym settings that shape its results.

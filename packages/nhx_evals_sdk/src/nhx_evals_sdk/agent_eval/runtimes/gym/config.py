@@ -26,8 +26,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_REWARD_KEY = "reward"
 GymScoring = Literal["gym", "external"]
 SCORING_DESCRIPTION = (
-    "Both modes keep Gym's configured verification. 'gym' reports eligible scores. 'external' keeps nonblank answers "
-    "without a reported failure for outside grading, suppresses scores and fails if none are captured. "
+    "Both modes keep Gym's configured verification. 'gym' reports eligible scores. "
+    "'external' captures nonblank answers without a reported failure for outside grading "
+    "and suppresses Gym rewards, components and aggregates. "
     "It does not set execute_only."
 )
 REWARD_KEY_DESCRIPTION = (

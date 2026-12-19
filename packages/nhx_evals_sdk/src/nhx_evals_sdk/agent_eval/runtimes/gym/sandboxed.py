@@ -230,7 +230,9 @@ class SandboxedGymAgentTaskRunner:
         returns rollout records writes no such file. Implemented anyway so this runner satisfies the
         same protocol as the CLI one and starts reporting if the host grows the sidecar.
         """
-        return aggregate_scores_from_gym(self._run_aggregations, scored_natively=self._component_names)
+        return aggregate_scores_from_gym(
+            self._run_aggregations, scored_natively=self._component_names | {self._config.reward_key}
+        )
 
     def runner_info(self) -> RunnerInfo:
         """Identify the runner and the host it collected from.
