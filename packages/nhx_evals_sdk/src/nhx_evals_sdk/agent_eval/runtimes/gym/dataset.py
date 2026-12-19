@@ -54,6 +54,8 @@ def _canonical_row_hash(row: Mapping[str, Any]) -> str:
     rollups stay consistent), and a changed row becomes a new task. No
     dataset-revision component — identity is the row content alone.
     """
+    # Preserve existing task IDs. Source rows differing only in stale fields such as
+    # _ng_rollout_id still hash separately even though materialize_dataset strips them.
     payload = {key: value for key, value in row.items() if key not in RUNTIME_KEYS}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

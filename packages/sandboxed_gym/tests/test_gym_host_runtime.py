@@ -3081,6 +3081,29 @@ class _RawReplies:
         return [pair(row, reply) for row, reply in zip(examples, self.replies, strict=True)]
 
 
+async def test_only_a_successful_http_reply_with_a_decode_error_becomes_a_protocol_failure(monkeypatch):
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
+    failure = {
+        "_ng_failure_class": "agent_run_error",
+        "_ng_failure_type": "JSONDecodeError",
+        "_ng_failure_message": "unexpected end of data",
+        "_ng_failure_http_status": 200,
+        "_ng_failure_counts_as_zero": True,
+    }
+    replies = [failure, {**failure, "_ng_failure_http_status": 500}, {**failure, "_ng_failure_type": "ValueError"}]
+    rows = _rollout_examples(len(replies))
+    invalid, server_error, agent_error = await runtime._collect_rollout_results(
+        rows, None, _RawReplies(replies), route_failures_to_sidecar=True
+    )
+    assert invalid["_ng_failure_class"] == "environment_protocol_violation"
+    assert invalid["_ng_failure_terminal"] is True and "_ng_failure_counts_as_zero" not in invalid
+    assert invalid["_ng_failure_message"] == failure["_ng_failure_message"]
+    for result, reply in zip((server_error, agent_error), replies[1:], strict=True):
+        assert reply.items() <= result.items()
+    (plain,) = await runtime._collect_rollout_results(rows[:1], None, _RawReplies([failure]))
+    assert failure.items() <= plain.items()
+
+
 @pytest.mark.parametrize("task_id", [{}, {"taskset": ""}, {"taskset": None}])
 async def test_flat_protocol_errors_keep_valid_siblings_and_never_count_as_zero(task_id, tmp_path):
     bad = {"response": "Paris", "reward": 0.8, "_ng_failure_counts_as_zero": True}

@@ -1405,7 +1405,19 @@ def _flat_result(row: dict, reply: Any) -> dict:
         legacy = result.get("_ng_failure_class")
         if legacy is not None:
             result["_ng_failure_class"] = _sidecar_class(row, result)
-            if isinstance(legacy, str) and legacy != result["_ng_failure_class"]:
+            # Plain run_examples reports a failed decode of a successful HTTP reply as an
+            # agent error. Gym's validated collector keeps JSONDecodeError but changes its class.
+            status = result.get("_ng_failure_http_status")
+            if (
+                legacy == result["_ng_failure_class"] == "agent_run_error"
+                and result.get("_ng_failure_type") == "JSONDecodeError"
+                and isinstance(status, int)
+                and 200 <= status < 300
+            ):
+                result["_ng_failure_class"] = "environment_protocol_violation"
+                result["_ng_failure_terminal"] = True
+                result.pop("_ng_failure_counts_as_zero", None)
+            elif isinstance(legacy, str) and legacy != result["_ng_failure_class"]:
                 result["_ng_failure_legacy_class"] = legacy
         elif result.get("_ng_no_persist"):
             return {

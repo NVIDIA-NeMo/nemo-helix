@@ -516,6 +516,14 @@ def _case_overrides(case: GymEnvironmentCase, tmp_path: Path) -> dict[str, Any]:
     return json.loads(rendered)
 
 
+def test_sdk_example_discovers_mcqa_through_gym_on_path() -> None:
+    from packages.nhx_evals_sdk.examples.gym.run_gym_eval import _packaged_dataset, _parse_args
+
+    _gym_cli()
+    args = _parse_args([])
+    assert discover_gym_tasks(_packaged_dataset(args.resources_server))
+
+
 @pytest.mark.parametrize("agent", ["simple_agent", "codex_agent"])
 def test_gym_resolves_resources_server_binding(agent: str, tmp_path: Path) -> None:
     config = GymRuntimeConfig(

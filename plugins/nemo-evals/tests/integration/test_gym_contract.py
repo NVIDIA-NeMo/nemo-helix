@@ -244,6 +244,7 @@ async def test_live_collection_records_agree(gym, tmp_path):
         for trials in (cli_trials, sandbox_trials):
             errors = [trial.error.type for trial in trials if trial.error]
             assert errors.count("InvalidRolloutResult") == 11
+            assert errors.count("JSONDecodeError") == 1
             assert errors.count("model_request_error") == 1
             assert errors.count("skipped") == 1
             result = await AgentEvaluator().run(tasks=tasks, trials=trials)
@@ -263,7 +264,7 @@ async def test_live_collection_records_agree(gym, tmp_path):
             await counter.finished(records)
             await counter.stopped()
             report = reports[-1]
-            assert report["errors"]["environment_protocol_violation"] == 11
+            assert report["errors"]["environment_protocol_violation"] == 12
             assert report["errors"]["model_request_error"] == 1
             assert report["rewarded"] == (2 if scoring == "gym" else 0)
         variants = [t for t in cli_trials if t.output is not None and t.output.response == {"output": "Paris"}]

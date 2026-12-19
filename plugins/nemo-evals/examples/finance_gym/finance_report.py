@@ -104,8 +104,11 @@ def bundle_rows(path: Path) -> tuple[list[dict[str, Any]], int, set[str]]:
         row_extras = extras.get(task_id)
         if row_extras is None or "task" not in row_extras or "capability" not in row_extras:
             raise ValueError(f"{path}: task {task_id} has no task or capability; convert rows with convert_rows.py")
+        # Gym can complete a score with just reward=0 for a failed trial. The cookbook skips that request.
+        if record.get("status") != "completed" or (record.get("metadata") or {}).get("trial_status") == "failed":
+            continue
         outputs = {output["name"]: output["value"] for output in record.get("outputs") or []}
-        if record.get("status") != "completed" or not outputs:
+        if not outputs:
             continue
         missing = [name for name in SCORES if outputs.get(name) is None]
         if missing:

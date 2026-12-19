@@ -14,6 +14,7 @@
   {"reply":{"execute_only":true},"class":"environment_protocol_violation"},
   {"reply":null,"class":"environment_protocol_violation"},
   {"reply":[],"class":"environment_protocol_violation"},
+  {"raw_body":"{\"broken\"","class":"environment_protocol_violation","error_type":"JSONDecodeError"},
   {"reply":{"_ng_no_persist":true,"reward":0.8,"response":{"output":"Paris"},"_ng_failure_counts_as_zero":true},"class":"skipped"},
   {"reply":{"failure":null,"episode_id":null,"_ng_failure_class":"agent_run_error","_ng_no_persist":true,"_ng_failure_counts_as_zero":true},"class":"environment_protocol_violation"},
   {"reply":{"_ng_failure_class":"agent_run_error","_ng_failure_stage":"bad-stage","_ng_failure_counts_as_zero":true},"class":"environment_protocol_violation"},

@@ -31,6 +31,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     NG_FAILURE_CLASS,
     NG_ROLLOUT_INDEX,
     NG_TASK_INDEX,
+    is_undispatched,
     read_jsonl,
 )
 from nhx_evals_sdk.agent_eval.runtimes.trace_evidence import (
@@ -861,11 +862,9 @@ def _counted_zero_rows(failures: Sequence[dict[str, Any]], successes: Sequence[A
         task, rollout, attempt = row.get(NG_TASK_INDEX), row.get(NG_ROLLOUT_INDEX), row.get(NG_ATTEMPT_INDEX, 0)
         if type(task) is not int or type(rollout) is not int or type(attempt) is not int:
             continue
-        # Drained dispatches and unrouted errors are evidence only. Other interruptions
+        # Unrouted errors are evidence only. Other interruptions
         # supersede an earlier failure even though they contribute no score themselves.
-        if row.get("_ng_omitted_rollout") and (
-            row.get("_ng_dispatch_drained") or row.get("_ng_unrouted_run_error") is True
-        ):
+        if row.get("_ng_omitted_rollout") and row.get("_ng_unrouted_run_error") is True:
             continue
         key = (task, rollout)
         if key not in latest or attempt >= latest[key][0]:
@@ -1023,7 +1022,8 @@ def trials_from_rollouts(
     if failures_path.exists():
         failures_file = EvidenceDescriptor(kind="filesystem", format="file", ref=str(failures_path))
         # tolerant: a truncated line in the abnormal-termination sidecar must not sink the good trials.
-        failures = read_jsonl(failures_path, tolerant=True)
+        # Work that never started cannot supersede a retry, satisfy coverage or count against pass@k.
+        failures = [row for row in read_jsonl(failures_path, tolerant=True) if not is_undispatched(row)]
         counted = _counted_zero_rows(failures, trials) if scoring == "gym" else set()
         for row_number, record in enumerate(failures):
             # strict=False to match this loop's tolerant read: an odd record is counted, not fatal.

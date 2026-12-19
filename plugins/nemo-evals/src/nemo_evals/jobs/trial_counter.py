@@ -18,7 +18,7 @@ from nemo_evals.taskset_runs.trials import (
     TrialProgress,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymScoring
-from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_TASK_INDEX
+from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_TASK_INDEX, is_undispatched
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import rollout_failure, selected_reward
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
 
@@ -122,7 +122,8 @@ class GymTrialCounter(_CountReporter):
         self._scoring: GymScoring = scoring
 
     async def finished(self, records: Sequence[Mapping[str, Any]]) -> None:
-        attributed = [record for record in records if _task_index(record) is not None]
+        # Leave undispatched work pending so stopped() counts it as cancelled.
+        attributed = [record for record in records if _task_index(record) is not None and not is_undispatched(record)]
         self._add(
             [self._trial(record) for record in attributed],
             settled=sum(1 for record in attributed if not record.get(NG_ATTEMPT_INDEX)),

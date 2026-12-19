@@ -166,11 +166,18 @@ async def test_rollouts_unfinished_when_collection_stops_count_as_cancelled() ->
     reports = Reports()
     counter = GymTrialCounter(reports, reward_key="reward")
     await counter.planned(3)
-    await counter.finished([_rollout(0, 0, reward=1.0)])
+    await counter.finished(
+        [
+            _rollout(0, 0, reward=1.0),
+            _rollout(0, 1, _ng_failure_class="cancelled", _ng_omitted_rollout=True, _ng_dispatch_drained=True),
+        ]
+    )
+    assert (await reports.last())["phases"] == {"succeeded": 1, "pending": 2}
 
     await counter.stopped()
 
     assert (await reports.last())["phases"] == {"succeeded": 1, "cancelled": 2}
+    assert (await reports.last())["errors"] == {}
 
 
 @pytest.mark.parametrize("reward", [True, "1.0", float("nan"), None])

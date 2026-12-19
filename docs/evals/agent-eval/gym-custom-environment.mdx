@@ -255,9 +255,10 @@ job = evaluator.submit(
 job.wait_until_done()
 ```
 
-The same runner runs locally under `AgentEvaluator()` without change — `env_secrets` resolves from
-your own environment there. Only the placement is specific to the platform, which is why it is not
-part of the runner.
+To use this runner locally with `AgentEvaluator()`, install `custom_greeting` and its dependencies
+where your local Gym CLI can find them. Local runs do not stage the environment FileSet. Set
+`policy_base_url` to an endpoint reachable from your machine and supply `env_secrets` through
+your local environment.
 
 </Tab>
 

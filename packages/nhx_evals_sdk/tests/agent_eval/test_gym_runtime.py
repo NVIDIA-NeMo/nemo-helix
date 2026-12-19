@@ -1057,6 +1057,32 @@ async def test_retried_rollout_gets_ids_distinct_from_its_first_attempt(tmp_path
     assert len({root.span_id for root in roots}) == 2
 
 
+async def test_undispatched_rollouts_cannot_lower_pass_at_k_or_satisfy_coverage(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    bundle = tmp_path / "rollouts.jsonl"
+    bundle.write_text(json.dumps({NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {}, "reward": 1.0}) + "\n")
+    drained = {
+        "_ng_failure_class": "cancelled",
+        "_ng_dispatch_drained": True,
+        "_ng_omitted_rollout": True,
+        "_ng_no_persist": True,
+    }
+    (tmp_path / "rollouts_failures.jsonl").write_text(
+        "".join(
+            json.dumps({NG_TASK_INDEX: task, NG_ROLLOUT_INDEX: repeat, **drained}) + "\n"
+            for task, repeat in [(0, 1), (1, 0), (1, 1)]
+        )
+    )
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="run")
+    assert [trial.task_id for trial in trials] == [tasks[0].id]
+    result = await AgentEvaluator().run(tasks=tasks[:1], trials=trials)
+    assert result.summary.score("gym_reward.reward.pass@1").mean == 1.0
+    with pytest.raises(RuntimeError, match="no rollout for 1 of 2"):
+        require_full_coverage(tasks, covered_task_ids={t.task_id for t in trials}, rollouts_path=bundle)
+
+
 async def test_explicit_gym_zero_only_counts_the_latest_unsuccessful_attempt(tmp_path: Path) -> None:
     from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 
@@ -1097,7 +1123,8 @@ async def test_explicit_gym_zero_only_counts_the_latest_unsuccessful_attempt(tmp
     ]
     (tmp_path / "rollouts_failures.jsonl").write_text("".join(json.dumps(row) + "\n" for row in failures))
     trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
-    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.0] + [None] * len(failures)
+    # The final, undispatched retry leaves the previous attempt's explicit zero intact.
+    assert [trial.metadata["reward"] for trial in trials] == [1.0, 0.0] + [None] * (len(failures) - 1)
     result = await AgentEvaluator().run(tasks=tasks, trials=trials)
     scored = {score.trial_id: score.outputs[0].value for score in result.scores if score.outputs}
     assert scored == {trials[0].id: 1.0, trials[1].id: 0.0, trials[3].id: 0.0}

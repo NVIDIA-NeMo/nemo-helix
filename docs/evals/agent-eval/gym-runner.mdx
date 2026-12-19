@@ -72,8 +72,8 @@ later as `Process <name> finished unexpectedly!`, with the real error only in th
 The runner resolves `gym` from `PATH` only — there is deliberately no setting pointing at a checkout
 or another venv, because this config becomes a serialized job spec when Gym runs as a platform job,
 and a local path means nothing on the other side of that boundary. In a colocated job image, the
-image owns `PATH` and this resolves normally. A sandboxed job runs the CLI in a separate
-`nhx-gym-host` image instead.
+image owns `PATH` and this resolves normally. Sandboxed jobs use Gym's Python helpers inside
+`nhx-gym-host` to start servers and collect rollouts.
 
 ## Credentials for local SDK runs
 

@@ -26,11 +26,14 @@ CASES = json.loads((FIXTURES / "flat_replies.json").read_text())
 class Response:
     ok = True
     status = 200
+    headers = {}
 
     def __init__(self, reply):
         self.reply = reply
 
     async def read(self):
+        if isinstance(self.reply, bytes):
+            return self.reply
         return json.dumps(self.reply).encode()
 
     def release(self):
@@ -60,7 +63,8 @@ class Transport:
                     "_ng_no_persist": True,
                 }
             )
-        return Response(CASES[int(json["responses_create_params"]["input"])]["reply"])
+        case = CASES[int(json["responses_create_params"]["input"])]
+        return Response(case["raw_body"].encode() if "raw_body" in case else case["reply"])
 
 
 class Collector(RolloutCollectionHelper):
@@ -93,7 +97,10 @@ def check_records(records):
         assert record.get("_ng_failure_class", "completed") == case["class"], (case, record)
         assert record.get("_ng_failure_counts_as_zero") is case.get("zero"), record
         if case["class"] == "environment_protocol_violation":
-            assert record["_ng_failure_type"] == "InvalidRolloutResult" and record["_ng_failure_terminal"]
+            assert record["_ng_failure_type"] == case.get("error_type", "InvalidRolloutResult")
+            assert record["_ng_failure_terminal"] is True
+            if "raw_body" in case:
+                assert record["_ng_failure_http_status"] == 200 and record["_ng_failure_message"]
         if case["class"] == "skipped":
             assert record["_ng_omitted"] and "reward" not in record and "response" not in record
         if case["class"] == "model_request_error":

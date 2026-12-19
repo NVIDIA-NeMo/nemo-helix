@@ -3,7 +3,7 @@
 
 """Live end-to-end: run an existing NeMo Gym environment through NeMo Helix Evals.
 
-Points the Gym runner (:class:`GymAgentTaskRunner`) at an installed Gym checkout and runs a dataset
+Uses the Gym CLI on PATH through :class:`GymAgentTaskRunner` to run a dataset
 (mcqa's bundled ``example.jsonl`` by default) via the two-step Gym flow — ``gym env start`` brings up
 the resources-server + agent + model servers, then ``gym eval run --no-serve --input`` collects
 rollouts against them — and scores the result with :class:`AgentEvaluator`. Gym owns execution *and*
@@ -16,9 +16,8 @@ back to tasks by an explicit map rather than by position (see the README).
 
 Prerequisites (see README.md):
 
-* **NeMo Gym installed in this environment** (``pip install nemo-gym``), plus the target env's own
-  deps — each env ships its own ``requirements.txt`` (mcqa needs ``tiktoken``). Environments ship in
-  the wheel, so no checkout is needed for the bundled example data.
+* Install the pinned NeMo Gym revision in its own environment and put its ``bin`` on PATH.
+  Include the target environment's dependencies (mcqa needs ``tiktoken``).
 * A **gitignored ``env.yaml``** holding the model credentials the collector calls
   (``policy_base_url`` / ``policy_api_key`` / ``policy_model_name``) in the directory you run from.
   This SDK never handles secrets — the ``gym`` subprocess reads them from that file.
@@ -34,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym import (
     GymRuntimeConfig,
     discover_gym_tasks,
 )
+from nhx_evals_sdk.agent_eval.runtimes.gym.process import gym_executable
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 
 
@@ -60,8 +62,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dataset",
         type=Path,
         default=None,
-        help="Dataset jsonl (default: the installed package's "
-        "resources_servers/<resources-server>/data/example.jsonl).",
+        help="Dataset JSONL (default: data/example.jsonl from the resources server selected by Gym).",
     )
     parser.add_argument("--resources-server", default="mcqa", help="Gym resources-server (environment) name.")
     parser.add_argument("--agent", default="simple_agent", help="Agent to collect rollouts with.")
@@ -90,29 +91,27 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _packaged_dataset(resources_server: str) -> Path:
-    """The environment's bundled ``example.jsonl`` as installed by the ``nemo-gym`` wheel.
-
-    Gym ships ``resources_servers`` beside ``nemo_gym`` in site-packages, configs and example data
-    included, so this resolves without a checkout. It only works when Gym is installed in *this*
-    interpreter — with Gym in a separate venv there is nothing to import, and the caller passes
-    ``--dataset`` instead.
-    """
-    try:
-        from importlib import resources
-    except ImportError as exc:  # pragma: no cover - importlib.resources is stdlib
-        raise SystemExit(f"cannot resolve a packaged dataset: {exc}") from exc
-    try:
-        dataset = Path(str(resources.files(f"resources_servers.{resources_server}") / "data" / "example.jsonl"))
-    except ModuleNotFoundError as exc:
-        raise SystemExit(
-            f"resources_servers.{resources_server} is not importable here, so its bundled dataset cannot be "
-            "located. Install Gym in this environment, or pass --dataset with the path to the jsonl you "
-            "want to run."
-        ) from exc
-    # An importable environment does not guarantee bundled data: only git-tracked files ship in the
-    # wheel, so an environment whose splits are downloaded at runtime has no example.jsonl. Checking
-    # here keeps the guidance identical to the import failure, rather than letting
-    # `discover_gym_tasks` raise a bare FileNotFoundError on a path the caller never chose.
+    """Ask the CLI in Gym's own environment where it found the server's config."""
+    with tempfile.TemporaryDirectory(prefix="gym-list-") as hydra_dir:
+        try:
+            info = subprocess.check_output(
+                [
+                    gym_executable(),
+                    "list",
+                    "resources-servers",
+                    resources_server,
+                    "--json",
+                    f"hydra.run.dir={hydra_dir}",
+                ],
+                text=True,
+                timeout=60,
+            )
+            config = Path(json.loads(info)["details"]["config"])
+        except (subprocess.SubprocessError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise SystemExit(
+                f"Cannot locate {resources_server} through Gym. Pass --dataset with a JSONL path."
+            ) from exc
+    dataset = config.parent.parent / "data" / "example.jsonl"
     if not dataset.is_file():
         raise SystemExit(
             f"{resources_server} ships no bundled dataset at {dataset}. Pass --dataset with the path to "
