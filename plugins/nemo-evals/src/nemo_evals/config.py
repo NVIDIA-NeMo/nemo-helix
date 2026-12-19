@@ -685,6 +685,18 @@ class EvaluatorConfig(NemoConfig):
             )
         return self
 
+    @model_validator(mode="after")
+    def _dispatch_budget_needs_checkpoints(self) -> Self:
+        # Bounded admission reuses a slot only on the collector record, which only checkpoint profiles attach.
+        # Without it, each slot runs one rollout and the job fails with the rest undispatched.
+        for name, limits in self.sandboxed_gym_limits.items():
+            if limits.min_dispatch_budget_s is not None and name not in self.sandboxed_gym_checkpoint_profiles:
+                raise ValueError(
+                    f"sandboxed_gym_limits[{name!r}].min_dispatch_budget_s requires {name!r} in "
+                    "sandboxed_gym_checkpoint_profiles: bounded admission needs recorded rollouts to reuse a slot"
+                )
+        return self
+
     def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
         """Resolve administrator policy without changing the shared deployment configuration."""
         return self.sandboxed_gym_profiles.get(profile or "default", self.sandboxed_gym_default)

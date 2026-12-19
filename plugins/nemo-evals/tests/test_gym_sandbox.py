@@ -2049,7 +2049,7 @@ def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
         max_request_bytes=42000000,
         min_dispatch_budget_s=8840,
     )
-    config = capable_config(sandboxed_gym_limits={"long": limits})
+    config = capable_config(sandboxed_gym_limits={"long": limits}, sandboxed_gym_checkpoint_profiles=["long"])
     job = target(concurrency=3, collection_timeout_s=9000)
     plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
     assert plan is not None
@@ -2058,6 +2058,18 @@ def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
     assert payload["sandbox"]["rollout_max_attempts"] == 1
     with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
         resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
+
+
+def test_dispatch_budget_requires_a_checkpoint_profile() -> None:
+    """Bounded admission refills a slot only on the collector record, which only checkpoint profiles attach."""
+    from pydantic import ValidationError
+
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    budgeted = {"gym-skills": dict(limits, min_dispatch_budget_s=240)}
+    with pytest.raises(ValidationError, match="'gym-skills'.*sandboxed_gym_checkpoint_profiles"):
+        capable_config(sandboxed_gym_limits=budgeted)
+    capable_config(sandboxed_gym_limits=budgeted, sandboxed_gym_checkpoint_profiles=["gym-skills"])
+    capable_config(sandboxed_gym_limits={"gym-skills": limits})
 
 
 def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:

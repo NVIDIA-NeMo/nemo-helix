@@ -716,6 +716,28 @@ def test_slot_reuse_requires_confirmed_completion_or_not_sent(monkeypatch, deliv
         assert seen == [0]
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_single_slot_refills_only_on_collector_evidence(monkeypatch, recorded):
+    """Without the collector record, a successful reply cannot prove the slot is free (dev-blue gym-skills)."""
+    session = _single_slot_session(rollout_max_in_flight=1)
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        row = {"id": chunk[0]["id"], "reward": 1.0}
+        return [{**row, "_nhx_collector_record": row} if recorded else row]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    examples = [{"id": index} for index in range(4)]
+    if recorded:
+        assert len(session.run_rollouts(examples)) == 4
+        assert seen == [0, 1, 2, 3]
+    else:
+        with pytest.raises(RolloutTransportError, match="3 queued rollout.*uncertain completion"):
+            session.run_rollouts(examples)
+        assert seen == [0]
+
+
 def test_rollout_slots_refill_one_at_a_time_and_retire_after_lost_reply(monkeypatch):
     session = _single_slot_session(rollout_max_in_flight=3)
     overlap = threading.Barrier(3, timeout=5)
