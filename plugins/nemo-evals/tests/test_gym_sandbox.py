@@ -2122,8 +2122,9 @@ def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:
         resolve_sandbox_plan(config, target(num_repeats=2), profile="durable")
 
 
+@pytest.mark.parametrize("live", [False, True])
 async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, armed, reaps
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, armed, reaps, live
 ) -> None:
     import json
     from unittest.mock import Mock
@@ -2136,7 +2137,7 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
     from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
 
     dataset = tmp_path / "tasks.jsonl"
-    dataset.write_text(json.dumps({"responses_create_params": {"input": "prompt"}}) + "\n")
+    dataset.write_text(json.dumps({"image": "task-image", "responses_create_params": {"input": "prompt"}}) + "\n")
     tasks = discover_gym_tasks(dataset, metrics=[GymRewardMetric()])
     saved = {}
     pod = "00000000-0000-4000-8000-000000000002"
@@ -2153,6 +2154,8 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
     )
 
     class Session:
+        shutdown_complete = True
+
         def descriptor(self):
             return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
 
@@ -2161,18 +2164,41 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
 
         async def arun_rollouts(self, examples, *, checkpoint):
             identity = {"_ng_task_index": 0, "_ng_rollout_index": 0, "_ng_rollout_id": "rollout"}
+            if live:
+                identity["_ng_rollout_id"] = examples[0]["_ng_rollout_id"]
+                assert len(identity["_ng_rollout_id"]) == 32
+                assert examples[0]["image"] == "task-image"
+                assert await checkpoint.reserve("a", "task-image") == "agent"
+                checkpoint.closed("a")
+                assert await checkpoint.reserve("b", "task-image") == "verifier"
+                checkpoint.closed("b")
             rows = [{**identity, "reward": 1.0, "response": "answer", "_nhx_collector_record": identity}]
             await checkpoint(examples, rows)
             assert saved[f"checkpoint-0-{pod}"]["row"]["_nhx_collector_record"] == identity
             return rows
 
     class Orchestrator:
-        def start(self, config):
+        def start(self, config, broker=None):
+            if live:
+                assert broker is not None
+                assert broker.model_routes is not None
+                assert broker._observer is not None
+                assert config.broker_config().resolver_addresses == ()
             return Session()
 
     monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
     runner = SessionBackedGymRunner(
-        target=target(),
+        target=target(
+            agent="codex_agent",
+            agent_config=None,
+            agent_ref_name="deepswe_codex_agent",
+            model_type="openai_model",
+            resources_server=None,
+            bind_resources_server=False,
+            environment=FilesetRef(root="ws/env"),
+        )
+        if live
+        else target(),
         plan=capable_plan(sandboxed_gym_checkpoint_profiles=("default",)),
         job_id=ctx.job_id,
         job_uid=ctx.job_uid,
@@ -2183,6 +2209,8 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
     )
     assert saved[f"checkpoint-0-{pod}"]["run_id"] == "original"
     assert result.trials[0].metadata["reward"] == 1.0
+    if live:
+        assert saved[f"worker-final-{pod}"]["episode_counts"] == {"agent": 1, "verifier": 1}
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():
@@ -2195,7 +2223,16 @@ def test_named_codex_keeps_policy_and_literal_metadata_keys():
         "labels": {"istio.io/dataplane-mode": "ambient"},
         "openai_api_key": "${oc.env:KEY}",
     }
-    config = gym_global_config(target(agent="codex_agent", agent_ref_name="deepswe_codex_agent", hydra_params=params))
+    config = gym_global_config(
+        target(
+            agent="codex_agent",
+            agent_config="responses_api_agents/codex_agent/configs/codex_agent.yaml",
+            agent_ref_name="deepswe_codex_agent",
+            model_type="openai_model",
+            hydra_params=params,
+        )
+    )
+    assert config["_nhx_private_model"] is True
     assert config["labels"] == {"istio.io/dataplane-mode": "ambient"}
     assert config["deepswe_codex_agent"]["responses_api_agents"]["codex_agent"] == {
         **agent,
@@ -2286,3 +2323,20 @@ def test_start_cutoff_requires_timezone_and_survives_serve_config():
     assert cfg.start_not_after == job.start_not_after
     with pytest.raises(TimeoutError, match="start_not_after"):
         cfg.require_start_window()
+
+
+def test_gym_host_ingress_only_for_sandboxed_deepswe_codex():
+    from nemo_evals.jobs.agent_compiler import _gym_network
+
+    agent = target(
+        agent="codex_agent",
+        agent_config=None,
+        agent_ref_name="deepswe_codex_agent",
+        environment=FilesetRef(root="deepswe-e2e/pilot"),
+        model_type="openai_model",
+        resources_server="deepswe_codex_resources_server",
+    )
+    assert _gym_network(target(), capable_plan()) is None
+    assert _gym_network(agent, None) is None
+    net = _gym_network(agent, capable_plan())
+    assert net is not None and net.gym_agent_to_host and not net.ingress
