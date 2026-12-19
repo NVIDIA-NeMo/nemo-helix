@@ -192,6 +192,27 @@ async def test_duplicate_launch_failure_is_durable(tmp_path):
         store.read()
 
 
+@pytest.mark.parametrize("duplicate", ["stage-environment", "agent-evaluate", None])
+async def test_step_pod_identity_includes_failed_siblings(tmp_path, duplicate):
+    from types import SimpleNamespace
+
+    store = Store(tmp_path)
+    await store.writer()([row(0)], [row(0)])
+    records = {
+        step: [SimpleNamespace(name=f"task-{uid}", status="running")]
+        for step, uid in (("stage-environment", SIBLING), ("agent-evaluate", POD))
+    }
+    if duplicate:
+        records[duplicate].append(SimpleNamespace(name=f"task-{SIBLING}", status="failed"))
+        with pytest.raises(ValueError, match="one Pod"):
+            store.read().check_step_pods(records)
+    else:
+        assert store.read().check_step_pods(records) == POD
+        records["agent-evaluate"][0].name = f"task-{SIBLING}"
+        with pytest.raises(ValueError, match="writer"):
+            store.read().check_step_pods(records)
+
+
 @pytest.mark.parametrize("size,slots", [(4, 3), (113, 8)])
 async def test_refill_across_checkpoint_projection(tmp_path, monkeypatch, size, slots):
     from sandboxed_gym import SandboxedGymServeConfig

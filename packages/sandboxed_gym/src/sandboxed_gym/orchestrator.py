@@ -1174,6 +1174,7 @@ class SandboxedGymOrchestrator:
         if not isinstance(cfg, SandboxedGymServeConfig):
             cfg = SandboxedGymServeConfig.model_validate(cfg)
 
+        cfg.require_start_window()
         # Before the host exists, so a cancel during create still has a hook that can
         # name every sandbox for this job. The actor calls start(); RL does not arm this.
         install_job_sandbox_reaper(
@@ -1196,6 +1197,7 @@ class SandboxedGymOrchestrator:
             async_runner = _SessionAsyncRunner()
             host: GymHostHandle | None = None
             try:
+                cfg.require_start_window()
                 host = async_runner.run(host_provider.create_host(host_spec))
                 bootstrap_timeout_s = cfg.sandbox.bootstrap_timeout_s or cfg.sandbox.ready_timeout_s
                 async_runner.run(host_provider.wait_ready(host, bootstrap_timeout_s))

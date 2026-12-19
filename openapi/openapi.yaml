@@ -21306,6 +21306,12 @@ components:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
           description: Kubernetes workload identity configuration.
+        pod_replacement_policy:
+          title: Pod Replacement Policy
+          description: Wait for a Pod to fail before creating a replacement. Unset
+            keeps the cluster default.
+          type: string
+          const: Failed
         queue:
           title: Queue
           description: KAI Scheduler queue the job runs in, set as a label (key `queue_label_key`)
