@@ -76,9 +76,9 @@ To check a fix, rerun conversations with the same personas and topics, against t
 nemo user-sim rerun <run> --conversation <id> --conversation <id>
 ```
 
-In Studio, tick the conversations on a run's page and click **Rerun**. Each rerun gets a new conversation ID, so the earlier conversations stay as they were.
+In Studio, tick the conversations on a run's page and click **Rerun**. Each rerun gets a new conversation ID, so the earlier conversations stay as they were. If the run used the agent's own tools, Studio asks before the rerun starts and you can turn them off there.
 
-To start a run from Studio instead, click **New simulation**. You can preview the personas a run will meet, remove any that don't fit and pick replacements before it starts. On a run's page, **Run again** opens the same form with that run's agent, probes and custom topics or scenarios filled in, so you can get more conversations with new users, including for scenarios uploaded from the CLI.
+To start a run from Studio instead, click **New simulation**. You can preview the personas a run will meet, remove any that don't fit and pick replacements before it starts. On a run's page, **Run again** opens the same form with that run's agent, probes and custom topics or scenarios filled in, so you can get more conversations with new users, including for scenarios uploaded from the CLI. Clear **Send conversations to Intake** on the form, or pass `--no-publish-to-intake` to `run`, to keep a run's conversations out of Intake.
 
 ---
 

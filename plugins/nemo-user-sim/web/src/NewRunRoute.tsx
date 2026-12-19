@@ -123,6 +123,8 @@ const NewRunForm = ({ from }: { from?: { job: string; spec: SimulateRequest } })
   const [scenarios, setScenarios] = useState<string | null>(from?.spec.scenarios ?? null);
   // A run made before this setting existed has no value: start off.
   const [ownTools, setOwnTools] = useState<boolean>(from?.spec.target.use_agent_tools ?? false);
+  // Running a run again starts from its choice.
+  const [publish, setPublish] = useState(from?.spec.publish_to_intake !== false);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [allProbes, setAllProbes] = useState(false);
   // Kept apart from the mutation, which clears its data while a refill is picking.
@@ -166,8 +168,7 @@ const NewRunForm = ({ from }: { from?: { job: string; spec: SimulateRequest } })
     locale: locale.trim(),
     max_turns: turns,
     ...(scenarios ? { scenarios } : {}),
-    // Running a run again keeps its Intake opt-out.
-    ...(from?.spec.publish_to_intake === false ? { publish_to_intake: false } : {}),
+    ...(publish ? {} : { publish_to_intake: false }),
   };
   const ready = !!target && probes.length > 0 && Number(users) >= 1 && Number(users) <= 2000;
 
@@ -474,6 +475,22 @@ const NewRunForm = ({ from }: { from?: { job: string; spec: SimulateRequest } })
         slotHelp="Personas for this locale must be installed with nemo user-sim setup."
       >
         <TextInput value={locale} onChange={(event) => setLocale(event.target.value)} />
+      </FormField>
+
+      <FormField name="intake" slotLabel="Traces">
+        <Flex align="start" gap="density-sm">
+          <Checkbox
+            checked={publish}
+            onCheckedChange={(checked) => setPublish(checked === true)}
+            attributes={{ CheckboxInput: { 'aria-label': 'Send conversations to Intake' } }}
+          />
+          <Stack gap="0">
+            <Text kind="body/regular/sm">Send conversations to Intake</Text>
+            <Text kind="body/regular/xs" className="text-subtle">
+              Off: conversations are still scored, but they don&apos;t get a trace in Intake.
+            </Text>
+          </Stack>
+        </Flex>
       </FormField>
     </Stack>
   );

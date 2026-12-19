@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  ConfirmationModal,
   DeleteConfirmationModal,
   StatusBadge,
   StudioDataView,
   TableEmptyState,
   useStudioDataViewState,
 } from '@nemo/common';
-import { Button, Card, Flex, Stack, Tag, Text } from '@nvidia/foundations-react-core';
+import { Button, Card, Checkbox, Flex, Stack, Tag, Text } from '@nvidia/foundations-react-core';
 import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import {
@@ -138,6 +139,17 @@ export const RunDetailRoute = () => {
   const deleteRuns = useDeleteRuns();
   const cancelRuns = useCancelRuns();
   const rerun = useCreateJob<SimulateRequest>('simulate');
+  // A rerun that would call the agent's own tools waits here for a yes.
+  const [confirming, setConfirming] = useState<{ spec: SimulateRequest; done: () => void } | null>(
+    null
+  );
+  const [ownTools, setOwnTools] = useState(true);
+  const startRerun = async (spec: SimulateRequest, done: () => void) => {
+    const created = await rerun.mutateAsync(spec);
+    done();
+    notifications.notify(`Rerunning as ${created.name}.`, 'success');
+    navigate(getRunRoute(workspaceId, created.name));
+  };
   const { data: catalog = [] } = useProbes();
   const probes = useMemo(() => new Map(catalog.map((probe) => [probe.name, probe])), [catalog]);
   const probeLabel = (name: string) => probes.get(name)?.label ?? words(name);
@@ -315,16 +327,18 @@ export const RunDetailRoute = () => {
                 <Button
                   kind="tertiary"
                   disabled={rerun.isPending}
-                  onClick={() =>
-                    rerun.mutate(spec, {
-                      onSuccess: (created) => {
-                        table.resetRowSelection();
-                        notifications.notify(`Rerunning as ${created.name}.`, 'success');
-                        navigate(getRunRoute(workspaceId, created.name));
-                      },
-                      onError: (error) => notifications.notify(error.message, 'error'),
-                    })
-                  }
+                  onClick={() => {
+                    const done = () => table.resetRowSelection();
+                    // The agent runs as it's registered now, so its tools may not be the ones agreed to.
+                    if (target.use_agent_tools) {
+                      setOwnTools(true);
+                      setConfirming({ spec, done });
+                    } else {
+                      startRerun(spec, done).catch((error: Error) =>
+                        notifications.notify(error.message, 'error')
+                      );
+                    }
+                  }}
                 >
                   Rerun {done.length} {done.length === 1 ? 'conversation' : 'conversations'}
                 </Button>
@@ -361,6 +375,33 @@ export const RunDetailRoute = () => {
         />
       )}
       <ExportDialog key={job} jobs={[job]} open={exporting} onClose={() => setExporting(false)} />
+      <ConfirmationModal
+        open={!!confirming}
+        onClose={() => setConfirming(null)}
+        title="Rerun with the agent's own tools?"
+        description="This run called the agent's own tools for real. A rerun uses the agent as it's registered now, so check its tools are still safe to call."
+        submitButtonText="Rerun"
+        suppressResultToasts
+        onNotify={notifications.notify}
+        onConfirm={async () => {
+          if (!confirming) return false;
+          const { spec, done } = confirming;
+          await startRerun(
+            ownTools ? spec : { ...spec, target: { ...spec.target, use_agent_tools: false } },
+            done
+          );
+          return true;
+        }}
+      >
+        <Flex align="center" gap="density-sm">
+          <Checkbox
+            checked={ownTools}
+            onCheckedChange={(checked) => setOwnTools(checked === true)}
+            attributes={{ CheckboxInput: { 'aria-label': "Use the agent's own tools" } }}
+          />
+          <Text kind="body/regular/sm">Use the agent&apos;s own tools</Text>
+        </Flex>
+      </ConfirmationModal>
       <DeleteConfirmationModal
         open={deleting}
         onClose={() => setDeleting(false)}
