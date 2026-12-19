@@ -238,15 +238,22 @@ hydra_params:
 For a sandboxed job, use `source.component: simple_agent`, `source.instance: mcqa_simple_agent`
 and the same YAML path in `source.config`. Keep the other settings above.
 
-Stock Codex uses `policy_model`. A key or URL alone leaves that route in place. For host-run
-Codex with a direct Responses API endpoint, disable the model server explicitly. Supply policy
-settings separately if other components need them. DeepSWE runs Codex inside the task sandbox
-and needs a reachable Gym model server.
+Stock Codex uses `policy_model`. To send host-run Codex requests directly to a Responses API
+endpoint, set `model_server: null` and supply the endpoint, model, and API key explicitly.
+DeepSWE runs Codex inside the task sandbox and needs a reachable Gym model server.
+
+The default `inference_provider` still loads when Codex bypasses it. Supply all three
+`policy_*` settings so Gym can resolve its configuration. Other components can continue
+using `policy_model`.
 
 ```yaml
 env_secrets:
   DIRECT_API_KEY: default/direct-model-key
+  POLICY_API_KEY: default/policy-model-key
 hydra_params:
+  policy_base_url: https://policy.example/v1
+  policy_api_key: ${oc.env:POLICY_API_KEY}
+  policy_model_name: policy-model
   codex_agent:
     responses_api_agents:
       codex_agent:

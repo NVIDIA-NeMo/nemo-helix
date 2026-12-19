@@ -140,7 +140,6 @@ from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
 from pydantic import JsonValue, ValidationError
 from pytest_httpserver import HTTPServer
 from pytest_mock import MockerFixture
-from sandboxed_gym.host.models import PINNED_GYM_REVISION
 from typer.testing import CliRunner
 
 
@@ -2038,6 +2037,8 @@ async def test_compile_sandboxed_gym_uses_cpu_tasks_and_ignores_colocated_image_
 
 
 async def test_compile_gym_environment_propagates_platform_sandbox_protocol(mocker: MockerFixture) -> None:
+    # The service wheel can compile for a newer worker even with nemo-sandboxed-gym 0.2.0.
+    mocker.patch("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
     _patch_execution_profiles(mocker, [_kubernetes_profile_with_job_storage()])
     mocker.patch(
         "nemo_evals.jobs.agent_compiler.get_qualified_image",
@@ -2060,10 +2061,7 @@ async def test_compile_gym_environment_propagates_platform_sandbox_protocol(mock
     )
     assert serialized_plan is not None
     plan = json.loads(serialized_plan)
-    assert plan["host_provider_options"] == {
-        "connection": {"protocol": "http"},
-        "required_gym_revision": PINNED_GYM_REVISION,
-    }
+    assert plan["host_provider_options"] == {"connection": {"protocol": "http"}}
 
 
 async def test_compile_gym_environment_uses_host_commands_for_subprocess_profile(

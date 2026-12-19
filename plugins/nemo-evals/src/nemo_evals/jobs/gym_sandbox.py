@@ -350,15 +350,6 @@ def resolve_sandbox_plan(
         bundle = SandboxAgentBundle.model_validate(host_provider_options["agent_bundle"])
         host_provider_options["agent_bundle"] = bundle.model_dump(mode="json")
     if config.sandbox_host_provider == OPENSANDBOX_PROVIDER:
-        # The Helix wheel can still install nemo-sandboxed-gym 0.2.0, which predates revision checks.
-        revision = getattr(gym_host_models, "PINNED_GYM_REVISION", None)
-        if not revision:
-            raise SandboxUnavailableError(
-                "OpenSandbox requires Gym revision checks. Upgrade nemo-sandboxed-gym to a release "
-                "that supports required_gym_revision."
-            )
-        # A provider option must not opt out of the readiness check.
-        host_provider_options["required_gym_revision"] = revision
         try:
             host_disk_request_gib(resources, host_provider_options.get("create") or {})
         except ValueError as exc:
@@ -571,6 +562,16 @@ def serve_config(
         # id, because platform job names can repeat across workspaces.
         environment_pvc_claim = sandbox_id
     host_provider_options = dict(plan.host_provider_options)
+    if plan.host_provider == OPENSANDBOX_PROVIDER:
+        # The service can compile with an older wheel. The worker owns the Gym revision
+        # the host must report, even if the serialized plan supplies a different value.
+        revision = getattr(gym_host_models, "PINNED_GYM_REVISION", None)
+        if not revision:
+            raise SandboxUnavailableError(
+                "OpenSandbox requires Gym revision checks. Upgrade the Gym task image or install "
+                "a nemo-sandboxed-gym release that supports required_gym_revision."
+            )
+        host_provider_options["required_gym_revision"] = revision
     fileset_environment = has_staged_environment(target)
 
     if fileset_environment:

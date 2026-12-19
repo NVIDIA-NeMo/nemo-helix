@@ -72,7 +72,7 @@ with open("resolved.json", "w") as out:
 def _resolve_placements(gym, tmp_path, config, target):
     sandbox = gym_global_config(target)
     args = [arg for arg in selection_args(config, tmp_path) if "=" in arg]
-    env = {**os.environ, "DIRECT_API_KEY": "test-key"}
+    env = {**os.environ, "DIRECT_API_KEY": "test-key", "POLICY_API_KEY": "policy-key"}
     cli = yaml.safe_load(
         subprocess.check_output(
             [gym, "env", "resolve", *(f"--config={path}" for path in sandbox["config_paths"]), *args],
@@ -134,10 +134,6 @@ def test_gym_routing(gym, tmp_path, mode):
     path = "responses_api_agents/codex_agent/configs/codex_agent.yaml"
     grader = {"type": "resources_servers", "name": "custom_grader"}
     params = {
-        "policy_model_name": "policy",
-        "policy_api_key": "stub",
-        "policy_base_url": "http://localhost/v1",
-        "openai_api_key": "stub",
         "custom_grader": {
             "resources_servers": {"mcqa": {"entrypoint": "app.py", "domain": "knowledge", "verified": False}}
         },
@@ -152,24 +148,34 @@ def test_gym_routing(gym, tmp_path, mode):
             }
         },
     }
+    env_secrets = {}
     if mode == "direct":
-        params[agent] = {
-            "responses_api_agents": {
-                agent: {
-                    "model_server": None,
-                    "model": "my-model",
-                    "openai_base_url": "https://provider.example/v1",
-                    "openai_api_key": "${oc.env:DIRECT_API_KEY}",
-                }
-            }
-        }
+        # Exercise the guide without supplying missing policy settings from the test fixture.
+        guide = (ROOT / "docs/evals/agent-eval/gym-runner.mdx").read_text()
+        blocks = (block.split("```", 1)[0] for block in guide.split("```yaml\n")[1:])
+        example = yaml.safe_load(next(block for block in blocks if "DIRECT_API_KEY" in block))
+        env_secrets = example["env_secrets"]
+        assert set(env_secrets) == {"DIRECT_API_KEY", "POLICY_API_KEY"}
+        params.update(example["hydra_params"])
+    else:
+        params.update(
+            policy_model_name="policy",
+            policy_api_key="stub",
+            policy_base_url="http://localhost/v1",
+            openai_api_key="stub",
+        )
     if mode == "dotted":
         params["codex_agent.responses_api_agents.codex_agent.model"] = "dotted"
         params[agent] = {"responses_api_agents.codex_agent.timeout": 73}
     original = copy.deepcopy(params)
-    config = GymRuntimeConfig(agent=agent, agent_config=path, resources_server="mcqa", hydra_params=params)
+    config = GymRuntimeConfig(
+        agent=agent, agent_config=path, resources_server="mcqa", hydra_params=params, env_secrets=env_secrets
+    )
     target = GymRunnerTarget(
-        source=GymAgentSource(component=agent, config=path), resources_server="mcqa", hydra_params=params
+        source=GymAgentSource(component=agent, config=path),
+        resources_server="mcqa",
+        hydra_params=params,
+        env_secrets=env_secrets,
     )
     cli, host = _resolve_placements(gym, tmp_path, config, target)
     assert original == params == config.hydra_params == target.hydra_params
@@ -184,6 +190,10 @@ def test_gym_routing(gym, tmp_path, mode):
             assert codex["model_server"] is None and codex["model"] == "my-model"
             assert codex["openai_base_url"] == "https://provider.example/v1"
             assert codex["openai_api_key"] == ("****" if resolved is cli else "test-key")
+            policy = resolved["policy_model"]["responses_api_models"]["inference_provider"]
+            assert policy["base_url"] == "https://policy.example/v1"
+            assert policy["model"] == "policy-model"
+            assert policy["api_key"] == ("****" if resolved is cli else "policy-key")
         else:
             assert codex["model_server"]["name"] == "policy_model"
             assert codex["model"] == ("dotted" if mode == "dotted" and resolved is cli else "policy")

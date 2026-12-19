@@ -305,29 +305,34 @@ def test_sandbox_server_protocol_reaches_the_opensandbox_host_provider() -> None
     )
 
     assert plan is not None
-    assert plan.host_provider_options == {
-        "connection": {"protocol": "http"},
-        "required_gym_revision": PINNED_GYM_REVISION,
-    }
+    assert plan.host_provider_options == {"connection": {"protocol": "http"}}
 
 
-def test_opensandbox_hosts_must_report_the_pinned_gym_revision() -> None:
-    # A deployment option cannot opt out: a stale host image would accept replies this runner rejects.
-    plan = capable_plan(sandbox_host_provider_options={"required_gym_revision": None})
-    assert plan.host_provider_options["required_gym_revision"] == PINNED_GYM_REVISION
+@pytest.mark.parametrize("options", [{}, {"required_gym_revision": None}, {"required_gym_revision": "stale"}])
+def test_worker_pins_opensandbox_revision_after_plan_round_trip(options, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A published service wheel can lack the pin or serialize a different one from the task image.
+    with monkeypatch.context() as service:
+        service.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
+        serialized = capable_plan(sandbox_host_provider_options=options).serialized()
 
-    docker = capable_plan(sandbox_host_provider="docker", sandbox_host_provider_options={"root_dir": "/tmp/gym"})
-    assert "required_gym_revision" not in docker.host_provider_options
+    plan = SandboxPlan.model_validate_json(serialized)
+    payload = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
+    assert payload["sandbox"]["host_provider_options"]["required_gym_revision"] == PINNED_GYM_REVISION
+    assert plan.host_provider_options == options
 
 
-def test_only_opensandbox_requires_revision_support(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_opensandbox_workers_require_revision_support(monkeypatch: pytest.MonkeyPatch) -> None:
     # The published nemo-sandboxed-gym 0.2.0 has no PINNED_GYM_REVISION.
-    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
+    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace(DEFAULT_HOST_TTL_S=14400))
 
     assert resolve_sandbox_plan(capable_config(sandboxed_gym_default=False), target()) is None
-    assert capable_plan(sandbox_host_provider="docker").host_provider == "docker"
-    with pytest.raises(SandboxUnavailableError, match="Upgrade nemo-sandboxed-gym"):
-        capable_plan(sandbox_host_provider_options={"required_gym_revision": "unverified"})
+    docker = capable_plan(sandbox_host_provider="docker")
+    payload = serve_config(target(), docker, job_id="job-1", sandbox_id="job-1")
+    assert "required_gym_revision" not in payload["sandbox"]["host_provider_options"]
+
+    plan = capable_plan(sandbox_host_provider_options={"required_gym_revision": "unverified"})
+    with pytest.raises(SandboxUnavailableError, match="Upgrade the Gym task image"):
+        serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
 
 
 def test_sandbox_server_protocol_does_not_change_the_docker_host_provider() -> None:
@@ -1584,7 +1589,6 @@ def test_a_docker_job_gets_the_profile_over_the_deployment_defaults() -> None:
     assert plan.host_provider_options == {
         "connection": {"request_timeout_s": 1200},
         "create": {"resource": {"cpu": "8"}, "extensions": {"bootstrap.execd.isolation": "enable"}},
-        "required_gym_revision": PINNED_GYM_REVISION,
     }
     assert plan.egress_allow == ("pypi.org:443", "registry-1.docker.io:443")
     assert plan.resources == {"cpu": "2", "memory": "8Gi", "ephemeral-storage": "45Gi"}
@@ -1765,7 +1769,10 @@ async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_
     assert armed == [
         (
             "job-1-uid",
-            {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options},
+            {
+                "host_provider": plan.host_provider,
+                "host_provider_options": {"required_gym_revision": PINNED_GYM_REVISION},
+            },
             caller,
         )
     ]
@@ -1946,9 +1953,15 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
 
     await runner.run_tasks([])
 
-    # One sweep, with this job's unique id and the plan's provider settings, finished before the host was created.
+    # The sweep uses the same provider settings as the host, including the worker's revision.
     assert reaps == [
-        ("job-1-uid", {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options})
+        (
+            "job-1-uid",
+            {
+                "host_provider": plan.host_provider,
+                "host_provider_options": {"required_gym_revision": PINNED_GYM_REVISION},
+            },
+        )
     ]
     assert order == ["start:1"]
 
