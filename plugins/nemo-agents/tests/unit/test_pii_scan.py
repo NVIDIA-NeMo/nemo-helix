@@ -226,11 +226,12 @@ def test_private_key_repeated_newlines_do_not_backtrack(tmp_path: Path, capsys: 
 
 def test_large_private_key_preview_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     header = "-----BEGIN RSA PRIVATE KEY-----"
-    large_body = "\n".join(["A" * 64] * 60)
-    report = _scan_report(tmp_path, f"{header}\n{large_body}\n-----END RSA PRIVATE KEY-----\n", capsys)
+    large_body = "\n".join(["A" * 64] * 300)
+    report = _scan_report(tmp_path, f"{header}\n{large_body}\n", capsys)
     parsed = json.loads(report)
 
     assert parsed["counts_by_type"] == {"private_key_block": 1}
+    assert "A" * 20 not in report
     assert len(parsed["hits"][0]["masked_preview"]) < 100
     assert len(parsed["hits"][0]["context"]) < 250
 

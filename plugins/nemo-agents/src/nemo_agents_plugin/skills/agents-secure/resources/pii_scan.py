@@ -159,7 +159,6 @@ def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
 
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
-_PEM_MAX_BODY_CHARS = 16_384
 # Linear-time token scanner for truncated PEM blocks (disjoint alternatives, no nested quantifiers).
 _PEM_TOKEN_RE = re.compile(
     r"(?:Proc-Type|DEK-Info):[^\r\n\"\\]*"
@@ -171,16 +170,16 @@ _PEM_TOKEN_RE = re.compile(
 
 def _extend_private_key_end(text: str, header_end: int) -> int:
     """Extend a PEM private-key match across its body in O(n) time (ReDoS-proof)."""
-    limit = min(len(text), header_end + _PEM_MAX_BODY_CHARS)
-    end_match = _PEM_END_RE.search(text, header_end, limit)
+    end_match = _PEM_END_RE.search(text, header_end)
     if end_match is not None:
         between = text[header_end : end_match.start()]
         if '"' not in between and _PEM_BEGIN_RE.search(between) is None:
             return end_match.end()
 
     pos = header_end
-    while pos < limit:
-        token = _PEM_TOKEN_RE.match(text, pos, limit)
+    text_len = len(text)
+    while pos < text_len:
+        token = _PEM_TOKEN_RE.match(text, pos)
         if token is None:
             break
         pos = token.end()
