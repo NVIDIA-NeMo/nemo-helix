@@ -641,6 +641,10 @@ def serve_config(
 
     offline = fileset_environment and environment_offline(plan, staged_environment_format(persistent_storage_path))
     env = host_env(target, workspace=workspace)
+    if "NHX_GYM_RECORD_ROLLOUTS" in env:
+        raise SandboxUnavailableError("Evals owns NHX_GYM_RECORD_ROLLOUTS")
+    if plan.checkpoint_rollouts:
+        env["NHX_GYM_RECORD_ROLLOUTS"] = "1"
     if offline and UV_OFFLINE_ENV_KEY in env:
         # The host keeps a pre-set UV_OFFLINE, so a job-authored value would override the deployment's decision.
         raise SandboxUnavailableError(
@@ -888,12 +892,21 @@ class SessionBackedGymRunner:
         )
         orchestrator = SandboxedGymOrchestrator()
         # `start` provisions a host and blocks on its readiness probe, so it runs off the event loop.
-        session = await asyncio.to_thread(orchestrator.start, serve)
+        launches = None
+        if checkpoint is not None and self._target.resources_server == "deepswe_resources_server":
+            from nemo_evals.jobs.gym_launches import Launches
+            from sandboxed_gym.broker import EpisodeBrokerServer
+
+            launches = Launches(checkpoint, tasks, live=self._target.model_type != "none")
+            broker = EpisodeBrokerServer(serve.broker_config(), observer=launches)
+            session = await asyncio.to_thread(orchestrator.start, serve, broker=broker)
+        else:
+            session = await asyncio.to_thread(orchestrator.start, serve)
         try:
             descriptor = session.descriptor()
             collect = session.arun_rollouts
             if checkpoint is not None:
-                collect = functools.partial(collect, checkpoint=checkpoint)
+                collect = functools.partial(collect, checkpoint=launches or checkpoint)
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(
                     rollout_url=descriptor.rollout_url,
@@ -913,6 +926,12 @@ class SessionBackedGymRunner:
             return await self._delegate.run_tasks(tasks, config)
         finally:
             await asyncio.to_thread(session.shutdown)
+            if checkpoint is not None and launches is not None:
+                await checkpoint.terminal(
+                    host_closed=session.shutdown_complete,
+                    episodes_closed=launches.all_closed(),
+                    counts=launches.counts(),
+                )
 
 
 async def collect_reporting(
