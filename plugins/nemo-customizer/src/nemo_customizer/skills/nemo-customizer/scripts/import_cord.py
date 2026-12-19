@@ -9,7 +9,7 @@ The directory you upload is already the fileset: ``train/`` and ``validation/``,
 each with its JSONL and ``images/``.
 
     uv run --no-project --with datasets --with pillow \
-      plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/scripts/import_cord.py \
+      scripts/import_cord.py \
       --output /tmp/cord-v2
 
 Add ``--train-limit 300 --validation-limit 30`` for a small run (the validation

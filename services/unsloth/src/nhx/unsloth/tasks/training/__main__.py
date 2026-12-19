@@ -148,6 +148,11 @@ def main() -> int:
         )
         return 2
 
+    from nhx.customization_common.service.context import NHXJobContext
+    from nhx.customization_common.training.pause import SigtermPauseGuard
+    from nhx.unsloth.app.constants import SERVICE_NAME
+
+    SigtermPauseGuard(NHXJobContext.from_env(), SERVICE_NAME).install()
     try:
         result = _run_training(raw)
     except Exception as e:

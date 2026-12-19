@@ -79,7 +79,7 @@ export const TemplateGroups: FC<TemplateGroupsProps> = ({
                       <Flex gap="density-md" align="start" className="flex-1">
                         <Flex align="center" aria-hidden className="mt-0.5 shrink-0">
                           {template.id === pendingId ? (
-                            <Spinner size="small" aria-label={pendingLabel ?? 'Setting up'} />
+                            <Spinner kind="ring" aria-label={pendingLabel ?? 'Setting up'} />
                           ) : (
                             <template.icon size="16" color={group.accent} aria-hidden />
                           )}

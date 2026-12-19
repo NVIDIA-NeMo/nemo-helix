@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { Button } from '@nvidia/foundations-react-core';
 import { CreateButton } from '@studio/components/common/CreateButton';
 import { useModelCustomizationEligibility } from '@studio/hooks/useModelCustomizationEligibility';
 import { getNewCustomizationFormRoute, getNewCustomizationJobRoute } from '@studio/routes/utils';
@@ -34,17 +34,17 @@ export const CustomizeModelButton: FC<CustomizeModelButtonProps> = ({ workspace,
     );
 
   return model ? (
-    <LoadingButton
+    <Button
+      color="brand"
       kind="primary"
       size="small"
       className="flex-1"
-      height={28}
       onClick={goToFineTuning}
       loading={isLoading}
-      disabled={!canFineTune}
+      disabled={!canFineTune || isLoading}
     >
       Customize this Model
-    </LoadingButton>
+    </Button>
   ) : (
     <CreateButton onClick={goToFineTuning}>Customize a Model</CreateButton>
   );

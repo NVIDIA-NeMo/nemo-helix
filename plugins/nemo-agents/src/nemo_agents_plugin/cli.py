@@ -162,6 +162,7 @@ from nemo_helix_plugin.client.errors import (
 )
 from nemo_helix_plugin.client.response import NemoPaginatedResponse, NemoResponse
 from nemo_helix_plugin.client.types import RetryPolicy
+from nemo_helix_plugin.dependency_help import missing_dependency_message
 from nemo_helix_plugin.discovery import AGENT_CLI_GROUP, discover_entry_points
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.job import NemoJob
@@ -3015,7 +3016,16 @@ def _local_fabric_invoke(config: dict[str, Any], inputs: list[Any], *, base_dir:
     try:
         agent_config = AgentConfig.model_validate(config)
         results = asyncio.run(invoke_agent_config_once(agent_config, inputs, base_dir=base_dir))
-    except (FabricRuntimeExecutionError, FabricTranslationError, ValidationError) as error:
+    except ModuleNotFoundError as error:
+        typer.echo(f"Error: {missing_dependency_message(error)}", err=True)
+        raise typer.Exit(code=1) from error
+    except FabricRuntimeExecutionError as error:
+        if error.missing_module is not None:
+            typer.echo(f"Error: {missing_dependency_message(error)}", err=True)
+        else:
+            typer.echo(f"Error: Fabric invocation failed: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    except (FabricTranslationError, ValidationError) as error:
         typer.echo(f"Error: Fabric invocation failed: {error}", err=True)
         raise typer.Exit(code=1) from error
 

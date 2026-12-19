@@ -9,6 +9,7 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from nemo_evals.intake.mapping import (
     session_id_for,
     trial_to_atif_ingest,
 )
+from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
 from nemo_helix_plugin.intake.types import EvaluatorResultCreateParams
 from nhx_evals_sdk.agent_eval.scores import (
     AgentEvalDiagnostic,
@@ -210,6 +212,51 @@ def test_trial_to_atif_ingest_omits_absent_error_message() -> None:
     )
 
     assert body["extra"] == {"error": {"type": "RuntimeError"}}
+
+
+def test_trial_markers_are_merged_with_read_only_extra() -> None:
+    trial = _trial(output_text=None).model_copy(update={"error": TrialError(type="RuntimeError")})
+    extra = MappingProxyType({"tag": "run-1"})
+
+    body = trial_to_atif_ingest(
+        trial,
+        run_id="run-1",
+        evaluation_name="exp-1",
+        agent_name="a",
+        started_at=STARTED_AT,
+        usage_superseded=True,
+        extra=extra,
+    )
+
+    assert body["extra"] == {"tag": "run-1", "error": {"type": "RuntimeError"}, USAGE_SUPERSEDED_ATTRIBUTE: True}
+    assert extra == {"tag": "run-1"}
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "error",
+        USAGE_SUPERSEDED_ATTRIBUTE,
+        "evaluation_context",
+        "verifier_result",
+        "verifier",
+        "task_id",
+        "task_name",
+        "trial_name",
+        "trial_uri",
+    ],
+)
+def test_extra_rejects_keys_interpreted_by_intake(key: str) -> None:
+    with pytest.raises(ValueError, match="extra") as error:
+        trial_to_atif_ingest(
+            _trial(),
+            run_id="run-1",
+            evaluation_name="exp-1",
+            agent_name="a",
+            started_at=STARTED_AT,
+            extra={key: {}, "tag": "run-1"},
+        )
+    assert key in str(error.value)
 
 
 def test_trial_to_atif_ingest_includes_final_metrics_when_given() -> None:

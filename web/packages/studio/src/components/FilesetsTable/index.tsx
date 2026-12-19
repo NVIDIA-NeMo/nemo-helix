@@ -125,6 +125,7 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
         searchField={enableFilters ? 'name' : undefined}
         makeColumns={makeColumns}
         onRowClick={handleRowClick}
+        getRowHref={getDatasetRoute}
         renderBulkActions={
           enableBulkDelete
             ? ({ selectedRows }) => (

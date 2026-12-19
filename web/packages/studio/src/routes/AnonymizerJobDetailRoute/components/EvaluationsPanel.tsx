@@ -6,7 +6,7 @@ import * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useAnonymizerListEvaluateJobs } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import {
   type EvaluateJob,
@@ -28,7 +28,9 @@ interface EvaluationsPanelProps {
 }
 
 export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobName }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluateJob) =>
+    getAnonymizerEvaluateJobRoute(workspace, row.name)
+  );
   const dataViewState = DataView.useDataViewState({
     pagination: { pageSize: EVALUATIONS_PAGE_SIZE },
   });
@@ -107,9 +109,7 @@ export const EvaluationsPanel: FC<EvaluationsPanelProps> = ({ workspace, runJobN
         <StudioDataView<EvaluateJob>
           dataViewState={dataViewState}
           makeColumns={makeColumns}
-          onRowClick={(row, _index, event) =>
-            openRow(event, getAnonymizerEvaluateJobRoute(workspace, row.name))
-          }
+          {...rowLinks}
           attributes={{
             DataViewRoot: {
               data: jobs,

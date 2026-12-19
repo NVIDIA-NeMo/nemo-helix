@@ -1,21 +1,61 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ArrowDown, ArrowUp } from '@nemo/icons/icons';
-import { Button, Checkbox } from '@nvidia/foundations-react-core';
+import {
+  Checkbox,
+  type TableColumnDefinition,
+  type TableSort,
+} from '@nvidia/foundations-react-core';
 import type { SortOrder } from '@studio/components/filesets/FilesetFileExplorer/hooks/useFileActions';
 import type { ExtraColumn } from '@studio/components/filesets/FilesetFileExplorer/types';
 import type { FileSystemNode } from '@studio/components/FilesTable/utils';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
+
+/** Table column index of each sortable field. Matches the column order built below. */
+const SORT_COLUMN_INDEX: Record<SortOrder['sortBy'], number> = {
+  name: 1,
+  size: 2,
+};
+
+function toTableSort(sortOrder: SortOrder | null): TableSort | null {
+  if (!sortOrder) {
+    return null;
+  }
+  return {
+    columnIndex: SORT_COLUMN_INDEX[sortOrder.sortBy],
+    direction: sortOrder.order === 'asc' ? 'ascending' : 'descending',
+  };
+}
+
+function toSortOrder(sort: TableSort | null): SortOrder | null {
+  if (!sort) {
+    return null;
+  }
+  const sortBy = (Object.keys(SORT_COLUMN_INDEX) as SortOrder['sortBy'][]).find(
+    (key) => SORT_COLUMN_INDEX[key] === sort.columnIndex
+  );
+  if (!sortBy) {
+    return null;
+  }
+  return { sortBy, order: sort.direction === 'ascending' ? 'asc' : 'desc' };
+}
 
 export interface UseFilesetFileExplorerColumnsOptions {
   selectedItems: FileSystemNode[];
   rowContents: FileSystemNode[];
   selectAllItems: () => void;
   clearSelectedItems: () => void;
-  sortFiles: (sortBy: 'name' | 'size') => void;
-  sortOrder: SortOrder;
+  sortOrder: SortOrder | null;
+  onSortOrderChange: (sortOrder: SortOrder | null) => void;
   extraColumns?: ExtraColumn[];
+}
+
+export interface UseFilesetFileExplorerColumnsResult {
+  columns: TableColumnDefinition[];
+  /** Controlled `sort` for the KUI `Table`. */
+  sort: TableSort | null;
+  /** `onSortChange` for the KUI `Table`. */
+  onSortChange: (nextSort: TableSort | null) => void;
 }
 
 export function useFilesetFileExplorerColumns({
@@ -23,12 +63,17 @@ export function useFilesetFileExplorerColumns({
   rowContents,
   selectAllItems,
   clearSelectedItems,
-  sortFiles,
   sortOrder,
+  onSortOrderChange,
   extraColumns,
-}: UseFilesetFileExplorerColumnsOptions) {
-  return useMemo(
-    () => [
+}: UseFilesetFileExplorerColumnsOptions): UseFilesetFileExplorerColumnsResult {
+  const sort = useMemo(() => toTableSort(sortOrder), [sortOrder]);
+  const onSortChange = useCallback(
+    (nextSort: TableSort | null) => onSortOrderChange(toSortOrder(nextSort)),
+    [onSortOrderChange]
+  );
+  const columns = useMemo(
+    (): TableColumnDefinition[] => [
       {
         children: (
           <Checkbox
@@ -58,24 +103,8 @@ export function useFilesetFileExplorerColumns({
           TableHeaderCell: { style: { width: 48 } },
         },
       },
-      {
-        children: (
-          <Button type="button" kind="tertiary" onClick={() => sortFiles('name')}>
-            Name
-            {sortOrder.sortBy === 'name' &&
-              (sortOrder.order === 'asc' ? <ArrowUp /> : <ArrowDown />)}
-          </Button>
-        ),
-      },
-      {
-        children: (
-          <Button type="button" kind="tertiary" onClick={() => sortFiles('size')}>
-            Size
-            {sortOrder.sortBy === 'size' &&
-              (sortOrder.order === 'asc' ? <ArrowUp /> : <ArrowDown />)}
-          </Button>
-        ),
-      },
+      { children: 'Name', sortable: true },
+      { children: 'Size', sortable: true },
       ...(extraColumns ?? []).map((col) => ({
         children: col.header,
         attributes:
@@ -90,14 +119,7 @@ export function useFilesetFileExplorerColumns({
         },
       },
     ],
-    [
-      selectedItems,
-      rowContents,
-      selectAllItems,
-      clearSelectedItems,
-      sortFiles,
-      sortOrder,
-      extraColumns,
-    ]
+    [selectedItems, rowContents, selectAllItems, clearSelectedItems, extraColumns]
   );
+  return { columns, sort, onSortChange };
 }

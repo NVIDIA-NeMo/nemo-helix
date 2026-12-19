@@ -105,9 +105,10 @@ The script emits a single JSON object on stdout:
 Detected values are masked in both `masked_preview` and `context`; the rest of
 the `context` window is copied from the telemetry as-is.
 
-False-positive guards are baked in (±80-char context check that drops
-SSN-shaped digit runs near `request_id`/`build_id`, phone-shaped runs in
-ISO timestamps or 10-digit Unix epochs, and credit cards that fail Luhn).
+False-positive guards are baked in (SSN- or phone-shaped values that are
+themselves part of a `request_id`/`trace_id`-style value, digit runs embedded
+in longer numbers such as Unix epochs, and credit cards that fail Luhn).
+Nearby metadata does not suppress a hit.
 **Trust the script's verdict** — don't second-guess individual hits unless
 you spot a category-level miss; if you do, fix the regex / guard in
 `pii_scan.py` and re-run, don't paper over it in the agent message.

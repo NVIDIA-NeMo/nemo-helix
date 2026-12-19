@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import ClassVar, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from nemo_builder_plugin._perms import BuildPerms, ContainerImagePerms
@@ -32,9 +33,12 @@ from nemo_builder_plugin.schema import BuildSet, SubmitBuildResponse
 from nemo_builder_plugin.settle import job_status_from, settle
 from nemo_builder_plugin.submit import (
     BuildConflict,
+    ExistingJob,
     InvalidBuildRequest,
+    JobsRefused,
     MissingSecrets,
     UnreadableFilesets,
+    UnreadableImages,
     UpstreamUnavailable,
     submit_build_set,
 )
@@ -44,7 +48,7 @@ from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
-from nemo_helix_plugin.dependencies import get_nemo_client
+from nemo_helix_plugin.dependencies import RequestAuthorizer, get_nemo_client, get_request_authorizer
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import (
@@ -123,6 +127,7 @@ def _build_router() -> APIRouter:
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
         client: AsyncNemoClient = Depends(get_nemo_client),
         caller: Caller = Depends(current_caller),
+        authorize: RequestAuthorizer = Depends(get_request_authorizer),
     ) -> SubmitBuildResponse:
         """Submit a set of images to build.
 
@@ -137,8 +142,10 @@ def _build_router() -> APIRouter:
         async def create_job(request):
             return await jobs_client.create_job(workspace=workspace, body=request)
 
-        async def get_job_fields(name: str):
-            return (await jobs_client.get_job(workspace=workspace, name=name)).data().custom_fields or {}
+        async def get_job(name: str) -> ExistingJob:
+            job = (await jobs_client.get_job(workspace=workspace, name=name)).data()
+            digest = (job.custom_fields or {}).get("request_digest")
+            return ExistingJob(request_digest=digest if isinstance(digest, str) else None, created_by=job.created_by)
 
         secrets_client = AsyncSecretsClient.from_client(client)
 
@@ -155,6 +162,20 @@ def _build_router() -> APIRouter:
             try:
                 (await files_client.get_fileset(workspace=fileset_workspace, name=name)).data()
             except (NotFoundError, PermissionDeniedError):
+                return False
+            return True
+
+        async def image_readable(name: str) -> bool:
+            # The policy, as Builder's own read route would ask it: the read permission, and the scopes the caller's
+            # request carried, which a call through the platform loses when no workload token is exchanged.
+            try:
+                await authorize(
+                    "GET",
+                    f"/apis/builder/v2/workspaces/{quote(workspace, safe='')}/container-images/{quote(name, safe='')}",
+                )
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
                 return False
             return True
 
@@ -175,9 +196,12 @@ def _build_router() -> APIRouter:
                 workspace=workspace,
                 entity_client=entity_client,
                 create_job=create_job,
-                get_job_fields=get_job_fields,
+                get_job=get_job,
+                # Whom the store records as creating the rows, and Jobs the job: the person a service acts for.
+                submitter=(caller.submitter or caller.actor) if caller.auth else None,
                 secret_readable=secret_readable,
                 fileset_readable=fileset_readable,
+                image_readable=image_readable,
                 resolve_upstream=resolve_upstream,
                 default_platform=config.default_platform,
             )
@@ -185,6 +209,10 @@ def _build_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (BackendRejectedError, BuildConflict, MissingSecrets, UnreadableFilesets) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except UnreadableImages as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except JobsRefused as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except UpstreamUnavailable as exc:
             raise HTTPException(status_code=502, detail=f"Couldn't resolve an image to copy: {exc}") from exc
         except PermissionDeniedError as exc:

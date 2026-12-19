@@ -44,10 +44,20 @@ MULTI_NODE_MASTER_PORT = 23456  # the port Volcano's pytorch plugin is also give
 JOB_COMPLETION_INDEX_KEY = "batch.kubernetes.io/job-completion-index"  # pod label (1.28+) and annotation
 JOB_NAME_LABEL = "batch.kubernetes.io/job-name"
 KAI_QUEUE_LABEL = "kai.scheduler/queue"  # KAI ignores other keys such as kai.scheduler/queue-name
+KAI_PRIORITY_CLASS_LABEL = "priorityClassName"
+# NVIDIA Run:ai treats every batch/v1 Job as preemptible whatever its priority class; this label on the Job and its
+# pods is what makes the scheduler keep it (and stop it running over the queue's quota).
+KAI_PREEMPTIBILITY_LABEL = "kai.scheduler/preemptibility"
+KAI_NON_PREEMPTIBLE = "non-preemptible"
 KAI_BATCH_MIN_MEMBER_ANNOTATION = "kai.scheduler/batch-min-member"  # PodGroup gang size; defaults to 1 for a Job
 KAI_POD_GROUP_API_VERSION = "scheduling.run.ai/v2alpha2"
 
 PAUSE_REQUESTED_AT = "pause_requested_at"
+PAUSE_REASON = "pause_reason"
+PAUSE_REASON_PREEMPTED = "preempted"
+# Set when the user pauses a step the scheduler preempted, so it is not resumed automatically.
+USER_PAUSED = "user_paused"
+PREEMPTION_COUNT = "preemption_count"
 RESUMED_AT = "resumed_at"
 STOPPED_AT = "stopped_at"
 STORAGE_RECLAIMED_AT = "storage_reclaimed_at"

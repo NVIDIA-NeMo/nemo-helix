@@ -107,12 +107,17 @@ def _mask_key_body(value: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-_ID_KEY_RE = re.compile(
-    r"(request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|"
-    r"correlation_id|x-request-id|uuid)",
+# Matches text ending at an ID key's value so far (`"trace_id": "req-<match>`), incl. JSON-escaped quotes.
+_ID_VALUE_PREFIX_RE = re.compile(
+    r"(?<![\w\-])(?:request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|correlation_id|x-request-id|uuid)"
+    r"[\\\"']*\s*[:=]\s*[\\\"']*[\w./:\-]*\Z",
     re.IGNORECASE,
 )
-_ISO_TIMESTAMP_NEAR = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+
+
+def _is_id_value(context: str, match: re.Match[str]) -> bool:
+    """True when the match sits inside the value of an ID key, not merely near one."""
+    return _ID_VALUE_PREFIX_RE.search(context[: match.start()]) is not None
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -131,31 +136,14 @@ def _luhn_ok(digits: str) -> bool:
     return s % 10 == 0 and len(digits) >= 13
 
 
-def _guard_ssn(context: str, match: re.Match[str]) -> bool:
-    # Drop if the match sits inside a wider digit run (e.g. embedded in a
-    # request id or Unix epoch).
+def _guard_non_id_number(context: str, match: re.Match[str]) -> bool:
+    # Drop if the match sits inside a wider digit run (e.g. Unix epoch) or an ID key's value.
     start, end = match.span()
     before = context[max(0, start - 1) : start]
     after = context[end : end + 1]
     if before.isdigit() or after.isdigit():
         return False
-    if _ID_KEY_RE.search(context):
-        return False
-    return True
-
-
-def _guard_phone(context: str, match: re.Match[str]) -> bool:
-    if _ID_KEY_RE.search(context):
-        return False
-    if _ISO_TIMESTAMP_NEAR.search(context):
-        return False
-    # Drop if the run is embedded in a longer digit run (Unix epoch shape).
-    start, end = match.span()
-    before = context[max(0, start - 1) : start]
-    after = context[end : end + 1]
-    if before.isdigit() or after.isdigit():
-        return False
-    return True
+    return not _is_id_value(context, match)
 
 
 def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
@@ -182,12 +170,12 @@ PATTERNS: tuple[PatternSpec, ...] = (
     PatternSpec(
         name="ssn",
         regex=re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
-        guard=_guard_ssn,
+        guard=_guard_non_id_number,
     ),
     PatternSpec(
         name="phone",
         regex=re.compile(r"\b(?:\+1[\s\-.])?\(?\d{3}\)?[\s\-.]\d{3}[\s\-.]\d{4}\b"),
-        guard=_guard_phone,
+        guard=_guard_non_id_number,
     ),
     PatternSpec(
         name="credit_card",
@@ -390,8 +378,10 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
     for spec in PATTERNS:
         for match in spec.regex.finditer(text):
             start, end = match.span()
-            context = text[max(0, start - CONTEXT_WINDOW) : end + CONTEXT_WINDOW]
-            local_match = re.search(re.escape(match.group(0)), context)
+            ctx_start = max(0, start - CONTEXT_WINDOW)
+            ctx_end = min(len(text), end + CONTEXT_WINDOW)
+            context = text[ctx_start:ctx_end]
+            local_match = spec.regex.match(context, start - ctx_start)
             if spec.guard and local_match and not spec.guard(context, local_match):
                 continue
             candidates.append((spec, match))

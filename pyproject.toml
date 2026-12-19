@@ -105,6 +105,9 @@ dev = [
   # Needed so the plugin's unit tests can import it. Safe to install: the plugin never imports
   # agent-hardener itself, which stays in its own venv (garak pulls litellm/torch, incompatible pins).
   "nemo-agent-hardener-plugin",
+  # Opt-in: not in `enabled-plugins`, so no shipped image carries UserSim. Listed here so its unit
+  # tests can import it.
+  "nemo-user-sim-plugin",
   "nemo-agents-plugin[deepagents]", # Fabric agent E2E runtime
   # Dev only, so its unit tests and type checks run with the rest; it stays out of
   # `enabled-plugins` and `nemo-helix[all]`, so no shipped image carries Strands.
@@ -487,6 +490,7 @@ nemo-agent-optimization-plugin = { workspace = true }
 nemo-unsloth-plugin = { workspace = true }
 nemo-rl-plugin = { workspace = true }
 nemo-builder-plugin = { workspace = true }
+nemo-user-sim-plugin = { workspace = true }
 nhx-automodel = { workspace = true }
 nhx-unsloth = { workspace = true }
 nhx-rl = { workspace = true }
@@ -550,6 +554,7 @@ members = [
   "plugins/nemo-unsloth",
   "plugins/nemo-rl",
   "plugins/nemo-builder",
+  "plugins/nemo-user-sim",
   "services/automodel",
   "services/unsloth",
   "services/rl",

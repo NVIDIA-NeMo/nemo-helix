@@ -130,6 +130,8 @@ class PodStatus(BaseModel):
     index: int | None = None
     # Message of the pod's PodScheduled=False, reason=Unschedulable condition, when it has one.
     unschedulable_message: str | None = None
+    # The pod has a deletion timestamp and is shutting down.
+    terminating: bool = False
 
 
 _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
@@ -326,6 +328,7 @@ def map_pod_to_pod_status(pod: V1Pod) -> PodStatus:
             ),
             None,
         ),
+        terminating=pod.metadata.deletion_timestamp is not None,  # type: ignore
     )
 
     for name, state in states:

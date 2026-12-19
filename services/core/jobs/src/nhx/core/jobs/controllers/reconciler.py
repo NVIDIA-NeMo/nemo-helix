@@ -19,6 +19,7 @@ from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.group_types import JobGroupMemberChange, JobGroupMembersUpdateRequest
 from nemo_helix_plugin.jobs.types import (
     HelixJobStatusUpdateRequest,
+    HelixJobStepResponse,
     HelixJobStepWithContext,
     JobStatusDetailsQueryParams,
     JobStatusDetailsUpdate,
@@ -31,9 +32,12 @@ from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.common.observability import scoped_app_ctx, start_span_with_ctx
 from nhx.core.jobs.app.constants import (
     JOB_TASK_CLEANUP_PENDING_KEY,
+    PAUSE_REASON,
+    PAUSE_REASON_PREEMPTED,
     STOPPED_AT,
     STORAGE_RECLAIMED_AT,
     STORAGE_SWEPT_AT,
+    USER_PAUSED,
 )
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.app.lifecycle import (
@@ -186,8 +190,8 @@ class JobReconciler(HeartbeatMixin, Controller):
                 finally:
                     self.emit_heartbeat()
 
+        due = self._housekeeping_due()
         with tracer.start_as_current_span("jobs_reconciler/housekeeping"):
-            due = self._housekeeping_due()
             if due or self._unstarted_rerun_scan_in_progress:
                 self._recover_unstarted_reruns()
             if due or self._delegation_cleanup.sweep_in_progress:
@@ -196,6 +200,9 @@ class JobReconciler(HeartbeatMixin, Controller):
 
         with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
             self._enforce_storage_retention()
+
+        if due:
+            self._resume_preempted_steps()
 
     def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
         """Sync steps on a bounded pool. Each task runs in its own copy of the caller's context.
@@ -252,7 +259,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                             logger=self._logger,
                             context="step transitioned to error during reconciliation",
                         )
-                    self._update_step_status_with_timing(
+                    updated = self._update_step_status_with_timing(
                         step=step,
                         provider=provider,
                         profile=profile,
@@ -260,6 +267,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                         status_details=job_update.status_details,
                         error_details=job_update.error_details,
                     )
+                    self._resume_if_preempted(step, updated)
             except NemoHTTPError as e:
                 # In cases when attempting to update job step status results in a conflict (409),
                 # log a warning and continue processing other steps.
@@ -282,6 +290,30 @@ class JobReconciler(HeartbeatMixin, Controller):
                 # Working through the queue is progress whether or not an
                 # individual step could be reconciled.
                 self.emit_heartbeat()
+
+    def _resume_if_preempted(self, step: HelixJobStepWithContext, updated: HelixJobStepResponse) -> None:
+        """Resume a step that just paused because the scheduler preempted it (``max_preemptions`` bounds this)."""
+        details = updated.status_details or {}
+        if (
+            updated.status != HelixJobStatus.PAUSED
+            or details.get(PAUSE_REASON) != PAUSE_REASON_PREEMPTED
+            or details.get(USER_PAUSED)
+        ):
+            return
+        try:
+            self._jobs.resume_job(name=step.job, workspace=step.workspace)
+        except Exception as exc:  # e.g. 409: the job moved on. The housekeeping sweep retries the rest.
+            logger.warning("Could not resume a preempted job step: %s", exc, extra={"job": step.job})
+
+    def _resume_preempted_steps(self) -> None:
+        """Retry resumes that failed or were lost, since the reconciler no longer scans paused steps."""
+        try:
+            paused = self._list_steps_with_status([HelixJobStatus.PAUSED.value])
+        except Exception:
+            logger.exception("Could not list paused job steps")
+            return
+        for step in paused:
+            self._resume_if_preempted(step, step)
 
     def _record_step_error(self, error_type: str) -> None:
         self._step_reconciliation_errors.add(1, attributes={"error_type": error_type})

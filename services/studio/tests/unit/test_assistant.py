@@ -2756,3 +2756,162 @@ async def test_invoke_assistant_emits_a_repeated_reasoning_step_once(monkeypatch
         blocks.extend(json.loads(payload)["message"]["content"])
     reasoning_blocks = [b for b in blocks if b.get("type") == "reasoning"]
     assert reasoning_blocks == [{"type": "reasoning", "text": "I thought about it."}]
+
+
+def _fake_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    deployment_pages: list[list[dict[str, Any]]] | None = None,
+    deployments_error: Exception | None = None,
+    workspaces: list[str] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Fake the platform calls behind GET /v2/assistant/status; returns the requests made."""
+    requests: list[tuple[str, dict[str, Any]]] = []
+    pages = deployment_pages if deployment_pages is not None else []
+
+    class _Response:
+        def __init__(self, body: dict[str, Any]):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return self._body
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, headers: dict[str, str], params: dict[str, Any]):
+            del headers
+            requests.append((url, params))
+            if url.endswith("/apis/entities/v2/workspaces"):
+                data = [{"name": name} for name in (workspaces or [])]
+                return _Response({"data": data if params["page"] == 1 else [], "pagination": {"total_pages": 1}})
+            if deployments_error is not None:
+                raise deployments_error
+            index = params["page"] - 1
+            return _Response(
+                {
+                    "data": pages[index] if index < len(pages) else [],
+                    "pagination": {"total_pages": len(pages)},
+                }
+            )
+
+    monkeypatch.setattr(assistant, "AsyncClient", lambda **kwargs: _Client())
+    monkeypatch.delenv("STUDIO_ASSISTANT_NAME", raising=False)
+    return requests
+
+
+def test_assistant_status_is_available_when_the_assistant_has_a_running_deployment(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running", "name": "d1"}]],
+    )
+
+    response = service_client.get("/v2/assistant/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": True}
+    assert requests[0][0].endswith("/apis/agents/v2/workspaces/default/deployments")
+
+
+def test_assistant_status_ignores_running_deployments_of_other_agents(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "some-other-agent", "status": "running"}]])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+@pytest.mark.parametrize("status", ["pending", "starting", "failed", "deleting"])
+def test_assistant_status_requires_the_deployment_to_be_running(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch, status: str
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "nemo-studio-assistant", "status": status}]])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+def test_assistant_status_is_unavailable_with_no_deployments(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[])
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": False}
+
+
+def test_assistant_status_finds_a_running_deployment_on_a_later_page(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[
+            [{"agent": "nemo-studio-assistant", "status": "failed"}],
+            [{"agent": "nemo-studio-assistant", "status": "running"}],
+        ],
+    )
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": True}
+    assert [params["page"] for _, params in requests] == [1, 2]
+
+
+def test_assistant_status_uses_the_configured_assistant_name(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployment_pages=[[{"agent": "custom-assistant", "status": "running"}]])
+    monkeypatch.setenv("STUDIO_ASSISTANT_NAME", "custom-assistant")
+
+    assert service_client.get("/v2/assistant/status").json() == {"available": True}
+
+
+def test_assistant_status_is_unavailable_instead_of_failing_when_the_platform_errors(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    _fake_platform(monkeypatch, deployments_error=httpx.ConnectError("platform down"))
+
+    response = service_client.get("/v2/assistant/status")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": False}
+
+
+def test_assistant_status_is_unavailable_when_the_workspace_is_not_accessible(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running"}]],
+        workspaces=["someone-elses"],
+    )
+
+    response = service_client.get("/v2/assistant/status", params={"workspace": "mine"})
+
+    assert response.json() == {"available": False}
+    assert not any(url.endswith("/deployments") for url, _ in requests)
+
+
+def test_assistant_status_checks_the_requested_workspace_and_keeps_no_session_cache(
+    service_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    requests = _fake_platform(
+        monkeypatch,
+        deployment_pages=[[{"agent": "nemo-studio-assistant", "status": "running"}]],
+        workspaces=["team-a"],
+    )
+
+    response = service_client.get("/v2/assistant/status", params={"workspace": "team-a"})
+
+    assert response.json() == {"available": True}
+    assert any(url.endswith("/apis/agents/v2/workspaces/team-a/deployments") for url, _ in requests)
+    assert assistant._session_workspace_cache == {}
+
+
+def test_assistant_status_rejects_an_invalid_workspace_name(service_client: TestClient):
+    assert service_client.get("/v2/assistant/status", params={"workspace": "bad/name"}).status_code == 400
