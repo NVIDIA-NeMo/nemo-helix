@@ -42,7 +42,12 @@ from uuid import uuid4
 
 import httpx
 from httpx import AsyncClient
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, SCORING_DESCRIPTION, GymScoring
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
+    DEFAULT_REWARD_KEY,
+    REWARD_KEY_DESCRIPTION,
+    SCORING_DESCRIPTION,
+    GymScoring,
+)
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import materialize_dataset, source_datasets
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     NG_FAILURE_CLASS,
@@ -141,8 +146,8 @@ def _unpack_model_call_captures(records: list[dict[str, Any]], work_dir: Path) -
 def _write_records(records: list[dict[str, Any]], rollouts_path: Path) -> None:
     """Write ``records`` to the files ``gym eval run`` would have, so the shared parser reads them alike.
 
-    Gym's collection loop puts a record carrying a failure class in the failures sidecar, out of the
-    scores. The host returns every record inline, so the routing happens here.
+    The host returns failures inline. Route them to Gym's sidecar so the shared parser can
+    resolve retries and apply the explicit count_as_zero policy.
 
     Unlike Gym, a kill-shaped failure is kept in the sidecar rather than dropped: Gym drops it to
     retry it on resume, and nothing here retries, so dropping it would only lose its diagnosis.
@@ -189,7 +194,7 @@ class SandboxedGymRuntimeConfig(BaseModel):
         "(`simple_agent`).",
     )
     num_repeats: int = Field(default=1, ge=1, description="Attempts per row; each attempt becomes one trial.")
-    reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+    reward_key: str = Field(default=DEFAULT_REWARD_KEY, description=REWARD_KEY_DESCRIPTION)
     scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
 
