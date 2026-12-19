@@ -151,6 +151,7 @@ export const AgentMonitorRoute: FC = () => {
               value={agentFilter}
               onValueChange={setAgentFilter}
               onScrollToBottom={loadMoreAgents}
+              loading={agentsListQuery.isLoading || agentsListQuery.isFetchingNextPage}
               placeholder="All agents"
               aria-label="Filter by agent"
             />

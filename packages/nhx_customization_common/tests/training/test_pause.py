@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import signal
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import nhx.customization_common.training.pause as pause_module
 import pytest
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -15,8 +17,10 @@ from nhx.customization_common.training.errors.exceptions import CheckpointError
 from nhx.customization_common.training.pause import (
     PausePoller,
     ResumeCheckpointMissingError,
+    SigtermPauseGuard,
     check_resumed_from_pause,
     exit_paused,
+    hold_sigterm_for_pause,
     pause_marker_path,
     take_pause_marker,
     write_pause_marker,
@@ -183,3 +187,104 @@ def test_a_resume_that_restored_nothing_tells_the_user_to_create_a_new_job() -> 
     assert error.cause == "resume_checkpoint_missing"
     assert not error.rerunnable
     assert "Create a new job" in error.message
+
+
+def _hold(jobs: _Jobs, *, exits_after: float | None = None, **kwargs: Any) -> tuple[bool, list[float]]:
+    now = [0.0]  # a clock that only moves when the code under test sleeps
+    held = hold_sigterm_for_pause(
+        cast(NHXJobContext, _JobCtx()),
+        "customizer",
+        lambda: exits_after is not None and now[0] >= exits_after,
+        jobs=cast(JobsClient, jobs),
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        clock=lambda: now[0],
+        **kwargs,
+    )
+    return held, now
+
+
+@pytest.mark.parametrize("before", [HelixJobStatus.ACTIVE, HelixJobStatus.PENDING])
+def test_sigterm_waits_while_the_step_is_pausing_or_about_to_be(before):
+    held, now = _hold(_Jobs(before, HelixJobStatus.PAUSING), exits_after=1800)
+
+    assert held
+    assert now[0] >= 1800
+
+
+def test_sigterm_keeps_waiting_through_failed_reads_once_the_pause_was_seen():
+    held, now = _hold(_Jobs(HelixJobStatus.PAUSING, RuntimeError("api down")), exits_after=1800, detect_seconds=10)
+
+    assert held
+    assert now[0] >= 1800
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        _Jobs(HelixJobStatus.ACTIVE),
+        _Jobs(HelixJobStatus.PENDING),
+        _Jobs(RuntimeError("api down")),
+        _Jobs(HelixJobStatus.CANCELLING),
+    ],
+)
+def test_sigterm_stops_training_when_the_step_is_not_pausing(jobs):
+    held, now = _hold(jobs, detect_seconds=10)
+
+    assert not held
+    assert now[0] < 20
+
+
+def _guard(monkeypatch: pytest.MonkeyPatch, previous: Any, hold: Any, broadcast: Any) -> list[Any]:
+    """Installs a guard over a fake SIGTERM disposition; the list holds the handler in force."""
+    handler = [previous]
+    fake_signal = SimpleNamespace(
+        SIGTERM=signal.SIGTERM,
+        SIG_DFL=signal.SIG_DFL,
+        SIG_IGN=signal.SIG_IGN,
+        getsignal=lambda signum: handler[0],
+        signal=lambda signum, new: handler.__setitem__(0, new),
+    )
+    monkeypatch.setattr(pause_module, "signal", fake_signal)
+    SigtermPauseGuard(cast(NHXJobContext, _JobCtx()), "customizer", hold=hold, broadcast=broadcast).install()
+    return handler
+
+
+def test_sigterm_is_left_alone_unless_the_platform_asked_for_the_pause_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NHX_SIGTERM_MODE", raising=False)
+
+    assert _guard(monkeypatch, signal.SIG_DFL, None, None) == [signal.SIG_DFL]
+
+
+def test_a_sigterm_is_held_for_a_pausing_step_and_released_for_a_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NHX_SIGTERM_MODE", "pause")
+    handled: list[int] = []
+    step_is_pausing = threading.Event()
+    released = threading.Event()
+    handler = _guard(
+        monkeypatch,
+        lambda signum, frame: handled.append(signum),
+        hold=lambda *a, **k: step_is_pausing.wait(2),  # returns once the step stops pausing
+        broadcast=released.set,
+    )
+
+    handler[0](signal.SIGTERM, None)
+
+    assert not released.wait(0.05)  # held: training keeps running
+    step_is_pausing.set()  # the step became a cancel
+    assert released.wait(2)
+    handler[0](signal.SIGTERM, None)  # the broadcast arrives and now runs the previous handler
+    assert handled == [signal.SIGTERM]
+
+
+def test_a_sigterm_is_released_when_the_hold_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NHX_SIGTERM_MODE", "pause")
+    released = threading.Event()
+
+    def failing_hold(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("no credentials")
+
+    handler = _guard(monkeypatch, signal.SIG_DFL, failing_hold, released.set)
+
+    handler[0](signal.SIGTERM, None)
+
+    assert released.wait(2)

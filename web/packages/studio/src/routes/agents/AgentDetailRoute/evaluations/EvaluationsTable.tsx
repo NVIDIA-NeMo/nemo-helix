@@ -14,7 +14,7 @@ import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMe
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { utcToLocalDate } from '@nemo/common/src/utils/date';
 import { Trash } from '@nemo/icons/icons';
@@ -158,7 +158,7 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
   jobs,
 }) => {
   const navigate = useNavigate();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: AgentEvalTableRow) => destinationFor(row));
   const queryClient = useQueryClient();
   const dataViewState = useStudioDataViewState();
   const [deleteRows, setDeleteRows] = useState<AgentEvaluationRow[]>([]);
@@ -424,12 +424,7 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
       <StudioDataView<AgentEvalTableRow>
         dataViewState={dataViewState}
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) => {
-          const destination = destinationFor(row);
-          if (destination) {
-            openRow(event, destination);
-          }
-        }}
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"

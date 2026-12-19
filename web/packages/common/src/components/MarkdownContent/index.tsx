@@ -9,6 +9,7 @@ import {
 import { markdownComponents } from '@nemo/common/src/components/MarkdownContent/components/markdownComponents';
 import { rehypeHeadingIds } from '@nemo/common/src/components/MarkdownContent/rehypeHeadingIds';
 import { remarkCallouts } from '@nemo/common/src/components/MarkdownContent/remarkCallouts';
+import { TextContent } from '@nvidia/foundations-react-core';
 import cn from 'classnames';
 import { type FC, useEffect, useRef } from 'react';
 import Markdown from 'react-markdown';
@@ -117,8 +118,13 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
   const components = disableImages
     ? { ...markdownComponents, img: () => null }
     : markdownComponents;
+  // TextContent applies KUI typography and spacing to the semantic HTML that
+  // react-markdown emits; nested KUI components keep their own styles. It does
+  // not sanitize, which is fine because `skipHtml` drops raw HTML.
+  // `scroll-mt-6` on every id target (headings from rehypeHeadingIds, GFM
+  // footnotes) keeps in-page anchors clear of the top edge.
   return (
-    <div ref={containerRef} className={cn('max-w-none', className)}>
+    <TextContent ref={containerRef} className={cn('max-w-none [&_[id]]:scroll-mt-6', className)}>
       <Markdown
         remarkPlugins={[remarkGfm, remarkCallouts]}
         rehypePlugins={[rehypeHeadingIds]}
@@ -127,6 +133,6 @@ export const MarkdownContent: FC<MarkdownContentProps> = ({
       >
         {content}
       </Markdown>
-    </div>
+    </TextContent>
   );
 };

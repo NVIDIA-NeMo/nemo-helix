@@ -11,7 +11,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
 import { useJobsListJobs } from '@nemo/sdk/generated/platform/jobs';
@@ -42,7 +42,7 @@ const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_O
 
 export const JobsDataView = () => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: HelixJobResponse) => getJobDetailRoute(row, workspace));
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
@@ -204,9 +204,7 @@ export const JobsDataView = () => {
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={(row: HelixJobResponse, _index, event) =>
-        openRow(event, getJobDetailRoute(row, workspace))
-      }
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: {
           placeholder: 'Search by name',

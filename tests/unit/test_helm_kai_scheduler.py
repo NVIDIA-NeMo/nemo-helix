@@ -63,6 +63,8 @@ def test_kai_scheduler_renders_kai_settings_without_volcano_rbac() -> None:
     assert jobs["distributed_scheduler"] == "kai"
     kubernetes_job = jobs["executor_defaults"]["kubernetes_job"]
     assert (kubernetes_job["scheduler_name"], kubernetes_job["queue"]) == ("kai-scheduler", "default-queue")
+    assert kubernetes_job["queue_label_key"] == "kai.scheduler/queue"
+    assert "priority_class_name" not in kubernetes_job
     assert kubernetes_job["ttl_seconds_waiting_for_capacity"] == 3600
     assert not manages_volcano
 
@@ -72,12 +74,15 @@ def test_kai_settings_are_configurable() -> None:
         "scheduling.scheduler=kai",
         "scheduling.kai.queue=team-a",
         "scheduling.kai.schedulerName=custom-kai",
+        "scheduling.kai.queueLabelKey=runai/queue",
+        "scheduling.kai.priorityClassName=train",
         "scheduling.kai.waitForCapacitySeconds=null",
         "multinodeNetworking.aws.enabled=true",
     )
 
     kubernetes_job = jobs["executor_defaults"]["kubernetes_job"]
     assert (kubernetes_job["queue"], kubernetes_job["scheduler_name"]) == ("team-a", "custom-kai")
+    assert (kubernetes_job["queue_label_key"], kubernetes_job["priority_class_name"]) == ("runai/queue", "train")
     assert "ttl_seconds_waiting_for_capacity" not in kubernetes_job
     assert kubernetes_job["enable_multi_node_networking"] is True
 

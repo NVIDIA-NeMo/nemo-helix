@@ -11,7 +11,7 @@ import { NewModelFilesetButton } from '@studio/components/NewModelFilesetButton'
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ActionMenu } from '@studio/routes/FilesetListRoute/ActionMenu';
-import { getFilesetDetailRoute, getWorkspaceFilesetsRoute } from '@studio/routes/utils';
+import { getFilesetDetailRoute } from '@studio/routes/utils';
 import { type FC, useCallback, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router';
 
@@ -20,7 +20,7 @@ export const FilesetListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
 
   useBreadcrumbs({
-    items: [{ href: getWorkspaceFilesetsRoute(workspace), slotLabel: 'Filesets' }],
+    items: [{ slotLabel: 'Filesets' }],
   });
 
   const [isCreateOpen, setCreateOpen] = useState(false);

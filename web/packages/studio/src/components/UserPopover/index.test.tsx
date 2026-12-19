@@ -6,10 +6,16 @@ import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 
 // Get access to the centralized auth mocks
-const { mockSignOut, mockUseAuthProfile, mockUseAuthSignOut } = vi.hoisted(() => ({
-  mockSignOut: vi.fn(),
-  mockUseAuthProfile: vi.fn(),
-  mockUseAuthSignOut: vi.fn(),
+const { mockSignOut, mockUseAuthProfile, mockUseAuthSignOut, mockUseHelixVersionLabel } =
+  vi.hoisted(() => ({
+    mockSignOut: vi.fn(),
+    mockUseAuthProfile: vi.fn(),
+    mockUseAuthSignOut: vi.fn(),
+    mockUseHelixVersionLabel: vi.fn(),
+  }));
+
+vi.mock('@studio/components/UserPopover/useHelixVersionLabel', () => ({
+  useHelixVersionLabel: mockUseHelixVersionLabel,
 }));
 
 // Mock just the useAuthProfile hook since react-oidc-context is handled centrally
@@ -67,6 +73,7 @@ describe('UserPopover', () => {
     // Default mock setup - user is authenticated
     mockUseAuthProfile.mockReturnValue(mockProfile);
     mockUseAuthSignOut.mockReturnValue(mockSignOut);
+    mockUseHelixVersionLabel.mockReturnValue(undefined);
   });
 
   afterEach(() => {
@@ -185,6 +192,35 @@ describe('UserPopover', () => {
     expect(screen.queryByTestId('nv-dropdown-trigger')).not.toBeInTheDocument();
     expect(screen.queryByText('N')).not.toBeInTheDocument();
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('shows the Helix version at the bottom of the menu', async () => {
+    mockUseHelixVersionLabel.mockReturnValue('NeMo Helix 0.11.1');
+    renderWithRouter(<UserPopover />);
+
+    await user.click(screen.getByTestId('nv-dropdown-trigger'));
+
+    expect(screen.getByText('NeMo Helix 0.11.1')).toBeInTheDocument();
+  });
+
+  it('still opens for the version when there is no profile or telemetry', async () => {
+    vi.resetModules();
+    vi.doMock('@studio/constants/environment', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('@studio/constants/environment')>();
+      return {
+        ...actual,
+        TELEMETRY_ENABLED: false,
+      };
+    });
+    mockUseAuthProfile.mockReturnValue(undefined);
+    mockUseHelixVersionLabel.mockReturnValue('NeMo Helix @ 4fca016');
+    const { UserPopover: UserPopoverVersionOnly } = await import('@studio/components/UserPopover');
+    renderWithRouter(<UserPopoverVersionOnly />);
+
+    await user.click(screen.getByTestId('nv-dropdown-trigger'));
+
+    expect(screen.getByText('NeMo Helix @ 4fca016')).toBeInTheDocument();
+    expect(screen.queryByText('Sign Out')).not.toBeInTheDocument();
   });
 
   it('should open trace modal when "Report a Trace" is clicked', async () => {

@@ -11,7 +11,7 @@ import { NewDatasetButton } from '@studio/components/NewDatasetButton';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ActionMenu } from '@studio/routes/FilesetListRoute/ActionMenu';
-import { getDatasetDetailRoute, getWorkspaceDatasetsRoute } from '@studio/routes/utils';
+import { getDatasetDetailRoute } from '@studio/routes/utils';
 import { type FC, useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
 
@@ -20,7 +20,7 @@ export const DatasetListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
 
   useBreadcrumbs({
-    items: [{ href: getWorkspaceDatasetsRoute(workspace), slotLabel: 'Datasets' }],
+    items: [{ slotLabel: 'Datasets' }],
   });
 
   const [isCreateOpen, setCreateOpen] = useState(false);

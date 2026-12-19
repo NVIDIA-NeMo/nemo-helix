@@ -96,10 +96,13 @@ describe('CustomizeModelButton', () => {
       expect(screen.getByRole('button', { name: /Customize this Model/ })).toBeDisabled();
     });
 
-    it('shows a spinner while eligibility is loading', () => {
+    it('marks the button busy while eligibility is loading', () => {
       setEligibility({ isLoading: true });
       renderRoute({ model: testModel });
-      expect(screen.getByRole('status')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Customize this Model/ })).toHaveAttribute(
+        'aria-busy',
+        'true'
+      );
     });
 
     it('disables the button when the model cannot be fine-tuned', () => {

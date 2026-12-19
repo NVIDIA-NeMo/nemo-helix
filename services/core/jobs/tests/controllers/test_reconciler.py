@@ -136,7 +136,8 @@ def test_job_reconciler_syncs_active_job(
             "page_size": RETENTION_PAGE_SIZE,
         },
     )
-    assert mock_jobs_client.list_steps.call_count == 3
+    # The tick's housekeeping also lists paused steps to retry lost resumes.
+    assert mock_jobs_client.list_steps.call_count == 4
 
     # Test backend should have received one sync call for our test job
     assert len(test_backend.mock.sync_calls) == 1
@@ -1558,3 +1559,41 @@ def test_rerun_recovery_excludes_initial_attempts_before_pagination(backend_regi
             controller._recover_unstarted_reruns()
         assert store.get_by_id(HelixJobAttempt, rerun.id).status == HelixJobStatus.ERROR
         assert all(store.get_by_id(HelixJobAttempt, attempt.id).status == HelixJobStatus.CREATED for attempt in initial)
+
+
+@pytest.mark.parametrize(
+    ("status", "details", "conflict", "resumed"),
+    [
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, False, True),
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, True, True),  # 409: the user moved on
+        (HelixJobStatus.PAUSED, {}, False, False),  # the user paused it
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted", "user_paused": True}, False, False),
+        (HelixJobStatus.PAUSING, {"pause_reason": "preempted"}, False, False),  # still saving its checkpoint
+    ],
+)
+def test_only_a_step_paused_by_a_preemption_is_resumed(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing, status, details, conflict, resumed
+):
+    if conflict:
+        response = httpx.Response(409, request=httpx.Request("POST", "http://test"))
+        mock_jobs_client.resume_job.side_effect = NemoHTTPError(response)
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+
+    reconciler._resume_if_preempted(test_step_pausing, SimpleNamespace(status=status, status_details=details))
+
+    assert mock_jobs_client.resume_job.called is resumed
+
+
+def test_housekeeping_resumes_preempted_steps_whose_resume_was_lost(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing
+):
+    preempted = SimpleNamespace(
+        job="job-a", workspace="default", status=HelixJobStatus.PAUSED, status_details={"pause_reason": "preempted"}
+    )
+    by_user = SimpleNamespace(job="job-b", workspace="default", status=HelixJobStatus.PAUSED, status_details={})
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+    reconciler._list_steps_with_status = lambda statuses, on_progress=None: [preempted, by_user]  # type: ignore[method-assign]
+
+    reconciler._resume_preempted_steps()
+
+    mock_jobs_client.resume_job.assert_called_once_with(name="job-a", workspace="default")

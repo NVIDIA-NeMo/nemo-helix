@@ -10,7 +10,6 @@ const meta: Meta<typeof LoadingButton> = {
   args: {
     children: 'Submit',
     loading: false,
-    height: 40,
   },
 };
 
@@ -26,12 +25,4 @@ export const Loading: Story = {
 
 export const Disabled: Story = {
   args: { disabled: true },
-};
-
-export const TallButton: Story = {
-  args: { height: 56 },
-};
-
-export const LoadingTall: Story = {
-  args: { loading: true, height: 56 },
 };

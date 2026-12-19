@@ -720,6 +720,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
     attempt = await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)
     attempt.status = final_status
     await mock_store.update(attempt)
+    # A legacy attempt still relies on the Job's identity until the rerun can proceed.
+    owner = AuthContext(principal_id="owner@example.com")
+    job = await mock_store.get_by_id(HelixJob, attempt.job)
+    await mock_store.update(job.with_auth_context(owner))
     original_update = mock_store.update
 
     async def fail_cleanup(entity, *args, **kwargs):
@@ -735,8 +739,10 @@ async def test_rerun_completes_pending_child_cleanup_before_archiving(mock_dispa
 
     current_attempt = await mock_dispatcher.get_current_attempt(job_name, step.workspace)
     assert current_attempt.id == step.attempt_id
-    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace)
+    assert current_attempt.auth_context is None
+    rerun = await mock_dispatcher.rerun_job(job_name, step.workspace, auth_context=AuthContext(principal_id="other"))
     assert rerun.attempt_id != step.attempt_id
+    assert (await mock_store.get_by_id(HelixJobAttempt, step.attempt_id)).auth_context == owner
     assert rerun.status == HelixJobStatus.CREATED
     assert (await mock_store.get_by_id(HelixJobTask, task.id)).status == final_status
     assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details[JOB_TASK_CLEANUP_PENDING_KEY] is False
@@ -2463,6 +2469,62 @@ async def test_list_steps_looks_up_attempts_and_jobs_in_batches(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edit", "rerun"])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_list_steps_keeps_attempt_identity_when_job_changes_between_reads(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+    change: str,
+    legacy: bool,
+):
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
+    )
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
+    attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
+    if legacy:
+        await mock_store.update(attempt.with_auth_context(None))
+    if change == "rerun":
+        step = await mock_dispatcher.get_current_job_step_by_name(created.id, "basic", DEFAULT_WORKSPACE)
+        assert step is not None
+        await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ERROR)
+
+    # Commit the change after the scheduler reads the attempt but before it reads the Job.
+    list_by_ids = mock_dispatcher._list_by_ids
+
+    async def change_before_job_read(entity_type, ids, workspace):
+        if entity_type is HelixJob:
+            if change == "rerun":
+                await mock_dispatcher.rerun_job(created.id, DEFAULT_WORKSPACE, auth_context=editor)
+            else:
+                replacement = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+                replacement.steps[0].config = {"revision": 2}
+                await mock_dispatcher.update_job(
+                    created.id,
+                    DEFAULT_WORKSPACE,
+                    UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=replacement),
+                    auth_context=editor,
+                )
+        return await list_by_ids(entity_type, ids, workspace)
+
+    with patch.object(mock_dispatcher, "_list_by_ids", side_effect=change_before_job_read):
+        steps, _ = await mock_dispatcher.list_steps(
+            HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, ALL_WORKSPACES
+        )
+
+    assert (await mock_store.get_by_id(HelixJob, created.id)).auth_context == editor
+    [listed] = steps
+    assert listed.attempt_id == attempt.id
+    assert listed.step_spec == attempt.get_first_step()
+    assert listed.auth_context == owner
+
+
+@pytest.mark.asyncio
 async def test_list_steps_drops_a_step_whose_job_no_longer_exists(sample_platform_job_request: CreateHelixJobRequest):
     """A step is listed only with its attempt and job, as when each was fetched by ID."""
     from unittest.mock import AsyncMock, MagicMock
@@ -3708,16 +3770,25 @@ async def test_rerun_saves_the_callers_auth_context(
 
     assert rerun is not None
     assert saved_auth == [caller]
+    # The earlier attempt has no saved identity and must not inherit the rerun caller's.
+    steps, _ = await mock_dispatcher.list_steps(
+        HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
+    )
+    assert {step.attempt_id: step.auth_context for step in steps} == {job.attempt_id: None, rerun.attempt_id: caller}
 
 
 @pytest.mark.asyncio
-async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
+async def test_rerun_without_a_caller_keeps_the_owner_but_drops_service_grants(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
 ):
-    """The job is read with auth_context stripped. Without a caller's, rerun saves back the job's own."""
-    owner = AuthContext(principal_id="owner@example.com", principal_email="owner@example.com")
+    """The caller's read hides the stored context. Only the first attempt can use its grants."""
+    owner = AuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="owner@example.com",
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
+    )
     job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
     step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
     assert step is not None
@@ -3744,7 +3815,14 @@ async def test_rerun_without_a_caller_keeps_the_jobs_auth_context(
         rerun = await mock_dispatcher.rerun_job(job.name, DEFAULT_WORKSPACE)
 
     assert rerun is not None
-    assert saved_auth == [owner]
+    expected = owner.model_copy(update={"service_attributes": {}})
+    assert saved_auth == [expected]
+    assert job.attempt_id is not None
+    assert rerun.attempt_id is not None
+    first = await mock_store.get_by_id(HelixJobAttempt, job.attempt_id)
+    second = await mock_store.get_by_id(HelixJobAttempt, rerun.attempt_id)
+    assert first.auth_context == owner
+    assert second.auth_context == expected
 
 
 def _download_and_train_request(request: CreateHelixJobRequest, name: str) -> CreateHelixJobRequest:
@@ -3982,14 +4060,22 @@ async def test_list_attempts_paginates_and_marks_current(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_attempt", [False, True])
 async def test_update_job_preserves_attempt_snapshot(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
+    legacy_attempt: bool,
 ):
-    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    owner = AuthContext(principal_id="creator@example.com")
+    editor = AuthContext(principal_id="editor@example.com")
+    created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE, auth_context=owner)
+    assert created.attempt_id is not None
     original_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     original_spec = dict(original_attempt.spec)
+    if legacy_attempt:
+        # Older Jobs stored the execution identity only on the mutable definition.
+        await mock_store.update(original_attempt.with_auth_context(None))
 
     updated = await mock_dispatcher.update_job(
         created.name,
@@ -3999,13 +4085,17 @@ async def test_update_job_preserves_attempt_snapshot(
             spec={"revision": 2},
             platform_spec=TestConstants.PLATFORM_SPEC,
         ),
+        auth_context=editor,
     )
 
     assert updated is not None
     assert updated.description == "updated description"
     assert updated.spec == {"revision": 2}
+    stored_job = await mock_store.get_by_id(HelixJob, created.id)
+    assert stored_job.auth_context == editor
     stored_attempt = await mock_store.get_by_id(HelixJobAttempt, created.attempt_id)
     assert stored_attempt.spec == original_spec
+    assert stored_attempt.auth_context == owner
 
 
 @pytest.mark.asyncio
@@ -4017,10 +4107,8 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
     created = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
     resolved = await mock_store.get(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
 
-    with (
-        patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)),
-        patch.object(mock_store, "get_by_id", new=AsyncMock(side_effect=EntityNotFoundError("deleted"))),
-    ):
+    await mock_store.delete(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
+    with patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)):
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
@@ -4031,7 +4119,7 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
 
 
 @pytest.mark.asyncio
-async def test_update_job_restores_callers_auth_context_before_persisting(
+async def test_replacing_the_spec_saves_the_callers_auth_context(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
     sample_platform_job_request: CreateHelixJobRequest,
@@ -4050,7 +4138,7 @@ async def test_update_job_restores_callers_auth_context_before_persisting(
         updated = await mock_dispatcher.update_job(
             created.name,
             DEFAULT_WORKSPACE,
-            UpdateHelixJobRequest(description="updated description"),
+            UpdateHelixJobRequest(spec={"revision": 2}, platform_spec=TestConstants.PLATFORM_SPEC),
             auth_context=auth_context,
         )
 
@@ -4286,6 +4374,20 @@ async def test_resume_refuses_storage_marked_after_its_check(
 
 
 @pytest.mark.asyncio
+async def test_resume_clears_the_preemption_reason_but_keeps_the_count(
+    mock_dispatcher: JobDispatcher, sample_platform_job_request: CreateHelixJobRequest
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    details = {"pause_reason": "preempted", "preemption_count": 2}
+    paused, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSED, details)
+
+    resumed, _ = await mock_dispatcher.update_job_status_from_step(paused, HelixJobStatus.RESUMING)
+
+    assert {k: v for k, v in resumed.status_details.items() if k in details} == {"preemption_count": 2}
+
+
+@pytest.mark.asyncio
 async def test_accepted_delete_blocks_rerun_until_cleanup(
     mock_dispatcher: JobDispatcher,
     mock_store: EntityClient,
@@ -4315,7 +4417,7 @@ async def test_accepted_delete_blocks_rerun_until_cleanup(
     ],
 )
 async def test_validate_job_secrets_rejects_reserved_or_malformed_env_names(name, from_secret):
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     spec = SimpleNamespace(steps=[SimpleNamespace(environment=[SimpleNamespace(name=name, from_secret=from_secret)])])
 
     with pytest.raises(JobEnvironmentValidationError, match="must"):
@@ -4324,7 +4426,7 @@ async def test_validate_job_secrets_rejects_reserved_or_malformed_env_names(name
 
 @pytest.mark.asyncio
 async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     spec = SimpleNamespace(
         steps=[
@@ -4344,7 +4446,7 @@ async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
 
 @pytest.mark.asyncio
 async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     dispatcher.secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
     spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
@@ -4362,7 +4464,7 @@ async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_re
 @pytest.mark.asyncio
 async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id():
     """The step's token may later read a Secret only while its name still refers to the Secret authorized here."""
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     ids = {("default", "key"): "secret-key", ("team", "shared"): "secret-shared", ("system", "ngc-api-key"): None}
     dispatcher.secrets.get_secret.side_effect = lambda *, name, workspace: SimpleNamespace(
@@ -4387,7 +4489,7 @@ async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("error", "status"), [(ClientNotFoundError, 404), (ClientPermissionDeniedError, 403)])
 async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read(error, status):
-    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher = JobDispatcher(store=AsyncMock(), files=AsyncMock(), secrets=AsyncMock())
     dispatcher.secrets = AsyncMock()
     dispatcher.secrets.get_secret.side_effect = error(httpx.Response(status, request=httpx.Request("GET", "http://x")))
     spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
@@ -4628,3 +4730,64 @@ def test_job_response_exposes_recorded_creator(creator):
 
     assert response.created_by == creator
     assert response.model_dump()["created_by"] == creator
+
+
+@pytest.mark.asyncio
+async def test_a_user_pause_is_not_marked_as_a_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    """A stale preemption report arriving after the user's pause, or during it, must not trigger auto-resume."""
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stale = {"pause_reason": "preempted", "preemption_count": 1}
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PAUSING, stale)
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert "pause_reason" not in details and "preemption_count" not in details
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_preempted_step_keeps_it_paused(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.ACTIVE)
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+    assert (await mock_store.get_by_id(HelixJobStep, step.id)).status_details["pause_reason"] == "preempted"
+
+    await mock_dispatcher.pause_job(job.name, DEFAULT_WORKSPACE)
+
+    stored = await mock_store.get_by_id(HelixJobStep, step.id)
+    assert stored.status == HelixJobStatus.PAUSING
+    assert (stored.status_details["pause_reason"], stored.status_details["user_paused"]) == ("preempted", True)
+
+
+@pytest.mark.asyncio
+async def test_a_step_preempted_before_it_was_seen_running_keeps_its_preemption(
+    mock_dispatcher: JobDispatcher,
+    mock_store: EntityClient,
+    sample_platform_job_request: CreateHelixJobRequest,
+):
+    job = await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    step = await mock_dispatcher.get_current_job_step_by_name(job.name, "basic", DEFAULT_WORKSPACE)
+    assert step is not None
+    step, _ = await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+
+    await mock_dispatcher.update_job_status_from_step(
+        step, HelixJobStatus.PAUSING, {"pause_reason": "preempted", "preemption_count": 1}
+    )
+
+    details = (await mock_store.get_by_id(HelixJobStep, step.id)).status_details
+    assert (details["pause_reason"], details["preemption_count"]) == ("preempted", 1)

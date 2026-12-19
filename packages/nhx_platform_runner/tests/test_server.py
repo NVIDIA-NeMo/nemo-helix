@@ -507,7 +507,7 @@ def test_run_server_runs_embedded_auth_preflight():
         server.run_server(services=[], host="127.0.0.1", port=9999, keep_alive_timeout_seconds=12)
 
     assert calls == [auth_cfg]
-    create_app.assert_called_once_with([])
+    create_app.assert_called_once_with([], controllers_started=False)
     uvicorn_run.assert_called_once()
     assert uvicorn_run.call_args.kwargs["timeout_keep_alive"] == 12
 

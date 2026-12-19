@@ -383,6 +383,28 @@ async def test_reading_the_hosts_log_waits_for_the_round_in_flight(tmp_path: Pat
             await waiting
 
 
+async def test_the_hosts_exit_is_read_without_a_request_and_a_failed_read_is_a_mailbox_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness over port connections asks this after each refusal, and retries any failure of its own."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    try:
+        assert await box.host_exit() is None
+
+        backend.host_alive = False
+        exited = await box.host_exit()
+        assert exited is not None and exited.log_tail == ["the host's last line"]
+
+        async def drop(ref: SandboxRef, request: ExecRequest) -> ExecResult:
+            raise SandboxLost("the service restarted")
+
+        monkeypatch.setattr(backend, "exec", drop)
+        with pytest.raises(mailbox.MailboxError, match="the service restarted"):
+            await box.host_exit()
+    finally:
+        await box.aclose()
+
+
 async def test_a_body_read_that_fails_briefly_is_retried_before_the_response_is_acknowledged(tmp_path: Path) -> None:
     """The body is finished work, such as a whole batch; acknowledging it lets the guest delete it."""
     backend, box = await _scripted_mailbox(tmp_path)

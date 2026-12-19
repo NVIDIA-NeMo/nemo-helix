@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
 import { jobsListJobAttempts, jobsListAttemptSteps } from '@nemo/sdk/generated/platform/jobs';
 import type { HelixJobStepWithContext, HelixJobStatus } from '@nemo/sdk/generated/platform/schema';
@@ -181,9 +180,14 @@ export function JobBackendLinks({
         </Stack>
       ) : null}
       {historyCheck.data ? (
-        <LoadingButton loading={loadingHistory} onClick={refreshHistory}>
+        <Button
+          color="brand"
+          loading={loadingHistory}
+          disabled={loadingHistory}
+          onClick={refreshHistory}
+        >
           {history.isFetched ? 'Refresh previous attempt links' : 'Load previous attempt links'}
-        </LoadingButton>
+        </Button>
       ) : null}
       {history.isSuccess && previous.every((entry) => entry.isSuccess && !entry.data.length) ? (
         <Text>No previous attempt links.</Text>

@@ -193,12 +193,15 @@ def test_every_secret_and_fileset_the_job_references_is_checked_with_the_callers
     assert submission.sender is submission.service_client
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
 @pytest.mark.parametrize(
     "denied",
     ["/secrets/api-key", "/secrets/nim-key", "/filesets/inputs", "/filesets/results"],
     ids=["environment secret", "gateway credential", "input fileset", "output fileset"],
 )
-def test_a_token_that_may_create_jobs_but_not_read_what_the_job_references_is_refused(denied: str) -> None:
+def test_a_token_that_may_create_jobs_but_not_read_what_the_job_references_is_refused(
+    denied: str, dry_run: bool
+) -> None:
     # The owner of the token may read all of these; the token's scopes may not, and the service's call would
     # carry the owner's permissions without them.
     submission = _post(
@@ -207,6 +210,7 @@ def test_a_token_that_may_create_jobs_but_not_read_what_the_job_references_is_re
         compiler=_compile_with_references,
         output_location="results",
         denied=denied,
+        dry_run=dry_run,
         stores_spec=True,
     )
 
@@ -233,8 +237,10 @@ def test_an_input_fileset_on_a_step_with_no_gateway_providers_is_not_checked_as_
     assert submission.sender is submission.service_client
 
 
-def test_a_token_that_may_not_create_filesets_is_refused_a_job_that_allocates_its_own() -> None:
-    submission = _post(_grant, caller=_caller(), denied="/filesets")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["submit", "dry run"])
+@pytest.mark.parametrize("denied", ["/jobs", "/filesets"])
+def test_the_caller_must_be_allowed_to_create_the_job_and_its_fileset(denied: str, dry_run: bool) -> None:
+    submission = _post(_grant, caller=_caller(), denied=denied, dry_run=dry_run)
 
     assert submission.response.status_code == 403
     submission.jobs.create_job.assert_not_awaited()
@@ -335,6 +341,7 @@ def test_a_dry_run_asks_for_no_attributes() -> None:
     submission = _post(provider, caller=_caller(), dry_run=True)
 
     assert submission.response.status_code == 200
+    assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
     provider.assert_not_called()
     assert submission.service_clients == []
 

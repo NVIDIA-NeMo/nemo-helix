@@ -26,7 +26,7 @@ import posixpath
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
@@ -179,9 +179,11 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
     """
     if not config.sandbox_cluster_capable:
         raise SandboxUnavailableError(
-            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable. "
-            "Set `sandbox_cluster_capable` once the selected host provider is available, or disable "
-            "sandboxing for the selected execution profile to run Gym in the job container."
+            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable for evaluations. "
+            "Set `evals.sandbox_cluster_capable` (Helm: `platformConfig.evals.sandbox_cluster_capable`) once the "
+            "selected host provider is available. The platform's own flag of that name (Helm: "
+            "`sandboxClusterCapable`) doesn't satisfy this check. Or disable sandboxing for the selected "
+            "execution profile to run Gym in the job container."
         )
     if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
         raise SandboxUnavailableError("sandboxed Gym execution needs sandbox_job_storage_pvc_claim configured")
@@ -271,6 +273,7 @@ class SandboxPlan(BaseModel):
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
     job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
+    rollout_protocol: Literal["sync", "async"] = "sync"
 
     def serialized(self) -> str:
         """The plan as JSON for the job step, without the newer settings that are at their defaults."""
@@ -280,6 +283,7 @@ class SandboxPlan(BaseModel):
                 ("container_storage_bytes", self.container_storage_bytes is None),
                 ("container_storage_discard", not self.container_storage_discard),
                 ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
+                ("rollout_protocol", self.rollout_protocol == "sync"),
             )
             if is_default
         }
@@ -367,6 +371,7 @@ def resolve_sandbox_plan(
         container_storage_bytes=container_storage_bytes,
         container_storage_discard=docker is not None and docker.container_storage_discard,
         job_mount_root=config.sandbox_job_mount_root,
+        rollout_protocol=config.sandbox_rollout_protocol,
     )
 
 
@@ -639,6 +644,7 @@ def serve_config(
             "network_policy": {"egress_allow": _egress_rules(plan)},
             "container_storage_bytes": plan.container_storage_bytes,
             "container_storage_discard": plan.container_storage_discard,
+            "rollout_protocol": plan.rollout_protocol,
         },
         "episode_broker": {
             "job_id": sandbox_id,
@@ -774,6 +780,7 @@ class SessionBackedGymRunner:
             "startup_timeout_s": serve.sandbox.bootstrap_timeout_s,
             "collection_timeout_s": self._target.collection_timeout_s,
             "environment_offline": serve.environment_offline,
+            "rollout_protocol": serve.sandbox.rollout_protocol,
         }
         # Sandboxes an earlier attempt of this job left behind, when its pod was killed before its own
         # sweep ran: a rerun reuses the job's storage, and they would keep writing to it. This run starts

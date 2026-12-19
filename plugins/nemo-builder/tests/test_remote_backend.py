@@ -130,6 +130,9 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
     async def fileset_readable(workspace: str, name: str) -> bool:
         return True
 
+    async def image_readable(name: str) -> bool:
+        raise AssertionError("every row is the caller's own")
+
     async def resolve_upstream(reference: ImageReference, platform: str) -> str:
         raise AssertionError("nothing is copied")
 
@@ -140,9 +143,11 @@ async def _submit(client: FakeEntityClient, unreadable: frozenset[str] = frozens
         workspace="default",
         entity_client=client,
         create_job=jobs.create_job,
-        get_job_fields=jobs.get_job_fields,
+        get_job=jobs.get_job,
+        submitter="alice",
         secret_readable=secret_readable,
         fileset_readable=fileset_readable,
+        image_readable=image_readable,
         resolve_upstream=resolve_upstream,
         default_platform="linux/amd64",
     )

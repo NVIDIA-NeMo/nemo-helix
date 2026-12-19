@@ -9,7 +9,6 @@
  * without an express license agreement from NVIDIA CORPORATION or
  * its affiliates is strictly prohibited.
  */
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { UploadModalProvider } from '@nemo/common/src/components/UploadModal/Context/UploadModalProvider';
 import { useUploadModalContext } from '@nemo/common/src/components/UploadModal/Context/useUploadModalContext';
 import { uploadModalInitialState } from '@nemo/common/src/components/UploadModal/Context/useUploadModalReducer';
@@ -83,14 +82,15 @@ const UploadModalContent: FC<UploadModalProps> = ({
             <Button kind="tertiary" onClick={handleUserClose} type="button">
               {cancelButtonText}
             </Button>
-            <LoadingButton
+            <Button
               type="button"
               color="brand"
               loading={isSubmitting}
+              disabled={isSubmitting}
               onClick={handleSubmit}
             >
               {submitButtonText}
-            </LoadingButton>
+            </Button>
           </ModalFooter>
         </ModalContent>
       </ModalDialog>

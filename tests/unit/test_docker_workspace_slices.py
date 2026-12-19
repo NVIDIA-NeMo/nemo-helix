@@ -34,14 +34,10 @@ CVE_PACKAGE_FLOORS = (
             Path("docker/rl/Dockerfile.nhx-rl-base"),
         ),
     ),
-    (
-        "virtualenv",
-        "21.14.13",
-        (
-            Path("docker/locks/nhx-gym-tasks/pyproject.toml"),
-            Path("docker/locks/nhx-gym-host/pyproject.toml"),
-        ),
-    ),
+    ("virtualenv", "21.14.13", (Path("docker/locks/nhx-gym-tasks/pyproject.toml"),)),
+    # 21.19.0 also drops the pip 26.0.1 seed wheel that image scanners report as pip's advisory.
+    ("virtualenv", "21.19.0", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
+    ("grpcio", "1.84.1", (Path("docker/locks/nhx-gym-host/pyproject.toml"),)),
     (
         "notebook",
         "7.6.3",

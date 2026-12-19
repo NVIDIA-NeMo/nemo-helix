@@ -17,6 +17,13 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceMiddlewareError,
     InferenceRequest,
     NemoInferenceMiddleware,
+    PluginStateNamespace,
+)
+from nemo_helix_plugin.inference_routing import (
+    JUDGE_SCORE_STATE_KEY,
+    JUDGE_THRESHOLD_STATE_KEY,
+    ROUTER_SESSION_STATE_KEY,
+    SELECTED_MODEL_STATE_KEY,
 )
 from nemo_switchyard._native_availability import load_libsy, native_rust_bindings_available
 from nemo_switchyard._openai_protocol import (
@@ -213,6 +220,7 @@ async def run_native_stream(
     transport: JudgeTransport,
     timeout: float = NATIVE_STREAM_TIMEOUT_SECONDS,
     lock: asyncio.Lock | None = None,
+    state: PluginStateNamespace | None = None,
 ) -> InferenceRequest:
     """Drive Switchyard routing steps until Done; not OpenAI SSE.
 
@@ -232,6 +240,7 @@ async def run_native_stream(
                 headers=headers,
                 transport=transport,
                 lock=lock,
+                state=state,
             ),
             timeout=timeout,
         )
@@ -257,6 +266,7 @@ async def _run_native_stream(
     headers: dict[str, str],
     transport: JudgeTransport,
     lock: asyncio.Lock | None,
+    state: PluginStateNamespace | None,
 ) -> InferenceRequest:
     request_dict = native_request_dict(request.body)
     original_llm_request = deepcopy(request_dict)
@@ -290,4 +300,21 @@ async def _run_native_stream(
     if getattr(outcome, "response", None) is not None:
         _immediate_not_wired()
     apply_outcome_to_request(request, outcome, original_llm_request)
+    # The trial recorder can read the choice without adding private fields to the provider request.
+    if state is not None:
+        state.set(SELECTED_MODEL_STATE_KEY, request.body["model"])
+        state.delete(ROUTER_SESSION_STATE_KEY)
+        for key, value in libsy_headers.items():
+            if key.lower() == _SESSION_HEADER:
+                state.set(ROUTER_SESSION_STATE_KEY, value)
+                break
+        state.delete(JUDGE_SCORE_STATE_KEY)
+        state.delete(JUDGE_THRESHOLD_STATE_KEY)
+        evidence = getattr(getattr(outcome, "metadata", None), "evidence", None)
+        if isinstance(evidence, Mapping) and evidence.get("source") == "llm-classifier":
+            # libsy exposes a probability and threshold. Keep free-form evidence out of telemetry.
+            for key, state_key in (("score", JUDGE_SCORE_STATE_KEY), ("threshold", JUDGE_THRESHOLD_STATE_KEY)):
+                value = evidence.get(key)
+                if type(value) in (float, int) and 0 <= value <= 1:
+                    state.set(state_key, value)
     return request

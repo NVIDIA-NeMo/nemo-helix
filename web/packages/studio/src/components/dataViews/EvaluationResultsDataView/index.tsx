@@ -11,7 +11,7 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import { JOB_POLLING_INTERVAL_MS } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import {
   type ApiFilter,
   useStudioDataViewState,
@@ -135,7 +135,9 @@ export const EvaluationResultsDataView = ({
   onCreate,
 }: EvaluationResultsDataViewProps = {}) => {
   const workspace = useWorkspaceFromPath();
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluateJob) =>
+    row.name ? getEvaluationResultDetailsRoute(workspace, row.name) : undefined
+  );
   const queryClient = useQueryClient();
 
   const dataViewState = useStudioDataViewState<EvaluationResultsFilter>({
@@ -323,12 +325,7 @@ export const EvaluationResultsDataView = ({
       dataViewState={dataViewState}
       searchField="name"
       makeColumns={makeColumns}
-      onRowClick={(row, _index, event) => {
-        if (!row.name) {
-          return;
-        }
-        openRow(event, getEvaluationResultDetailsRoute(workspace, row.name));
-      }}
+      {...rowLinks}
       attributes={{
         DataViewSearchBar: {
           placeholder: 'Search by name',

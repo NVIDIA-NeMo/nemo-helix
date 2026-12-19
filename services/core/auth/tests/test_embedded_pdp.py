@@ -1440,9 +1440,18 @@ class TestWasmNativeBuiltins:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["evaluator:read", "evaluator:write"])
-@pytest.mark.parametrize("workspace", ["source", "inaccessible"])
-async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, workspace):
+@pytest.mark.parametrize(
+    ("scope", "method", "path", "allowed"),
+    [
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/source/tasks/task", True),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/source/tasks/task", False),
+        ("evaluator:read", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "GET", "/apis/evals/v2/workspaces/inaccessible/tasks/task", False),
+        ("evaluator:write", "POST", "/apis/jobs/v2/workspaces/source/jobs", False),
+        ("evaluator:write jobs:write", "POST", "/apis/files/v2/workspaces/source/filesets", False),
+    ],
+)
+async def test_request_authorizer_preserves_caller_access(static_authz_data, monkeypatch, scope, method, path, allowed):
     """Exercise the injected authorizer against real policy, not a canned 403 response."""
     from fastapi import HTTPException
     from nhx.common.auth.client import AuthClient, AuthorizationResult
@@ -1475,12 +1484,13 @@ async def test_taskset_task_read_authorizer_preserves_caller_access(static_authz
     try:
         request = Request({"type": "http", "headers": [(b"x-nhx-scopes", scope.encode())]})
         check = get_request_authorizer(request)
-        if scope == "evaluator:read" and workspace == "source":
-            await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+        if allowed:
+            await check(method, path)
         else:
             with pytest.raises(HTTPException) as denied:
-                await check("GET", f"/apis/evals/v2/workspaces/{workspace}/tasks/task")
+                await check(method, path)
             assert denied.value.status_code == 403
+            assert denied.value.detail == f"Access denied for {method} {path}"
     finally:
         auth_client_context.reset(token)
 

@@ -57,3 +57,51 @@ async def test_cancelling_exec_while_the_process_starts_kills_what_it_forked(
         await backend.aclose()
 
     assert not marker.exists(), "a child of the cancelled command kept running"
+
+
+async def test_closing_a_port_connection_does_not_wait_for_a_server_that_stopped_reading() -> None:
+    """Teardown closes connections, and a server that never reads must not hold it up."""
+
+    async def never_reads(_reader: asyncio.StreamReader, _writer: asyncio.StreamWriter) -> None:
+        await asyncio.sleep(3600)
+
+    server = await asyncio.start_server(never_reads, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    connection = local._StreamConnection(reader, writer)
+
+    async def upload() -> None:
+        while True:
+            await connection.write(b"x" * 65536)
+
+    try:
+        task = asyncio.create_task(upload())
+        await asyncio.sleep(0.3)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert writer.transport.get_write_buffer_size() > 0, "the upload never filled the socket"
+        await asyncio.wait_for(connection.aclose(), timeout=2)
+    finally:
+        server.close()
+
+
+async def test_closing_a_port_connection_that_sent_everything_closes_it_in_order() -> None:
+    received = bytearray()
+    finished = asyncio.Event()
+
+    async def read_all(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        received.extend(await reader.read())  # returns only at EOF, so it proves an orderly close
+        finished.set()
+        writer.close()
+
+    server = await asyncio.start_server(read_all, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    connection = local._StreamConnection(reader, writer)
+    try:
+        await connection.write(b"hello")
+        await connection.aclose()
+        await asyncio.wait_for(finished.wait(), timeout=2)
+        assert bytes(received) == b"hello"
+    finally:
+        server.close()

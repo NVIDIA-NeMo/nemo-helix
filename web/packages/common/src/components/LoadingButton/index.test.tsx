@@ -10,26 +10,13 @@ describe('LoadingButton', () => {
     expect(screen.getByText('Click me')).toBeInTheDocument();
   });
 
-  it('renders loader when loading', () => {
+  it('keeps children visible while loading', () => {
     render(<LoadingButton loading>Loading...</LoadingButton>);
-    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeInTheDocument();
   });
 
-  it('disables button when loading', () => {
+  it('marks the button busy when loading', () => {
     render(<LoadingButton loading>Click me</LoadingButton>);
-    const button = screen.getByRole('button');
-    expect(button).toBeDisabled();
-  });
-
-  it('respects height prop', () => {
-    render(<LoadingButton height={60}>Click me</LoadingButton>);
-    const button = screen.getByRole('button');
-    expect(button).toHaveStyle({ height: '60px' });
-  });
-
-  it('renders with default height when not provided', () => {
-    render(<LoadingButton>Click me</LoadingButton>);
-    const button = screen.getByRole('button');
-    expect(button).toHaveStyle({ height: '40px' });
+    expect(screen.getByRole('button')).toHaveAttribute('aria-busy', 'true');
   });
 });

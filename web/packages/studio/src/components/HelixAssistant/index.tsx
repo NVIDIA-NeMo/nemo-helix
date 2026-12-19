@@ -11,10 +11,15 @@ import {
   Text,
   Tooltip,
 } from '@nvidia/foundations-react-core';
-import { ChatBubbleIcon } from '@studio/components/HelixAssistant/ChatBubbleIcon';
+import {
+  didLastReplySucceed,
+  getHelixActivity,
+} from '@studio/components/HelixAssistant/helixActivity';
+import { HelixStateIcon } from '@studio/components/HelixAssistant/HelixStateIcon';
 import { useBubbleTail } from '@studio/components/HelixAssistant/useBubbleTail';
+import { useHelixCelebration } from '@studio/components/HelixAssistant/useHelixCelebration';
 import { useHelixPosition } from '@studio/components/HelixAssistant/useHelixPosition';
-import { ROUTES } from '@studio/constants/routes';
+import { type HelixState, useHelixState } from '@studio/components/HelixAssistant/useHelixState';
 import { ChatThreadErrorBoundary } from '@studio/routes/agents/AssistantChatRoute/ChatThreadErrorBoundary';
 import { useAssistantChatContext } from '@studio/routes/agents/AssistantChatRoute/context/useAssistantChatContext';
 import {
@@ -26,10 +31,10 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react';
-import { matchPath, useLocation } from 'react-router';
 
 // Static import would pull the whole chat surface into the entry chunk, since
 // the launcher renders on every workspace page.
@@ -45,6 +50,16 @@ const preloadChatThread = () => void importChatThread().catch(() => undefined);
 const OPEN_LABEL = 'Open NeMo Assistant chat';
 const CLOSE_LABEL = 'Close NeMo Assistant chat';
 const HOVER_HINT = 'Ask NeMo Assistant (drag to move, double-click to reset)';
+
+// Announced through the launcher's status region; idle falls back to the unread message.
+const STATE_STATUS_TEXT: Readonly<Record<HelixState, string>> = {
+  idle: '',
+  thinking: 'NeMo Assistant is thinking',
+  building: 'NeMo Assistant is working',
+  docs: 'NeMo Assistant is reading',
+  input: 'NeMo Assistant needs your input',
+  done: 'NeMo Assistant finished responding',
+};
 
 const chatThreadFallback = (
   <Flex align="center" justify="center" className="h-full">
@@ -62,15 +77,6 @@ const chatThreadFallback = (
  * thinking/awaiting-input state. It must render inside that provider.
  */
 export const HelixAssistant: FC = () => {
-  const { pathname } = useLocation();
-  // The full-page assistant shares this runtime; showing both would let them fight over one session.
-  // The launcher is unmounted (not just hidden) there so it re-measures its button when it returns.
-  const isOnAssistantRoute =
-    matchPath({ path: ROUTES.workspace.assistantChat, end: true }, pathname) !== null;
-  return isOnAssistantRoute ? null : <HelixLauncher />;
-};
-
-const HelixLauncher: FC = () => {
   const { chat, startNewChat } = useAssistantChatContext();
   const { decisionRequest, inputRequest, isRunning } = chat;
   const [isOpen, setIsOpen] = useState(false);
@@ -96,18 +102,17 @@ const HelixLauncher: FC = () => {
 
   // While the agent is blocked on a permission/input request the stream stays
   // open (isRunning is still true), but it is waiting on the user rather than
-  // thinking — surface the attention badge instead of the loading dots.
+  // working, so the launcher shows the input state instead of a working one.
   const isAwaitingUserInput = !!decisionRequest || !!inputRequest;
+  const activity = useMemo(() => getHelixActivity(chat.messages), [chat.messages]);
+  const isCelebrating = useHelixCelebration({
+    isRunning,
+    lastReplySucceeded: didLastReplySucceed(chat.messages),
+  });
+  const helixState = useHelixState({ activity, isRunning, isAwaitingUserInput, isCelebrating });
   const statusId = useId();
-  // Same precedence as the badge drawn on the launcher: thinking, then needs input, then unread.
   const statusText =
-    isRunning && !isAwaitingUserInput
-      ? 'NeMo Assistant is thinking'
-      : isAwaitingUserInput
-        ? 'NeMo Assistant needs your input'
-        : hasUnreadResponse
-          ? 'NeMo Assistant has a new response'
-          : '';
+    STATE_STATUS_TEXT[helixState] || (hasUnreadResponse ? 'NeMo Assistant has a new response' : '');
 
   // Surface an unread badge when the agent finishes responding while the
   // panel is closed, and clear it the moment the user opens the chat.
@@ -265,26 +270,8 @@ const HelixLauncher: FC = () => {
           onDoubleClick={dragHandlers.onDoubleClick}
           onClick={handleTriggerClick}
         >
-          <ChatBubbleIcon className="size-8" data-testid="helix-chat-bubble-icon" />
-          {isRunning && !isAwaitingUserInput ? (
-            <span
-              className="pointer-events-none absolute -right-1 -top-1 flex h-4 w-6 items-center justify-center gap-0.5 rounded-full border border-base bg-surface-sunken/90 dark:bg-surface-raised/90"
-              data-testid="assistant-thinking-indicator"
-            >
-              <span
-                className="size-1 rounded-full bg-brand motion-safe:animate-pulse"
-                data-testid="assistant-thinking-dot"
-              />
-              <span
-                className="size-1 rounded-full bg-brand motion-safe:animate-pulse [animation-delay:150ms]"
-                data-testid="assistant-thinking-dot"
-              />
-              <span
-                className="size-1 rounded-full bg-brand motion-safe:animate-pulse [animation-delay:300ms]"
-                data-testid="assistant-thinking-dot"
-              />
-            </span>
-          ) : isAwaitingUserInput || hasUnreadResponse ? (
+          <HelixStateIcon state={helixState} />
+          {isAwaitingUserInput || hasUnreadResponse ? (
             <span
               className="pointer-events-none absolute right-0 top-0 size-3 rounded-full bg-status-warning ring-2 ring-surface-sunken dark:ring-surface-raised"
               data-testid="assistant-unread-indicator"

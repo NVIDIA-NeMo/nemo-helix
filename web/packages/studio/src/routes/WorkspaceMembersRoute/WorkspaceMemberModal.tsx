@@ -6,7 +6,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { handleFormErrorsGeneric } from '@nemo/common/src/utils/forms/error';
 import {
@@ -15,7 +14,15 @@ import {
   useEntitiesUpdateWorkspaceMember,
 } from '@nemo/sdk/generated/platform/entity-store';
 import type { WorkspaceMember } from '@nemo/sdk/generated/platform/schema';
-import { FormField, RadioGroupRoot, Stack } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  FormField,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import { queryClient } from '@studio/api/queryClient';
 import {
   primaryWorkspaceMemberRole,
@@ -203,24 +210,26 @@ export const WorkspaceMemberModal: FC<WorkspaceMemberModalProps> = ({
                 status={fieldState.error ? 'error' : undefined}
               >
                 <RadioGroupRoot
+                  kind="tile"
                   name="workspace-member-role"
                   value={field.value}
                   onValueChange={field.onChange}
                   onBlur={field.onBlur}
-                  className="w-full"
                   disabled={formDisabled}
                 >
-                  <Stack gap="3">
-                    {WORKSPACE_MEMBER_ROLES.map((role) => (
-                      <RadioCard
-                        key={role}
-                        value={role}
-                        label={role}
-                        description={WORKSPACE_ROLE_DESCRIPTIONS[role]}
-                        labelSide="left"
-                      />
-                    ))}
-                  </Stack>
+                  {WORKSPACE_MEMBER_ROLES.map((role) => (
+                    <RadioGroupItem key={role}>
+                      <Stack gap="density-xs" className="flex-1">
+                        <Flex align="center" justify="between" gap="density-md">
+                          <Text kind="body/bold/lg">{role}</Text>
+                          <RadioGroupInput value={role} />
+                        </Flex>
+                        <Text kind="body/regular/md" color="secondary">
+                          {WORKSPACE_ROLE_DESCRIPTIONS[role]}
+                        </Text>
+                      </Stack>
+                    </RadioGroupItem>
+                  ))}
                 </RadioGroupRoot>
               </FormField>
             </Stack>

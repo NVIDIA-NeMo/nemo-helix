@@ -8,11 +8,10 @@
  */
 
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import { getErrorMessage } from '@nemo/common/src/utils/error';
 import type { CreateJobRequest as DataDesignerJobRequest } from '@nemo/sdk/generated/data-designer/schema';
-import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import { Flex, Stack, Text, Button } from '@nvidia/foundations-react-core';
 import { DATA_DESIGNER_JOB_GENERATOR_SYSTEM_PROMPT } from '@studio/components/NewDataDesignerJobForm/constants';
 import { generateDataDesignerJobRequestTool } from '@studio/components/NewDataDesignerJobForm/tools';
 import {
@@ -147,15 +146,16 @@ export function JobRequestGenerator<T extends FieldValues>({
           }}
           formFieldProps={descriptionFormFieldProps}
         />
-        <LoadingButton
+        <Button
+          color="brand"
           type="button"
           kind="secondary"
           onClick={runGeneration}
           loading={isGenerating}
-          disabled={disabled || !description?.trim() || !modelRef}
+          disabled={disabled || !description?.trim() || !modelRef || isGenerating}
         >
           {hasContent ? 'Regenerate' : 'Generate'}
-        </LoadingButton>
+        </Button>
         {generationError && (
           <Text kind="body/regular/sm" className="text-danger">
             {generationError}

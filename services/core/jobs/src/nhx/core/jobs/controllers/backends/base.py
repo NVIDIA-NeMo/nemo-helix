@@ -479,16 +479,25 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
             step: The job step containing the environment variable reference.
         Returns:
             The environment variable to create to inform the job which secrets to fetch.
-            It has the format "ENV_VAR1=workspace/secret_name1,ENV_VAR2=workspace/secret_name2".
+            It has the format "ENV_VAR1=workspace/secret_name1#secret_id1,ENV_VAR2=workspace/secret_name2#secret_id2",
+            with the workspace and name percent-encoded, where each ID is the one the Jobs service recorded when it authorized the job, so the fetcher can refuse a
+            Secret deleted and created again under the name. The ID is empty for the environment-backed default NGC
+            API key. A Secret with no recorded ID (a step authorized before IDs were recorded) has no ``#``, and the
+            fetcher refuses it.
         """
-        env_var_str = ""
-        for envvar in (step.step_spec.environment or []) if step.step_spec else []:
+        if step.step_spec is None:
+            return ""
+        entries: list[str] = []
+        for envvar in step.step_spec.environment or []:
             if envvar.from_secret is not None:
-                if env_var_str != "":
-                    env_var_str += ","
                 secret_ref = parse_entity_ref(envvar.from_secret.name, default_workspace=step.workspace)
-                env_var_str += f"{envvar.name}={secret_ref.workspace}/{secret_ref.name}"
-        return env_var_str
+                key = f"{secret_ref.workspace}/{secret_ref.name}"
+                binding = f"#{step.step_spec.secret_ids[key] or ''}" if key in step.step_spec.secret_ids else ""
+                # Encoded, a configured name's ',', '=', '/', '#', spaces and '$' cannot shift the format's
+                # boundaries or be expanded by Kubernetes in the container's environment.
+                reference = f"{quote(secret_ref.workspace, safe='')}/{quote(secret_ref.name, safe='')}"
+                entries.append(f"{envvar.name}={reference}{binding}")
+        return ",".join(entries)
 
     def get_step(self, job: str, step_name: str, workspace: str, attempt_id: str | None = None) -> HelixJobStepResponse:
         """Fetch the latest state of a job step via the typed Jobs client."""
@@ -697,11 +706,10 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         return (anchor + datetime.timedelta(seconds=ttl_seconds)) < datetime.datetime.now(datetime.timezone.utc)
 
     def check_step_is_stale(self, step: HelixJobStepWithContext) -> bool:
-        """Check if all active tasks for a step have gone stale.
+        """Check if every task of a step has gone stale.
 
-        Returns True if staleness_timeout_seconds is configured
-        in the step lifecycle AND all active tasks have updated_at older than
-        the staleness threshold.
+        Returns True if staleness_timeout_seconds is configured in the step lifecycle, a task is still active,
+        AND no task, finished ones included, was updated within the staleness threshold.
         """
         staleness_timeout = configured_staleness_timeout_seconds(step)
         if not staleness_timeout or staleness_timeout <= 0:
@@ -729,8 +737,12 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         now = datetime.datetime.now(datetime.timezone.utc)
         threshold = datetime.timedelta(seconds=staleness_timeout)
 
-        for task in active_tasks:
+        # Finished tasks count too: only a multi-node leader reports progress, so when it completes the workers
+        # still look idle, and its completion is the newest update.
+        for task in tasks.data:
             if task.updated_at is None:
+                if task.status != "active":
+                    continue
                 logger.error("Task missing updated_at timestamp", extra={"task": task.name, "step": step.name})
                 return False
             updated_at = task.updated_at
