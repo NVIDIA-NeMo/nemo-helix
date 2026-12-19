@@ -33,6 +33,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import secrets
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -90,7 +91,7 @@ MODEL_CALLS_RESULT_KEY = "_nhx_model_calls"
 _CAPTURE_SUBDIR = "model_calls"
 
 
-def _stamp_rollout_indices(examples: list[dict[str, Any]]) -> None:
+def _stamp_rollout_indices(examples: list[dict[str, Any]], *, private_ids: bool = False) -> None:
     """Number each example within its task, as Gym's CLI preprocessing does.
 
     ``run_examples`` does not assign ``_ng_rollout_index`` -- only ``gym eval run`` does, while
@@ -103,6 +104,10 @@ def _stamp_rollout_indices(examples: list[dict[str, Any]]) -> None:
     """
     seen: dict[Any, int] = {}
     for example in examples:
+        if private_ids:
+            if example.get("_ng_rollout_id") is not None or example.get("_ng_attempt_index", 0) != 0:
+                raise ValueError("A private rollout must have a fresh server-generated identity")
+            example["_ng_rollout_id"] = secrets.token_hex(16)
         if example.get(NG_ROLLOUT_INDEX) is not None:
             continue
         task = example.get(NG_TASK_INDEX)
@@ -170,6 +175,7 @@ class SandboxedGymRuntimeConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
+    private_rollout_ids: bool = False
     rollout_url: str = Field(description="The session's `/rollouts/run` URL, from its descriptor.")
     auth_token: str | None = Field(
         default=None,
@@ -379,7 +385,7 @@ class SandboxedGymAgentTaskRunner:
             for example in examples:
                 example.setdefault("agent_ref", {"name": cfg.agent_ref_name})
         examples = [copy.deepcopy(example) for example in examples for _ in range(cfg.num_repeats)]
-        _stamp_rollout_indices(examples)
+        _stamp_rollout_indices(examples, private_ids=cfg.private_rollout_ids)
         logger.info(
             "Collecting %d example(s) from %s via sandboxed Gym host %s.",
             len(examples),
