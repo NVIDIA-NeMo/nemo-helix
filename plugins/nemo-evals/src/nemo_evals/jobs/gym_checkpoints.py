@@ -56,28 +56,11 @@ def _validate_row(row: dict[str, Any], index: int) -> None:
 
 def _for_scoring(row: dict[str, Any]) -> dict[str, Any]:
     """Keep the original evidence in the checkpoint, never count a masked reward."""
+    from sandboxed_gym.runtime.rollout_evidence import unconfirmed
+
     result = row.copy()
     merged = result.pop(COLLECTOR_RECORD, None)
-    failed = merged is None
-    for source in (row, merged or {}):
-        events = source.get("_ng_failure_events", [])
-        if (
-            source.get("_ng_failure_events_omitted", False) is not False
-            or source.get(NG_FAILURE_CLASS) is not None
-            or source.get("_ng_failure_record") is not None
-            or not isinstance(events, list)
-            or any(
-                not isinstance(event, dict)
-                or (
-                    event.get("boundary") == "collection"
-                    and event.get("operation") == "scored_despite_failure"
-                    and event.get("failure_kind") == "transport_peer_drop"
-                )
-                for event in events
-            )
-        ):
-            failed = True
-    if failed:
+    if not isinstance(merged, dict) or unconfirmed(row) or unconfirmed(merged):
         result[NG_FAILURE_CLASS] = result.get(NG_FAILURE_CLASS) or "unconfirmed_collection"
         result.pop("reward", None)
     return result

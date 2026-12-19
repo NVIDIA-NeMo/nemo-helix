@@ -17,6 +17,7 @@ import hmac
 import json
 import logging
 from collections.abc import AsyncGenerator
+from typing import Literal, Protocol
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -180,11 +181,21 @@ async def _backend_errors(operation: str) -> AsyncGenerator[None, None]:
         ) from e
 
 
+class EpisodeObserver(Protocol):
+    """Trusted worker callbacks. They run on the broker's loop, independently of the host."""
+
+    async def reserve(self, episode_id: str, image: str) -> Literal["agent", "verifier"]: ...
+    async def exec_started(self, episode_id: str, command: str) -> None: ...
+    def exec_returned(self, episode_id: str, command: str) -> None: ...
+    def closed(self, episode_id: str) -> None: ...
+
+
 def build_broker_app(
     *,
     backend: EpisodeSandboxBackend,
     config: EpisodeBrokerConfig,
     token: str,
+    observer: EpisodeObserver | None = None,
 ) -> FastAPI:
     """Build the broker's FastAPI application.
 
@@ -303,6 +314,10 @@ def build_broker_app(
 
         try:
             async with _backend_errors("create"):
+                role = None
+                if observer is not None:
+                    role = await observer.reserve(episode_id, spec.image)
+                    spec = spec.model_copy(update={"metadata": {**spec.metadata, "nemo-rl-sandbox-role": role}})
                 backend_id = await backend.create(spec)
         except BaseException:
             await episodes.release(episode_id)
@@ -325,6 +340,7 @@ def build_broker_app(
             outcome="allowed",
             episode_id=episode_id,
             image=spec.image,
+            **({"role": role} if role is not None else {}),
             ttl_s=spec.ttl_s,
             staged_files=len(spec.files),
             egress_default_action=backend.egress.default_action,
@@ -344,6 +360,8 @@ def build_broker_app(
         backend_id = await episodes.resolve(episode_id)
         call = sanitize_exec_request(request, config)
         async with _backend_errors("exec"):
+            if observer is not None:
+                await observer.exec_started(episode_id, call.command)
             result = await backend.exec(
                 backend_id,
                 call.command,
@@ -352,6 +370,8 @@ def build_broker_app(
                 timeout_s=call.timeout_s,
                 user=call.user,
             )
+            if observer is not None:
+                observer.exec_returned(episode_id, call.command)
         # Command text is recorded (truncated) because "what did this environment run as root"
         # is the question an audit of a grading run has to answer. Environment values are not.
         audit.record(
@@ -488,6 +508,8 @@ def build_broker_app(
             )
         async with _backend_errors("close"):
             await backend.close(backend_id)
+            if observer is not None:
+                observer.closed(episode_id)
         audit.record(
             "episode.close",
             job_id=config.job_id,
