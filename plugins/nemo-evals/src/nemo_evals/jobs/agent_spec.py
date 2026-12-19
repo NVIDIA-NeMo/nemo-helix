@@ -38,7 +38,7 @@ from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
-from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
+from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_agent_kwargs, validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
 from nhx_evals_sdk.agent_eval.runtimes.provenance import require_no_plaintext_credentials
 from nhx_evals_sdk.agent_eval.tasks import SemanticView
@@ -1275,6 +1275,18 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
         "a stored taskset reference, or a FileSet task source (`{fileset, snapshot}`) whose dataset file is "
         "converted to tasks at submission.",
     )
+
+    @model_validator(mode="after")
+    def _validate_harbor_agent_kwargs(self) -> Self:
+        # Validate new submissions here so jobs stored before this check remain readable.
+        if isinstance(self.target, HarborRunnerTarget):
+            validate_harbor_agent_kwargs(
+                self.target.agent_kwargs,
+                agent_name=self.target.agent_name,
+                agent_import_path=self.target.agent_import_path,
+                has_mcp_servers=bool(self.target.mcp_servers),
+            )
+        return self
 
     @model_validator(mode="after")
     def _fileset_source_needs_a_matching_target(self) -> Self:

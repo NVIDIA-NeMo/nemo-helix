@@ -37,6 +37,7 @@ from nemo_evals.jobs.agent_evaluate import (
 )
 from nemo_evals.jobs.agent_spec import (
     AgentEvalInputSpec,
+    AgentEvalOutputSpec,
     AgentEvalSpec,
     AgentEvalTaskInput,
     AgentTarget,
@@ -108,9 +109,13 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import (
     SandboxedGymRuntimeConfig,
 )
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import harbor_env_templates
-from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborRuntimeConfig
+from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
+    HarborAgentTaskRunner,
+    HarborRuntimeConfig,
+    discover_harbor_tasks,
+)
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
-from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
+from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask, as_base_task
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTarget,
     AgentEvalTrial,
@@ -741,6 +746,46 @@ def test_agent_eval_job_keeps_runner_evidence_inside_the_downloadable_bundle(
     assert (downloaded / ref).is_file()
 
 
+@pytest.mark.parametrize("conflict", [True, False])
+def test_harbor_retry_checks_task_servers_before_replacing_evidence(
+    tmp_path: Path, mocker: MockerFixture, harbor_resolved_task: Callable[..., ResolvedTask], conflict: bool
+) -> None:
+    ctx = _job_context(tmp_path)
+    evidence = ctx.storage.persistent / AGENT_BUNDLE_DIR / "evidence" / "harbor" / "result.json"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text("previous trial")
+    folder = tmp_path / "dataset" / "tools"
+    (folder / "environment").mkdir(parents=True)
+    (folder / "tests").mkdir()
+    (folder / "tests" / "test.sh").write_text("exit 0")
+    (folder / "environment" / "Dockerfile").write_text("FROM ubuntu")
+    (folder / "instruction.md").write_text("Solve the task.")
+    servers = '[[environment.mcp_servers]]\nname = "docs"\nurl = "https://mcp.example.com/sse"' if conflict else ""
+    (folder / "task.toml").write_text(f'[task]\nname = "hello/tools"\n{servers}')
+    mocker.patch(
+        "nemo_evals.jobs.kinds.harbor.prepare_stored_harbor_tasks",
+        return_value=[as_base_task(task) for task in discover_harbor_tasks(folder.parent)],
+    )
+    create = mocker.patch(
+        "nhx_evals_sdk.agent_eval.runtimes.harbor.runtime._create_harbor_job",
+        side_effect=RuntimeError("reached Harbor"),
+    )
+    target = HarborRunnerTarget(
+        source=HarborImportedAgentSource(import_path="pkg:Agent"), agent_kwargs={"mcp_servers": []}
+    )
+    spec = AgentEvalSpec(tasks=[harbor_resolved_task("tools")], target=target)
+
+    if conflict:
+        with pytest.raises(ValueError, match=r"agent_kwargs\.mcp_servers.*tools"):
+            AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+        assert evidence.read_text() == "previous trial"
+        create.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match="reached Harbor"):
+            AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
+        assert not evidence.exists()
+
+
 def test_agent_eval_job_retry_replaces_a_failed_attempts_bundle(tmp_path: Path, mocker: MockerFixture) -> None:
     """A retried job (Volcano ``maxRetry``) reuses the failed attempt's persistent storage; leftover Gym output
     must not block or leak.
@@ -1203,6 +1248,42 @@ def test_harbor_env_secret_missing_from_job_environment_names_the_secret(
         f"env_secrets['OPENAI_API_KEY'] -> secret {ref!r} was not injected into this job's environment. "
         f"Check the secret exists in workspace {workspace!r}: nemo secrets get openai-key --workspace {workspace}"
     )
+
+
+def test_harbor_rejects_colliding_kwargs_on_submit_but_can_read_old_jobs() -> None:
+    target = HarborRunnerTarget(agent_kwargs={"extra_env": {"HOME": "/work"}})
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.extra_env.*env_vars.*env_secrets"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+    assert AgentEvalOutputSpec(target=target, task_count=1).target == target
+
+
+def test_stored_acp_job_keeps_the_registry_entry_from_its_name_on_retry(tmp_path: Path) -> None:
+    target = HarborRunnerTarget(
+        source=HarborBuiltinAgentSource(name="acp:example"), agent_kwargs={"registry_spec": "ignored", "debug": True}
+    )
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.registry_spec"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+
+    runner, _, _ = AgentEvalJob._resolve_target(target, _job_context(tmp_path))
+    assert isinstance(runner, HarborAgentTaskRunner) and runner._config is not None
+    assert runner._config.agent_name == "acp:example"
+    assert runner._config.agent_kwargs == {"debug": True}
+    assert target.agent_kwargs["registry_spec"] == "ignored"
+
+
+def test_stored_job_keeps_run_mcp_servers_on_retry(tmp_path: Path) -> None:
+    source = HarborBuiltinAgentSource.model_validate(
+        {"name": "codex", "mcp_servers": [{"name": "docs", "url": "https://mcp.example.com/sse"}]}
+    )
+    target = HarborRunnerTarget(source=source, agent_kwargs={"mcp_servers": []})
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.mcp_servers.*source\.mcp_servers"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+
+    runner, _, _ = AgentEvalJob._resolve_target(target, _job_context(tmp_path))
+    assert isinstance(runner, HarborAgentTaskRunner) and runner._config is not None
+    assert runner._config.mcp_servers == source.mcp_servers
+    assert "mcp_servers" not in runner._config.agent_kwargs
+    assert target.agent_kwargs == {"mcp_servers": []}
 
 
 def test_harbor_target_refuses_plaintext_credentials_in_agent_kwargs() -> None:

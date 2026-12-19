@@ -119,9 +119,17 @@ To run plain tasks, including tasks reloaded from a results bundle, convert any 
 `as_base_task()` and tell the runner where the packages live:
 
 ```python
+from pathlib import Path
+
+from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
+    HarborAgentTaskRunner,
+    HarborRuntimeConfig,
+    discover_harbor_tasks,
+)
 from nhx_evals_sdk.agent_eval.tasks import as_base_task
 
-tasks = [as_base_task(task) for task in tasks]
+tasks = [as_base_task(task) for task in discover_harbor_tasks("./mydataset")]
+config = HarborRuntimeConfig(jobs_dir=Path("./harbor-jobs"))
 runner = HarborAgentTaskRunner(config=config, dataset_path="./mydataset")
 ```
 
@@ -593,6 +601,17 @@ completed
   currently accept `agent_dir`; see [Standalone and submitted custom agents](#standalone-and-submitted-custom-agents).
 - **`agent_model_name`** — the model slug handed to the agent.
 
+  For the Helix `NemoFabricAgent`, set the provider and `api_key_env` in
+  `agent_kwargs["fabric_config"]["models"]["default"]`. An override such as
+  `agent_model_name="nvidia/nemotron-3-super-120b-a12b"` preserves the full model ID and
+  uses the configured provider and credentials. See [Run a NeMo Fabric Agent inside Harbor](/documentation/evaluate-models/agent-eval/harbor-fabric-agent).
+
+  If you import `nemo_fabric.integrations.harbor:FabricAgent` directly, it infers the provider
+  from the first part of a slash-separated ID by default. To specify both the provider and
+  credential variable, set `agent_kwargs["fabric_model_config"]` to
+  `{"provider": "openai", "model": "nvidia/nemotron-3-super-120b-a12b", "api_key_env": "NVIDIA_API_KEY"}`.
+  If you also set `agent_model_name`, use that same full model ID.
+
   On the platform's `HarborRunnerTarget` these three are one field, `source`, so a spec names exactly
   one agent: `{"name": "oracle", "model": {"name": ...}}` for a built-in agent or
   `{"import_path": "my_agent_module:MyAgent", "model_name": ...}` for your own. A built-in agent can
@@ -606,6 +625,11 @@ completed
   </Note>
 - **`agent_kwargs`** — keyword arguments forwarded to the agent's constructor, the equivalent of
   Harbor's `--ak key=value` flags. Values must be JSON (strings, numbers, booleans, lists, mappings).
+  Harbor supplies `extra_env`, `model_name`, and `logs_dir` itself. Use `env_vars` for literal settings,
+  `env_secrets` for credentials, and `agent_model_name` for the model. Select the agent with
+  `agent_name` or `agent_import_path`. For `acp:<entry>`, the name already selects the registry
+  entry, so omit `registry_spec`. A custom agent can receive `agent_kwargs["mcp_servers"]` only
+  when neither the run nor any selected task declares MCP servers.
   Do not put secrets here. Harbor copies its config into the job directory's `config.json` and
   `lock.json` and into every trial's `config.json`, `lock.json`, `result.json` and agent run spec, and
   needs the real value to construct the agent, so there is no later point at which the value can be

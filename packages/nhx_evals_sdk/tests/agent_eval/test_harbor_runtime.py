@@ -881,6 +881,46 @@ def test_runtime_config_defaults_and_runner_requires_a_source() -> None:
         asyncio.run(runner.run_tasks([AgentEvalTask(id="t", intent="x", inputs={})]))
 
 
+@pytest.mark.parametrize(
+    ("key", "import_path", "hint"),
+    [
+        ("extra_env", None, "env_vars.*env_secrets"),
+        ("model_name", "pkg:Agent", "agent_model_name"),
+        ("logs_dir", None, "log directory"),
+        ("cls", None, "factory class"),
+        ("name", None, "agent_name"),
+        ("import_path", "pkg:Agent", "agent_import_path"),
+    ],
+)
+def test_agent_kwargs_cannot_repeat_factory_arguments(key: str, import_path: str | None, hint: str) -> None:
+    with pytest.raises(ValidationError, match=rf"agent_kwargs\.{key}.*{hint}") as exc:
+        HarborRuntimeConfig(agent_import_path=import_path, agent_kwargs={key: "private-value"})
+    assert "private-value" not in str(exc.value)
+
+
+@pytest.mark.parametrize("field", ["agent_import_path", "agent_name"])
+def test_imported_agent_can_still_accept_a_name(field: str) -> None:
+    config = HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"name": "reviewer"}})
+    assert config.agent_kwargs["name"] == "reviewer"
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.import_path"):
+        HarborRuntimeConfig.model_validate({field: "pkg:Agent", "agent_kwargs": {"import_path": "pkg:Other"}})
+
+
+def test_acp_registry_shorthand_uses_the_named_agent_factory() -> None:
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.name"):
+        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs={"name": "override"})
+
+
+def test_only_acp_shorthand_reserves_registry_spec() -> None:
+    kwargs = {"registry_spec": "other"}
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.registry_spec.*acp:"):
+        HarborRuntimeConfig(agent_name="acp:example", agent_kwargs=kwargs)
+
+    assert HarborRuntimeConfig(agent_name="acp", agent_kwargs=kwargs).agent_kwargs == kwargs
+    imported = HarborRuntimeConfig(agent_name="acp:example", agent_import_path="pkg:Agent", agent_kwargs=kwargs)
+    assert imported.agent_kwargs == kwargs
+
+
 def test_runtime_config_refuses_plaintext_credentials_in_agent_kwargs() -> None:
     """A credential in ``agent_kwargs`` is refused, because Harbor would persist it beyond reach.
 
@@ -921,15 +961,11 @@ def test_runtime_config_refuses_an_issued_token_under_an_innocuous_key() -> None
 
 
 @pytest.mark.asyncio
-async def test_run_refuses_credentials_injected_after_validation(tmp_path: Path) -> None:
-    """The guard is re-run where Harbor is handed the kwargs, not only where the config is built.
-
-    ``model_copy(update=...)`` and ``model_construct`` skip validators, and the repo already uses the
-    former to vary a config between runs — so a validator alone leaves a supported in-process route
-    to the same six files.
-    """
+@pytest.mark.parametrize(("key", "value"), [("api_key", "nvapi-not-a-real-key"), ("model_name", "other-model")])
+async def test_run_refuses_invalid_agent_kwargs_injected_after_validation(tmp_path: Path, key: str, value: str) -> None:
+    """Recheck credentials and factory collisions at launch because ``model_copy`` skips validators."""
     config = HarborRuntimeConfig(jobs_dir=tmp_path / "jobs", job_name="j").model_copy(
-        update={"agent_kwargs": {"api_key": "nvapi-not-a-real-key"}}
+        update={"agent_kwargs": {key: value}}
     )
 
     completed = tmp_path / "jobs" / "j" / "trial"
@@ -939,7 +975,7 @@ async def test_run_refuses_credentials_injected_after_validation(tmp_path: Path)
         config.model_copy(update={"force_rerun": True}), tmp_path / "dataset", None, job_name="j", env_templates={}
     )
 
-    with pytest.raises(ValueError, match="api_key"):
+    with pytest.raises(ValueError, match=key):
         await run_job()
 
     # The guard runs before `force_rerun` clears the job dir: refusing must not cost completed trials.
@@ -1299,6 +1335,47 @@ async def test_agent_kwargs_and_env_reach_harbor_agent_config_unchanged(
         assert agent_config.name == "oracle"
     else:
         assert agent_config.import_path is not None and agent_config.import_path.endswith(":WrappedAgent")
+
+
+def test_run_mcp_servers_cannot_overwrite_agent_kwargs() -> None:
+    server = HarborMcpServer(name="docs", url="https://mcp.example.com/sse")
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.mcp_servers"):
+        HarborRuntimeConfig(agent_name="codex", mcp_servers=[server], agent_kwargs={"mcp_servers": []})
+
+
+@pytest.mark.asyncio
+async def test_only_selected_tasks_with_mcp_servers_conflict_with_agent_kwargs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nhx_evals_sdk.agent_eval.runtimes.harbor import runtime as harbor_runtime
+
+    dataset = tmp_path / "dataset"
+    _harbor_task(dataset, "plain")
+    _harbor_task(dataset, "tools", '[[environment.mcp_servers]]\nname = "docs"\nurl = "https://mcp.example.com/sse"\n')
+    config = HarborRuntimeConfig(
+        jobs_dir=tmp_path / "jobs",
+        job_name="kept",
+        agent_import_path="custom:Agent",
+        agent_kwargs={"mcp_servers": ["custom"]},
+        force_rerun=True,
+    )
+    created: list[Any] = []
+
+    async def create(job_config: Any) -> _FakeJob:
+        created.append(job_config)
+        return _FakeJob()
+
+    monkeypatch.setattr(harbor_runtime, "_create_harbor_job", create)
+    job_dir, run_job = _build_native_job(config, dataset, ["plain"], env_templates={})
+    await run_job()
+    assert created[0].agents[0].kwargs == {"mcp_servers": ["custom"]}
+
+    job_dir.mkdir(parents=True, exist_ok=True)
+    _, run_job = _build_native_job(config, dataset, None, env_templates={})
+    with pytest.raises(ValueError, match=r"agent_kwargs\.mcp_servers.*tools"):
+        await run_job()
+    assert job_dir.is_dir()
+    assert len(created) == 1
 
 
 @pytest.mark.asyncio
