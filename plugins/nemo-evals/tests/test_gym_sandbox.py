@@ -2278,3 +2278,23 @@ async def test_sandbox_attribution_and_omissions_from_dataset_to_trial(tmp_path,
         result = await AgentEvaluator().run(tasks=tasks, trials=trials)
         score = next(s for s in result.summary.scores.scores if s.name == "gym_reward.reward")
         assert score.count == 2 and score.mean == pytest.approx(0.8)
+
+
+async def test_expired_gym_worker_does_not_sweep_or_arm_reaper(reaps, armed):
+    job = target(start_not_after="2000-01-01T00:00:00Z")
+    runner = SessionBackedGymRunner(target=job, plan=capable_plan(), job_id="job", job_uid="unique")
+    with pytest.raises(TimeoutError, match="start_not_after"):
+        await runner.run_tasks([])
+    assert not reaps and not armed
+
+
+def test_start_cutoff_requires_timezone_and_survives_serve_config():
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    with pytest.raises(ValueError):
+        target(start_not_after="2026-01-01T11:00:00")
+    job = target(start_not_after="2000-01-01T01:00:00+01:00")
+    cfg = SandboxedGymServeConfig.model_validate(serve_config(job, capable_plan(), job_id="job", sandbox_id="uid"))
+    assert cfg.start_not_after == job.start_not_after
+    with pytest.raises(TimeoutError, match="start_not_after"):
+        cfg.require_start_window()

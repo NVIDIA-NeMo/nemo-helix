@@ -9,7 +9,7 @@ import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -176,6 +176,24 @@ class RecoveredRollouts:
     run_id: str | None
     rows: dict[int, dict[str, Any]]
     task_ids: tuple[str, ...]
+    writer_uid: str | None = None
+
+    def check_step_pods(self, executed: Mapping[str, Sequence[Any]]) -> str:
+        """Use the entire task history for each executed step, including failed Pods."""
+        if "agent-evaluate" not in executed:
+            raise ValueError("Missing evaluator task records")
+        uids = {}
+        for step, records in executed.items():
+            if len(records) != 1:
+                raise ValueError(f"Expected one Pod for {step}")
+            name = records[0].name or ""
+            uid = name.removeprefix("task-")
+            if name == uid or str(UUID(uid)) != uid:
+                raise ValueError("Invalid Kubernetes task name")
+            uids[step] = uid
+        if self.writer_uid is not None and self.writer_uid != uids["agent-evaluate"]:
+            raise ValueError("Checkpoint writer differs from the evaluator Pod")
+        return uids["agent-evaluate"]
 
     @property
     def missing(self) -> list[str]:
@@ -268,4 +286,4 @@ def read_checkpoints(
                 raise ValueError("duplicate checkpoint rollout identity")
             seen.add(rollout_id)
         rows[i] = row
-    return RecoveredRollouts(run_id, rows, tuple(index.values()))
+    return RecoveredRollouts(run_id, rows, tuple(index.values()), next(iter(writers), None))
