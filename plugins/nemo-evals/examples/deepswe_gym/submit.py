@@ -80,6 +80,12 @@ def golden_request(
         collection_timeout_s=budget.collection_window_s,
         env_vars={"NHX_GYM_ENVIRONMENT_SHA256": approved},
     )
+    return build_request(workspace, profile, run_id, suite, target, output_location)
+
+
+def build_request(workspace, profile, run_id, suite, target, output_location):
+    if workspace != WORKSPACE:
+        raise ValueError("Expected dedicated DeepSWE workspace")
     spec = AgentEvalInputSpec(
         tasks=suite if isinstance(suite, list) else TasksetRef(f"{workspace}/{suite}"), target=target
     )

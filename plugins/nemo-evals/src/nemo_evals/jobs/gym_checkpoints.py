@@ -16,6 +16,7 @@ from threading import Lock
 from typing import Any
 from uuid import UUID
 
+from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.job_results import HelixJobResults
 from nemo_helix_plugin.jobs.client import JobsClient
@@ -218,6 +219,24 @@ class RecoveredRollouts:
         )
 
 
+def download_result(
+    jobs: JobsClient, *, workspace: str, job_id: str, name: str, remaining: Callable[[], float] | None = None
+) -> bytes:
+    """Retry an interrupted, read-only transfer once within the caller's original deadline."""
+
+    def fetch() -> bytes:
+        reader = jobs.with_options(timeout=remaining()) if remaining else jobs
+        return reader.download_job_result(workspace=workspace, job=job_id, name=name).read()
+
+    try:
+        return fetch()
+    except NemoTransportError:
+        if remaining is None:
+            raise
+    # Start a fresh GET. Never combine bytes from two streams or repeat submission.
+    return fetch()
+
+
 def read_checkpoints(
     jobs: JobsClient,
     *,
@@ -232,8 +251,7 @@ def read_checkpoints(
         raise ValueError("checkpoint recovery requires the original job and attempt")
 
     def read(name):
-        reader = jobs.with_options(timeout=remaining()) if remaining else jobs
-        return reader.download_job_result(workspace=workspace, job=job_id, name=name).read()
+        return download_result(jobs, workspace=workspace, job_id=job_id, name=name, remaining=remaining)
 
     terminal = None
     registrations = (

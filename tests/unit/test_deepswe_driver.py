@@ -605,3 +605,116 @@ def test_preparation_failure_never_posts_or_waits_for_a_job(monkeypatch, tmp_pat
     run.resolve.assert_not_called()
     run.sleep.assert_not_called()
     assert "sentinel" not in (tmp_path / "r").read_text()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete",
+        "usage_failed",
+        "active",
+        "other_attempt",
+        "other_job",
+        "missing_step",
+        "active_step",
+        "foreign_step",
+        "no_host",
+        "open_episode",
+        "wrong_count",
+        "unknown_launch",
+        "missing_checkpoint",
+        "unknown_submission",
+        "ttl",
+        "lost_read",
+        "expired",
+        "mismatched_report",
+    ],
+)
+def test_early_release_requires_current_terminal_execution_and_all_worker_closures(case):
+    from e2e.deepswe import verified_teardown
+
+    clock = Clock(110)
+    parent = job(status="completed")
+    steps = [step("stage-environment", "completed"), step(status="completed")]
+    run = d.Run(
+        "run",
+        timing(),
+        Mock(return_value=parent),
+        Mock(return_value=steps),
+        clock=clock.now,
+        job_id="id",
+        attempt_id="attempt",
+    )
+    final: dict = dict(
+        run_id="run",
+        job_id="id",
+        attempt_id="attempt",
+        verdict="complete",
+        submission="observed",
+        cleanup="worker",
+        host_closed=True,
+        episodes_closed=True,
+        checkpoint_count=3,
+        episode_counts={"agent": 3, "verifier": 3},
+        launches={role: {"confirmed": 3, "unknown": 0} for role in ("agent", "verifier")},
+    )
+    if case == "usage_failed":
+        final.update(verdict="failed", cause="unresolved_usage")
+    elif case == "active":
+        parent.status = "active"
+    elif case == "other_attempt":
+        parent.attempt_id = "retry"
+    elif case == "other_job":
+        parent.id = "other"
+    elif case == "missing_step":
+        steps.pop()
+    elif case == "active_step":
+        steps[1].status = "active"
+    elif case == "foreign_step":
+        steps[0].attempt_id = "other"
+    elif case == "no_host":
+        final["host_closed"] = False
+    elif case == "open_episode":
+        final["episodes_closed"] = False
+    elif case == "wrong_count":
+        final["episode_counts"]["agent"] = 2
+    elif case == "unknown_launch":
+        final["launches"]["agent"] = {"confirmed": 2, "unknown": 1}
+    elif case == "missing_checkpoint":
+        final["checkpoint_count"] = 2
+    elif case == "unknown_submission":
+        final["submission"] = "unknown"
+    elif case == "ttl":
+        final["cleanup"] = "ttl"
+    elif case == "lost_read":
+        run.read.side_effect = ConnectionError("unavailable")
+    elif case == "expired":
+        clock.t = timing().driver_deadline_at + 1
+    elif case == "mismatched_report":
+        final["attempt_id"] = "other"
+    assert verified_teardown(run, final, 3) is (case in ("complete", "usage_failed"))
+
+
+def test_verified_release_never_deletes_a_replacement_or_run_marker():
+    from deepswe_gym.claims import Claims
+    from kubernetes.client.exceptions import ApiException
+
+    api = Mock()
+    claims = Claims(api, "sandbox", lambda: 110)
+    lease = SimpleNamespace(
+        metadata=SimpleNamespace(name="deepswe-live", uid="owner", resource_version="123"),
+        data=dict(mode="live", state="held", run_id="run", deployment="sandbox"),
+    )
+    claims.finish(lease, release=True)
+    api.delete_namespaced_config_map.assert_called_once_with(
+        "deepswe-live", "sandbox", body={"preconditions": {"uid": "owner", "resourceVersion": "123"}}
+    )
+    api.delete_namespaced_config_map.side_effect = ApiException(409)
+    with pytest.raises(ApiException):
+        claims.finish(lease, release=True)
+    assert api.delete_namespaced_config_map.call_count == 2
+    api.patch_namespaced_config_map.assert_not_called()
+    lease.metadata.name = "deepswe-run-run"
+    with pytest.raises(ValueError):
+        claims.finish(lease, release=True)
+    assert api.delete_namespaced_config_map.call_count == 2
