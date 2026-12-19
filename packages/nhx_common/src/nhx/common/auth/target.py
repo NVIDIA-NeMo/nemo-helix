@@ -57,6 +57,43 @@ def workspace_scoped_access(*, workspace_parameter: str = "workspace") -> params
     return Depends(_WorkspaceScopedAccess(workspace_parameter))
 
 
+@dataclass(frozen=True)
+class _ListedWorkspacesAccess:
+    query_parameter: str
+
+    async def __call__(self) -> None:
+        return None
+
+
+def listed_workspaces_access(*, query_parameter: str = "workspaces") -> params.Depends:
+    """Have the policy keep the workspaces in this comma-separated query parameter the caller may list."""
+    return Depends(_ListedWorkspacesAccess(query_parameter))
+
+
+def match_listed_workspaces(request: Request) -> list[str] | None:
+    """Read the opted-in route's listed workspaces from the query, without duplicates."""
+    matched = _match_route(request, request.scope)
+    if matched is None:
+        return None
+    route, _ = matched
+    if not isinstance(route, APIRoute):
+        return None
+    access = next(
+        (
+            dependency.dependency
+            for dependency in route.dependencies
+            if isinstance(dependency.dependency, _ListedWorkspacesAccess)
+        ),
+        None,
+    )
+    if access is None:
+        return None
+    value = request.query_params.get(access.query_parameter)
+    if value is None:
+        return None
+    return list(dict.fromkeys(value.split(",")))
+
+
 def match_workspace_scoped_route(request: Request) -> str | None:
     """Read the opted-in operation's workspace from FastAPI's bound route parameters."""
     matched = _match_route(request, request.scope)

@@ -30,7 +30,7 @@ from nhx.common.api.common import ErrorResponse, Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
-from nhx.common.auth.target import workspace_scoped_access
+from nhx.common.auth.target import listed_workspaces_access, workspace_scoped_access
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities import ALL_WORKSPACES
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
@@ -185,14 +185,6 @@ async def create_model(
     return created_model
 
 
-async def _with_models_list(auth_client: AuthClient, workspaces: list[str]) -> list[str]:
-    if auth_client.principal.on_behalf_of:
-        permitted = await auth_client.filter_workspaces(set(workspaces), actor=[], subject=["models.list"])
-    else:
-        permitted = await auth_client.filter_workspaces(set(workspaces), actor=["models.list"])
-    return [workspace for workspace in workspaces if workspace in permitted]
-
-
 @router.get(
     "/v2/workspaces/{workspace}/models",
     summary="List Models",
@@ -200,7 +192,7 @@ async def _with_models_list(auth_client: AuthClient, workspaces: list[str]) -> l
     status_code=status.HTTP_200_OK,
     response_model=Page[ModelEntity],
     response_model_exclude_none=True,
-    dependencies=[workspace_scoped_access()],
+    dependencies=[workspace_scoped_access(), listed_workspaces_access()],
     openapi_extra=generate_openapi_extra_params(
         filter_schema=ModelEntityFilter,
         filter_description=(
@@ -270,7 +262,7 @@ async def list_models(
                         "without filter[workspace]"
                     ),
                 )
-            listed = await _with_models_list(auth_client, listed)
+            listed = auth_client.permitted_listed_workspaces(listed)
             if not listed:
                 return Page(
                     data=[],

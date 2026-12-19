@@ -30,7 +30,7 @@ from .headers import TRUSTED_IDENTITY_HEADERS
 from .models import Principal
 from .permissions import ALL_WORKSPACES
 from .principal_identifier import InvalidPrincipalIdentifier, is_service_principal, parse_principal_identifier
-from .target import match_authorization_target, match_workspace_scoped_route
+from .target import match_authorization_target, match_listed_workspaces, match_workspace_scoped_route
 from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from .workload_tokens import resolve_workload_access_token, resolve_workload_subject_token
 
@@ -446,12 +446,16 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             # Entity Store writes are the only routes that provide a mutation target.
             if path.startswith(_ENTITY_WORKSPACE_PREFIX) and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
                 target = match_authorization_target(request)
+            listed_workspaces = (
+                match_listed_workspaces(request) if request.method in {"GET", "HEAD"} and request.query_params else None
+            )
             result = await auth_client.authorize_request(
                 method=request.method,
                 path=path,
                 scopes=scopes,
                 http_client=auth_client.http_client,
                 target=target,
+                listed_workspaces=listed_workspaces,
             )
         except httpx.ConnectError as e:
             logger.error(
@@ -512,6 +516,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         if result.allowed:
             if isinstance(result, AuthorizationResult):
                 auth_client.principal = result.apply_to_principal(auth_client.principal)
+                auth_client.listed_workspaces = result.listed_workspaces
                 self._update_auth_context(auth_client.principal)
             return None
 
