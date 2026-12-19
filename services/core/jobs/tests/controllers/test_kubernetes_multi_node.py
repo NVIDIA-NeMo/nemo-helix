@@ -610,3 +610,14 @@ def test_a_pausable_step_under_a_scheduler_holds_sigterm_for_the_pause(
     task = next(c for c in spec.containers if c.name == NEMO_JOB_TASK_CONTAINER_NAME)
     assert [e.value for e in task.env or [] if e.name == "NHX_SIGTERM_MODE"] == mode
     assert spec.termination_grace_period_seconds == grace
+
+
+@pytest.mark.parametrize("policy", [None, "Failed"])
+def test_opt_in_waits_for_terminated_pod_before_replacement(kai_backend, test_step_pending, policy):
+    kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
+        update={"pod_replacement_policy": policy}
+    )
+    kai_backend.schedule(_provider(num_nodes=1), test_step_pending)
+    spec = _created_job(kai_backend).spec
+    assert spec.backoff_limit == 0
+    assert spec.pod_replacement_policy == policy
