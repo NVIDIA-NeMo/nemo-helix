@@ -444,6 +444,7 @@ class SandboxedGymSession:
     ) -> None:
         self.cfg = cfg
         self._broker_server = broker_server
+        self.shutdown_complete = False
         self.broker = broker
         self._host_provider = host_provider
         self.host = host
@@ -1058,11 +1059,13 @@ class SandboxedGymSession:
         )
 
     def shutdown(self) -> None:
+        host_closed = False
         try:
             if self._async_runner is not None:
                 self._async_runner.run(self._host_provider.destroy_host(self.host))
             else:
                 run_coro_sync(self._host_provider.destroy_host(self.host))
+            host_closed = True
         except Exception:
             LOGGER.exception("Failed to destroy sandboxed Gym host")
         finally:
@@ -1070,6 +1073,7 @@ class SandboxedGymSession:
                 self._async_runner.close()
         try:
             self._broker_server.shutdown()
+            self.shutdown_complete = host_closed
         except Exception:
             LOGGER.exception("Failed to shut down episode broker")
 
