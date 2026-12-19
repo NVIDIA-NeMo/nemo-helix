@@ -110,6 +110,45 @@ async def test_job_cancel_functionality(test_client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_cancel_if_current_rejects_replacement(test_client: AsyncClient):
+    request = CreateHelixJobRequest(
+        name="conditional-cancel",
+        source="test-source",
+        spec={},
+        platform_spec=HelixJobSpec(
+            steps=[HelixJobStepSpec(name="training", executor=TestConstants.TEST_EXECUTOR, config={})]
+        ),
+    )
+    jobs = "/apis/jobs/v2/workspaces/default/jobs"
+    created = await test_client.post(jobs, json=request.model_dump())
+    assert created.status_code == 201
+    job = created.json()
+    base = f"{jobs}/{job['id']}"
+    assert (await test_client.patch(f"{base}/steps/training/status", json={"status": "error"})).status_code == 200
+    rerun = await test_client.post(f"{base}/rerun")
+    assert rerun.status_code == 200
+    attempt = rerun.json()["attempt_id"]
+    assert attempt != job["attempt_id"]
+
+    assert (await test_client.post(f"{base}/cancel-if-current/{job['attempt_id']}")).status_code == 409
+    assert (await test_client.post(f"{base}/cancel-if-current/current")).status_code == 409
+    assert (await test_client.post(f"{jobs}/{request.name}/cancel-if-current/{attempt}")).status_code == 404
+    other = base.replace("/default/", "/other/")
+    assert (await test_client.post(f"{other}/cancel-if-current/{attempt}")).status_code == 404
+    current = (await test_client.get(base)).json()
+    assert current["attempt_id"] == attempt
+    assert current["status"] == "created"
+    step = (await test_client.get(f"{base}/steps/training")).json()
+    assert step["attempt_id"] == attempt
+    assert step["status"] == "created"
+
+    cancelled = await test_client.post(f"{base}/cancel-if-current/{attempt}")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["attempt_id"] == attempt
+    assert cancelled.json()["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_terminal_cleanup_from_old_attempt_cannot_stop_rerun(test_client: AsyncClient):
     # Rerun applies only to a job that ended in error.
     terminal_status = "error"

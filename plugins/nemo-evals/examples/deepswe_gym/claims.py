@@ -22,6 +22,27 @@ def scheduled_run_id(deployment, schedule, timestamp):
     return "weekly-" + sha256(identity.encode()).hexdigest()[:32]
 
 
+def weekly_slot(job, namespace, cron_uid):
+    """Use the owner and nominal UTC slot. Different Jobs for the same slot collide."""
+    (owner,) = job.metadata.owner_references or []
+    stamp = job.metadata.annotations["batch.kubernetes.io/cronjob-scheduled-timestamp"]
+    slot = datetime.fromisoformat(stamp)
+    if slot.tzinfo is None:
+        raise ValueError("Expected an offset-aware scheduled timestamp")
+    utc = slot.astimezone(UTC)
+    if (
+        owner.kind != "CronJob"
+        or owner.controller is not True
+        or owner.name != "weekly-deepswe-gym"
+        or not cron_uid
+        or owner.uid != cron_uid
+        or utc.weekday() != 6
+        or (utc.hour, utc.minute, utc.second, utc.microsecond) != (7, 17, 0, 0)
+    ):
+        raise ValueError("Unexpected weekly slot or owner")
+    return scheduled_run_id(namespace, "17 7 * * 0", stamp), int(utc.timestamp())
+
+
 def validate_owner(job, name, uid, *, recovery):
     if not uid or not name or job.metadata.name != name or job.metadata.uid != uid:
         raise ValueError("Owning Job identity changed")
@@ -76,7 +97,7 @@ class Claims:
             LIVE, self.namespace, body={"preconditions": {"uid": previous.metadata.uid}}
         )
 
-    def acquire(self, *, run_id, owner, owner_uid, expiry, timing, live, report):
+    def acquire(self, *, run_id, owner, owner_uid, expiry, timing, live, report, approval="", weekly=False):
         validate_run_id(run_id)
 
         def check():
@@ -97,6 +118,8 @@ class Claims:
             "job": f"deepswe-{run_id}",
             "report": report,
             "state": "held",
+            "approval": approval,
+            "weekly": str(weekly).lower(),
             "mode": "live" if live else "golden",
         }
         lease = None
@@ -135,7 +158,23 @@ class Claims:
         validate_owner(owner, data["owner"], data["owner_uid"], recovery=True)
         return marker, Timing(**{f.name: int(data[f.name]) for f in fields(Timing)})
 
-    def finish(self, lease):
+    def finish(self, lease, *, release=False):
+        """Drop only the verified lease. Keep the run marker and the old time fence on uncertain paths."""
+        if release and lease.data["mode"] == "live":
+            if (
+                lease.metadata.name != LIVE
+                or not lease.metadata.uid
+                or not lease.metadata.resource_version
+                or lease.data["state"] != "held"
+                or lease.data["deployment"] != self.namespace
+            ):
+                raise ValueError("Unexpected live claim")
+            self.api.delete_namespaced_config_map(
+                LIVE,
+                self.namespace,
+                body={"preconditions": {"uid": lease.metadata.uid, "resourceVersion": lease.metadata.resource_version}},
+            )
+            return
         if lease.data["mode"] == "live":
             self.api.patch_namespaced_config_map(
                 LIVE,

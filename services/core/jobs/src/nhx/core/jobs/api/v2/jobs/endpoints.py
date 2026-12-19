@@ -631,6 +631,31 @@ async def cancel_job(
 
 
 @router.post(
+    "/v2/workspaces/{workspace}/jobs/{job}/cancel-if-current/{expected_attempt_id}",
+    dependencies=[Depends(require_member_lifecycle_service)],
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Job ID not found in the workspace"},
+        status.HTTP_409_CONFLICT: {"description": "The attempt is no longer current or the Job changed"},
+    },
+)
+async def cancel_job_if_current(
+    job: str,
+    expected_attempt_id: str,
+    workspace: str,
+    dispatcher: JobDispatcher = Depends(dep_dispatcher),
+) -> HelixJobResponse:
+    """Cancel a Job by immutable ID only while its current attempt matches the supplied attempt ID."""
+    with scoped_app_ctx(JobContext(id=job)), job_operation_errors("cancel", job, workspace):
+        result = await dispatcher.cancel_job(job, workspace, expected_attempt_id=expected_attempt_id)
+        if result is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Job '{job}' not found in workspace '{workspace}'.",
+            )
+        return result
+
+
+@router.post(
     "/v2/workspaces/{workspace}/jobs/{name}/pause",
     dependencies=[Depends(require_member_lifecycle_service)],
     responses={
