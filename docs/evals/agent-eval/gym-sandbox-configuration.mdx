@@ -430,6 +430,14 @@ With `platform_egress: true`, the sandbox service's own network rules decide wha
 `sandbox_policy_base_urls` and `sandbox_egress_allow` aren't applied, so Evaluator doesn't require them.
 Without it, the backend must be able to apply them to each sandbox.
 
+When the evaluation job trusts a private CA for the platform (`NHX_CLIENT_SSL_CERT_FILE`, else
+`SSL_CERT_FILE`), the Gym host trusts it too, as Harbor sandboxes do, so agents can reach the Inference
+Gateway over HTTPS. The job copies the CA into the sandbox and adds it to the image's CA bundle, and the
+host's processes get `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`
+pointing at the result. Mount the CA into the evaluation job's pods and set `NHX_CLIENT_SSL_CERT_FILE`
+to its path, as for the other managed workloads described in
+[Credential propagation](/documentation/access-control/deployment/credential-propagation).
+
 ## Local Docker provider
 
 Set `sandbox_host_provider: docker` only when debugging the runtime contract on a local deployment.

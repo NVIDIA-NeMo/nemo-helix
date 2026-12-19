@@ -1988,3 +1988,63 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     spec = built_host_spec(plan, sandbox_id="unique-job-id")
     assert spec.environment_mount.pvc_claim == "unique-job-id"
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
+
+
+@pytest.mark.parametrize(
+    ("job_env", "expected"),
+    [
+        (
+            {"NHX_CLIENT_SSL_CERT_FILE": "/etc/platform/ca.pem", "SSL_CERT_FILE": "/etc/ssl/other.pem"},
+            "/etc/platform/ca.pem",
+        ),
+        ({"SSL_CERT_FILE": "/etc/ssl/other.pem"}, "/etc/ssl/other.pem"),
+        ({}, None),
+    ],
+)
+def test_a_sandbox_backend_host_trusts_the_ca_the_job_trusts_for_the_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job_env: dict[str, str], expected: str | None
+) -> None:
+    """As Harbor trials do: the job's own CA setting, never one from the target, which a job author writes."""
+    for name in ("NHX_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in job_env.items():
+        monkeypatch.setenv(name, value)
+    persistent = stage_manifest(tmp_path / "default" / "job-9" / "1" / "job-storage", NATIVE_V1_MANIFEST)
+
+    payload = serve_config(
+        target(environment=FilesetRef(root="default/custom-gym")),
+        backend_plan(),
+        job_id="job-9",
+        sandbox_id="uid-9",
+        persistent_storage_path=persistent,
+    )
+
+    assert payload["sandbox"]["host_provider_options"].get("trusted_ca_file") == expected
+
+
+def test_the_trusted_ca_reaches_the_sandbox_backend_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/etc/platform/ca.pem")
+    persistent = stage_manifest(tmp_path / "default" / "job-9" / "1" / "job-storage", NATIVE_V1_MANIFEST)
+
+    provider, _ = sandbox_backend_host(
+        backend_plan(), target(environment=FilesetRef(root="default/custom-gym")), persistent
+    )
+
+    assert provider._trusted_ca_file == Path("/etc/platform/ca.pem")
+
+
+def test_other_gym_host_providers_get_no_trusted_ca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Docker provider runs beside the job and has no way to use it."""
+    monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/etc/platform/ca.pem")
+    persistent = tmp_path / "default" / "job-9" / "1" / "job-storage"
+    persistent.mkdir(parents=True)
+
+    payload = serve_config(
+        target(environment=FilesetRef(root="default/custom-gym")),
+        capable_plan(sandbox_host_provider="docker", sandbox_host_provider_options={"network": "nhx-test"}),
+        job_id="job-9",
+        sandbox_id="job-9",
+        persistent_storage_path=persistent,
+    )
+
+    assert "trusted_ca_file" not in payload["sandbox"]["host_provider_options"]
