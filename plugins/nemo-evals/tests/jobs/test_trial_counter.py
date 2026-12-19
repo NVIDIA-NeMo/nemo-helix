@@ -281,3 +281,27 @@ async def test_a_gym_record_without_a_task_index_is_not_counted_as_the_final_eva
     await counter.finished([{"reward": 1.0}, {NG_TASK_INDEX: True, "reward": 1.0}, _rollout(0, 0, reward=1.0)])
 
     assert (await reports.last())["phases"] == {"succeeded": 1}
+
+
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_execute_only_progress_selects_only_verified_scores(scoring):
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="score", scoring=scoring)
+    answer = {
+        "response": {"output": "Paris"},
+        "execute_only": True,
+        "score": 0.8,
+        "reward_components": {"correctness": 0.6},
+    }
+    await counter.finished(
+        [
+            _rollout(0, 0, **answer),
+            _rollout(1, 0, reward=0.0, **answer),
+            _rollout(2, 0, _ng_failure_class="environment_protocol_violation", _ng_failure_type="InvalidRolloutResult"),
+        ]
+    )
+    report = await reports.last()
+    assert report["phases"] == {"succeeded": 2, "errored": 1}
+    assert report["errors"] == {"environment_protocol_violation": 1}
+    assert report["rewarded"] == (1 if scoring == "gym" else 0)
+    assert report["reward"] == (0.8 if scoring == "gym" else None)

@@ -33,6 +33,7 @@ Prerequisites, in the order the skips report them:
 * **The target environment's own dependencies** — each ``resources_server`` ships a
   ``requirements.txt``; install it from that directory so its ``-e nemo-gym[dev] @ ../../`` resolves.
 * **Docker**, for environments whose agent works inside containers.
+* **GDPval** requires Tavily credentials, a deliverables directory and a sandbox image for live runs.
 
 A model endpoint is *not* a prerequisite: the stub supplies one. ``NEMO_GYM_POLICY_BASE_URL`` is an
 override for running against a real model, not a gate.
@@ -57,9 +58,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig, discover_gym_tasks
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import _flatten_overrides
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import _flatten_overrides, selection_args
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 
@@ -244,6 +246,16 @@ CASES: tuple[GymEnvironmentCase, ...] = (
         answer_format=lambda letter: f"\\boxed{{{letter}}}",
     ),
     GymEnvironmentCase(
+        resources_server="mcqa",
+        category="bundled",
+        rationale="Exercise single_agent_turn_legacy alongside the baseline's generated legacy relay.",
+        agent="mcqa_simple_agent",
+        agent_config="resources_servers/mcqa/configs/mcqa.yaml",
+        bind_resources_server=False,
+        answer_key="expected_answer",
+        answer_format=lambda letter: f"\\boxed{{{letter}}}",
+    ),
+    GymEnvironmentCase(
         resources_server="gpqa_diamond",
         category="tiny",
         rationale=(
@@ -408,6 +420,11 @@ def _require_environment(gym: str, case: GymEnvironmentCase) -> Path:
     """
     environment_dir = _environment_dir(gym, case)
 
+    if case.resources_server == "gdpval":
+        for key in ("TAVILY_API_KEY", "PERSIST_DELIVERABLES_DIR", "GDPVAL_SANDBOX_IMAGE"):
+            if not os.environ.get(key):
+                pytest.skip(f"GDPval requires {key} for live rollouts")
+
     if case.needs_docker and not _bounded_probe(["docker", "info"]):
         pytest.skip(f"{case.resources_server} runs its verifier in Docker; no working daemon found")
 
@@ -433,7 +450,8 @@ def _selection(case: GymEnvironmentCase, hydra_dir: Path, hydra_params: Mapping[
         case.resources_server,
     ]
     if case.bind_resources_server:
-        argv.append(f"+{case.agent}.responses_api_agents.{case.agent}.resources_server.name={case.resources_server}")
+        ref = f"+{case.agent}.responses_api_agents.{case.agent}.resources_server"
+        argv.extend([f"{ref}.type=resources_servers", f"{ref}.name={case.resources_server}"])
     # Resolved overrides when the caller has them, so validate checks the *same* values the rollout
     # would run — an unresolved `_ABS_ASSETS` placeholder would validate a config nothing ever uses.
     argv.extend(_flatten_overrides(case.hydra_params if hydra_params is None else hydra_params))
@@ -498,6 +516,27 @@ def _case_overrides(case: GymEnvironmentCase, tmp_path: Path) -> dict[str, Any]:
     return json.loads(rendered)
 
 
+@pytest.mark.parametrize("agent", ["simple_agent", "codex_agent"])
+def test_gym_resolves_resources_server_binding(agent: str, tmp_path: Path) -> None:
+    config = GymRuntimeConfig(
+        agent=agent,
+        agent_config=f"responses_api_agents/{agent}/configs/{agent}.yaml",
+        resources_server="mcqa",
+        hydra_params={"policy_base_url": "http://localhost", "policy_api_key": "stub", "policy_model_name": "stub"},
+    )
+    # `env resolve` takes config paths instead of the model and resources server flags.
+    overrides = [arg for arg in selection_args(config, tmp_path) if "=" in arg]
+    configs = [
+        config.agent_config,
+        "responses_api_models/inference_provider/configs/inference_provider.yaml",
+        "resources_servers/mcqa/configs/mcqa.yaml",
+    ]
+    cmd = [_gym_cli(), "env", "resolve", *(f"--config={path}" for path in configs), *overrides]
+    resolved = yaml.safe_load(subprocess.check_output(cmd, cwd=tmp_path, text=True, timeout=120))
+    binding = resolved[agent]["responses_api_agents"][agent]["resources_server"]
+    assert binding == {"type": "resources_servers", "name": "mcqa"}
+
+
 @pytest.mark.parametrize("case", CASES, ids=[case.id for case in CASES])
 def test_gym_environment_config_validates(case: GymEnvironmentCase, tmp_path: Path) -> None:
     """`gym env validate` accepts the config the runner would run.
@@ -515,6 +554,10 @@ def test_gym_environment_config_validates(case: GymEnvironmentCase, tmp_path: Pa
 
     proc = subprocess.run(
         [gym, "env", "validate", *_selection(case, tmp_path / "hydra", _case_overrides(case, tmp_path))],
+        # GDPval resolves these even during offline validation.
+        env={**os.environ, "TAVILY_API_KEY": "stub", "PERSIST_DELIVERABLES_DIR": str(tmp_path)}
+        if case.resources_server == "gdpval"
+        else None,
         capture_output=True,
         text=True,
         timeout=120,
@@ -546,8 +589,7 @@ async def test_gym_environment_runs_end_to_end(case: GymEnvironmentCase, tmp_pat
 
     with _StubPolicyServer() as stub:
         # An explicitly configured endpoint wins, so this suite can be pointed at a real model to
-        # produce meaningful scores. Unset, the stub serves the rollouts and the run needs nothing
-        # beyond an installed Gym.
+        # produce meaningful scores. Otherwise the stub serves the model requests.
         policy_base_url = os.environ.get(POLICY_BASE_URL_ENV) or stub.base_url
         using_stub = policy_base_url == stub.base_url
         if using_stub:
@@ -585,6 +627,12 @@ async def test_gym_environment_runs_end_to_end(case: GymEnvironmentCase, tmp_pat
 
     failed = [trial for trial in result.trials if trial.status is not AgentEvalTrialStatus.COMPLETED]
     assert not failed, f"{case.resources_server}: trials did not complete: {[(t.task_id, t.status) for t in failed]}"
+
+    if case.resources_server == "mcqa":
+        # Both routes can score the same answer. Check which agent actually handled the row.
+        for trial in result.trials:
+            assert trial.output is not None
+            assert trial.output.metadata["agent_ref"]["name"] == case.agent
 
     assert runner.runner_info().name == "gym"
     assert result.scores, f"{case.resources_server}: no metric scores were produced"

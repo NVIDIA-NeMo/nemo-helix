@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -20,7 +19,7 @@ from nemo_evals.taskset_runs.trials import (
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_TASK_INDEX
-from nhx_evals_sdk.agent_eval.runtimes.gym.results import rollout_failure
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import rollout_failure, selected_reward
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
 
 
@@ -133,7 +132,7 @@ class GymTrialCounter(_CountReporter):
         failure = rollout_failure(record, scoring=self._scoring)
         if failure is not None:
             return TrialProgress(trial="", phase=TrialPhase.ERRORED, error_type=failure)
-        reward = None if self._scoring == "external" else _reward(record.get(self._reward_key))
+        reward = None if self._scoring == "external" else selected_reward(record, self._reward_key)
         return TrialProgress(trial="", phase=TrialPhase.SUCCEEDED, reward=reward)
 
 
@@ -149,9 +148,3 @@ def _task_index(record: Mapping[str, Any]) -> int | None:
     """The record's task index; None when Gym wrote none it can be attributed by, as the final evaluation skips it."""
     index = record.get(NG_TASK_INDEX)
     return index if isinstance(index, int) and not isinstance(index, bool) else None
-
-
-def _reward(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        return None
-    return float(value)

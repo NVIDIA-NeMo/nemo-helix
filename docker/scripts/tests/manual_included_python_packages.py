@@ -229,10 +229,16 @@ def test_all_four_dockerfiles_extend_existing_trust_invocations() -> None:
         ("Dockerfile.nhx-customizer-tasks", '--refresh-system-certifi-from "${VIRTUAL_ENV}"'),
         ("Dockerfile.nhx-unsloth-training", '--refresh-system-certifi-from "${VIRTUAL_ENV}"'),
         ("Dockerfile.nhx-gym-tasks", "--refresh-ray-aiohttp-from /opt/gym-venv"),
-        ("gym-host/Dockerfile", "--refresh-ray-aiohttp-from /opt/gym-host-venv"),
     ]:
         content = (docker / name).read_text()
         assert f"python3 /tmp/update-python-trust.py \\\n        {invocation}" in content
         assert "refresh-shadowed-python-package.py" not in content
     host = (docker / "gym-host/Dockerfile").read_text()
-    assert host.index("--refresh-ray-aiohttp-from") < host.index("FROM ${NHX_PYTHON_IMAGE} AS runtime")
+    assert "refresh-shadowed-python-package.py" not in host
+    # The host can omit Ray. Only request the refresh when its vendored aiohttp is present.
+    guard = host.index('if [ -n "$(find /opt/gym-host-venv')
+    refresh = host.index("set -- --refresh-ray-aiohttp-from /opt/gym-host-venv")
+    invoke = host.index('python3 /tmp/update-python-trust.py "$@"')
+    assert "*/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-*.dist-info" in host[guard:refresh]
+    assert host.index("set --;") < guard < refresh < host.index("fi;", refresh) < invoke
+    assert invoke < host.index("FROM ${NHX_PYTHON_IMAGE} AS runtime")

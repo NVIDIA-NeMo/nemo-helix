@@ -44,6 +44,7 @@ from sandboxed_gym.runtime.gym_host_runtime import (
     ENVIRONMENT_OFFLINE_ENV_KEY,
     ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY,
     GYM_GLOBAL_CONFIG_ENV_KEY,
+    HOST_OVERRIDES_ENV_KEY,
     JOB_ENV_ENV_KEY,
     REUSE_IMAGE_GYM_INSTALL_ENV_KEY,
     UV_OFFLINE_ENV_KEY,
@@ -322,7 +323,9 @@ def build_gym_host_spec(
     # setting them anyway would only be seen by Gym, as values the setup never used.
     # Likewise the agent bundle's executable, which the host provider sets: from the job, it would choose what
     # the host checks, or skip the check.
-    claimed = sorted({STORAGE_SIZE_ENV, STORAGE_DISCARD_ENV, AGENT_EXECUTABLE_ENV_KEY} & set(cfg.host_env))
+    # The host image owns the file appended to Gym's runtime dependency constraints.
+    reserved = {STORAGE_SIZE_ENV, STORAGE_DISCARD_ENV, AGENT_EXECUTABLE_ENV_KEY, HOST_OVERRIDES_ENV_KEY}
+    claimed = sorted(reserved.intersection(cfg.host_env))
     if claimed:
         raise ValueError(f"the job's environment must not set {', '.join(claimed)}; the platform sets them")
     bootstrap_env = build_bootstrap_env(

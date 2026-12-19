@@ -7,14 +7,17 @@
 
 Mapping: one Gym dataset → one run; each distinct row → one `AgentEvalTask` (id = content hash of the row); each attempt (`--num-repeats`) → one `AgentEvalTrial`. So `--num-repeats 2` over a 5-row dataset yields 5 tasks × 2 = 10 trials.
 
+See [Migrate to native Gym routing and replies](../../../../docs/evals/agent-eval/gym-runner.mdx#migrate-to-native-gym-routing-and-replies) for verifier, Codex and rollout changes.
+
 ## Prerequisites
 
 **1. NeMo Gym installed in its own environment, with that environment's `bin` on `PATH`**, plus the target environment's own dependencies. Gym imports Ray at module load and nemo-helix excludes Ray by constraint, so the two generally cannot share a virtualenv; the runner resolves `gym` from `PATH` only. Environments ship in the `nemo-gym` wheel — `resources_servers` and friends install beside `nemo_gym`, configs and `data/example.jsonl` included — so no checkout is needed:
 
 ```bash
-uv venv ~/gym-env --python 3.13.14
+uv venv ~/gym-env --python 3.13.15
 # tiktoken is mcqa's own dependency; each resources_server ships a requirements.txt
-uv pip install --python ~/gym-env/bin/python nemo-gym tiktoken
+uv pip install --no-config --python ~/gym-env/bin/python \
+  "nemo-gym[ray] @ git+https://github.com/NVIDIA-NeMo/Gym.git@b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 

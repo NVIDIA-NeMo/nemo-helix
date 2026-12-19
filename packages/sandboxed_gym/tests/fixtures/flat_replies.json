@@ -1,0 +1,22 @@
+[
+  {"reply":{"response":{"output":"Paris"},"reward":0.8},"class":"completed"},
+  {"reply":{"response":{},"reward":0},"class":"completed"},
+  {"reply":{"response":{},"reward":0.8,"score":0.8},"class":"completed"},
+  {"reply":{"response":{"output":"Paris"},"execute_only":true,"score":0.8,"reward_components":{"correctness":0.6}},"class":"completed"},
+  {"reply":{"response":{"output":"Paris"},"execute_only":true,"score":0.8,"reward_components":{"correctness":0.6},"reward":0.0},"class":"completed"},
+  {"reply":{"response":{"output":"Paris"},"execute_only":true,"score":0.8,"reward_components":{"correctness":0.6},"reward":null},"class":"environment_protocol_violation"},
+  {"reply":{"response":{"output":" "},"execute_only":true},"class":"completed"},
+  {"reply":{"response":"Paris","reward":0.8},"class":"environment_protocol_violation"},
+  {"reply":{"response":{},"reward":"0.8"},"class":"environment_protocol_violation"},
+  {"reply":{"response":{},"reward":false},"class":"environment_protocol_violation"},
+  {"reply":{"response":{},"score":0.8},"class":"environment_protocol_violation"},
+  {"reply":{"reward":0},"class":"environment_protocol_violation"},
+  {"reply":{"execute_only":true},"class":"environment_protocol_violation"},
+  {"reply":null,"class":"environment_protocol_violation"},
+  {"reply":[],"class":"environment_protocol_violation"},
+  {"reply":{"_ng_no_persist":true,"reward":0.8,"response":{"output":"Paris"},"_ng_failure_counts_as_zero":true},"class":"skipped"},
+  {"reply":{"failure":null,"episode_id":null,"_ng_failure_class":"agent_run_error","_ng_no_persist":true,"_ng_failure_counts_as_zero":true},"class":"environment_protocol_violation"},
+  {"reply":{"_ng_failure_class":"agent_run_error","_ng_failure_stage":"bad-stage","_ng_failure_counts_as_zero":true},"class":"environment_protocol_violation"},
+  {"reply":{"_ng_failure_class":"agent_run_error","failure_kind":"model_request_error","_ng_omitted_rollout":true,"_ng_failure_response_body":"detail","_ng_failure_counts_as_zero":true},"class":"model_request_error","zero":true},
+  {"reply":{"_ng_failure_class":"agent_run_error","_ng_no_persist":true,"_ng_failure_counts_as_zero":true},"class":"agent_run_error","zero":true}
+]

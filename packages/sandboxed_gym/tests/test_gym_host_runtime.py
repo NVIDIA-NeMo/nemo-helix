@@ -1171,6 +1171,8 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: {"head_server": {"port": 5000}})
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1187,7 +1189,7 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
         },
     )
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     monkeypatch.setattr(runtime, "_install_wheels_v1_dependencies", lambda loaded_package, work_path: None)
     monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path))
@@ -1209,12 +1211,20 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     assert runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY] == f"{tmp_path.resolve()}:/operator/root"
 
 
-def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
+@pytest.mark.parametrize("bound_port", [5000, 16658])
+def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, tmp_path):
     # Record bootstrap milestones so the assertion verifies ordering rather than only invocation.
     events = []
+    overrides = tmp_path / "overrides.txt"
+    overrides.write_text("datasets==5.0.1\nfsspec==2026.6.0\n")
+    monkeypatch.setenv("NHX_GYM_HOST_OVERRIDES", str(overrides))
+    resolved: dict[str, Any] = {"head_server_constraints": ["ray==2.59.2"]}
 
     class FakeRunHelper:
         def start(self, config):
+            assert config["initial_global_config_dict"]["head_server"]["port"] == 5000
+            assert resolved["head_server_constraints"] == ["ray==2.59.2", "datasets==5.0.1", "fsspec==2026.6.0"]
+            resolved["head_server"] = {"port": bound_port}
             events.append("gym-started")
 
     class FakeBaseServerConfig:
@@ -1234,6 +1244,10 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    fake_modules["nemo_gym.config.global_config"] = fake_modules["nemo_gym.global_config"]
+    setattr(fake_modules["nemo_gym.global_config"], "HEAD_SERVER_CONSTRAINTS_KEY_NAME", "head_server_constraints")
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda config=None: resolved)
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1241,7 +1255,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
 
     monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     package = MagicMock(root="/job/environment")
     monkeypatch.setattr(
@@ -1304,7 +1318,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
         "gym-started",
     ]
     assert head_server_config.host == "127.0.0.1"
-    assert head_server_config.port == 5000
+    assert head_server_config.port == bound_port
     assert rollout_helper == "rollout-helper"
 
 
@@ -2689,6 +2703,7 @@ def _fake_container_venv(tmp_path, monkeypatch):
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text("", encoding="utf-8")
     (venv / "bin" / "activate").write_text("", encoding="utf-8")
+    (venv / ".nemo-gym-setup-complete").touch()
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
     # The caller's opt-in; Evaluator sets it, GRPO does not.
     monkeypatch.setenv(runtime.REUSE_IMAGE_GYM_INSTALL_ENV_KEY, "true")
@@ -2714,8 +2729,7 @@ def test_without_the_callers_opt_in_wheels_v1_servers_build_their_own_venvs(tmp_
 def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path, monkeypatch):
     """The wheelhouse carries only the servers' extras; Gym itself comes from the image.
 
-    Gym skips a component's venv build when the venv path already holds bin/python and
-    bin/activate, so each package server's venv path is pointed at the container venv.
+    Each package server must see the image venv's interpreter, activation script and marker.
     """
     servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
     package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
@@ -2731,8 +2745,22 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.
         assert (venv_path / "bin" / "python").exists() and (venv_path / "bin" / "activate").exists()
+        assert (venv_path / ".nemo-gym-setup-complete").is_file()
     # The root was writable, so Gym keeps reading it from the same config key.
     assert config[runtime.UV_VENV_DIR_KEY] == str(venv_root)
+
+
+def test_wheels_v1_rejects_image_venv_without_setup_marker(tmp_path, monkeypatch):
+    package = _wheels_package_with_servers(tmp_path, monkeypatch)
+    container_venv = _fake_container_venv(tmp_path, monkeypatch)
+    (container_venv / ".nemo-gym-setup-complete").unlink()
+    venv_root = tmp_path / "gym_venvs"
+    config = {runtime.SKIP_VENV_IF_PRESENT_KEY: True, runtime.UV_VENV_DIR_KEY: str(venv_root)}
+
+    with pytest.raises(RuntimeError, match=r"\.nemo-gym-setup-complete.*Rebuild"):
+        runtime._link_wheels_v1_component_venvs(package, config, str(tmp_path / "work"))
+
+    assert not (venv_root / "resources_servers/custom" / runtime.COMPONENT_VENV_DIRNAME).is_symlink()
 
 
 def test_an_existing_component_venv_is_kept(tmp_path, monkeypatch):
@@ -2973,7 +3001,8 @@ class _FailureRoutingHelper:
         return [_one(row) for row in examples]
 
 
-def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_others():
+def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_others(monkeypatch):
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
     helper = _FailureRoutingHelper()
 
     results = asyncio.run(
@@ -3021,6 +3050,7 @@ def test_the_rollout_endpoint_routes_failures_only_on_a_host_started_with_it(
         monkeypatch.delenv(runtime.ROUTE_FAILURES_TO_SIDECAR_ENV_KEY, raising=False)
     else:
         monkeypatch.setenv(runtime.ROUTE_FAILURES_TO_SIDECAR_ENV_KEY, value)
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
     helper = _FailureRoutingHelper()
     runtime._ROLLOUT_HELPER = helper
 
@@ -3030,3 +3060,112 @@ def test_the_rollout_endpoint_routes_failures_only_on_a_host_started_with_it(
     assert helper.options == expected
     # The row reaches the job as the host got it; whether Gym raises instead is the option's business.
     assert len(body["results"]) == 2
+
+
+def test_health_reports_installed_gym_revision(ready_server, monkeypatch):
+    import urllib.request
+
+    monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", "a" * 40)
+    with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as response:
+        assert json.load(response)["gym_revision"] == "a" * 40
+
+
+class _RawReplies:
+    def __init__(self, replies):
+        self.replies = replies
+
+    def run_examples(self, examples, **kwargs):
+        async def pair(row, reply):
+            return row, reply
+
+        return [pair(row, reply) for row, reply in zip(examples, self.replies, strict=True)]
+
+
+@pytest.mark.parametrize("task_id", [{}, {"taskset": ""}, {"taskset": None}])
+async def test_flat_protocol_errors_keep_valid_siblings_and_never_count_as_zero(task_id, tmp_path):
+    bad = {"response": "Paris", "reward": 0.8, "_ng_failure_counts_as_zero": True}
+    good = {"response": {}, "reward": 0, "_ng_omitted": True, "_ng_dispatch_drained": True}
+    for replies in ([None, [], bad], [None, [], bad, good]):
+        rows = [dict(row, task_id=task_id, task_input={}) for row in _rollout_examples(len(replies))]
+        results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), str(tmp_path), 1024, True)
+        assert len(results) == len(rows)
+        for i, failure in enumerate(results[:3]):
+            assert failure == {
+                **_rollout_examples(3)[i],
+                "_ng_attempt_index": 0,
+                "_ng_failure_class": "environment_protocol_violation",
+                "_ng_failure_type": "InvalidRolloutResult",
+                "_ng_failure_terminal": True,
+                "_ng_failure_message": (
+                    "Agent /run must return a JSON object."
+                    if i < 2
+                    else "Completed results require a response object and a finite reward, unless execute_only is true."
+                ),
+            }
+        if len(results) == 4:
+            assert results[3] == {**_rollout_examples(4)[3], "_ng_attempt_index": 0, "response": {}, "reward": 0}
+
+
+async def test_capture_lookup_uses_dispatched_attempt_and_strips_producer_calls(tmp_path):
+    rows = _rollout_examples(3)
+    rows[1]["_ng_attempt_index"] = 2
+    replies: list[dict[str, Any]] = [
+        {
+            "response": {"output": str(i)},
+            "reward": i,
+            "_ng_task_index": 1 - i,
+            "_ng_rollout_index": 8,
+            "_ng_attempt_index": 9,
+            "_nhx_model_calls": [{"fake": True}],
+        }
+        for i in range(2)
+    ]
+    replies.append(
+        {
+            "_ng_no_persist": True,
+            "response": {"output": "ignored"},
+            "reward": 0.8,
+            "_ng_failure_counts_as_zero": True,
+            "error": "x" * 2100,
+        }
+    )
+    for i, name in enumerate(["0-0", "1-0-a2", "2-0"]):
+        (tmp_path / f"{name}.capture.jsonl").write_text(json.dumps({"id": i}))
+    for budget in (0, 1024):
+        results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), str(tmp_path), budget, True)
+        for i, result in enumerate(results[:2]):
+            assert result == {
+                **rows[i],
+                "_ng_attempt_index": 2 * i,
+                "response": {"output": str(i)},
+                "reward": i,
+                **({"_nhx_model_calls": [{"id": i}]} if budget else {}),
+            }
+        assert results[2] == {
+            **rows[2],
+            "_ng_attempt_index": 0,
+            "_ng_omitted": True,
+            "_ng_failure_class": "skipped",
+            "_ng_failure_terminal": True,
+            "_ng_failure_message": "x" * 2000,
+        }
+    assert replies[0]["_nhx_model_calls"] == [{"fake": True}]
+
+
+async def test_native_and_non_eval_results_retain_their_own_identity(monkeypatch, tmp_path):
+    row = {**_rollout_examples(1)[0], "task_id": {"taskset": "native", "task_id": "one"}, "task_input": {}}
+    reply = {
+        "episode_id": {"rollout_id": "0-0"},
+        "task_id": row["task_id"],
+        "result": {"native": 1},
+        "_ng_no_persist": True,
+        "_ng_task_index": 3,
+        "_ng_rollout_index": 2,
+        "_ng_attempt_index": 1,
+    }
+    monkeypatch.setattr(runtime, "_native_task", lambda example: example == row)
+    for route in (True, False):
+        results = await runtime._collect_rollout_results(
+            [row, row], None, _RawReplies([{**reply, "_nhx_model_calls": [{}]}, None]), str(tmp_path), 0, route
+        )
+        assert results == [reply, None]

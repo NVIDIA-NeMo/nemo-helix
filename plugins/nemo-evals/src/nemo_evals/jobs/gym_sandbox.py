@@ -132,7 +132,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     config: dict[str, Any] = {"config_paths": config_paths}
 
     if target.resources_server is not None and target.bind_resources_server:
-        # The CLI's `+{agent}.responses_api_agents.{agent}.resources_server.name={server}`, as data.
+        # Some templates (Codex, ReWOO) start with a null reference, so supply both fields.
         # Keyed on the *instance*, with or without an environment FileSet: `SessionBackedGymRunner`
         # stamps rows with `agent_ref_name or agent` either way, so keying this on `agent` instead
         # would bind a resources server onto an instance no row routes to, and leave the one they do
@@ -141,7 +141,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         agent_instance = target.agent_ref_name or target.agent
         config[agent_instance] = {
             "responses_api_agents": {
-                target.agent: {"resources_server": {"name": target.resources_server}},
+                target.agent: {"resources_server": {"type": "resources_servers", "name": target.resources_server}},
             }
         }
 
