@@ -1077,6 +1077,13 @@ def _verify_staged_package(package: EnvironmentPackage, expected_digest: str) ->
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise EnvironmentPackageError(f"Staged server module differs: {path}")
         print(f"gym-host: verified {staged} sha256={expected}", flush=True)
+    if "DEEPSWE_CODEX_RUNTIME" in os.environ:
+        from sandboxed_gym.runtime import codex_runtime
+
+        dest = Path(os.environ.get("NHX_WORK_PATH", "/job/work")) / "runtime"
+        if os.environ["DEEPSWE_CODEX_RUNTIME"] != str(dest) or codex_runtime.ARCHIVE not in files:
+            raise EnvironmentPackageError("Expected an approved runtime in the host work directory")
+        codex_runtime.install(package.root / codex_runtime.ARCHIVE, dest, files[codex_runtime.ARCHIVE])
     print(f"gym-host: verified environment sha256={expected_digest}", flush=True)
 
 
@@ -1168,6 +1175,8 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
     # the host imports from this checkout, so a package copy must not replace it.
     for entry in package.root.iterdir():
         if entry.name in _CUSTOM_SERVER_SUBDIRS or entry.name in {WHEELS_V1_SUBDIR, SERVER_WHEELS_SUBDIR, "nemo_gym"}:
+            continue
+        if entry.name == "runtime" and "DEEPSWE_CODEX_RUNTIME" in os.environ:
             continue
         dest = image / entry.name
         if entry.is_dir():
@@ -1322,6 +1331,8 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
     # anything from the mounted package.
     global_config = _compose_gym_config_with_environment_package(global_config, environment_package)
     expected_digest = os.environ.get("NHX_GYM_ENVIRONMENT_SHA256")
+    if "DEEPSWE_CODEX_RUNTIME" in os.environ and not expected_digest:
+        raise EnvironmentPackageError("Codex runtime requires an approved package")
     if expected_digest and environment_package is None:
         raise EnvironmentPackageError("An approved package was required but is missing")
     _prepare_private_model_checkout(global_config, environment_package)
