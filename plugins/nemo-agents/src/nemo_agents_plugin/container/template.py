@@ -196,6 +196,9 @@ WHEEL_ENV = "NEMO_AGENTS_WHEEL"
 #: Newest wheel in the checkout's ``dist``, so the value survives every rebuild.
 WHEEL_LATEST = "LATEST"
 
+#: Builds the wheel with the uv the checkout pins; a plain ``uv`` may not satisfy its required-version.
+WHEEL_BUILD_COMMAND = "mise exec -- uv build --package nemo-helix --wheel --out-dir dist"
+
 #: ``WORKDIR`` of every rendered agent image.
 _IMAGE_WORKDIR = "/workspace"
 
@@ -985,7 +988,9 @@ def get_contract_version() -> str:
         return UNRESOLVED_CONTRACT_VERSION
 
 
-def require_installable_contract_version(contract_version: str, *, pins_contract_version: bool = True) -> None:
+def require_installable_contract_version(
+    contract_version: str, *, pins_contract_version: bool = True, env: Mapping[str, str] = os.environ
+) -> None:
     """Reject a version no index can serve: a local identifier or a ``.dev`` release.
 
     ``pins_contract_version`` is False for a caller-supplied ``--template``,
@@ -1000,7 +1005,7 @@ def require_installable_contract_version(contract_version: str, *, pins_contract
     if not pins_contract_version:
         return
 
-    if os.environ.get("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", "").strip().lower() in {"1", "true", "yes"}:
+    if env.get("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", "").strip().lower() in {"1", "true", "yes"}:
         return
 
     public, _, local = contract_version.partition("+")
@@ -1015,9 +1020,13 @@ def require_installable_contract_version(contract_version: str, *, pins_contract
     raise ValueError(
         f"The installed nemo-helix version '{contract_version}' {' and '.join(reasons)}, so no "
         "package index serves it. Fabric packaging pins this exact version inside the image, so the "
-        "build would fail while resolving it. Point NEMO_AGENTS_WHEEL at a locally built wheel "
-        "(`uv build --package nemo-helix --wheel --out-dir dist`) to package from a source "
-        "checkout, install a released nemo-helix, or set "
+        "build would fail while resolving it.\n\n"
+        "To package from a source checkout, build a wheel from the checkout root and point packaging at it:\n"
+        f"  {WHEEL_BUILD_COMMAND}\n"
+        f"  export {WHEEL_ENV}={WHEEL_LATEST}\n"
+        "Without Mise, run the build with a uv that satisfies the checkout's [tool.uv] required-version. "
+        f"For builds started from Studio, export {WHEEL_ENV} before `nemo services run`.\n\n"
+        "Otherwise install a released nemo-helix, or set "
         "NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION=1 if your index serves this version."
     )
 

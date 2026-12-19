@@ -28,6 +28,8 @@ interface BuildThenDeployProps {
   workspace: string;
   agentName: string;
   onPendingChange?: (build: PendingImageBuild | null) => void;
+  /** The packaging service rejected the build before creating a job. */
+  onSubmitError?: (message: string) => void;
 }
 
 /**
@@ -38,6 +40,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
   workspace,
   agentName,
   onPendingChange,
+  onSubmitError,
 }) => {
   const toast = useToast();
   const location = useLocation();
@@ -112,7 +115,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
       return;
     }
     if (submitError) {
-      toast.error(
+      onSubmitError?.(
         `Could not start the image build: ${getErrorMessage(submitError) || 'unknown error'}`
       );
       setRequest(null);
@@ -154,6 +157,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     workspace,
     agentName,
     toast,
+    onSubmitError,
   ]);
 
   return null;

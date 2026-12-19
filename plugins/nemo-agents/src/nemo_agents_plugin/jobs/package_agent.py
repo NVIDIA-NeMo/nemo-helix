@@ -22,8 +22,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 
@@ -316,7 +318,8 @@ class PackageAgentJob(NemoJob):
         )
         cls._require_namespaceable_workspace(workspace)
         resolved_profile = profile or _DEFAULT_PROFILE
-        await cls._require_subprocess_profile(resolved_profile, async_sdk)
+        subprocess_profile = await cls._require_subprocess_profile(resolved_profile, async_sdk)
+        cls._require_installable_contract({**os.environ, **subprocess_profile.config.env})
 
         spec_dict = spec.model_dump(mode="json")
         # URL workspace is the auth boundary; overwrite whatever to_spec set.
@@ -345,6 +348,32 @@ class PackageAgentJob(NemoJob):
         )
 
     @staticmethod
+    def _require_installable_contract(env: Mapping[str, str]) -> None:
+        """Reject the submission when the build would install a nemo-helix no index serves.
+
+        *env* layers the profile's env over this process's, as the job sees it. The caller sees a
+        short reason; the full remedy, which names host tooling, goes to the server log.
+        """
+        from nemo_agents_plugin.container.builder import resolve_env_wheel, wheel_contract_version
+        from nemo_agents_plugin.container.template import get_contract_version, require_installable_contract_version
+
+        try:
+            wheel = resolve_env_wheel(env)
+            contract_version = wheel_contract_version(wheel) if wheel is not None else get_contract_version()
+        except ValueError as exc:
+            logger.warning("Rejected package job: %s", exc)
+            raise HelixJobCompilationError(
+                "The nemo-helix wheel configured for image builds is missing or invalid."
+            ) from exc
+        try:
+            require_installable_contract_version(contract_version, pins_contract_version=wheel is None, env=env)
+        except ValueError as exc:
+            logger.warning("Rejected package job: %s", exc)
+            raise HelixJobCompilationError(
+                f"This platform runs an unreleased nemo-helix ({contract_version}) that agent images can't install."
+            ) from exc
+
+    @staticmethod
     def _require_namespaceable_workspace(workspace: str) -> None:
         """Reject a workspace that cannot be spelled as a Docker path component."""
         if not _DOCKER_PATH_COMPONENT.match(workspace):
@@ -356,7 +385,7 @@ class PackageAgentJob(NemoJob):
             )
 
     @staticmethod
-    async def _require_subprocess_profile(profile: str, async_sdk: object) -> None:
+    async def _require_subprocess_profile(profile: str, async_sdk: object) -> SubprocessJobExecutionProfile:
         """Reject the submission unless *profile* resolves to a host subprocess backend."""
         if async_sdk is None:
             raise HelixJobDependencyUnavailableError(
@@ -378,11 +407,9 @@ class PackageAgentJob(NemoJob):
             ) from exc
 
         # The concrete profile type fixes the backend to "subprocess".
-        if any(
-            isinstance(execution_profile, SubprocessJobExecutionProfile) and execution_profile.profile == profile
-            for execution_profile in profiles
-        ):
-            return
+        for execution_profile in profiles:
+            if isinstance(execution_profile, SubprocessJobExecutionProfile) and execution_profile.profile == profile:
+                return execution_profile
 
         raise HelixJobCompilationError(
             f"Execution profile '{profile}' does not resolve to a subprocess backend. {_HOST_BUILD_REQUIREMENT}"
