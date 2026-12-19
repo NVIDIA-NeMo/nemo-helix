@@ -2072,6 +2072,58 @@ def test_dispatch_budget_requires_a_checkpoint_profile() -> None:
     capable_config(sandboxed_gym_limits={"gym-skills": limits})
 
 
+@pytest.mark.parametrize(
+    "selection", [{}, {"model_type": "none"}, {"model_type": "openai_model"}, {"model_type": "inference_provider"}]
+)
+def test_model_type_survives_storage_and_public_response(selection):
+    job = target(**selection)
+    saved = job.model_dump(mode="json", exclude_none=True)
+    expected = selection.get("model_type", "inference_provider")
+    assert saved["model_type"] == expected
+    assert GymRunnerTarget.model_validate(saved).model_type == expected
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"model_type": None},
+        {"model_type": ""},
+        {"model_type": "   "},
+        {"model_type": "none", "hydra_params": {"policy_base_url": "https://example.test"}},
+        {"model_type": "none", "hydra_params": {"server": {"responses_api_models": {"openai_model": {}}}}},
+        {"model_type": "none", "env_secrets": {"OPENAI_API_KEY": "ws/key"}},
+    ],
+)
+def test_invalid_model_type_or_conflicting_model_settings(fields):
+    with pytest.raises(ValueError):
+        target(**fields)
+
+
+def test_model_free_fileset_has_no_model_or_deployment_egress():
+    job = target(model_type="none", environment=FilesetRef(root="ws/golden"), bind_resources_server=False)
+    for config in (
+        capable_config(sandbox_policy_base_urls=()),
+        capable_config(sandbox_egress_allow=("registry.example.org:443",)),
+    ):
+        plan = resolve_sandbox_plan(config, job)
+        assert plan is not None
+        assert plan.policy_base_urls == plan.egress_allow == ()
+        payload = serve_config(job, plan, job_id="golden", sandbox_id="golden")
+        gym = payload["gym_global_config"]
+        assert gym["_nhx_model_free"] is True
+        assert payload["episode_broker"]["resolver_addresses"] == ()
+        assert (
+            "resolver_addresses"
+            not in serve_config(target(), capable_plan(), job_id="live", sandbox_id="live")["episode_broker"]
+        )
+        assert all("responses_api_models" not in path for path in gym["config_paths"])
+        assert "model_config" not in gym["_nhx_environment_component_selection"]
+    with pytest.raises(SandboxUnavailableError, match="no route"):
+        resolve_sandbox_plan(capable_config(sandbox_policy_base_urls=()), target())
+    with pytest.raises(SandboxUnavailableError, match="sandbox-capable"):
+        resolve_sandbox_plan(capable_config(sandbox_cluster_capable=False), job)
+
+
 def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:
     config = capable_config(sandboxed_gym_checkpoint_profiles=["durable"])
     plain = resolve_sandbox_plan(config, target(), profile="other")
