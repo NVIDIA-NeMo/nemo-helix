@@ -691,8 +691,78 @@ def test_a_bug_in_this_process_is_not_disguised_as_a_transport_failure(
         _session().run_rollouts([{"id": 1}])
 
 
-def test_checkpoint_precedes_progress_and_failure_is_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = _session(rollout_chunk_size=1)
+def _single_slot_session(**settings):
+    return _session(rollout_chunk_size=1, rollout_max_attempts=1, rollout_admission_window_s=160, **settings)
+
+
+@pytest.mark.parametrize("delivery", ["possibly_delivered", "delivered", None, "not_sent"])
+def test_slot_reuse_requires_confirmed_completion_or_not_sent(monkeypatch, delivery):
+    session = _single_slot_session(rollout_max_in_flight=1)
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        record = {"delivery": delivery} if delivery else {}
+        return [{"_ng_failure_class": "transport", "_ng_failure_record": record, "capture": "private"}]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    examples = [{"id": 0}, {"id": 1}]
+    if delivery == "not_sent":
+        assert len(session.run_rollouts(examples)) == 2
+        assert seen == [0, 1]
+    else:
+        with pytest.raises(RolloutTransportError, match="1 queued.*uncertain"):
+            session.run_rollouts(examples)
+        assert seen == [0]
+
+
+def test_rollout_slots_refill_one_at_a_time_and_retire_after_lost_reply(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=3)
+    overlap = threading.Barrier(3, timeout=5)
+    fourth = threading.Event()
+    completed = []
+
+    def post(chunk):
+        index = chunk[0]["id"]
+        if index < 3:
+            overlap.wait()
+        if index == 0:
+            raise RolloutTransportError("reply lost", retryable=True, origin="proxy")
+        if index == 1:
+            assert fourth.wait(5)
+        if index == 3:
+            fourth.set()
+        return [{"id": index, "_nhx_collector_record": {"reward": 1}}]
+
+    async def report(rows):
+        completed.extend(row["id"] for row in rows)
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    with pytest.raises(RolloutTransportError, match="reply lost"):
+        run_coro_sync(session.arun_rollouts([{"id": i} for i in range(5)], on_results=report))
+    assert sorted(completed) == [1, 2, 3, 4]
+
+
+def test_rollout_slots_recheck_time_before_each_admission(monkeypatch):
+    session = _single_slot_session(rollout_max_in_flight=1)
+    now = [0]
+    seen = []
+
+    def post(chunk):
+        seen.append(chunk[0]["id"])
+        now[0] += 161
+        return [{"reward": 1, "_nhx_collector_record": {"reward": 1}}]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    monkeypatch.setattr(session, "_clock", lambda: now[0])
+    with pytest.raises(RolloutTransportError, match="1 queued.*time"):
+        session.run_rollouts([{"id": 0}, {"id": 1}])
+    assert seen == [0]
+
+
+@pytest.mark.parametrize("window", [None, 160])
+def test_checkpoint_precedes_progress_and_failure_is_fatal(monkeypatch: pytest.MonkeyPatch, window: int | None) -> None:
+    session = _session(rollout_chunk_size=1, rollout_max_attempts=1, rollout_admission_window_s=window)
     events = []
     monkeypatch.setattr(session, "_post_chunk", lambda rows: [{"id": rows[0]["id"]}])
 

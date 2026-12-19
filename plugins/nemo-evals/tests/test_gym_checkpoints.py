@@ -190,3 +190,38 @@ async def test_duplicate_launch_failure_is_durable(tmp_path):
     assert json.loads(store.files[f"validation-failed-{POD}"])["cause"] == "duplicate launch"
     with pytest.raises(ValueError, match="validation"):
         store.read()
+
+
+@pytest.mark.parametrize("size,slots", [(4, 3), (113, 8)])
+async def test_refill_across_checkpoint_projection(tmp_path, monkeypatch, size, slots):
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.orchestrator import SandboxedGymSession
+
+    store = Store(tmp_path, size)
+    cfg = SandboxedGymServeConfig.model_validate(
+        dict(
+            job_id="job",
+            sandbox=dict(
+                image="runtime:dev",
+                network_policy={"egress_allow": []},
+                environment_pvc_claim="env",
+                workspace_pvc_claim="work",
+                rollout_chunk_size=1,
+                rollout_max_attempts=1,
+                rollout_max_in_flight=slots,
+                rollout_admission_window_s=160,
+            ),
+        )
+    )
+    session = SandboxedGymSession(cfg=cfg, broker_server=Mock(), broker=Mock(), host_provider=Mock(), host=Mock())
+
+    def post(chunk):
+        record = row(chunk[0]["_ng_task_index"])
+        record["_nhx_collector_record"]["reward"] = record["reward"]
+        return [record]
+
+    monkeypatch.setattr(session, "_post_chunk", post)
+    results = await session.arun_rollouts([row(i) for i in range(size)], checkpoint=store.writer())
+    assert len(store.files) == len(results) == size
+    assert all("_nhx_collector_record" not in item for item in results)
+    assert set(store.read().rows) == set(range(size))

@@ -2002,6 +2002,64 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
 
 
+def test_gym_profile_limits_survive_serialization_and_reach_both_backends():
+    from sandboxed_gym import SandboxedGymServeConfig
+
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    restored = SandboxPlan.model_validate_json(plan.serialized())
+    payload = serve_config(target(), restored, job_id="job-7", sandbox_id="job-7")
+    serve = SandboxedGymServeConfig.model_validate(payload)
+    assert serve.sandbox.ttl_s == 10440
+    broker = serve.broker_config()
+    assert broker.max_ttl_s == 9000
+    assert broker.max_exec_timeout_s == 5490
+    assert broker.max_request_bytes == 42000000
+    assert broker.reject_excess_timeouts and broker.derive_resource_limits
+    assert serve.sandbox.max_request_bytes == 42000000
+    connection = {"protocol": "http", "use_server_proxy": True}
+    assert serve.sandbox.host_provider_options["connection"] == connection
+    assert broker.backend_options["connection"] == connection
+    other = resolve_sandbox_plan(config, target(), profile="ordinary", sandbox_server_protocol="http")
+    assert other is not None
+    assert '"limits"' not in other.serialized()
+    assert other.host_provider_options == {"connection": {"protocol": "http"}}
+    assert "max_ttl_s" not in serve_config(target(), other, job_id="job-7", sandbox_id="job-7")["episode_broker"]
+
+
+def test_bounded_profile_can_only_narrow_deployment_egress():
+    limits = dict(host_ttl_s=10440, episode_ttl_s=9000, max_exec_timeout_s=5490, max_request_bytes=42000000)
+    config = capable_config(sandboxed_gym_limits={"long": dict(limits, egress_allow=["extra.test:443"])})
+    with pytest.raises(SandboxUnavailableError, match="widen"):
+        resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    config = capable_config(
+        sandbox_egress_allow=["extra.test:443"], sandboxed_gym_limits={"long": dict(limits, egress_allow=[])}
+    )
+    plan = resolve_sandbox_plan(config, target(), profile="long", sandbox_server_protocol="https")
+    assert plan and plan.egress_allow == ()
+
+
+def test_long_profile_admission_uses_collection_deadline_and_one_attempt():
+    limits = dict(
+        host_ttl_s=10440,
+        episode_ttl_s=9000,
+        max_exec_timeout_s=5490,
+        max_request_bytes=42000000,
+        min_dispatch_budget_s=8840,
+    )
+    config = capable_config(sandboxed_gym_limits={"long": limits})
+    job = target(concurrency=3, collection_timeout_s=9000)
+    plan = resolve_sandbox_plan(config, job, profile="long", sandbox_server_protocol="http")
+    assert plan is not None
+    payload = serve_config(job, plan, job_id="job-7", sandbox_id="job-7")
+    assert payload["sandbox"]["rollout_admission_window_s"] == 160
+    assert payload["sandbox"]["rollout_max_attempts"] == 1
+    with pytest.raises(SandboxUnavailableError, match="8840.*8839"):
+        resolve_sandbox_plan(config, target(collection_timeout_s=8839), profile="long", sandbox_server_protocol="http")
+
+
 def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:
     config = capable_config(sandboxed_gym_checkpoint_profiles=["durable"])
     plain = resolve_sandbox_plan(config, target(), profile="other")
