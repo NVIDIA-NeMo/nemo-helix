@@ -175,7 +175,10 @@ describe('Model Catalog Fine-tunable tab', () => {
           searchParams.get('workspaces') !== `ws1,${DEFAULT_WORKSPACE}` ||
           searchParams.get('distinct_on') !== 'name'
         ) {
-          return HttpResponse.json({ detail: 'expected default, distinct on name' }, { status: 400 });
+          return HttpResponse.json(
+            { detail: 'expected default, distinct on name' },
+            { status: 400 }
+          );
         }
         const fineTunableOnly = searchParams.get('filter[fileset]') === 'true';
         const workspaceModels = fineTunableOnly ? [] : [workspaceModel, shadowingModel];
