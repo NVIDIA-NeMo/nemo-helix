@@ -11,7 +11,7 @@
  */
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
-import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import { getBaseModelsChangedQueryKey } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
 import {
   ROW_ACTIONS_COLUMN_SIZE,
@@ -118,7 +118,7 @@ export const InferenceProvidersDataView: FC<InferenceProvidersDataViewProps> = (
           queryKey: getModelsListModelsQueryKey(workspace),
         });
         queryClient.invalidateQueries({
-          queryKey: getBaseModelsQueryKeyPrefix(workspace),
+          queryKey: getBaseModelsChangedQueryKey(workspace),
         });
       },
     },

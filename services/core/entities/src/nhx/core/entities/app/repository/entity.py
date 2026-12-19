@@ -4,7 +4,8 @@
 """Repository interface for Entity operations."""
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from collections.abc import Sequence
+from typing import Any, Dict, List, Literal, Optional
 
 from nhx.common.api.filter import FilterOperation
 from nhx.core.entities.entities import Entity
@@ -90,6 +91,8 @@ class EntityRepositoryInterface(ABC):
         sort: Optional[str] = None,
         filter_op: Optional[FilterOperation] = None,
         relationship_child_workspaces: Optional[set[str]] = None,
+        workspaces: Sequence[str] | None = None,
+        distinct_on: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[List[Entity], int]:
         """List entities with optional filtering.
@@ -104,6 +107,8 @@ class EntityRepositoryInterface(ABC):
             relationship_child_workspaces: If set, relationship/EXISTS filters only consider
                 child entities in these workspaces. If None, child workspace is not restricted
                 (full access / same as parent scope when auth is off).
+            workspaces: With workspace "-", only list entities in these workspaces
+            distinct_on: Keep one entity per name, from the earliest of ``workspaces`` that has it
             session: Optional database session
 
         Returns:
@@ -120,6 +125,8 @@ class EntityRepositoryInterface(ABC):
         group_by: str,
         filter_op: FilterOperation | None = None,
         relationship_child_workspaces: set[str] | None = None,
+        workspaces: Sequence[str] | None = None,
+        distinct_on: Literal["name"] | None = None,
         session: AsyncSession | None = None,
     ) -> dict[str, int]:
         """Count filtered entities grouped by a direct string data field."""

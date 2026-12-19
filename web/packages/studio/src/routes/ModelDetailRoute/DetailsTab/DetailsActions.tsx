@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
+import { getBaseModelsChangedQueryKey } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
@@ -39,7 +39,7 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
         queryClient.invalidateQueries({
           queryKey: getModelsListModelsQueryKey(model.workspace, {}),
         }),
-        queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(model.workspace) }),
+        queryClient.invalidateQueries({ queryKey: getBaseModelsChangedQueryKey(model.workspace) }),
       ]);
       navigate(getWorkspaceBaseModelsRoute(workspace), { replace: true });
       return true;
