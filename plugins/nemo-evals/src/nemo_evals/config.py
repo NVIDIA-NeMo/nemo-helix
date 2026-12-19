@@ -530,6 +530,11 @@ class EvaluatorConfig(NemoConfig):
         "These overrides select execution mode only and do not bypass sandbox capability, credential "
         "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
+    sandboxed_gym_checkpoint_profiles: tuple[str, ...] = Field(
+        default=(),
+        description="Sandboxed Gym profiles that save each rollout as a private job result. "
+        "Requires a Kubernetes task UID, a single repeat and one example per request.",
+    )
     gym_job_executor_profile: str = Field(
         default="default",
         min_length=1,

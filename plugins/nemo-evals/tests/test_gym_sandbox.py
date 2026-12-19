@@ -2002,6 +2002,79 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
 
 
+def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:
+    config = capable_config(sandboxed_gym_checkpoint_profiles=["durable"])
+    plain = resolve_sandbox_plan(config, target(), profile="other")
+    assert plain and "checkpoint_rollouts" not in plain.serialized()
+    plan = resolve_sandbox_plan(config, target(num_repeats=1), profile="durable")
+    assert plan and SandboxPlan.model_validate_json(plan.serialized()).checkpoint_rollouts
+    with pytest.raises(SandboxUnavailableError, match="num_repeats"):
+        resolve_sandbox_plan(config, target(num_repeats=2), profile="durable")
+
+
+async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, armed, reaps
+) -> None:
+    import json
+    from unittest.mock import Mock
+
+    import sandboxed_gym
+    from nemo_helix_plugin.job_context import JobContext, StoragePaths
+    from nemo_helix_plugin.job_results import HelixJobResults
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+
+    dataset = tmp_path / "tasks.jsonl"
+    dataset.write_text(json.dumps({"responses_create_params": {"input": "prompt"}}) + "\n")
+    tasks = discover_gym_tasks(dataset, metrics=[GymRewardMetric()])
+    saved = {}
+    pod = "00000000-0000-4000-8000-000000000002"
+    monkeypatch.setenv("NEMO_JOB_TASK", pod)
+    sink = Mock(spec=HelixJobResults)
+    sink.save_once.side_effect = lambda name, path: saved.update({name: json.loads(path.read_bytes())})
+    ctx = JobContext(
+        workspace="ws",
+        job_id="job",
+        job_uid="uid",
+        attempt_id="attempt",
+        storage=StoragePaths(ephemeral=tmp_path, persistent=tmp_path),
+        results=sink,
+    )
+
+    class Session:
+        def descriptor(self):
+            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+
+        def shutdown(self):
+            pass
+
+        async def arun_rollouts(self, examples, *, checkpoint):
+            identity = {"_ng_task_index": 0, "_ng_rollout_index": 0, "_ng_rollout_id": "rollout"}
+            rows = [{**identity, "reward": 1.0, "response": "answer", "_nhx_collector_record": identity}]
+            await checkpoint(examples, rows)
+            assert saved[f"checkpoint-0-{pod}"]["row"]["_nhx_collector_record"] == identity
+            return rows
+
+    class Orchestrator:
+        def start(self, config):
+            return Session()
+
+    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    runner = SessionBackedGymRunner(
+        target=target(),
+        plan=capable_plan(sandboxed_gym_checkpoint_profiles=("default",)),
+        job_id=ctx.job_id,
+        job_uid=ctx.job_uid,
+        checkpoint_context=ctx,
+    )
+    result = await AgentEvaluator().run(
+        tasks=tasks, target=runner, config=AgentEvalRunConfig(run_id="original", work_dir=tmp_path / "run")
+    )
+    assert saved[f"checkpoint-0-{pod}"]["run_id"] == "original"
+    assert result.trials[0].metadata["reward"] == 1.0
+
+
 def test_named_codex_keeps_policy_and_literal_metadata_keys():
     agent = {
         "model_server": {"type": "responses_api_models", "name": "policy_model"},
