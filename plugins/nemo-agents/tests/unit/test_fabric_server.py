@@ -1373,6 +1373,91 @@ async def test_idle_cleanup_runs_periodically_until_shutdown() -> None:
     assert cleanup_calls == [30.0]
 
 
+def _sse_events(lines: list[str]) -> list[tuple[str, dict[str, object]]]:
+    ids = [line.removeprefix("id: ") for line in lines if line.startswith("id: ")]
+    assert ids == [str(index) for index in range(1, len(ids) + 1)]
+    return [
+        (line.removeprefix("event: "), json.loads(data.removeprefix("data: ")))
+        for line, data in zip(lines, lines[1:], strict=False)
+        if line.startswith("event: ")
+    ]
+
+
+def test_session_run_sends_only_the_new_message_and_streams_session_events(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+    fabric_stream = _FakeFabricStream([{"data": {"choices": [{"delta": {"content": "hi"}}]}}])
+
+    async def resolve_session(session_id: str) -> Any:
+        return SimpleNamespace(session_id=session_id, runtime=object())
+
+    def stream_session(session: Any, request: Any) -> _FakeStreamContext:
+        assert request.input == "and now?"
+        assert request.caller_context == {"session_id": SESSION_ID}
+        assert request.relay_session_root == SESSION_UUID
+        return _FakeStreamContext(fabric_stream)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "resolve_session", resolve_session)
+        monkeypatch.setattr(app.state.session_manager, "stream_session", stream_session)
+        with client.stream(
+            "POST", f"/v1/sessions/{SESSION_ID}/runs", json={"run_id": "run-1", "message": "and now?"}
+        ) as response:
+            lines = [line for line in response.iter_lines() if line]
+
+    assert response.status_code == 200
+    assert response.headers[SESSION_ID_HEADER] == SESSION_ID
+    events = _sse_events(lines)
+    assert [event for event, _ in events] == ["run.started", "text.start", "text.delta", "text.end", "run.finished"]
+    assert events[2][1]["delta"] == "hi"
+    assert fabric_stream.aclose_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_session_run_ends_with_run_error_and_closes_the_failed_stream() -> None:
+    fabric_stream = _FakeFabricStream(
+        result=FabricRuntimeResult(status="failed", error={"code": "timeout", "message": "too slow"})
+    )
+    stream_context = _FakeStreamContext(fabric_stream)
+
+    frames = [
+        frame
+        async for frame in server._iter_session_run(
+            stream_context, cast(FabricRuntimeStream, fabric_stream), run_id="run-1"
+        )
+    ]
+
+    assert frames[-1].startswith("id: 2\nevent: run.error\n")
+    assert '"code":"timeout"' in frames[-1]
+    assert fabric_stream.aclose_calls == 1
+    assert stream_context.exit_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(FabricSessionNotFoundError("gone"), 404), (FabricSessionStartError("down"), 503)]
+)
+def test_session_run_maps_session_resolution_errors(
+    tmp_path: Path,
+    mock_validate_agent_config: list[tuple[AgentConfig, Path]],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    status_code: int,
+) -> None:
+    app = create_fabric_serving_app(_write_agent_config(tmp_path))
+
+    async def resolve_session(session_id: str) -> Any:
+        raise error
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.session_manager, "resolve_session", resolve_session)
+        response = client.post(f"/v1/sessions/{SESSION_ID}/runs", json={"run_id": "run-1", "message": "hi"})
+
+    assert response.status_code == status_code
+
+
 def test_session_messages_serve_the_runtime_history_without_starting_a_runtime(
     tmp_path: Path,
     mock_validate_agent_config: list[tuple[AgentConfig, Path]],

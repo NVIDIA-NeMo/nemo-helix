@@ -1034,7 +1034,7 @@ async def test_stream_session_holds_lock_until_cleanup_finishes(
 
     monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
 
-    async def stream_first() -> server._StreamingChatCompletionIterator:
+    async def stream_first() -> server._FabricStreamIterator:
         context = manager.stream_session(session, FabricInvocationRequest(input="first"))
         stream = await context.__aenter__()
         iterator = server._iter_streaming_chat_completion(context, stream, completion_id="first", model="test-model")
