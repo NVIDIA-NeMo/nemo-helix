@@ -61,12 +61,13 @@ async def publish_conversation(intake: Any | None, workspace: str, payload: dict
 async def review_feedback(intake: Any, workspace: str, session_ids: set[str]) -> dict[str, str]:
     """A reviewer's latest Studio feedback, ``positive`` or ``negative``, per session in ``session_ids``.
 
-    Studio records a thumbs click as a ``feedback`` annotation. An Intake error propagates: exporting
-    without the reviews would ship conversations a reviewer rejected.
+    Studio records a thumbs click as a ``feedback`` annotation. One left on a single span in the trace
+    view isn't the conversation's review, so it's skipped. An Intake error propagates: exporting without
+    the reviews would ship conversations a reviewer rejected.
     """
     query = {"filter": {"kind": "feedback"}, "sort": "created_at"}
     feedback: dict[str, str] = {}
     async for annotation in await intake.list_annotations(workspace=workspace, query_params=query):
-        if annotation.session_id in session_ids:
+        if annotation.session_id in session_ids and not annotation.span_id:
             feedback[annotation.session_id] = str(annotation.value)
     return feedback

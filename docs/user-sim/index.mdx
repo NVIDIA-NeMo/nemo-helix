@@ -32,8 +32,8 @@ Your agent runs as itself: its own prompt, its own model and its own decisions. 
 
 ## Setup
 
-- Follow [Setup](/documentation/get-started) to install the platform and start local services.
-- Register the agent you want to test. It must use the `nemo-agents-spec-v1` config format. A bare model reachable through the Inference Gateway works too.
+- Follow [Setup](/documentation/get-started) to install the platform and start local services. UserSim is opt-in: `nemo-helix[all]` and the shipped images don't include it, so use **Install from source** on that page. `make bootstrap` installs the plugin and builds its Studio pages.
+- Register the agent you want to test. It must use the `nemo-agents-spec-v1` config format and run on the Deep Agents harness. A bare model reachable through the Inference Gateway works too.
 - Install persona data for each locale you test, on the machine where jobs run:
 
 ```bash

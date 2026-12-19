@@ -126,6 +126,12 @@ export const RunDetailRoute = () => {
     [summary.data, scores.data]
   );
   const dataViewState = useStudioDataViewState();
+  // The table is in manual mode, so it shows the rows it's given: hand it one page.
+  const { pageIndex, pageSize } = dataViewState.pagination.state;
+  const page = useMemo(
+    () => rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize),
+    [rows, pageIndex, pageSize]
+  );
   const [exporting, setExporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
@@ -286,7 +292,14 @@ export const RunDetailRoute = () => {
               // A conversation still running has nothing to rerun yet.
               const done = selectedRows.filter((row) => row.status !== 'running');
               if (!run || !done.length) return null;
-              const { target, probes: runProbes, locale, max_turns, scenarios } = run.spec;
+              const {
+                target,
+                probes: runProbes,
+                locale,
+                max_turns,
+                scenarios,
+                publish_to_intake,
+              } = run.spec;
               const spec: SimulateRequest = {
                 target,
                 probes: runProbes,
@@ -294,6 +307,8 @@ export const RunDetailRoute = () => {
                 users: done.length,
                 ...(max_turns ? { max_turns } : {}),
                 ...(scenarios ? { scenarios } : {}),
+                // A run that kept its conversations out of Intake stays out when it's rerun.
+                ...(publish_to_intake === false ? { publish_to_intake: false } : {}),
                 rerun: { job, conversations: done.map((row) => row.trajectory_id) },
               };
               return (
@@ -317,7 +332,7 @@ export const RunDetailRoute = () => {
             }}
             attributes={{
               DataViewRoot: {
-                data: rows,
+                data: page,
                 totalCount: rows.length,
                 reactTableOptions: { getRowId: (row) => row.trajectory_id },
               },
@@ -345,7 +360,7 @@ export const RunDetailRoute = () => {
           }
         />
       )}
-      <ExportDialog jobs={[job]} open={exporting} onClose={() => setExporting(false)} />
+      <ExportDialog key={job} jobs={[job]} open={exporting} onClose={() => setExporting(false)} />
       <DeleteConfirmationModal
         open={deleting}
         onClose={() => setDeleting(false)}

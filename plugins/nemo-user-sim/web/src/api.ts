@@ -274,7 +274,10 @@ export const usePersonaPreview = () => {
 const annotationsPath = (workspace: string) =>
   `/apis/intake/v2/workspaces/${encodeURIComponent(workspace)}/annotations`;
 
-/** A reviewer's latest thumbs on a conversation's Intake session: 'positive', 'negative' or null. */
+/**
+ * A reviewer's latest thumbs on a conversation's Intake session: 'positive', 'negative' or null. Thumbs
+ * left on one span in the trace view aren't the conversation's review, so they're skipped.
+ */
 export const useFeedback = (sessionId: string | null) => {
   const { workspaceId } = useHost();
   const request = useRequest();
@@ -284,10 +287,10 @@ export const useFeedback = (sessionId: string | null) => {
       const filter = encodeURIComponent(
         JSON.stringify({ session_id: sessionId, kind: 'feedback' })
       );
-      const page = await request<{ data: { value: string }[] }>(
-        `${annotationsPath(workspaceId)}?filter=${filter}&sort=-created_at&page_size=1`
+      const page = await request<{ data: { value: string; span_id?: string }[] }>(
+        `${annotationsPath(workspaceId)}?filter=${filter}&sort=-created_at&page_size=100`
       );
-      return page.data[0]?.value ?? null;
+      return page.data.find((row) => !row.span_id)?.value ?? null;
     },
     enabled: !!sessionId,
   });
@@ -296,7 +299,8 @@ export const useFeedback = (sessionId: string | null) => {
 /**
  * Record a thumbs or a note on a conversation's Intake session, as Studio's trace view does. Intake adds
  * a row per call, so a new thumbs replaces the session's earlier ones. The new one is saved first: a
- * failed cleanup leaves an extra row, never a conversation without its review.
+ * failed cleanup leaves an extra row, never a conversation without its review. The shown review is
+ * read again either way, since the new one is already saved when a cleanup fails.
  */
 export const useAnnotate = () => {
   const { workspaceId } = useHost();
@@ -328,7 +332,7 @@ export const useAnnotate = () => {
       );
       return created;
     },
-    onSuccess: (_, annotation) =>
+    onSettled: (_, __, annotation) =>
       queryClient.invalidateQueries({
         queryKey: ['user-sim', workspaceId, 'feedback', annotation.session_id],
       }),

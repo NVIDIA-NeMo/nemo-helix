@@ -30,7 +30,7 @@ async def test_a_reviewers_latest_feedback_on_a_session_wins():
 
             async def annotations():
                 for session_id, value in [("a", "negative"), ("b", "positive"), ("a", "positive"), ("z", "negative")]:
-                    yield SimpleNamespace(session_id=session_id, value=value)
+                    yield SimpleNamespace(session_id=session_id, value=value, span_id=None)
 
             return annotations()
 
@@ -51,6 +51,19 @@ def test_training_record_keeps_dialogue_and_drops_reasoning():
         {"role": "assistant", "content": "Done."},
     ]
     assert record["metadata"]["trajectory_id"] == "a"
+
+
+async def test_feedback_on_one_span_is_not_the_conversations_review():
+    class Intake:
+        async def list_annotations(self, *, workspace, query_params):
+            async def annotations():
+                yield SimpleNamespace(session_id="a", value="negative", span_id=None)
+                yield SimpleNamespace(session_id="a", value="positive", span_id="span-1")
+                yield SimpleNamespace(session_id="b", value="positive", span_id="span-2")
+
+            return annotations()
+
+    assert await review_feedback(Intake(), "default", {"a", "b"}) == {"a": "negative"}
 
 
 async def test_export_fails_rather_than_ignore_reviews_it_cant_read():

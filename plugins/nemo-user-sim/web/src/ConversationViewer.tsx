@@ -268,6 +268,7 @@ export const ConversationViewer = ({
               <Button
                 kind={feedback.data === 'positive' ? 'primary' : 'secondary'}
                 size="small"
+                disabled={annotate.isPending}
                 onClick={() =>
                   save(
                     { session_id: row.trajectory_id, kind: 'feedback', value: 'positive' },
@@ -280,6 +281,7 @@ export const ConversationViewer = ({
               <Button
                 kind={feedback.data === 'negative' ? 'primary' : 'secondary'}
                 size="small"
+                disabled={annotate.isPending}
                 onClick={() =>
                   save(
                     { session_id: row.trajectory_id, kind: 'feedback', value: 'negative' },

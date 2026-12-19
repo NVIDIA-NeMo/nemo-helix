@@ -166,6 +166,8 @@ const NewRunForm = ({ from }: { from?: { job: string; spec: SimulateRequest } })
     locale: locale.trim(),
     max_turns: turns,
     ...(scenarios ? { scenarios } : {}),
+    // Running a run again keeps its Intake opt-out.
+    ...(from?.spec.publish_to_intake === false ? { publish_to_intake: false } : {}),
   };
   const ready = !!target && probes.length > 0 && Number(users) >= 1 && Number(users) <= 2000;
 

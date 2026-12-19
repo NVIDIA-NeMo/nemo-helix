@@ -44,6 +44,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nemo_user_sim_plugin"]
+# The Studio bundle is built, not committed, so git ignores it. Without this the wheel leaves it out.
+artifacts = ["src/nemo_user_sim_plugin/web/dist"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

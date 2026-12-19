@@ -54,6 +54,8 @@ export interface SimulateRequest {
   /** Fileset of custom scenarios or topics, as `nemo user-sim run --scenarios` uploads. */
   scenarios?: string | null;
   seed?: number;
+  /** False keeps the run's conversations out of Intake. Only the CLI sets it; Studio carries it over. */
+  publish_to_intake?: boolean;
   preview?: string;
   exclude_personas?: string[];
   /** Run these conversations of an earlier run again, with the same personas and topics. */
