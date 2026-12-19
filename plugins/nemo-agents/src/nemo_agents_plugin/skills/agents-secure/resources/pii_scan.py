@@ -71,6 +71,7 @@ class PatternSpec:
     regex: re.Pattern[str]
     guard: Callable[[str, re.Match[str]], bool] | None = None
     mask: Callable[[str], str] = _mask_middle
+    extend_end: Callable[[str, int], int] | None = None
 
 
 def _mask_email(value: str) -> str:
@@ -156,10 +157,35 @@ def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-_PEM_NL = r"(?:\r\n|\r|\n|\\r\\n|\\r|\\n)"
-_PEM_BODY = r"(?:[A-Za-z0-9+/=]|\\/)(?:[A-Za-z0-9+/= \t]|\\/)*"
-_PEM_LINE = rf"(?:{_PEM_NL}+[ \t]*(?:(?:Proc-Type|DEK-Info):[^\r\n\\\"]*|{_PEM_BODY}))"
-_PEM_END = rf"(?:{_PEM_NL}+[ \t]*-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----)"
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
+_PEM_MAX_BODY_CHARS = 16_384
+# Linear-time token scanner for truncated PEM blocks (disjoint alternatives, no nested quantifiers).
+_PEM_TOKEN_RE = re.compile(
+    r"(?:Proc-Type|DEK-Info):[^\r\n\"\\]*"
+    r"|[A-Za-z0-9+/=]+"
+    r"|\s+"
+    r"|\\(?:[nrtfb/]|u[0-9a-fA-F]{4})"
+)
+
+
+def _extend_private_key_end(text: str, header_end: int) -> int:
+    """Extend a PEM private-key match across its body in O(n) time (ReDoS-proof)."""
+    limit = min(len(text), header_end + _PEM_MAX_BODY_CHARS)
+    end_match = _PEM_END_RE.search(text, header_end, limit)
+    if end_match is not None:
+        between = text[header_end : end_match.start()]
+        if '"' not in between and _PEM_BEGIN_RE.search(between) is None:
+            return end_match.end()
+
+    pos = header_end
+    while pos < limit:
+        token = _PEM_TOKEN_RE.match(text, pos, limit)
+        if token is None:
+            break
+        pos = token.end()
+    return pos
+
 
 PATTERNS: tuple[PatternSpec, ...] = (
     # ---- PII -------------------------------------------------------------
@@ -256,13 +282,9 @@ PATTERNS: tuple[PatternSpec, ...] = (
     ),
     PatternSpec(
         name="private_key_block",
-        # The header plus optional PEM metadata headers, base64 body (raw, indented,
-        # or JSON-escaped newlines/slashes), and optional END footer.
-        regex=re.compile(
-            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"
-            rf"(?:[ \t]*{_PEM_BODY})?[ \t]*" + _PEM_LINE + r"*" + _PEM_END + r"?"
-        ),
+        regex=_PEM_BEGIN_RE,
         mask=_mask_key_body,
+        extend_end=_extend_private_key_end,
     ),
 )
 
@@ -302,8 +324,8 @@ class _MaskedSpans:
     merged: list[bool]
 
     @classmethod
-    def build(cls, candidates: list[tuple[PatternSpec, re.Match[str]]]) -> _MaskedSpans:
-        spans = sorted((m.start(), -m.end(), spec.mask(m.group(0))) for spec, m in candidates)
+    def build(cls, text: str, candidates: list[tuple[PatternSpec, int, int]]) -> _MaskedSpans:
+        spans = sorted((start, -end, spec.mask(text[start:end])) for spec, start, end in candidates)
         starts: list[int] = []
         ends: list[int] = []
         masks: list[str] = []
@@ -375,7 +397,7 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
                 hi = mid - 1
         return lo + 1, offset - line_starts[lo] + 1
 
-    candidates: list[tuple[PatternSpec, re.Match[str]]] = []
+    candidates: list[tuple[PatternSpec, int, int]] = []
     for spec in PATTERNS:
         for match in spec.regex.finditer(text):
             start, end = match.span()
@@ -385,13 +407,14 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
             local_match = spec.regex.match(context, start - ctx_start)
             if spec.guard and local_match and not spec.guard(context, local_match):
                 continue
-            candidates.append((spec, match))
+            if spec.extend_end is not None:
+                end = spec.extend_end(text, end)
+            candidates.append((spec, start, end))
 
-    masked = _MaskedSpans.build(candidates)
-    for spec, match in candidates:
-        start, end = match.span()
+    masked = _MaskedSpans.build(text, candidates)
+    for spec, start, end in candidates:
         line, column = locate(start)
-        value = match.group(0)
+        value = text[start:end]
         key = (spec.name, value, source, line)
         if key in seen:
             continue

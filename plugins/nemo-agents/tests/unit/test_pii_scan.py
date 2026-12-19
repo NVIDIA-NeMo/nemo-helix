@@ -169,6 +169,32 @@ def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixtur
             "-----END RSA PRIVATE KEY-----\n",
             "MIIEpAIBAAKCAQEA7s1k",
         ),
+        (
+            json.dumps(
+                {
+                    "key": (
+                        "-----BEGIN RSA PRIVATE KEY-----\n"
+                        "\tMC4C\tMIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y\n"
+                        "-----END RSA PRIVATE KEY-----"
+                    )
+                }
+            )
+            + "\n",
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
+        (
+            json.dumps(
+                {
+                    "key": (
+                        "-----BEGIN RSA PRIVATE KEY-----\n"
+                        "  Proc-Type: 4,ENCRYPTED\n"
+                        "MC4C\tMIIEpAIBAAKCAQEA7s1kQmV9dYxNq4wFZ0pLbT3hR8uCvJeXnA2gOiKd5WfPzS6y"
+                    )
+                }
+            )
+            + "\n",
+            "MIIEpAIBAAKCAQEA7s1k",
+        ),
     ],
     ids=[
         "indented-pem",
@@ -179,6 +205,8 @@ def test_private_key_body_is_masked(tmp_path: Path, capsys: pytest.CaptureFixtur
         "cr-only-raw",
         "cr-only-escaped",
         "intra-line-whitespace",
+        "json-escaped-tabs",
+        "truncated-pem-with-escaped-tabs",
     ],
 )
 def test_private_key_variants_are_masked(
@@ -188,6 +216,12 @@ def test_private_key_variants_are_masked(
 
     assert json.loads(report)["counts_by_type"] == {"private_key_block": 1}
     assert leaked_fragment not in report
+
+
+def test_private_key_repeated_newlines_do_not_backtrack(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    payload = "-----BEGIN RSA PRIVATE KEY-----" + (r"\r\n" * 100) + "!\n"
+    report = _scan_report(tmp_path, payload, capsys)
+    assert json.loads(report)["counts_by_type"] == {"private_key_block": 1}
 
 
 def test_large_private_key_preview_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
