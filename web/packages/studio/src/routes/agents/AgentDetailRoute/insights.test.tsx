@@ -46,7 +46,7 @@ describe('AgentDetailRoute insights tab', () => {
     await checkActiveTab('Insights');
     expect(await screen.findByText('Enabled')).toBeInTheDocument();
     expect(screen.getAllByText(mockAnalysisConfig.default_model)).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Insights settings' })).toBeInTheDocument();
   });
 
   it('opens on the insights tab from a ?tab=insights link', async () => {
@@ -59,7 +59,7 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
   let latest: ExecuteJob | undefined;
   let findings: InsightListItem[];
 
-  const runButton = () => screen.findByRole('button', { name: 'Run analysis now' });
+  const runButton = () => screen.findByRole('button', { name: 'Get Insights' });
   // The header's deployment picker carries its own status badge, so run statuses are read off the tab.
   const tabPanel = () => within(screen.getByRole('tabpanel'));
   const nextPoll = (ms = JOB_POLLING_INTERVAL_MS) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -88,7 +88,7 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
     vi.useRealTimers();
   });
 
-  it('shows the queued run and disables Run analysis now once a run is started', async () => {
+  it('shows the queued run and disables Get Insights once a run is started', async () => {
     const user = userEvent.setup();
     server.use(
       analysisJobCreateHandler((_body, job) => {
@@ -98,7 +98,9 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
     renderDetail('?tab=insights');
 
     await user.click(await runButton());
-    await user.click(await screen.findByRole('button', { name: 'Run insight analysis' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Get Insights' })
+    );
 
     expect(await tabPanel().findByText('Queued')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -138,7 +140,7 @@ describe('AgentDetailRoute insights tab latest analysis run', () => {
     expect(screen.getByRole('button', { name: 'View job' })).toBeInTheDocument();
   });
 
-  it('reports a failed run and re-enables Run analysis now', async () => {
+  it('reports a failed run and re-enables Get Insights', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     latest = mockAnalysisJob('react-agent', 'active');
     renderDetail('?tab=insights');

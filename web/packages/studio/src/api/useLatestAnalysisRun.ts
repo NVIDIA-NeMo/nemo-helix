@@ -85,15 +85,17 @@ const completionMessage = (added = 0) =>
     ? `Analysis complete: ${added} new ${added === 1 ? 'finding' : 'findings'}.`
     : 'Analysis complete.';
 
-/** The agent's most recent analysis run, polled while in flight; toasts when a watched run ends. */
-export const useLatestAnalysisRun = (
+interface LatestAnalysisRunState {
+  latestRun?: LatestAnalysisRun;
+  isActive: boolean;
+  blocksNewRun: boolean;
+}
+
+/** The agent's most recent analysis run, polled while in flight. */
+export const useLatestAnalysisRunStatus = (
   workspace: string,
   agent: string | undefined
-): { latestRun?: LatestAnalysisRun; isActive: boolean; blocksNewRun: boolean } => {
-  const queryClient = useQueryClient();
-  const toast = useToast();
-  const watchedName = useRef<string | null>(null);
-
+): LatestAnalysisRunState => {
   const { data: page } = useAgentsListExecuteJobs(workspace, latestAnalysisRunParams(agent ?? ''), {
     query: {
       enabled: !!agent,
@@ -105,6 +107,28 @@ export const useLatestAnalysisRun = (
   const status = analysisJobStatus(job);
   const isActive = isInFlight(status);
   const requestedAt = job?.created_at;
+  const latestRun: LatestAnalysisRun | undefined =
+    name && requestedAt ? { name, requestedAt, status } : undefined;
+
+  return { latestRun, isActive, blocksNewRun: isActive };
+};
+
+/**
+ * {@link useLatestAnalysisRunStatus}, plus a toast when a watched run ends. Call it from one
+ * component per page, or each caller toasts.
+ */
+export const useLatestAnalysisRun = (
+  workspace: string,
+  agent: string | undefined
+): LatestAnalysisRunState => {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const watchedName = useRef<string | null>(null);
+  const state = useLatestAnalysisRunStatus(workspace, agent);
+  const { isActive } = state;
+  const name = state.latestRun?.name;
+  const status = state.latestRun?.status;
+  const requestedAt = state.latestRun?.requestedAt;
 
   useEffect(() => {
     if (!agent || !name || !status || !requestedAt) {
@@ -132,8 +156,5 @@ export const useLatestAnalysisRun = (
     }
   }, [agent, isActive, name, queryClient, requestedAt, status, toast, workspace]);
 
-  const latestRun: LatestAnalysisRun | undefined =
-    name && requestedAt ? { name, requestedAt, status } : undefined;
-
-  return { latestRun, isActive, blocksNewRun: isActive };
+  return state;
 };

@@ -120,13 +120,13 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
       open
       title={
         <Stack gap="1">
-          <Text kind="title/sm">Run insight analysis</Text>
+          <Text kind="title/sm">Get Insights</Text>
           <Text kind="body/regular/sm" className="text-secondary">
-            Choose which of <strong>{agent}</strong>&apos;s traces Compass reads for this run.
+            Analyze <strong>{agent}</strong>&apos;s traces to find recurring failure patterns.
           </Text>
         </Stack>
       }
-      submitButtonText="Run insight analysis"
+      submitButtonText="Get Insights"
       className="w-[90vw] max-w-[640px]"
       onSubmit={(event) => void handleSubmit(onSubmit)(event)}
       onClose={onClose}
