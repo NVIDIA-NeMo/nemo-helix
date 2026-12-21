@@ -91,7 +91,7 @@ from nhx_sandbox.core.backend import (
 )
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
-from nhx_sandbox.trusted_ca import TRUST_CA_SCRIPT, TrustedCaPaths
+from nhx_sandbox.trusted_ca import TRUST_CA_SCRIPT, TrustedCaPaths, certificates_only
 
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.host.mailbox import (
@@ -407,14 +407,17 @@ class SandboxBackendGymHostProvider:
         one environment value may be, and the bundles are built from it before the host starts, so the host never
         runs without them.
 
+        Only the file's certificates are uploaded, so a private key kept beside them stays out of the sandbox.
+
         Raises:
-            GymHostBootstrapFailed: The CA file couldn't be read, or the sandbox couldn't build the bundles.
+            GymHostBootstrapFailed: The CA file couldn't be read or holds no certificate, or the sandbox couldn't
+                build the bundles.
         """
         if self._trusted_ca_file is None:
             return {}
         try:
-            ca = self._trusted_ca_file.read_bytes()
-        except OSError as exc:
+            ca = certificates_only(self._trusted_ca_file.read_bytes())
+        except (OSError, ValueError) as exc:
             raise GymHostBootstrapFailed(
                 f"the CA this job trusts for the platform, {self._trusted_ca_file}, couldn't be read: {exc}"
             ) from exc

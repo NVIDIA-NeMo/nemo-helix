@@ -14,7 +14,30 @@ the bundle that variable named already, or the image's own, with the CA appended
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+#: The variables TLS libraries read for their roots, which :meth:`TrustedCaPaths.trusted_env` sets.
+TRUSTED_CA_ENV_NAMES = frozenset({"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"})
+
+_CERTIFICATE = re.compile(rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL)
+
+
+def certificates_only(pem: bytes) -> bytes:
+    """The certificates in ``pem``, without anything else the file holds.
+
+    A PEM file can carry a private key next to its certificates. The CA is copied into a sandbox that runs code the
+    platform doesn't control, and the bundles built from it are readable by every user there, so only the
+    certificates go.
+
+    Raises:
+        ValueError: ``pem`` holds no certificate.
+    """
+    certificates = _CERTIFICATE.findall(pem)
+    if not certificates:
+        raise ValueError("it holds no PEM certificate")
+    return b"\n".join(certificates) + b"\n"
+
 
 # Each variable keeps what it named already, a file or a directory of certificates, and adds the CA. Requests falls
 # back to CURL_CA_BUNDLE, as it does without REQUESTS_CA_BUNDLE. With no SSL_CERT_FILE the base is the first system
@@ -85,7 +108,10 @@ class TrustedCaPaths:
         }
 
     def trusted_env(self) -> dict[str, str]:
-        """The environment every later command gets once the CA is trusted, so each TLS library finds its bundle."""
+        """The environment every later command gets once the CA is trusted, so each TLS library finds its bundle.
+
+        Its names are :data:`TRUSTED_CA_ENV_NAMES`.
+        """
         return {
             "SSL_CERT_FILE": self.ca_bundle,
             "REQUESTS_CA_BUNDLE": self.requests_ca_bundle,

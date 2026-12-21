@@ -2022,6 +2022,35 @@ def test_a_sandbox_backend_host_trusts_the_ca_the_job_trusts_for_the_platform(
     assert payload["sandbox"]["host_provider_options"].get("trusted_ca_file") == expected
 
 
+@pytest.mark.parametrize("ca_set", [True, False])
+def test_a_target_cannot_replace_the_hosts_ca_bundles_when_the_platform_sets_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca_set: bool
+) -> None:
+    """The host applies the target's variables last, so they would drop the platform's CA; without one, they're kept."""
+    for name in ("NHX_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    if ca_set:
+        monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/etc/platform/ca.pem")
+    persistent = stage_manifest(tmp_path / "default" / "job-9" / "1" / "job-storage", NATIVE_V1_MANIFEST)
+
+    def build() -> dict[str, Any]:
+        return serve_config(
+            target(
+                environment=FilesetRef(root="default/custom-gym"), env_vars={"REQUESTS_CA_BUNDLE": "/opt/roots.pem"}
+            ),
+            backend_plan(),
+            job_id="job-9",
+            sandbox_id="uid-9",
+            persistent_storage_path=persistent,
+        )
+
+    if ca_set:
+        with pytest.raises(SandboxUnavailableError, match="REQUESTS_CA_BUNDLE"):
+            build()
+    else:
+        assert build()["host_env"]["REQUESTS_CA_BUNDLE"] == "/opt/roots.pem"
+
+
 def test_the_trusted_ca_reaches_the_sandbox_backend_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/etc/platform/ca.pem")
     persistent = stage_manifest(tmp_path / "default" / "job-9" / "1" / "job-storage", NATIVE_V1_MANIFEST)

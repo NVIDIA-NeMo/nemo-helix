@@ -52,6 +52,7 @@ from nhx_evals_sdk.agent_eval.progress import tell
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
+from nhx_sandbox.trusted_ca import TRUSTED_CA_ENV_NAMES
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
@@ -612,6 +613,12 @@ def serve_config(
         raise SandboxUnavailableError(
             f"`env_vars` sets {UV_OFFLINE_ENV_KEY}, but the deployment runs this wheels-v1 environment offline "
             "and owns that setting; remove it from the target"
+        )
+    if "trusted_ca_file" in host_provider_options and (claimed := sorted(TRUSTED_CA_ENV_NAMES & env.keys())):
+        # The host applies the job's variables last, so these would replace the bundles that hold the platform's CA.
+        raise SandboxUnavailableError(
+            f"the target sets {', '.join(claimed)}, but the platform sets the Gym host's CA bundles so it can reach "
+            "the platform over HTTPS; remove them from the target"
         )
     if ROUTE_FAILURES_TO_SIDECAR_ENV_KEY in env:
         raise SandboxUnavailableError(
