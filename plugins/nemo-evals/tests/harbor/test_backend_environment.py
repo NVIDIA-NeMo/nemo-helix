@@ -8,6 +8,7 @@ CA, and the agent channel. A task is refused when the backend can only apply its
 profile doesn't accept them.
 """
 
+import json
 import shlex
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -111,6 +112,32 @@ def test_a_separate_verifier_keeps_task_toml_s_resources(make):
         sandbox_resource_defaults={"cpus": 1, "memory_mb": 2048},
     )
     assert environment._resources().cpu == 1.0
+
+
+@pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")
+def test_the_agents_check_of_a_separate_verifier_sizes_it_as_a_verifier(make, tmp_path):
+    """The agent's environment builds the verifier's from the trial's config, so the run's overrides skip it here too."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "task.toml").write_text(
+        f'[environment]\ndocker_image = "{IMAGE}"\n\n[verifier.environment]\ndocker_image = "{IMAGE}"\ncpus = 1\n'
+    )
+    sizing = {"agent_resource_overrides": {"cpus": 4}, "sandbox_resource_defaults": {"cpus": 1, "memory_mb": 2048}}
+    kwargs = {"backend": "test-backend", "resolver_addresses": ["10.96.0.10"], **sizing}
+    environment = {
+        "import_path": "nemo_evals.harbor.backend_environment:AgentChannelBackendEnvironment",
+        "kwargs": kwargs,
+    }
+    agent = make(task=EnvironmentConfig(docker_image=IMAGE, cpus=2), **sizing)
+    agent.trial_paths.config_path.write_text(
+        json.dumps({"task": {"path": str(tmp_path)}, "trial_name": "trial-x", "environment": environment})
+    )
+
+    ((name, verifier),) = agent._separate_verifier_environments()
+
+    assert name == "verifier"
+    assert isinstance(verifier, AgentChannelBackendEnvironment)
+    assert (verifier._resources().cpu, verifier._resources().memory_mib) == (1.0, 2048)
+    assert agent._resources().cpu == 4.0
 
 
 @pytest.mark.allow_shared_patch("nhx_sandbox.backends.registry.entry_points")

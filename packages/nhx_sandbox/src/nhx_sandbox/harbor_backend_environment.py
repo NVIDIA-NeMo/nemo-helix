@@ -23,6 +23,11 @@ How a trial runs
     backend's reason, rather than partway through, where it could look like a score of 0. ``exec``,
     the file transfers and ``stop`` then map directly onto the backend's calls.
 
+    A task with a separate verifier gets that verifier's sandbox checked too, before the agent's is
+    created: Harbor only creates the verifier's after the agent has run, which can take hours, and a
+    refusal then would throw that run away. The verifier's environment is built from the trial's
+    config with the calls Harbor itself makes, so the two specs can't drift apart.
+
 Users
     Harbor runs some of its own steps as ``root``, such as making scripts executable. On a backend
     that never runs anything as root, those steps run as the sandbox's own user instead, with a
@@ -106,6 +111,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import ipaddress
 import json
 import logging
@@ -117,14 +123,14 @@ import stat
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, override
 
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities, EnvironmentResourceCapabilities
-from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy
+from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy, TaskConfig
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
 from nhx_sandbox.backends.registry import backend_names, create_backend
@@ -271,6 +277,27 @@ def _covered_by_volume(helper: HelperService, folder: str) -> bool:
     return any(
         not mount.read_only and PurePosixPath(folder).is_relative_to(mount.path) for mount in helper.volume_mounts
     )
+
+
+def _verifier_network_plan(
+    resolve: Callable[..., Any], *, task: TaskConfig, trial: Any, step: Any, mode: Any, env_config: EnvironmentConfig
+) -> Any:
+    """Harbor's network plan for a separate verifier, from ``resolve_trial_network_plan`` as the installed Harbor has it.
+
+    Called with keywords, because Harbor inserted a parameter in the middle of this function's positional ones.
+    """
+    kwargs: dict[str, Any] = {
+        "task_cfg": task,
+        "trial_agent_cfg": trial.agent,
+        "trial_env_cfg": trial.environment,
+        "step_cfg": step,
+        "verifier_mode": mode,
+        "env_config": env_config,
+    }
+    # Harbor added the trial's verifier config to this call after 0.24.
+    if "trial_verifier_cfg" in inspect.signature(resolve).parameters:
+        kwargs["trial_verifier_cfg"] = trial.verifier
+    return resolve(**kwargs)
 
 
 def _output_tail(result: ExecResult | BackendExecResult) -> str:
@@ -763,26 +790,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
             self.logger.warning("SandboxBackendEnvironment ignores force_build; it runs prebuilt images only.")
 
         backend = await _shared_backend(self._backend_name, self._backend_options)
-        self._egress_note = None
-        if self._sandbox_expires_at is not None and not backend.capabilities.server_ttl:
-            # Otherwise a runner that dies, or a trial that keeps its sandbox, leaves it running past the deadline.
-            raise UnsupportedOperation(
-                f"This task can't run on the {self._backend_name} sandbox backend: the run must end by "
-                f"{self._sandbox_expires_at.isoformat()}, and the backend doesn't delete sandboxes when their "
-                "lifetime ends"
-            )
-        spec = await self._spec(backend, self._ttl_s())
-
-        # Asked before create, so a task the backend can't run leaves nothing behind to clean up.
-        needs = WorkloadNeeds(
-            lifetime_s=spec.ttl_s,
-            longest_command_s=SETUP_COMMAND_TIMEOUT_SEC,
-            multi_container=spec.services is not None,
-        )
-        if reasons := await backend.check(spec, needs):
-            raise UnsupportedOperation(
-                f"This task can't run on the {self._backend_name} sandbox backend: {'; '.join(reasons)}"
-            )
+        spec = await self._checked_spec(backend)
+        await self._check_separate_verifiers(backend)
 
         # Worked out again because ``check`` takes time, and a sandbox created late must still end by the run's expiry.
         spec = spec.model_copy(update={"ttl_s": self._ttl_s()})
@@ -795,6 +804,155 @@ class SandboxBackendEnvironment(BaseEnvironment):
         await self._create_log_dirs()
         await self._wait_for_main_readiness()
         await self._upload_environment_dir_after_start()
+
+    async def _checked_spec(self, backend: SandboxBackend) -> SandboxSpec:
+        """The sandbox this environment needs, once the backend has said it can run it.
+
+        Asked before create, so a task the backend can't run leaves nothing behind to clean up.
+
+        Raises:
+            UnsupportedOperation: The backend refuses the sandbox; the message has its reasons.
+        """
+        self._egress_note = None
+        if self._sandbox_expires_at is not None and not backend.capabilities.server_ttl:
+            # Otherwise a runner that dies, or a trial that keeps its sandbox, leaves it running past the deadline.
+            raise UnsupportedOperation(
+                f"This task can't run on the {self._backend_name} sandbox backend: the run must end by "
+                f"{self._sandbox_expires_at.isoformat()}, and the backend doesn't delete sandboxes when their "
+                "lifetime ends"
+            )
+        spec = await self._spec(backend, self._ttl_s())
+        needs = WorkloadNeeds(
+            lifetime_s=spec.ttl_s,
+            longest_command_s=SETUP_COMMAND_TIMEOUT_SEC,
+            multi_container=spec.services is not None,
+        )
+        if reasons := await backend.check(spec, needs):
+            raise UnsupportedOperation(
+                f"This task can't run on the {self._backend_name} sandbox backend: {'; '.join(reasons)}"
+            )
+        return spec
+
+    async def _check_separate_verifiers(self, backend: SandboxBackend) -> None:
+        """In the agent's environment, ask the backend about each separate verifier's sandbox before the agent runs.
+
+        Harbor creates a separate verifier's sandbox only after the agent's run, which can take hours of model calls
+        and sandbox time; a refusal then throws all of that away. Each verifier's spec comes from the environment
+        Harbor will build for it (see ``_separate_verifier_environments``), through the same ``_checked_spec``, so
+        it's the one that environment's own ``start`` will ask for.
+
+        The check is early only: Harbor builds and starts the verifier's environment itself later. So when building
+        it here breaks in a way that points at a Harbor whose internals have moved on (a changed signature,
+        attribute or key), the check is skipped with a warning rather than failing a trial that may well run.
+        Harbor's own refusals (``ValueError``) and the backend's still fail the start.
+
+        Raises:
+            UnsupportedOperation: The backend refuses a verifier's sandbox, or the verifier's environment can't be
+                built; the message has the reason.
+        """
+        if sandbox_role(self.session_id, self.trial_paths.trial_dir.name) != "agent":
+            return
+        try:
+            verifiers = self._separate_verifier_environments()
+        except (TypeError, AttributeError, KeyError) as exc:
+            self.logger.warning(
+                "Skipped checking the separate verifier's sandbox before the agent's (%s: %s); the backend checks it "
+                "when Harbor creates it after the agent's run.",
+                type(exc).__name__,
+                exc,
+            )
+            return
+        except ValueError as exc:
+            raise self._verifier_refused("verifier", exc) from exc
+
+        for name, verifier in verifiers:
+            try:
+                await verifier._checked_spec(backend)
+            except (UnsupportedOperation, ValueError) as exc:
+                raise self._verifier_refused(name, exc) from exc
+
+    def _verifier_refused(self, name: str, exc: Exception) -> UnsupportedOperation:
+        """The error that fails the agent's start because a separate verifier can't run on the backend."""
+        return UnsupportedOperation(
+            f"The task's separate verifier ({name}) can't run on the {self._backend_name} sandbox backend, so "
+            f"the agent's sandbox wasn't created: {exc}"
+        )
+
+    def _separate_verifier_environments(self) -> list[tuple[str, SandboxBackendEnvironment]]:
+        """Each separate verifier's environment, named for messages, built with the calls Harbor's trial makes.
+
+        Harbor gives an environment neither the trial's config nor the task's verifier settings, so they're read
+        from what Harbor writes before it starts any environment: the trial's ``config.json`` and the task's
+        ``task.toml`` next to ``environment_dir``. Harbor's own resolvers then pick each verifier's image, directory
+        and network, and its factory builds the environment from the trial's environment config, so a subclass
+        that sizes a sandbox by role sizes this one as a verifier.
+
+        Nothing is checked without both files (an environment Harbor didn't make for a trial), when the run turns
+        verification off, or on a Harbor without separate verifier steps (0.20).
+
+        This leans on Harbor internals that aren't a public API, checked against 0.24 and 0.28:
+        ``TrialConfig``/``TaskConfig`` and their ``verifier``, ``steps`` and ``environment`` fields,
+        ``resolve_verifier_environment_definition``, ``resolve_trial_network_plan`` (and its plan's
+        ``verifier_env_baseline`` and ``verifier_phase``), ``EnvironmentFactory.create_environment_from_config``,
+        and the ``<trial>__verifier__<step or "trial">`` session name. Every call passes keywords, so a parameter
+        Harbor inserts doesn't shift the others.
+
+        Raises:
+            ValueError: A verifier's environment can't be built from the trial's config.
+        """
+        try:
+            from harbor.environments.factory import EnvironmentFactory
+            from harbor.models.task.paths import TaskPaths
+            from harbor.models.task.verifier_mode import (
+                VerifierEnvironmentMode,
+                resolve_verifier_environment_definition,
+            )
+            from harbor.models.trial.config import TrialConfig
+            from harbor.trial.network_policy import resolve_trial_network_plan
+        except ImportError:
+            return []
+        task_paths = TaskPaths(self.environment_dir.parent)
+        if not task_paths.config_path.is_file() or not self.trial_paths.config_path.is_file():
+            return []
+        trial = TrialConfig.model_validate_json(self.trial_paths.config_path.read_text())
+        if trial.verifier.disable:
+            return []
+
+        task = TaskConfig.model_validate_toml(task_paths.config_path.read_text())
+        environments: list[tuple[str, SandboxBackendEnvironment]] = []
+        # A task without steps has one verifier, the task's own, which Harbor resolves for step None.
+        for step in task.steps or [None]:
+            definition = resolve_verifier_environment_definition(task_cfg=task, paths=task_paths, step_cfg=step)
+            if definition is None:
+                continue
+
+            plan = _verifier_network_plan(
+                resolve_trial_network_plan,
+                task=task,
+                trial=trial,
+                step=step,
+                mode=VerifierEnvironmentMode.SEPARATE,
+                env_config=definition.config,
+            )
+            # Harbor keys a verifier's session by its step, or by "trial" for the task's own.
+            key = step.name if step is not None else "trial"
+            environment = EnvironmentFactory.create_environment_from_config(
+                config=trial.environment.model_copy(update={"extra_docker_compose": []}),
+                stream=False,
+                environment_dir=definition.directory,
+                enable_environment_dir_upload=not definition.bundled_tests,
+                environment_name=self.environment_name,
+                session_id=f"{self.trial_paths.trial_dir.name}__verifier__{key}",
+                trial_paths=self.trial_paths,
+                task_env_config=definition.config,
+                logger=self.logger,
+                network_policy=plan.verifier_env_baseline,
+                phase_network_policies=[plan.verifier_phase],
+            )
+            if not isinstance(environment, SandboxBackendEnvironment):
+                raise ValueError(f"the trial's environment config builds a {type(environment).__name__}")
+            environments.append((f"step {step.name!r}" if step is not None else "verifier", environment))
+        return environments
 
     async def _wait_for_main_readiness(self) -> None:
         """Run the main container's readiness check until it passes, as Compose waits for a healthy service.
