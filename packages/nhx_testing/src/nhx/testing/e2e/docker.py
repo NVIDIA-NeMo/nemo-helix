@@ -166,7 +166,11 @@ class Docker(E2EBackend):
             # The image runs as UID 1000, which can't write the root-owned temp data dir mounted at /data
             # or use the host Docker socket, so run as root as the image did before it went non-root.
             self.container.with_kwargs(init=True, user="0:0")
-            self.container.with_name(_api_container_name())
+            api_name = _api_container_name()
+            self.container.with_name(api_name)
+            # Platforms on the same daemon have independent job databases but identical
+            # in-container data paths. Give each reconciler its own Docker label scope.
+            self.container.with_env("NHX_JOBS_DOCKER_OWNER_ID", api_name)
             self.container.with_network(self.network)
             self.container.with_network_aliases(NHX_API_NETWORK_ALIAS)
             self.container.with_exposed_ports(CONTAINER_PORT)
