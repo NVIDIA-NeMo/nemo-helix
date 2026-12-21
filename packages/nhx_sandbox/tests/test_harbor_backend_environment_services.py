@@ -149,38 +149,32 @@ def test_a_compose_task_runs_when_the_runner_passes_its_services(tmp_path: Path,
     assert not _environment(tmp_path / "single").capabilities.docker_compose
 
 
-def test_a_compose_task_without_services_is_refused(tmp_path: Path, helpers: HelperFakeBackend) -> None:
-    with pytest.raises(ValueError, match="services kwarg"):
-        _compose_environment(tmp_path, services=None)
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        pytest.param({"services": None}, "services kwarg", id="no-services"),
+        pytest.param(
+            {"services": {"services": [{"name": "web", "image": "a"}, {"name": "web", "image": "b"}]}},
+            "unique",
+            id="clashing-helpers",
+        ),
+        pytest.param({"services": "{not json"}, None, id="malformed-json"),
+        # Harbor only checks that an overlay exists before the environment refuses it.
+        pytest.param({"extra_docker_compose": [__file__]}, "overlays", id="compose-overlay"),
+        pytest.param({"helper_writable_paths": {"db": ["/out"]}}, "db", id="folder-for-an-unknown-helper"),
+        pytest.param({"helper_writable_paths": {"web": ["out"]}}, "absolute", id="relative-folder"),
+    ],
+)
+def test_a_compose_task_the_environment_cant_run_is_refused_at_construction(
+    tmp_path: Path, helpers: HelperFakeBackend, kwargs: dict[str, Any], message: str | None
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _compose_environment(tmp_path, **kwargs)
 
 
 def test_services_for_a_task_without_a_compose_file_are_refused(tmp_path: Path, helpers: HelperFakeBackend) -> None:
     with pytest.raises(ValueError, match="without a Compose file"):
         _environment(tmp_path, services=SERVICES)
-
-
-def test_malformed_services_are_refused_at_construction(tmp_path: Path, helpers: HelperFakeBackend) -> None:
-    clashing = {"services": [{"name": "web", "image": "a"}, {"name": "web", "image": "b"}]}
-    with pytest.raises(ValueError, match="unique"):
-        _compose_environment(tmp_path, services=clashing)
-    with pytest.raises(ValueError):
-        _compose_environment(tmp_path, services="{not json")
-
-
-def test_compose_overlays_are_refused(tmp_path: Path, helpers: HelperFakeBackend) -> None:
-    overlay = tmp_path / "overlay.yaml"
-    overlay.write_text("services: {}\n")
-    with pytest.raises(ValueError, match="overlays"):
-        _compose_environment(tmp_path, extra_docker_compose=[overlay])
-
-
-def test_writable_folders_for_a_helper_the_task_doesnt_have_are_refused(
-    tmp_path: Path, helpers: HelperFakeBackend
-) -> None:
-    with pytest.raises(ValueError, match="db"):
-        _compose_environment(tmp_path, helper_writable_paths={"db": ["/out"]})
-    with pytest.raises(ValueError, match="absolute"):
-        _compose_environment(tmp_path, helper_writable_paths={"web": ["out"]})
 
 
 async def test_a_separate_verifier_gets_no_helpers(tmp_path: Path, helpers: HelperFakeBackend) -> None:
@@ -402,38 +396,38 @@ async def test_a_folder_from_a_real_tar_round_trips(tmp_path: Path, helpers: Hel
     assert (tmp_path / "got" / "nested" / "log.txt").read_text() == "log"
 
 
-async def test_a_member_escaping_the_target_is_refused_and_the_packed_file_still_goes(
-    tmp_path: Path, helpers: HelperFakeBackend
+@pytest.mark.parametrize(
+    ("fault", "raises", "message"),
+    [
+        pytest.param({"archive": _archive(("../escaped.txt", b"x", ""))}, tarfile.TarError, None, id="member-escapes"),
+        pytest.param(
+            {
+                "archive": _archive(("./a.txt", b"a", "")),
+                "read_error": UnsupportedOperation("over the backend's limit"),
+            },
+            UnsupportedOperation,
+            "limit",
+            id="read-fails",
+        ),
+        pytest.param(
+            {"tar_exit": 2}, RuntimeError, "Could not pack /out in service 'web'.*No such file", id="pack-fails"
+        ),
+    ],
+)
+async def test_a_failed_folder_download_says_why_and_still_removes_the_packed_file(
+    tmp_path: Path, helpers: HelperFakeBackend, fault: dict[str, Any], raises: type[Exception], message: str | None
 ) -> None:
+    """A member escaping the target is refused before anything lands outside it."""
     environment = await _started(tmp_path)
-    helpers.archive = _archive(("../escaped.txt", b"x", ""))
+    for name, value in fault.items():
+        setattr(helpers, name, value)
 
-    with pytest.raises(tarfile.TarError):
+    with pytest.raises(raises, match=message):
         await environment.service_download_dir("/out", tmp_path / "got", service="web")
 
     assert not (tmp_path / "escaped.txt").exists()
-    assert helpers.leftovers("web") == []
-
-
-async def test_the_packed_file_goes_even_when_reading_it_fails(tmp_path: Path, helpers: HelperFakeBackend) -> None:
-    environment = await _started(tmp_path)
-    helpers.archive = _archive(("./a.txt", b"a", ""))
-    helpers.read_error = UnsupportedOperation("the file is over the backend's limit")
-
-    with pytest.raises(UnsupportedOperation, match="limit"):
-        await environment.service_download_dir("/out", tmp_path / "got", service="web")
-
-    assert helpers.leftovers("web") == []
-
-
-async def test_a_failed_pack_names_the_folder_and_tars_words(tmp_path: Path, helpers: HelperFakeBackend) -> None:
-    environment = await _started(tmp_path)
-    helpers.tar_exit = 2
-
-    with pytest.raises(RuntimeError, match="Could not pack /out in service 'web'.*No such file"):
-        await environment.service_download_dir("/out", tmp_path / "got", service="web")
-
     assert any(request.command.startswith("rm -f /tmp/.nhx-collect-") for _, request in helpers.service_requests)
+    assert helpers.leftovers("web") == []
 
 
 async def test_exclusions_go_to_the_helpers_tar(tmp_path: Path, helpers: HelperFakeBackend) -> None:
