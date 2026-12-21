@@ -27,6 +27,7 @@ from nhx.common.config import HelixConfig, ImagePullSecret
 from nhx.common.jobs.constants import (
     EPHEMERAL_TASK_STORAGE_PATH_ENVVAR,
     NEMO_JOB_FILESET_ENVVAR,
+    NEMO_JOB_STEP_CONFIG_FILE_NAME,
     NEMO_JOB_WORKSPACE_ENVVAR,
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
 )
@@ -3849,6 +3850,7 @@ def test_configmap_sweeper_keeps_the_configmap_of_a_step_this_platform_does_not_
             resource_version="1",
             creation_timestamp=datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1),
             labels={
+                "app": "nemo-job",
                 JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
                 JOB_TYPE_LABEL: JOB_TYPE_JOB,
                 JOB_WORKSPACE_ID_LABEL: "default",
@@ -3857,7 +3859,8 @@ def test_configmap_sweeper_keeps_the_configmap_of_a_step_this_platform_does_not_
                 JOB_STEP_ID_LABEL: "other-step-id",
                 JOB_ATTEMPT_ID_LABEL: "attempt-1",
             },
-        )
+        ),
+        data={NEMO_JOB_STEP_CONFIG_FILE_NAME: "{}"},
     )
     sweeper = kubernetes_job._configmap_sweeper
     sweeper._core_v1 = MagicMock()
@@ -3873,6 +3876,7 @@ def test_configmap_sweeper_keeps_the_configmap_of_a_step_this_platform_does_not_
 
     sweeper.sweep()
 
+    kubernetes_job._jobs.get_attempt_step.assert_called_once()
     sweeper._core_v1.delete_namespaced_config_map.assert_not_called()
 
 

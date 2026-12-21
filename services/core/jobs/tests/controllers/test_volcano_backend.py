@@ -339,18 +339,6 @@ def test_schedule_max_retry_restarts_the_job(
     assert job_body["spec"]["maxRetry"] == 2
 
 
-def test_schedule_sets_ttl_seconds_after_finished(
-    volcano_job: VolcanoJobBackend, distributed_gpu_execution_provider, test_step_pending: HelixJobStepWithContext
-):
-    """Volcano Jobs carry native TTL so finished orphans are reaped even if the platform step is gone."""
-    volcano_job._execution_profile_config.ttl_seconds_after_finished = 1800
-
-    volcano_job.schedule(distributed_gpu_execution_provider, test_step_pending)
-
-    job_body = volcano_job._custom_v1.create_namespaced_custom_object.call_args.kwargs["body"]  # ty: ignore[possibly-unbound-attribute]
-    assert job_body["spec"]["ttlSecondsAfterFinished"] == 1800
-
-
 def test_schedule_step_without_pause_has_no_pause_policy(
     volcano_job: VolcanoJobBackend, distributed_gpu_execution_provider, test_step_pending: HelixJobStepWithContext
 ):

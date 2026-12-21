@@ -376,9 +376,6 @@ class VolcanoJobBackend(
         if self._execution_profile_config.max_retry is not None:
             volcano_job_spec["maxRetry"] = self._execution_profile_config.max_retry
 
-        if self._execution_profile_config.ttl_seconds_after_finished is not None:
-            volcano_job_spec["ttlSecondsAfterFinished"] = self._execution_profile_config.ttl_seconds_after_finished
-
         try:
             created = self._custom_v1.create_namespaced_custom_object(
                 group="batch.volcano.sh",
