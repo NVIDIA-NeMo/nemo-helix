@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import shlex
 import subprocess
 from dataclasses import replace
@@ -734,11 +735,12 @@ def test_lora_uses_native_sidecar_on_k8s_and_container_on_docker() -> None:
     init = k8s.server_config.init_containers[0]
     assert init.name == "lora-cache-init"
     assert init.image == "docker.io/library/busybox:latest"
-    # The sidecar stages downloads in .lora-staging next to the serving directory, so that is made writable too.
+    # The sidecar stages downloads in .lora-staging next to the serving directory, so that is made writable too, as is the sidecar's XDG dir (a reused volume may hold a root-owned one).
     assert init.command == [
         "sh",
         "-c",
-        "mkdir -p /scratch/loras /scratch/.lora-staging && chmod -R 777 /scratch/loras /scratch/.lora-staging",
+        "mkdir -p /scratch/loras /scratch/.lora-staging /scratch/.local && "
+        "chmod -R 777 /scratch/loras /scratch/.lora-staging /scratch/.local",
     ]
     sidecar = k8s.server_config.init_containers[-1]
     assert sidecar.restart_policy == "Always"
@@ -840,6 +842,47 @@ def test_shipped_local_yaml_lora_sidecar_command_is_a_valid_executable(config_re
     assert not command[0].startswith("-"), (
         f"{config_rel_path}: lora_sidecar_command[0] '{command[0]}' looks like a flag, not an executable"
     )
+
+
+def test_lora_scratch_volume_is_writable_for_the_docker_sidecar_only_on_docker() -> None:
+    # The sidecar runs as the non-root nhx-api image user and writes its XDG dir at the scratch volume
+    # root. A new docker volume is root-owned 0755 with no fs_group, so docker needs the init chmod
+    # (as for the weights volume); on k8s the pod securityContext handles ownership.
+    config = DeploymentsPluginConfig()
+    platform = MagicMock()
+    platform.base_url = "http://platform.example:8080"
+    with (
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.compiler.get_qualified_image",
+            return_value="registry/nhx-api:tag",
+        ),
+        patch(
+            "nhx.core.models.controllers.backends.deployments_plugin.compiler.get_platform_config",
+            return_value=platform,
+        ),
+    ):
+        docker = compile_model_deployment(_resolved("vllm", lora=True, runtime=Runtime.DOCKER), config)
+        k8s = compile_model_deployment(_resolved("vllm", lora=True), config)
+
+    assert docker.scratch_volume is not None
+    docker_cfg = docker.scratch_volume.backend_config.docker
+    assert docker_cfg is not None
+    assert docker_cfg.init_chmod == "0777"
+    assert docker_cfg.init_image == _busybox_image(config)
+    assert k8s.scratch_volume is not None
+    assert k8s.scratch_volume.backend_config.docker is None
+
+
+def test_non_lora_docker_scratch_volume_gets_no_init_chmod() -> None:
+    # Only the LoRA sidecar needs the 0777 scratch root; a chat-template scratch volume must not
+    # depend on an extra init container.
+    resolved = _model_free_resolved()
+    resolved.view.chat_template = "{{ messages }}"
+    resolved = dataclasses.replace(resolved, runtime=Runtime.DOCKER)
+    compiled = compile_model_deployment(resolved, DeploymentsPluginConfig())
+
+    assert compiled.scratch_volume is not None
+    assert compiled.scratch_volume.backend_config.docker is None
 
 
 def test_lora_sidecar_rewrites_loopback_nhx_base_url_for_docker() -> None:

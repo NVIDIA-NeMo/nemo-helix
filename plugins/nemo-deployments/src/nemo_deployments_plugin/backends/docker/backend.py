@@ -202,6 +202,10 @@ def _docker_inspect_restart_count(container: DockerContainer) -> int:
 class DockerDeploymentBackend(DeploymentBackend):
     """Manage deployments and volumes as Docker containers and volumes."""
 
+    # Docker creates a missing named volume on mount, so mounting a PENDING volume would
+    # skip its init chmod. Wait for the volume reconciler to create and initialize it.
+    requires_initialized_volumes = True
+
     _client: docker.DockerClient
 
     def init(self) -> None:
