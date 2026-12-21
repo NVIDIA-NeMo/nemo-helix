@@ -10,6 +10,8 @@ A custom Gym environment runs from a NeMo Helix FileSet rather than from the com
 in the Gym task image. Evaluator stages the FileSet onto job storage, mounts it read-only in an
 OpenSandbox Gym host, and returns the rollouts through the normal agent-evaluation result bundle.
 
+Check [Gym routing and rollout requirements](/documentation/evaluate-models/agent-eval/gym-runner#migrate-to-native-gym-routing-and-replies) before packaging a custom producer.
+
 ## Prerequisites
 
 - A running NeMo Helix with the Evals plugin.
@@ -253,9 +255,10 @@ job = evaluator.submit(
 job.wait_until_done()
 ```
 
-The same runner runs locally under `AgentEvaluator()` without change — `env_secrets` resolves from
-your own environment there. Only the placement is specific to the platform, which is why it is not
-part of the runner.
+To use this runner locally with `AgentEvaluator()`, install `custom_greeting` and its dependencies
+where your local Gym CLI can find them. Local runs do not stage the environment FileSet. Set
+`policy_base_url` to an endpoint reachable from your machine and supply `env_secrets` through
+your local environment.
 
 </Tab>
 

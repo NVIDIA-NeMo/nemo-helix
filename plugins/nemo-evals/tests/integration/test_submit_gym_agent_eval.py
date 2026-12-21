@@ -115,7 +115,8 @@ def _stored_taskset(client: Evaluator) -> str:
     return taskset_name
 
 
-def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subprocess_platform: str) -> None:
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subprocess_platform: str, scoring) -> None:
     client = _evaluator(subprocess_platform)
     taskset_name = _stored_taskset(client)
 
@@ -133,6 +134,7 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
             hydra_params={"simple_agent": {"responses_api_agents": {"x": 1}}},
             env_vars={"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"},
             reward_key="score",
+            scoring=scoring,
         )
     )
 
@@ -161,6 +163,7 @@ def test_a_live_gym_runner_submits_and_round_trips_through_the_service(subproces
     assert target["num_repeats"] == 3
     assert target["concurrency"] == 7
     assert target["reward_key"] == "score"
+    assert target["scoring"] == scoring
     assert target["bind_resources_server"] is False
     assert target["hydra_params"] == {"simple_agent": {"responses_api_agents": {"x": 1}}}
     assert target["env_vars"] == {"WMT_TRANSLATION_COMET_PY_CACHE": "/shared/cache"}

@@ -18,6 +18,7 @@ import collections
 import collections.abc
 import concurrent.futures
 import hashlib
+import importlib.machinery
 import json
 import math
 import os
@@ -73,6 +74,7 @@ from sandboxed_gym.runtime.agent_bundle import (
 from sandboxed_gym.runtime.container_engine import prepare_container_engine
 
 GYM_GLOBAL_CONFIG_ENV_KEY = "NHX_GYM_GLOBAL_CONFIG"
+HOST_OVERRIDES_ENV_KEY = "NHX_GYM_HOST_OVERRIDES"
 #: The job's own variables (``env_vars`` and resolved ``env_secrets``) as one JSON object. They travel
 #: in this one variable rather than as the container's environment because everything that starts as
 #: root in the sandbox, before the host drops to the container user, would otherwise run with them:
@@ -159,6 +161,9 @@ DEFAULT_GYM_PORT_RANGE_LOW = 5000
 DEFAULT_GYM_PORT_RANGE_HIGH = 5999
 
 _DEFAULT_HTTP_PORT = 8080
+_IMAGE_GYM_REVISION: str | None = None
+#: The ``nemo_gym`` package directory found before the job's variables or staged wheels changed the import path.
+_STARTUP_GYM_DIR: str | None = None
 _READY: bool = False
 _BOOTSTRAP_ERROR: dict[str, Any] | None = None
 _RUN_HELPER: Any = None
@@ -543,14 +548,13 @@ def _free_port_in_range(low: int, high: int) -> int:
     raise RuntimeError(f"no free port in range [{low}, {high}]")
 
 
-def _allocate_head_server_port(global_config: dict[str, Any]) -> int:
+def _allocate_head_server_port(global_config: dict[str, Any]) -> None:
     from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME
 
     low = int(global_config.get("port_range_low", DEFAULT_GYM_PORT_RANGE_LOW))
     high = int(global_config.get("port_range_high", DEFAULT_GYM_PORT_RANGE_HIGH))
     port = _free_port_in_range(low, high)
     global_config[HEAD_SERVER_KEY_NAME] = {"host": "0.0.0.0", "port": port}
-    return port
 
 
 def model_call_capture_dir(work_path: str) -> str:
@@ -871,26 +875,35 @@ def _require_vendored_gym_matches_image(
         )
 
     with zipfile.ZipFile(wheel) as archive:
-        vendored = {name for name in archive.namelist() if name.startswith("nemo_gym/") and name.endswith(".py")}
-        image = {
-            f"nemo_gym/{path.relative_to(library).as_posix()}"
-            for path in library.rglob("*.py")
-            if "__pycache__" not in path.parts
-        }
-        if vendored != image:
+        archived = set(archive.namelist())
+        vendored = {name for name in archived if name.startswith("nemo_gym/") and name.endswith(".py")}
+        # A config only the wheel carries is ignored; one the image carries must be in the wheel too.
+        if _OPEN_SANDBOX_CONFIG in archived and (library.parent / _OPEN_SANDBOX_CONFIG).is_file():
+            vendored.add(_OPEN_SANDBOX_CONFIG)
+        if not _gym_copy_matches(library, vendored, archive.read):
             _mismatch()
-        for name in vendored:
-            if archive.read(name) != (library.parent / name).read_bytes():
-                _mismatch()
-        probe = library.parent / _OPEN_SANDBOX_CONFIG
-        if probe.is_file():
-            try:
-                archived = archive.read(_OPEN_SANDBOX_CONFIG)
-            except KeyError:
-                _mismatch()
-            else:
-                if archived != probe.read_bytes():
-                    _mismatch()
+
+
+def _gym_library_names(library: Path) -> set[str]:
+    """A Gym library's sources and OpenSandbox config, named relative to its parent as a wheel names them."""
+    names = {
+        f"nemo_gym/{path.relative_to(library).as_posix()}"
+        for path in library.rglob("*.py")
+        if "__pycache__" not in path.parts
+    }
+    if (library.parent / _OPEN_SANDBOX_CONFIG).is_file():
+        names.add(_OPEN_SANDBOX_CONFIG)
+    return names
+
+
+def _gym_copy_matches(library: Path, names: collections.abc.Set[str], read: Callable[[str], bytes]) -> bool:
+    """Whether another copy of Gym, listing ``names`` and read by ``read``, is byte-identical to ``library``.
+
+    Compares the names first, then one file at a time, and stops at the first difference.
+    """
+    if names != _gym_library_names(library):
+        return False
+    return all(read(name) == (library.parent / name).read_bytes() for name in sorted(names))
 
 
 def _is_nemo_gym_wheel(path: Path) -> bool:
@@ -911,8 +924,8 @@ def _container_gym_venv() -> Path | None:
     """The virtualenv this host runs in, which carries Gym and Gym's dependency closure.
 
     The runtime image activates it (``VIRTUAL_ENV``); ``sys.prefix`` is the same place when the
-    host was started with that interpreter directly. It only counts if it looks like a venv Gym
-    can activate: Gym's skip check needs both ``bin/python`` and ``bin/activate``.
+    host was started with that interpreter directly. Check for an activatable venv here.
+    The image build supplies Gym's completion marker after validating the installation.
     """
     candidate = Path(os.environ.get("VIRTUAL_ENV") or sys.prefix)
     if (candidate / "bin" / "python").exists() and (candidate / "bin" / "activate").exists():
@@ -996,8 +1009,8 @@ def _link_wheels_v1_component_venvs(
     into it from a package index, which is slow, duplicates the image, and fails outright
     under a sandbox that allows no index egress.
 
-    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv path
-    already holds ``bin/python`` and ``bin/activate``. So for every package server directory
+    Gym skips that build when ``skip_venv_if_present`` is set and the component's venv has
+    Python, an activation script and the setup completion marker. For every package server directory
     Gym can discover (one holding an install marker), the venv path is made a symlink to the
     container's own venv. Gym activates it and runs the entrypoint; the server's extra
     dependencies come from ``PYTHONPATH``. A venv that already exists at that path, such as an
@@ -1041,6 +1054,12 @@ def _link_wheels_v1_component_venvs(
         if venv_path.exists() or venv_path.is_symlink():
             print(f"gym-host: keeping existing venv for {kind}/{server_dir.name} at {venv_path}", flush=True)
             continue
+        marker = container_venv / ".nemo-gym-setup-complete"
+        if not marker.is_file():
+            raise RuntimeError(
+                f"Cannot reuse the Gym host environment for wheels-v1 because {marker} is missing. "
+                "Rebuild the host image and create the marker after validating the Gym installation."
+            )
         venv_path.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(container_venv, venv_path)
         print(
@@ -1268,22 +1287,35 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
 
     _preflight_policy_credential(global_config)
 
+    # Before the first Gym import, so a nemo_gym that shadows the startup installation never runs.
+    _require_gym_import_matches_startup(
+        _STARTUP_GYM_DIR, pinned_revision=_IMAGE_GYM_REVISION, import_path=_import_path()
+    )
     # Import after the package is wired in: Gym reads extra search roots at import time.
     from nemo_gym.cli.env import RunHelper
-    from nemo_gym.global_config import GlobalConfigDictParserConfig
-    from nemo_gym.server_utils import BaseServerConfig
+    from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
+    from nemo_gym.server_utils import HEAD_SERVER_KEY_NAME, BaseServerConfig
     from omegaconf import DictConfig
 
-    head_port = _allocate_head_server_port(global_config)
+    _allocate_head_server_port(global_config)
+
+    parser_config = GlobalConfigDictParserConfig(
+        initial_global_config_dict=DictConfig(global_config),
+        skip_load_from_cli=True,
+        skip_load_from_dotenv=True,
+    )
+    if overrides := os.environ.get(HOST_OVERRIDES_ENV_KEY):
+        # Gym generates the Ray pin during parsing and caches the result for RunHelper.
+        # Its explicit uv --overrides replaces UV_OVERRIDE, so include the image pins there too.
+        from nemo_gym.config.global_config import HEAD_SERVER_CONSTRAINTS_KEY_NAME
+
+        resolved = get_global_config_dict(parser_config)
+        resolved[HEAD_SERVER_CONSTRAINTS_KEY_NAME].extend(Path(overrides).read_text().splitlines())
 
     run_helper = RunHelper()
-    run_helper.start(
-        GlobalConfigDictParserConfig(
-            initial_global_config_dict=DictConfig(global_config),
-            skip_load_from_cli=True,
-            skip_load_from_dotenv=True,
-        )
-    )
+    run_helper.start(parser_config)
+    # Gym may choose another port if the requested one is taken before bind.
+    head_port = get_global_config_dict()[HEAD_SERVER_KEY_NAME]["port"]
     head_server_config = BaseServerConfig(host="127.0.0.1", port=head_port)
     rollout_helper = _create_rollout_helper()
     return run_helper, head_server_config, rollout_helper
@@ -1304,7 +1336,7 @@ NG_ATTEMPT_INDEX = "_ng_attempt_index"
 #: on the way out.
 SG_EXAMPLE_ID = "_sg_example_id"
 
-_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, SG_EXAMPLE_ID)
+_ROW_IDENTITY_KEYS = (NG_TASK_INDEX, NG_ROLLOUT_INDEX, NG_ATTEMPT_INDEX, SG_EXAMPLE_ID)
 
 
 def _with_row_identity(result: Any, row: Any) -> Any:
@@ -1325,6 +1357,112 @@ def _with_row_identity(result: Any, row: Any) -> Any:
         return result
     missing = {key: row[key] for key in _ROW_IDENTITY_KEYS if key in row and result.get(key) is None}
     return {**result, **missing} if missing else result
+
+
+def _native_task(row: dict) -> bool:
+    task_id = row.get("task_id")
+    taskset = task_id.get("taskset") if isinstance(task_id, collections.abc.Mapping) else None
+    if not isinstance(taskset, str) or not taskset:
+        return False
+    from nemo_gym.core.episode_types import is_materialized_task_row
+
+    return is_materialized_task_row(row)
+
+
+def _sidecar_class(row: dict, reply: dict) -> str:
+    """Validate reported failure metadata with the image's Gym types, retaining the raw diagnostics."""
+    from nemo_gym.core.episode_types import EpisodeId
+    from nemo_gym.core.failure_records import EpisodeFailure
+    from nemo_gym.rollouts.rollout_outcomes import RolloutFailureRecord
+
+    reason = reply.get("failure_reason") or reply.get("_ng_failure_message") or "Agent reported a no-result failure"
+    exception = reply.get("_ng_failure_type")
+    failure = EpisodeFailure(
+        failure_reason=str(reason)[:2000],
+        terminal=bool(reply.get("_ng_failure_terminal")),
+        failure_kind=reply.get("_ng_failure_kind", reply.get("failure_kind") or reply["_ng_failure_class"]),
+        stage=reply.get("_ng_failure_stage"),
+    )
+    # Plain dispatch has no collector run ID. This validation record is never persisted.
+    return RolloutFailureRecord(
+        episode_id=EpisodeId(
+            rollout_id=f"{row[NG_TASK_INDEX]}-{row[NG_ROLLOUT_INDEX]}", attempt=row.get(NG_ATTEMPT_INDEX, 0)
+        ),
+        run_id="sandbox",
+        source="environment",
+        delivery="delivered",
+        failure=failure,
+        exception_type=str(exception)[:2000] if exception else None,
+        http_status=reply.get("_ng_failure_http_status"),
+    ).sidecar_failure_class
+
+
+def _flat_result(row: dict, reply: Any) -> dict:
+    """Apply Gym's flat completion rules to plain dispatch without losing sidecar evidence.
+
+    Gym's typed dispatcher drops the explicit metric-zero marker and HTTP response body.
+    The host smoke test compares this path with run_outcomes at the pinned revision.
+    """
+    identity = {
+        NG_TASK_INDEX: row[NG_TASK_INDEX],
+        NG_ROLLOUT_INDEX: row[NG_ROLLOUT_INDEX],
+        NG_ATTEMPT_INDEX: row.get(NG_ATTEMPT_INDEX, 0),
+    }
+    try:
+        if not isinstance(reply, dict):
+            raise ValueError("Agent /run must return a JSON object.")
+        result = {**reply, **identity}
+        for key in ("_ng_omitted", "_ng_omitted_rollout", "_ng_dispatch_drained", "_ng_unrouted_run_error"):
+            result.pop(key, None)
+        if "failure" in result and "episode_id" in result:
+            raise ValueError(
+                "Agents cannot return a collector-owned RolloutFailureRecord; use the shared failure markers."
+            )
+        legacy = result.get("_ng_failure_class")
+        if legacy is not None:
+            result["_ng_failure_class"] = _sidecar_class(row, result)
+            # Plain run_examples reports a failed decode of a successful HTTP reply as an
+            # agent error. Gym's validated collector keeps JSONDecodeError but changes its class.
+            status = result.get("_ng_failure_http_status")
+            if (
+                legacy == result["_ng_failure_class"] == "agent_run_error"
+                and result.get("_ng_failure_type") == "JSONDecodeError"
+                and isinstance(status, int)
+                and 200 <= status < 300
+            ):
+                result["_ng_failure_class"] = "environment_protocol_violation"
+                result["_ng_failure_terminal"] = True
+                result.pop("_ng_failure_counts_as_zero", None)
+            elif isinstance(legacy, str) and legacy != result["_ng_failure_class"]:
+                result["_ng_failure_legacy_class"] = legacy
+        elif result.get("_ng_no_persist"):
+            return {
+                **row,
+                **identity,
+                "_ng_omitted": True,
+                "_ng_failure_class": "skipped",
+                "_ng_failure_terminal": True,
+                "_ng_failure_message": str(result.get("error") or "Producer requested no result persistence")[:2000],
+            }
+        else:
+            unscored = result.get("execute_only") is True and "reward" not in result
+            reward = result.get("reward")
+            if not isinstance(result.get("response"), dict) or (
+                not unscored
+                and (isinstance(reward, bool) or not isinstance(reward, (int, float)) or not math.isfinite(reward))
+            ):
+                raise ValueError(
+                    "Completed results require a response object and a finite reward, unless execute_only is true."
+                )
+        return result
+    except (ValueError, OverflowError) as error:
+        return {
+            **identity,
+            "_ng_failure_class": "environment_protocol_violation",
+            "_ng_failure_type": "InvalidRolloutResult",
+            "_ng_failure_terminal": True,
+            "_ng_failure_message": str(error),
+        }
 
 
 def _capture_filename(result: dict) -> str | None:
@@ -1412,8 +1550,16 @@ async def _collect_rollout_results(
     options = {"route_failures_to_sidecar": True} if route_failures_to_sidecar else {}
     for task in rollout_helper.run_examples(examples=examples, head_server_config=head_server_config, **options):
         row, nemo_gym_result = await task
-        result = _with_row_identity(nemo_gym_result, row)
-        if capture_dir is not None:
+        flat = route_failures_to_sidecar and not _native_task(row)
+        result = _flat_result(row, nemo_gym_result) if flat else nemo_gym_result
+        if not isinstance(result, dict):
+            results.append(result)
+            continue
+        result = _with_row_identity(result, row)
+        # Only host reads count against the capture budget. Never trust a producer's transport field.
+        if MODEL_CALLS_RESULT_KEY in result:
+            result = {key: value for key, value in result.items() if key != MODEL_CALLS_RESULT_KEY}
+        if capture_dir is not None and isinstance(nemo_gym_result, dict) and not (flat and result.get("_ng_omitted")):
             calls, spent = _read_capture(capture_dir, result, budget=remaining)
             if calls:
                 remaining -= spent
@@ -1751,7 +1897,10 @@ class Handler(BaseHTTPRequestHandler):
         elif not _host_ready():
             self._send_json(503, {"status": "starting"})
         else:
-            self._send_json(200, {"status": "ready", "features": [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]})
+            health: dict[str, Any] = {"status": "ready", "features": [AGENT_BUNDLE_FEATURE, ASYNC_ROLLOUTS_FEATURE]}
+            if _IMAGE_GYM_REVISION:
+                health["gym_revision"] = _IMAGE_GYM_REVISION
+            self._send_json(200, health)
 
     def do_POST(self) -> None:
         path = _route(self.path)
@@ -2088,8 +2237,73 @@ def _apply_job_env(
         import_path[0:0] = [entry for entry in job_env["PYTHONPATH"].split(os.pathsep) if entry]
 
 
+def _gym_package_dir(import_path: list[str]) -> str | None:
+    """The directory ``import nemo_gym`` would search for submodules on ``import_path``, without running it.
+
+    The directory, not ``__init__.py``: a symlinked ``__init__.py`` resolves to the pinned file while Python
+    still imports submodules from beside the link. None unless ``nemo_gym`` is a regular package.
+    """
+    importlib.invalidate_caches()  # A wheel install may have just populated a directory on the path.
+    try:
+        spec = importlib.machinery.PathFinder.find_spec("nemo_gym", import_path)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or spec.origin is None or not spec.submodule_search_locations:
+        return None
+    return os.path.realpath(spec.submodule_search_locations[0])
+
+
+def _require_gym_import_matches_startup(
+    startup_dir: str | None, *, pinned_revision: str | None, import_path: list[str]
+) -> None:
+    """Reject a ``nemo_gym`` that is not the installation this host found at startup.
+
+    The job's ``PYTHONPATH`` and staged wheels are prepended to the import path after startup. Either may
+    carry its own ``nemo_gym``, which would run while ``/health`` reports the pinned revision. A copy that
+    is byte-identical to the startup installation, such as a vendored wheel built from it, is accepted.
+    """
+    if startup_dir is None:
+        if pinned_revision is not None:
+            raise RuntimeError(
+                f"Gym version incompatible: this host reports Gym {pinned_revision} but could not locate "
+                "its nemo_gym installation at startup."
+            )
+        return
+    package_dir = _gym_package_dir(import_path)
+    if package_dir == startup_dir:
+        return
+    if package_dir is not None:
+        candidate = Path(package_dir)
+        if _gym_copy_matches(
+            Path(startup_dir), _gym_library_names(candidate), lambda name: (candidate.parent / name).read_bytes()
+        ):
+            print(f"gym-host: nemo_gym resolves to {package_dir}, identical to the installation at startup", flush=True)
+            return
+    raise RuntimeError(
+        f"Gym version incompatible: nemo_gym resolves to {package_dir or 'no package directory'}, not the "
+        f"installation at {startup_dir}. Remove nemo_gym from the job's PYTHONPATH and the environment's wheels, "
+        "or rebuild them from this image's Gym."
+    )
+
+
+def image_gym_revision() -> str | None:
+    """Read PEP 610 provenance before applying the job environment or staging custom wheels."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    try:
+        provenance = distribution("nemo-gym").read_text("direct_url.json")
+    except PackageNotFoundError:
+        return None
+    vcs = json.loads(provenance or "{}").get("vcs_info", {})
+    return vcs.get("commit_id") if vcs.get("vcs") == "git" else None
+
+
 def main() -> None:
     global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER
+    global _IMAGE_GYM_REVISION, _STARTUP_GYM_DIR
+
+    _IMAGE_GYM_REVISION = image_gym_revision()
+    _STARTUP_GYM_DIR = _gym_package_dir(_import_path())
 
     # execd's token reaches this process as the sandbox's own environment. Drop it before starting anything,
     # so neither the container engine nor a Gym server inherits it: environment code that held it could run
@@ -2108,7 +2322,7 @@ def main() -> None:
     try:
         prepare_container_engine()
         activate_agent_executable(agent_executable)
-        _apply_job_env(job_env)
+        _apply_job_env(job_env, import_path=_import_path())
     except Exception as exc:
         setup_error = exc
 

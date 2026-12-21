@@ -52,7 +52,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.secrets import env_secret_values
 from nhx_sandbox.harbor_opensandbox_services import SandboxAgentBundle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sandboxed_gym.host.models import DEFAULT_HOST_TTL_S
+from sandboxed_gym.host import models as gym_host_models
 from sandboxed_gym.runtime.gym_host_runtime import UV_OFFLINE_ENV_KEY
 
 #: The host's ``ROUTE_FAILURES_TO_SIDECAR_ENV_KEY``, spelled out rather than imported: the nemo-helix wheel
@@ -132,7 +132,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     config: dict[str, Any] = {"config_paths": config_paths}
 
     if target.resources_server is not None and target.bind_resources_server:
-        # The CLI's `+{agent}.responses_api_agents.{agent}.resources_server.name={server}`, as data.
+        # Some templates (Codex, ReWOO) start with a null reference, so supply both fields.
         # Keyed on the *instance*, with or without an environment FileSet: `SessionBackedGymRunner`
         # stamps rows with `agent_ref_name or agent` either way, so keying this on `agent` instead
         # would bind a resources server onto an instance no row routes to, and leave the one they do
@@ -141,7 +141,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         agent_instance = target.agent_ref_name or target.agent
         config[agent_instance] = {
             "responses_api_agents": {
-                target.agent: {"resources_server": {"name": target.resources_server}},
+                target.agent: {"resources_server": {"type": "resources_servers", "name": target.resources_server}},
             }
         }
 
@@ -562,6 +562,16 @@ def serve_config(
         # id, because platform job names can repeat across workspaces.
         environment_pvc_claim = sandbox_id
     host_provider_options = dict(plan.host_provider_options)
+    if plan.host_provider == OPENSANDBOX_PROVIDER:
+        # The service can compile with an older wheel. The worker owns the Gym revision
+        # the host must report, even if the serialized plan supplies a different value.
+        revision = getattr(gym_host_models, "PINNED_GYM_REVISION", None)
+        if not revision:
+            raise SandboxUnavailableError(
+                "OpenSandbox requires Gym revision checks. Upgrade the Gym task image or install "
+                "a nemo-sandboxed-gym release that supports required_gym_revision."
+            )
+        host_provider_options["required_gym_revision"] = revision
     fileset_environment = has_staged_environment(target)
 
     if fileset_environment:
@@ -594,7 +604,7 @@ def serve_config(
 
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
-        chunk_deadline_s = float(DEFAULT_HOST_TTL_S)
+        chunk_deadline_s = float(gym_host_models.DEFAULT_HOST_TTL_S)
     else:
         chunk_deadline_s = target.collection_timeout_s + _HOST_DEADLINE_GRACE_S
 

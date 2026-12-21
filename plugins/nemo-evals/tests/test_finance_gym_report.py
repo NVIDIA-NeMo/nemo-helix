@@ -147,6 +147,24 @@ def test_three_capability_jobs_make_the_cookbooks_report(tmp_path: Path) -> None
     }
 
 
+def test_zero_scored_failure_reduces_coverage_but_a_wrong_answer_is_scored(tmp_path: Path) -> None:
+    root = _bundle(
+        tmp_path,
+        "run-ocr",
+        [("TAT-DQA/span", "visual_ocr", WRONG), ("TAT-DQA/span", "visual_ocr", None)],
+    )
+    scores = root / "agent-eval-results/scores.jsonl"
+    wrong, failed = map(json.loads, scores.read_text().splitlines())
+    failed.update(status="completed", outputs=[{"name": "reward", "value": 0.0}], metadata={"trial_status": "failed"})
+    scores.write_text(json.dumps(wrong) + "\n" + json.dumps(failed) + "\n")
+
+    rows, expected, _ = finance_report.bundle_rows(root)
+    result = finance_report.report(rows, expected, tolerance=0.05)
+
+    assert (result["expected_samples"], result["evaluated_samples"], result["coverage"]) == (2, 1, 0.5)
+    assert result["answer_f1"] == WRONG["answer_f1"]
+
+
 def test_a_task_with_no_trial_still_counts_against_coverage(tmp_path: Path) -> None:
     root = _bundle(tmp_path / "ocr", "run-ocr", [("TAT-DQA/span", "visual_ocr", CORRECT)])
     tasks = root / "agent-eval-results/tasks.jsonl"

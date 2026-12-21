@@ -215,7 +215,8 @@ Do not use profile overlays. Fold the complete configuration into `config`.
 
 Use `discover_gym_tasks` to turn Gym JSONL rows into task definitions and attach
 `GymRewardMetric` to score each rollout's reward. A standalone
-`GymAgentTaskRunner` requires `agent`, `agent_config`, and `resources_server`.
+`GymAgentTaskRunner` requires `agent` and `agent_config`. Self-scoring agents can
+omit `resources_server`.
 
 For a durable job that uses components already installed in `nhx-gym-tasks`,
 submit the validated live runner as shown above or build a `GymRunnerTarget`:
