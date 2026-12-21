@@ -60,7 +60,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     ensure_fresh_output,
     failures_path_for,
     gym_scoring_metrics,
-    natively_scored_components,
+    natively_scored_reward_keys,
     read_run_aggregations,
     reject_reward_views,
     require_full_coverage,
@@ -213,7 +213,7 @@ class SandboxedGymAgentTaskRunner:
         self._injected_collector = collect is not None
         self._collect_rollouts: RolloutCollector = collect or self._collect
         self._run_aggregations: dict[str, Any] | None = None
-        self._component_names: frozenset[str] = frozenset()
+        self._native_reward_keys: frozenset[str] = frozenset()
 
     def scoring_metrics(self, task: AgentEvalTask, trials: Sequence[AgentEvalTrial]) -> list[Metric]:
         """Add the reward components this task's trials reported as optional ``gym_reward`` outputs.
@@ -230,9 +230,7 @@ class SandboxedGymAgentTaskRunner:
         returns rollout records writes no such file. Implemented anyway so this runner satisfies the
         same protocol as the CLI one and starts reporting if the host grows the sidecar.
         """
-        return aggregate_scores_from_gym(
-            self._run_aggregations, scored_natively=self._component_names | {self._config.reward_key}
-        )
+        return aggregate_scores_from_gym(self._run_aggregations, scored_natively=self._native_reward_keys)
 
     def runner_info(self) -> RunnerInfo:
         """Identify the runner and the host it collected from.
@@ -357,7 +355,7 @@ class SandboxedGymAgentTaskRunner:
     ) -> list[AgentEvalTrial]:
         run_id = config.run_id if config is not None and config.run_id else str(uuid4())
         self._run_aggregations = None  # reset per run so a reused runner never leaks prior numbers
-        self._component_names: frozenset[str] = frozenset()
+        self._native_reward_keys = frozenset()
         cfg = self._config
         reject_reward_views(tasks, cfg.scoring)
 
@@ -410,5 +408,7 @@ class SandboxedGymAgentTaskRunner:
             scoring=cfg.scoring,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
-        self._component_names = natively_scored_components(tasks, trials)
+        self._native_reward_keys = natively_scored_reward_keys(
+            tasks, trials, reward_key=cfg.reward_key, scoring=cfg.scoring
+        )
         return trials

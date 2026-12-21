@@ -379,9 +379,11 @@ rollouts. A trial that doesn't report a component has no score for it, rather th
 # gym_reward.relaxed
 ```
 
-The SDK skips Gym's aggregates for `reward`, the field selected by `reward_key`, and components
-it scores per trial. This keeps execution-only replies without a reward out of the selected
-reward mean. The SDK imports other `runner.gym.*` metrics and leaves Gym's aggregate file unchanged.
+The SDK skips Gym's aggregates for `reward` and the components it scores per trial. It also
+skips the field selected by `reward_key` when every task that reported an eligible reward scores
+it with `GymRewardMetric`, which keeps execution-only replies out of the selected reward mean.
+Otherwise Gym's aggregate is kept as Gym reported it, and may include execution-only replies.
+The SDK imports other `runner.gym.*` metrics and leaves Gym's aggregate file unchanged.
 
 To rescore saved trials without a runner, name the components on the metric:
 `GymRewardMetric(reward_components=("exact", "relaxed"))`.

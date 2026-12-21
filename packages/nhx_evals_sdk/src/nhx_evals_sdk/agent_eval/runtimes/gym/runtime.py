@@ -50,7 +50,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     ensure_fresh_output,
     failures_path_for,
     gym_scoring_metrics,
-    natively_scored_components,
+    natively_scored_reward_keys,
     read_run_aggregations,
     reject_reward_views,
     require_full_coverage,
@@ -104,7 +104,7 @@ class GymAgentTaskRunner:
         self._config = config
         self._progress = progress
         self._run_aggregations: dict[str, Any] | None = None
-        self._component_names: frozenset[str] = frozenset()
+        self._native_reward_keys: frozenset[str] = frozenset()
         self._secret_resolver = secret_resolver if secret_resolver is not None else LocalSecretResolver()
         if config.env_secrets and not isinstance(self._secret_resolver, EnvSecretSource):
             raise TypeError(
@@ -137,12 +137,9 @@ class GymAgentTaskRunner:
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` mapped onto typed aggregate scores, namespaced ``runner.gym.<metric>``.
 
-        The SDK scores the selected reward and its components using only eligible trials.
-        Gym can include execution-only replies when aggregating a custom reward field.
+        Skips the fields the SDK scores per trial (see :func:`natively_scored_reward_keys`).
         """
-        return aggregate_scores_from_gym(
-            self._run_aggregations, scored_natively=self._component_names | {self._config.reward_key}
-        )
+        return aggregate_scores_from_gym(self._run_aggregations, scored_natively=self._native_reward_keys)
 
     def runner_info(self) -> RunnerInfo:
         """Identify this runner and the Gym settings that shape its results.
@@ -181,7 +178,7 @@ class GymAgentTaskRunner:
         cfg = self._config
         reject_reward_views(tasks, cfg.scoring)
         self._run_aggregations = None  # reset per run so a reused runner never leaks a prior run's numbers
-        self._component_names: frozenset[str] = frozenset()
+        self._native_reward_keys = frozenset()
         # don't cache the resolved env secrets in self because they may change between runs
         resolved_env = env_secret_values(cfg.env_secrets, self._secret_resolver)
         # Provenance for the log line only — the file Gym actually reads is the normalized one we
@@ -232,7 +229,9 @@ class GymAgentTaskRunner:
             scoring=cfg.scoring,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
-        self._component_names = natively_scored_components(tasks, trials)
+        self._native_reward_keys = natively_scored_reward_keys(
+            tasks, trials, reward_key=cfg.reward_key, scoring=cfg.scoring
+        )
         return trials
 
     async def _validate_config(

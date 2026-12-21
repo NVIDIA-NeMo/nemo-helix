@@ -586,8 +586,7 @@ def aggregate_scores_from_gym(
 ) -> list[AggregateScore]:
     """Map Gym's run-level ``agent_metrics`` onto typed aggregate scores named ``runner.gym.<metric>``.
 
-    In addition to ``reward``, skip the selected reward field and any components in ``scored_natively``.
-    The SDK aggregates these per trial under ``gym_reward.*``.
+    In addition to ``reward``, skip the fields in ``scored_natively`` (see :func:`natively_scored_reward_keys`).
 
     Reads ``agent_metrics``, not ``key_metrics``: ``key_metrics`` is a *subset* of it chosen by the
     resources-server, and the default selection (``get_key_metrics``) keeps only the ``mean/*`` entries —
@@ -780,11 +779,20 @@ def reject_reward_views(tasks: Sequence[AgentEvalTask], scoring: GymScoring) -> 
                 )
 
 
-def natively_scored_components(tasks: Sequence[AgentEvalTask], trials: Sequence[AgentEvalTrial]) -> frozenset[str]:
-    """The reward components scored per trial as ``gym_reward.<component>``, so Gym's own aggregates are redundant.
+def natively_scored_reward_keys(
+    tasks: Sequence[AgentEvalTask],
+    trials: Sequence[AgentEvalTrial],
+    *,
+    reward_key: str,
+    scoring: GymScoring,
+) -> frozenset[str]:
+    """The reward fields the SDK scores per trial as ``gym_reward.*``, so Gym's own aggregates of them are redundant.
 
-    They are the components :func:`gym_scoring_metrics` gives each task's Gym reward metric, from that task's
-    trials. A task with no Gym reward metric scores none, so its components keep their Gym aggregates.
+    - Components: those :func:`gym_scoring_metrics` gives each task's Gym reward metric, from that task's trials.
+      A task with no Gym reward metric scores none, so its components keep their Gym aggregates.
+    - ``reward_key``: only when every task that contributed an eligible reward scores it natively. Otherwise
+      Gym's aggregate covers trials the SDK does not score, and it is kept as Gym reported it, even when a
+      component shares the name.
     """
     from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
 
@@ -792,10 +800,21 @@ def natively_scored_components(tasks: Sequence[AgentEvalTask], trials: Sequence[
     for trial in trials:
         trials_by_task.setdefault(trial.task_id, []).append(trial)
     names: set[str] = set()
+    reward_covered = True
     for task in tasks:
-        for metric in gym_scoring_metrics(task, trials_by_task.get(task.id, [])):
+        task_trials = trials_by_task.get(task.id, [])
+        native = False
+        for metric in gym_scoring_metrics(task, task_trials, scoring=scoring):
             if isinstance(metric, GymRewardMetric):
+                native = True
                 names.update(metric.reward_components)
+        # Execution-only, masked and never-ran trials record no reward, so they contribute nothing here.
+        if not native and any(trial.metadata.get("reward") is not None for trial in task_trials):
+            reward_covered = False
+    if reward_covered:
+        names.add(reward_key)
+    else:
+        names.discard(reward_key)
     return frozenset(names)
 
 

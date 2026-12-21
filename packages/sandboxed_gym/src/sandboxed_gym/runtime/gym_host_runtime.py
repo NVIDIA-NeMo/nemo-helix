@@ -18,6 +18,7 @@ import collections
 import collections.abc
 import concurrent.futures
 import hashlib
+import importlib.machinery
 import json
 import math
 import os
@@ -161,6 +162,8 @@ DEFAULT_GYM_PORT_RANGE_HIGH = 5999
 
 _DEFAULT_HTTP_PORT = 8080
 _IMAGE_GYM_REVISION: str | None = None
+#: The ``nemo_gym`` package directory found before the job's variables or staged wheels changed the import path.
+_STARTUP_GYM_DIR: str | None = None
 _READY: bool = False
 _BOOTSTRAP_ERROR: dict[str, Any] | None = None
 _RUN_HELPER: Any = None
@@ -872,26 +875,35 @@ def _require_vendored_gym_matches_image(
         )
 
     with zipfile.ZipFile(wheel) as archive:
-        vendored = {name for name in archive.namelist() if name.startswith("nemo_gym/") and name.endswith(".py")}
-        image = {
-            f"nemo_gym/{path.relative_to(library).as_posix()}"
-            for path in library.rglob("*.py")
-            if "__pycache__" not in path.parts
-        }
-        if vendored != image:
+        archived = set(archive.namelist())
+        vendored = {name for name in archived if name.startswith("nemo_gym/") and name.endswith(".py")}
+        # A config only the wheel carries is ignored; one the image carries must be in the wheel too.
+        if _OPEN_SANDBOX_CONFIG in archived and (library.parent / _OPEN_SANDBOX_CONFIG).is_file():
+            vendored.add(_OPEN_SANDBOX_CONFIG)
+        if not _gym_copy_matches(library, vendored, archive.read):
             _mismatch()
-        for name in vendored:
-            if archive.read(name) != (library.parent / name).read_bytes():
-                _mismatch()
-        probe = library.parent / _OPEN_SANDBOX_CONFIG
-        if probe.is_file():
-            try:
-                archived = archive.read(_OPEN_SANDBOX_CONFIG)
-            except KeyError:
-                _mismatch()
-            else:
-                if archived != probe.read_bytes():
-                    _mismatch()
+
+
+def _gym_library_names(library: Path) -> set[str]:
+    """A Gym library's sources and OpenSandbox config, named relative to its parent as a wheel names them."""
+    names = {
+        f"nemo_gym/{path.relative_to(library).as_posix()}"
+        for path in library.rglob("*.py")
+        if "__pycache__" not in path.parts
+    }
+    if (library.parent / _OPEN_SANDBOX_CONFIG).is_file():
+        names.add(_OPEN_SANDBOX_CONFIG)
+    return names
+
+
+def _gym_copy_matches(library: Path, names: collections.abc.Set[str], read: Callable[[str], bytes]) -> bool:
+    """Whether another copy of Gym, listing ``names`` and read by ``read``, is byte-identical to ``library``.
+
+    Compares the names first, then one file at a time, and stops at the first difference.
+    """
+    if names != _gym_library_names(library):
+        return False
+    return all(read(name) == (library.parent / name).read_bytes() for name in sorted(names))
 
 
 def _is_nemo_gym_wheel(path: Path) -> bool:
@@ -1275,6 +1287,10 @@ def bootstrap_gym_host() -> tuple[Any, Any, Any]:
 
     _preflight_policy_credential(global_config)
 
+    # Before the first Gym import, so a nemo_gym that shadows the startup installation never runs.
+    _require_gym_import_matches_startup(
+        _STARTUP_GYM_DIR, pinned_revision=_IMAGE_GYM_REVISION, import_path=_import_path()
+    )
     # Import after the package is wired in: Gym reads extra search roots at import time.
     from nemo_gym.cli.env import RunHelper
     from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
@@ -2221,6 +2237,55 @@ def _apply_job_env(
         import_path[0:0] = [entry for entry in job_env["PYTHONPATH"].split(os.pathsep) if entry]
 
 
+def _gym_package_dir(import_path: list[str]) -> str | None:
+    """The directory ``import nemo_gym`` would search for submodules on ``import_path``, without running it.
+
+    The directory, not ``__init__.py``: a symlinked ``__init__.py`` resolves to the pinned file while Python
+    still imports submodules from beside the link. None unless ``nemo_gym`` is a regular package.
+    """
+    importlib.invalidate_caches()  # A wheel install may have just populated a directory on the path.
+    try:
+        spec = importlib.machinery.PathFinder.find_spec("nemo_gym", import_path)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or spec.origin is None or not spec.submodule_search_locations:
+        return None
+    return os.path.realpath(spec.submodule_search_locations[0])
+
+
+def _require_gym_import_matches_startup(
+    startup_dir: str | None, *, pinned_revision: str | None, import_path: list[str]
+) -> None:
+    """Reject a ``nemo_gym`` that is not the installation this host found at startup.
+
+    The job's ``PYTHONPATH`` and staged wheels are prepended to the import path after startup. Either may
+    carry its own ``nemo_gym``, which would run while ``/health`` reports the pinned revision. A copy that
+    is byte-identical to the startup installation, such as a vendored wheel built from it, is accepted.
+    """
+    if startup_dir is None:
+        if pinned_revision is not None:
+            raise RuntimeError(
+                f"Gym version incompatible: this host reports Gym {pinned_revision} but could not locate "
+                "its nemo_gym installation at startup."
+            )
+        return
+    package_dir = _gym_package_dir(import_path)
+    if package_dir == startup_dir:
+        return
+    if package_dir is not None:
+        candidate = Path(package_dir)
+        if _gym_copy_matches(
+            Path(startup_dir), _gym_library_names(candidate), lambda name: (candidate.parent / name).read_bytes()
+        ):
+            print(f"gym-host: nemo_gym resolves to {package_dir}, identical to the installation at startup", flush=True)
+            return
+    raise RuntimeError(
+        f"Gym version incompatible: nemo_gym resolves to {package_dir or 'no package directory'}, not the "
+        f"installation at {startup_dir}. Remove nemo_gym from the job's PYTHONPATH and the environment's wheels, "
+        "or rebuild them from this image's Gym."
+    )
+
+
 def image_gym_revision() -> str | None:
     """Read PEP 610 provenance before applying the job environment or staging custom wheels."""
     from importlib.metadata import PackageNotFoundError, distribution
@@ -2234,9 +2299,11 @@ def image_gym_revision() -> str | None:
 
 
 def main() -> None:
-    global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER, _IMAGE_GYM_REVISION
+    global _READY, _BOOTSTRAP_ERROR, _RUN_HELPER, _HEAD_SERVER_CONFIG, _ROLLOUT_HELPER
+    global _IMAGE_GYM_REVISION, _STARTUP_GYM_DIR
 
     _IMAGE_GYM_REVISION = image_gym_revision()
+    _STARTUP_GYM_DIR = _gym_package_dir(_import_path())
 
     # execd's token reaches this process as the sandbox's own environment. Drop it before starting anything,
     # so neither the container engine nor a Gym server inherits it: environment code that held it could run
@@ -2255,7 +2322,7 @@ def main() -> None:
     try:
         prepare_container_engine()
         activate_agent_executable(agent_executable)
-        _apply_job_env(job_env)
+        _apply_job_env(job_env, import_path=_import_path())
     except Exception as exc:
         setup_error = exc
 

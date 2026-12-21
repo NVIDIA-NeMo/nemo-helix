@@ -30,7 +30,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ROLLOUT_INDEX, NG_T
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     aggregate_scores_from_gym,
     gym_scoring_metrics,
-    natively_scored_components,
+    natively_scored_reward_keys,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner, SandboxedGymRuntimeConfig
@@ -43,15 +43,20 @@ EXAMPLE = Path(__file__).parent / "fixtures" / "gym_mcqa_example.jsonl"
 ROLLOUT_URL = "http://gym-host.invalid/rollouts"
 
 
-def _tasks(count: int = 2):
-    return discover_gym_tasks(EXAMPLE, metrics=[GymRewardMetric()])[:count]
+_CHECK = StringCheckMetric(operation="equals", left_template="a", right_template="a")
+_SCORED = {"response": {"output": "a"}, "reward": 0, "score": 1}
+_EXECUTION_ONLY = {"response": {"output": "b"}, "execute_only": True, "score": 0}
 
 
-def _trials(records: list[dict[str, Any]], tasks, tmp_path: Path):
+def _tasks(count: int = 2, metrics=None):
+    return discover_gym_tasks(EXAMPLE, metrics=metrics or [GymRewardMetric()])[:count]
+
+
+def _trials(records: list[dict[str, Any]], tasks, tmp_path: Path, reward_key: str = "reward"):
     index_map = materialize_dataset(tasks, tmp_path / "gym_input.jsonl")
     bundle = tmp_path / "rollouts.jsonl"
     bundle.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
-    return trials_from_rollouts(bundle, tasks, index_map, run_id="run")
+    return trials_from_rollouts(bundle, tasks, index_map, run_id="run", reward_key=reward_key)
 
 
 def _input(metadata: dict[str, Any]) -> MetricInput:
@@ -145,8 +150,7 @@ def test_unusable_component_names_are_refused(names: tuple[str, ...]) -> None:
 
 
 def test_scoring_metrics_add_the_components_found_in_the_trials(tmp_path: Path) -> None:
-    check = StringCheckMetric(operation="equals", left_template="a", right_template="a")
-    task = _tasks(1)[0].model_copy(update={"metrics": [GymRewardMetric(reward_components=("declared",)), check]})
+    task = _tasks(1)[0].model_copy(update={"metrics": [GymRewardMetric(reward_components=("declared",)), _CHECK]})
     records = [
         {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 1.0, "reward_components": {"relaxed": 1.0}},
         {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 1, "reward": 0.0, "reward_components": {"exact": 0.0}},
@@ -156,7 +160,7 @@ def test_scoring_metrics_add_the_components_found_in_the_trials(tmp_path: Path) 
     reward, kept = gym_scoring_metrics(task, trials)
     assert isinstance(reward, GymRewardMetric)
     assert reward.reward_components == ("declared", "exact", "relaxed")
-    assert kept is check
+    assert kept is _CHECK
 
 
 def test_scoring_metrics_leave_a_task_without_components_unchanged(tmp_path: Path) -> None:
@@ -179,10 +183,9 @@ def test_components_scored_natively_are_not_imported_again() -> None:
 
 
 def test_only_components_scored_per_trial_drop_gyms_aggregates(tmp_path: Path) -> None:
-    check = StringCheckMetric(operation="equals", left_template="a", right_template="a")
     scored, unscored = _tasks(2)
     scored = scored.model_copy(update={"metrics": [GymRewardMetric(reward_components=("declared",))]})
-    unscored = unscored.model_copy(update={"metrics": [check]})
+    unscored = unscored.model_copy(update={"metrics": [_CHECK]})
     records = [
         {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 1.0, "reward_components": {"exact": 1.0}},
         {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "reward": 1.0, "reward_components": {"relaxed": 0.5}},
@@ -190,7 +193,7 @@ def test_only_components_scored_per_trial_drop_gyms_aggregates(tmp_path: Path) -
     trials = _trials(records, [scored, unscored], tmp_path)
 
     # The task without a Gym reward metric scores no component per trial, so Gym's aggregate is its only number.
-    names = natively_scored_components([scored, unscored], trials)
+    names = natively_scored_reward_keys([scored, unscored], trials, reward_key="reward", scoring="gym")
     assert names == {"declared", "exact"}
     family = {"mean": 0.5, "max": 1.0, "min": 0.0, "median": 0.5, "std": 0.5}
     agent_metrics = {f"{stat}/{metric}": value for metric in ("exact", "relaxed") for stat, value in family.items()}
@@ -270,15 +273,17 @@ def test_selected_reward_skips_scalar_and_incomplete_stat_family() -> None:
     assert [score.name for score in imported] == ["runner.gym.arena/score"]
 
 
+@pytest.mark.parametrize("native", [True, False])
 @pytest.mark.parametrize("sandboxed", [False, True])
 @pytest.mark.parametrize("reward_key", ["score", "reward"])
 async def test_selected_reward_excludes_execution_only_replies_from_aggregates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool, reward_key: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandboxed: bool, reward_key: str, native: bool
 ) -> None:
     # Gym profiles both numeric scores, but only the first reply has a reward and qualifies for scoring.
+    # Without a Gym reward metric the SDK scores neither, so Gym's aggregates are the only numbers.
     rows = [
-        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "response": {"output": "a"}, "reward": 0, "score": 1},
-        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, "response": {"output": "b"}, "execute_only": True, "score": 0},
+        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, **_SCORED},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, **_EXECUTION_ONLY},
     ]
     family = {"mean": 0.5, "max": 1.0, "min": 0.0, "median": 0.5, "std": math.sqrt(0.5)}
     metrics = {f"{stat}/score": value for stat, value in family.items()}
@@ -307,15 +312,59 @@ async def test_selected_reward_excludes_execution_only_replies_from_aggregates(
 
         monkeypatch.setattr(runner, "_run_two_step", collect_cli)
 
-    result = await AgentEvaluator().run(tasks=_tasks(), target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
-    reward = result.summary.score("gym_reward.reward")
-    assert (reward.headline_value, reward.count) == (1.0 if reward_key == "score" else 0.0, 1)
+    tasks = _tasks() if native else _tasks(metrics=[_CHECK])
+    result = await AgentEvaluator().run(tasks=tasks, target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
+    if native:
+        reward = result.summary.score("gym_reward.reward")
+        assert (reward.headline_value, reward.count) == (1.0 if reward_key == "score" else 0.0, 1)
     imported = {s.name: s.headline_value for s in result.summary.scores.scores if s.name.startswith("runner.gym.")}
     expected = {"runner.gym.steps": 2.0}
-    if reward_key == "reward":
+    if reward_key == "reward" or not native:
         expected["runner.gym.score"] = 0.5
     assert imported == expected
     assert sidecar.read_text() == payload
+
+
+@pytest.mark.parametrize(
+    ("gym_metric", "first_reply", "second_reply", "suppressed"),
+    [
+        pytest.param((True, True), _SCORED, _SCORED, True, id="every-task-scores-natively"),
+        pytest.param((False, False), _SCORED, _SCORED, False, id="string-check-only"),
+        pytest.param((True, False), _SCORED, _SCORED, False, id="mixed-eligible-contributors"),
+        pytest.param((True, False), _SCORED, _EXECUTION_ONLY, True, id="mixed-execution-only-contributor"),
+        pytest.param(
+            (True, False),
+            {**_SCORED, "reward_components": {"score": 0.7}},
+            _SCORED,
+            False,
+            id="component-shares-the-reward-name",
+        ),
+    ],
+)
+def test_custom_reward_aggregate_is_skipped_only_when_every_contributor_scores_it(
+    tmp_path: Path,
+    gym_metric: tuple[bool, bool],
+    first_reply: dict[str, Any],
+    second_reply: dict[str, Any],
+    suppressed: bool,
+) -> None:
+    tasks = [
+        task.model_copy(update={"metrics": [GymRewardMetric() if native else _CHECK]})
+        for task, native in zip(_tasks(2), gym_metric, strict=True)
+    ]
+    records = [
+        {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, **first_reply},
+        {NG_TASK_INDEX: 1, NG_ROLLOUT_INDEX: 0, **second_reply},
+    ]
+    trials = _trials(records, tasks, tmp_path, reward_key="score")
+
+    names = natively_scored_reward_keys(tasks, trials, reward_key="score", scoring="gym")
+    assert ("score" in names) is suppressed
+    # A standalone mean, not a full stat family, so the kept aggregate is imported as a scalar.
+    imported = aggregate_scores_from_gym(
+        {"simple_agent": {"agent_metrics": {"mean/score": 0.5}}}, scored_natively=names
+    )
+    assert [score.name for score in imported] == ([] if suppressed else ["runner.gym.mean/score"])
 
 
 @pytest.mark.parametrize("first_answer", ["Paris", " "])

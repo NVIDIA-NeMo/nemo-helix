@@ -2352,6 +2352,16 @@ def test_a_bootstrap_failure_starts_the_server_instead_of_exiting(monkeypatch):
     assert "rejected the configured credential" in runtime._BOOTSTRAP_ERROR["error"]["message"]
 
 
+class _NoServer:
+    """Stands in for the HTTP server so main() returns instead of serving."""
+
+    def __init__(self, *args: object) -> None:
+        pass
+
+    def serve_forever(self) -> None:
+        return None
+
+
 def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
     """Whatever the host starts -- the container engine, then the Gym servers -- inherits its environment.
 
@@ -2369,13 +2379,6 @@ def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
         seen_by_setup.append(os.environ.get("EXECD_ACCESS_TOKEN"))
         raise RuntimeError("stop after setup")
 
-    class _NoServer:
-        def __init__(self, *args: object) -> None:
-            pass
-
-        def serve_forever(self) -> None:
-            return None
-
     monkeypatch.setattr(runtime, "prepare_container_engine", _record_setup)
     monkeypatch.setattr(runtime, "_Server", _NoServer)
 
@@ -2385,8 +2388,11 @@ def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
     assert "EXECD_ACCESS_TOKEN" not in os.environ
 
 
-def _run_main_recording(monkeypatch, *, setup) -> list[tuple[str, str | None]]:
-    """Run main() with the setup and Gym bootstrap replaced by recorders; no server is started."""
+def _run_main_recording(monkeypatch, *, setup, bootstrap=None) -> list[tuple[str, str | None]]:
+    """Run main() with the setup and Gym bootstrap replaced by recorders; no server is started.
+
+    ``bootstrap``, when given, runs after it is recorded; otherwise the bootstrap stops before Gym.
+    """
     seen: list[tuple[str, str | None]] = []
 
     def _setup() -> bool:
@@ -2395,14 +2401,9 @@ def _run_main_recording(monkeypatch, *, setup) -> list[tuple[str, str | None]]:
 
     def _bootstrap():
         seen.append(("bootstrap", os.environ.get("PATH")))
+        if bootstrap is not None:
+            return bootstrap()
         raise RuntimeError("stop before Gym")
-
-    class _NoServer:
-        def __init__(self, *args: object) -> None:
-            pass
-
-        def serve_forever(self) -> None:
-            return None
 
     monkeypatch.setattr(runtime, "_READY", False)
     monkeypatch.setattr(runtime, "_BOOTSTRAP_ERROR", None)
@@ -3192,3 +3193,149 @@ async def test_native_and_non_eval_results_retain_their_own_identity(monkeypatch
             [row, row], None, _RawReplies([{**reply, "_nhx_model_calls": [{}]}, None]), str(tmp_path), 0, route
         )
         assert results == [reply, None]
+
+
+def _gym_install(root: Path, init_source: str = "VERSION = 'pinned'\n", env_source: str = "WHO = 'pinned'\n") -> Path:
+    """A minimal Gym library under ``root``; returns the directory to put on the import path."""
+    library = root / "nemo_gym"
+    (library / "cli").mkdir(parents=True)
+    (library / "__init__.py").write_text(init_source)
+    (library / "cli" / "env.py").write_text(env_source)
+    return root
+
+
+def _bootstrap_until_gym_import(monkeypatch: pytest.MonkeyPatch, import_path: list[str]) -> None:
+    """Replace every bootstrap step before the first Gym import; the import path is ``import_path``."""
+    for name in (
+        "_apply_uv_dirs",
+        "_apply_model_call_capture",
+        "_apply_huggingface_offline_policy",
+        "_install_huggingface_cache_fallback",
+        "_load_runtime_environment_package",
+        "_ensure_writable_uv_dirs",
+        "_install_wheels_v1_dependencies",
+        "_link_wheels_v1_component_venvs",
+        "_preflight_policy_credential",
+    ):
+        monkeypatch.setattr(runtime, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
+    monkeypatch.setattr(runtime, "_import_path", lambda: import_path)
+
+
+# Runs in a fresh `python -I`: the import path is the interpreter's own, and a shadow Gym never enters this process.
+_IMPORT_PROBE = """
+import json, sys
+startup, job = sys.argv[1], sys.argv[2]
+from sandboxed_gym.runtime import gym_host_runtime as runtime
+startup_dir = runtime._gym_package_dir([startup])
+sys.path[0:0] = [job, startup]
+try:
+    runtime._require_gym_import_matches_startup(startup_dir, pinned_revision="a" * 40, import_path=sys.path)
+    rejected = False
+except RuntimeError:
+    rejected = True
+import nemo_gym
+who = getattr(nemo_gym, "WHO", None)
+if who is None:
+    import nemo_gym.cli.env
+    who = nemo_gym.cli.env.WHO
+print(json.dumps({"rejected": rejected, "imported": who}))
+"""
+
+
+def _symlinked_init(job: Path, pinned: Path) -> None:
+    _gym_install(job, env_source="WHO = 'job'\n")
+    (job / "nemo_gym" / "__init__.py").unlink()
+    (job / "nemo_gym" / "__init__.py").symlink_to(pinned / "nemo_gym" / "__init__.py")
+
+
+def _symlinked_package(job: Path, pinned: Path) -> None:
+    job.mkdir()
+    (job / "nemo_gym").symlink_to(pinned / "nemo_gym", target_is_directory=True)
+
+
+def _standalone_module(job: Path, pinned: Path) -> None:
+    job.mkdir()
+    (job / "nemo_gym.py").write_text("WHO = 'job'\n")
+
+
+@pytest.mark.parametrize(
+    ("layout", "rejected", "imported"),
+    [
+        pytest.param(_symlinked_init, True, "job", id="symlinked-init-other-submodules"),
+        pytest.param(_symlinked_package, False, "pinned", id="symlinked-package"),
+        pytest.param(_standalone_module, True, "job", id="standalone-module"),
+    ],
+)
+def test_gym_check_follows_what_python_imports(tmp_path, layout, rejected, imported):
+    """Rejected exactly when the interpreter would import a Gym other than the startup installation."""
+    pinned = _gym_install(tmp_path / "venv")
+    job = tmp_path / "job"
+    layout(job, pinned)
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _IMPORT_PROBE, str(pinned), str(job)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert json.loads(result.stdout) == {"rejected": rejected, "imported": imported}
+
+
+def test_a_namespace_gym_is_not_an_installation(tmp_path):
+    pinned = _gym_install(tmp_path / "venv")
+    (tmp_path / "job" / "nemo_gym" / "cli").mkdir(parents=True)
+
+    assert runtime._gym_package_dir([str(tmp_path / "job")]) is None
+    with pytest.raises(RuntimeError, match="resolves to no package directory"):
+        runtime._require_gym_import_matches_startup(
+            runtime._gym_package_dir([str(pinned)]), pinned_revision=None, import_path=[str(tmp_path / "job")]
+        )
+
+
+@pytest.mark.parametrize(("init_source", "accepted"), [("VERSION = 'pinned'\n", True), ("VERSION = 'other'\n", False)])
+def test_a_gym_copy_is_accepted_only_when_byte_identical(tmp_path, init_source, accepted):
+    # The OpenSandbox image has no /tmp/gym-src checkout to compare a wheel with; the startup install stands in.
+    pinned = _gym_install(tmp_path / "venv")
+    vendored = _gym_install(tmp_path / "wheels", init_source)
+    check = runtime._require_gym_import_matches_startup
+    startup_dir = runtime._gym_package_dir([str(pinned)])
+    if accepted:
+        check(startup_dir, pinned_revision="a" * 40, import_path=[str(vendored), str(pinned)])
+    else:
+        with pytest.raises(RuntimeError, match="Gym version incompatible"):
+            check(startup_dir, pinned_revision="a" * 40, import_path=[str(vendored), str(pinned)])
+
+
+@pytest.mark.parametrize(("pinned_revision", "rejected"), [("a" * 40, True), (None, False)])
+def test_a_missing_startup_gym_fails_only_when_a_revision_is_pinned(tmp_path, pinned_revision, rejected):
+    supplied_by_job = _gym_install(tmp_path / "job")
+    check = runtime._require_gym_import_matches_startup
+    if rejected:
+        with pytest.raises(RuntimeError, match="could not locate its nemo_gym installation"):
+            check(None, pinned_revision=pinned_revision, import_path=[str(supplied_by_job)])
+    else:
+        check(None, pinned_revision=pinned_revision, import_path=[str(supplied_by_job)])
+
+
+@pytest.mark.usefixtures("isolated_gym_host_process_state")
+@pytest.mark.parametrize("installed_at_startup", [True, False])
+def test_bootstrap_fails_when_the_jobs_pythonpath_supplies_gym(monkeypatch, tmp_path, installed_at_startup):
+    """A job's PYTHONPATH can neither shadow the pinned Gym nor supply one missing at startup."""
+    shadow = _gym_install(tmp_path / "job", "VERSION = 'job'\n")
+    import_path = [str(_gym_install(tmp_path / "venv"))] if installed_at_startup else []
+    _bootstrap_until_gym_import(monkeypatch, import_path)
+    monkeypatch.setattr(runtime, "image_gym_revision", lambda: "a" * 40)
+    monkeypatch.setattr(runtime, "_STARTUP_GYM_DIR", None)
+    monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", None)
+    monkeypatch.setenv(runtime.JOB_ENV_ENV_KEY, runtime.encode_job_env({"PYTHONPATH": str(shadow)}))
+
+    _run_main_recording(monkeypatch, setup=lambda: False, bootstrap=runtime.bootstrap_gym_host)
+
+    assert import_path[0] == str(shadow)
+    assert runtime._READY is False
+    assert runtime._BOOTSTRAP_ERROR is not None
+    error = runtime._BOOTSTRAP_ERROR["error"]
+    assert error["code"] == "bootstrap_failed"
+    assert "Gym version incompatible" in error["message"]
