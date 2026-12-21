@@ -237,9 +237,10 @@ class BuildSpec(BaseModel):
         default_factory=dict,
         exclude_if=lambda value: not value,
         description=(
-            "Labels passed as they are to the build service's client with `backend: remote`; the in-cluster build "
-            "ignores them. `role` is `main` (the default) or `helper`, for an image that isn't a workload's main "
-            "container, such as a sidecar."
+            "Labels the requester sets, opaque to Builder, which passes them as they are to the build service's "
+            "client with `backend: remote`; a remote build service may act on them. The in-cluster build ignores "
+            "them. Builder defines one: `role` is `main` (the default) or `helper`, for an image that isn't a "
+            "workload's main container, such as a sidecar."
         ),
     )
 

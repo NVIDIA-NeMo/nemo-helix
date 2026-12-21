@@ -17,7 +17,8 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from nemo_builder_plugin import service
 from nemo_builder_plugin.completion import Caller, current_caller, submit_refusal
-from nemo_builder_plugin.entities import ContainerImage, Provenance
+from nemo_builder_plugin.config import BuilderConfig
+from nemo_builder_plugin.entities import ContainerImage, Provenance, UpstreamImage
 from nemo_builder_plugin.service import BuilderService, get_settle
 from nemo_builder_plugin.settle import settle
 from nemo_builder_plugin.submit import ExistingJob, JobsRefused, SubmitResult, UnreadableFilesets, UnreadableImages
@@ -201,6 +202,29 @@ class TestComplete:
         response, entities = self._post(_row("ready", DIGEST))
         assert response.status_code == 200
         entities.update.assert_not_awaited()
+
+    @staticmethod
+    def _copy(monkeypatch: pytest.MonkeyPatch, backend: Literal["in-cluster", "remote"]) -> ContainerImage:
+        """A pending copy of an image whose manifest isn't ``DIGEST``, on a deployment using ``backend``."""
+        config = BuilderConfig.model_validate({"registry": "reg.example.com", "backend": backend})
+        monkeypatch.setattr(service.BuilderConfig, "get", lambda: config)
+        row = _row()
+        row.provenance = row.provenance.model_copy(
+            update={"upstream": UpstreamImage(image="docker.io/library/alpine", manifest_digest="sha256:" + "e" * 64)}
+        )
+        return row
+
+    def test_an_in_cluster_copy_must_complete_at_the_digest_it_copies(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        response, entities = self._post(self._copy(monkeypatch, "in-cluster"))
+        assert response.status_code == 409
+        entities.update.assert_not_awaited()
+
+    def test_a_remote_copy_completes_at_the_digest_its_service_published(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A remote build service builds a copy as `FROM` the manifest, so the digest it publishes is its own."""
+        response, entities = self._post(self._copy(monkeypatch, "remote"))
+        assert response.status_code == 200
+        assert (response.json()["status"], response.json()["digest"]) == ("ready", DIGEST)
+        entities.update.assert_awaited_once()
 
     @pytest.mark.parametrize("row", [_row("ready", "sha256:" + "e" * 64), _row("failed")])
     def test_an_image_that_settled_otherwise_is_a_409(self, row: ContainerImage) -> None:
