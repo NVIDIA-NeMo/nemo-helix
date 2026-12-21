@@ -5,12 +5,16 @@ import {
   budgetBelowMaxTokens,
   capReasoningBudget,
   clampBudget,
+  offeredReasoning,
+  reasoningChoices,
   reasoningOptions,
-  sharedReasoningControls,
 } from '@nemo/common/src/components/ReasoningSelect/utils';
+import type { ModelReasoning } from '@nemo/sdk/generated/platform/schema';
 
-const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
-  reasoningOptions(controls).map((option) => option.label);
+const choicesFor = (...controlsPerModel: ModelReasoning[]) => reasoningChoices(controlsPerModel)!;
+
+const labels = (...controlsPerModel: ModelReasoning[]) =>
+  reasoningOptions(choicesFor(...controlsPerModel)).map((option) => option.label);
 
 describe('reasoningOptions', () => {
   it('offers the effort levels and flags once each, with none folded into Off', () => {
@@ -38,13 +42,15 @@ describe('reasoningOptions', () => {
     expect(labels({ effort_levels: ['low', 'high'] })).toEqual(['Model default', 'low', 'high']);
   });
 
-  it('offers Off when the provider checks effort itself and lists no levels', () => {
-    expect(labels({ upstream_validates: true })).toEqual(['Model default', 'Off']);
+  it('offers Off and On when the provider checks effort itself and lists no levels', () => {
+    expect(labels({ upstream_validates: true })).toEqual(['Model default', 'Off', 'On']);
   });
 
   it('maps each option to the gateway reasoning setting', () => {
     expect(
-      reasoningOptions({ effort_levels: ['none', 'low'] }).map((option) => option.setting)
+      reasoningOptions(choicesFor({ effort_levels: ['none', 'low'] })).map(
+        (option) => option.setting
+      )
     ).toEqual([undefined, { enabled: false }, { effort: 'low' }]);
   });
 });
@@ -65,31 +71,29 @@ describe('clampBudget', () => {
 });
 
 describe('budgetBelowMaxTokens', () => {
+  const choices = { efforts: ['low'], canTurnOff: false, canTurnOn: true };
+
   it('lowers the budget maximum below max_tokens', () => {
     expect(
-      budgetBelowMaxTokens({ budget: { field: 'b', minimum: 1, maximum: 8192 } }, 512)?.budget
+      budgetBelowMaxTokens({ ...choices, budget: { field: 'b', minimum: 1, maximum: 8192 } }, 512)
+        ?.budget
     ).toEqual({ field: 'b', minimum: 1, maximum: 511 });
   });
 
   it('keeps a budget maximum already below max_tokens', () => {
-    expect(budgetBelowMaxTokens({ budget: { field: 'b', maximum: 256 } }, 512)?.budget).toEqual({
-      field: 'b',
-      maximum: 256,
-    });
+    expect(
+      budgetBelowMaxTokens({ ...choices, budget: { field: 'b', maximum: 256 } }, 512)?.budget
+    ).toEqual({ field: 'b', maximum: 256 });
   });
 
-  it('leaves controls without a budget unchanged', () => {
-    const controls = { effort_levels: ['low'] };
-    expect(budgetBelowMaxTokens(controls, 512)).toBe(controls);
+  it('leaves choices without a budget unchanged', () => {
+    expect(budgetBelowMaxTokens(choices, 512)).toBe(choices);
   });
 
   it("drops the budget when max_tokens leaves no room above the model's minimum", () => {
     expect(
-      budgetBelowMaxTokens(
-        { effort_levels: ['low'], budget: { field: 'thinking_budget', minimum: 1024 } },
-        512
-      )
-    ).toEqual({ effort_levels: ['low'] });
+      budgetBelowMaxTokens({ ...choices, budget: { field: 'thinking_budget', minimum: 1024 } }, 512)
+    ).toEqual(choices);
   });
 });
 
@@ -111,37 +115,73 @@ describe('capReasoningBudget', () => {
       enabled: true,
     });
   });
+
+  it("raises a budget typed under the model's minimum", () => {
+    expect(capReasoningBudget({ enabled: true, max_tokens: 512 }, 2048, 1024)).toEqual({
+      enabled: true,
+      max_tokens: 1024,
+    });
+  });
 });
 
-describe('sharedReasoningControls', () => {
-  it("returns one model's controls unchanged", () => {
-    const controls = { effort_levels: ['low'] };
-    expect(sharedReasoningControls([controls])).toBe(controls);
+describe('offeredReasoning', () => {
+  it('keeps a setting the choices offer', () => {
+    const setting = { effort: 'high' };
+    expect(offeredReasoning(setting, choicesFor({ effort_levels: ['low', 'high'] }))).toBe(setting);
   });
 
+  it('drops an effort the choices no longer offer', () => {
+    expect(
+      offeredReasoning({ effort: 'high' }, choicesFor({ effort_levels: ['low'] }))
+    ).toBeUndefined();
+  });
+
+  it('drops the setting when the choices are unknown', () => {
+    expect(offeredReasoning({ effort: 'high' }, undefined)).toBeUndefined();
+  });
+
+  it('keeps the budget within the range the choices allow', () => {
+    expect(
+      offeredReasoning(
+        { enabled: true, max_tokens: 8 },
+        choicesFor({ thinking_toggle: 't', budget: { field: 'b', minimum: 128, maximum: 511 } })
+      )
+    ).toEqual({ enabled: true, max_tokens: 128 });
+  });
+
+  it('drops the budget when the choices offer none', () => {
+    expect(
+      offeredReasoning({ enabled: true, max_tokens: 100 }, choicesFor({ thinking_toggle: 't' }))
+    ).toEqual({ enabled: true });
+  });
+});
+
+describe('reasoningChoices', () => {
   it("is unknown when any model's controls are unknown", () => {
-    expect(sharedReasoningControls([{ effort_levels: ['low'] }, undefined])).toBeUndefined();
+    expect(reasoningChoices([{ effort_levels: ['low'] }, undefined])).toBeUndefined();
   });
 
-  it('offers only the choices every model accepts', () => {
-    const shared = sharedReasoningControls([
-      { effort_levels: ['none', 'low', 'high'], thinking_toggle: 'enable_thinking' },
-      { effort_levels: ['low', 'medium'] },
-    ]);
-    expect(labels(shared!)).toEqual(['Model default', 'low']);
+  it('offers only the efforts every model accepts', () => {
+    expect(
+      labels(
+        { effort_levels: ['none', 'low', 'high'], thinking_toggle: 'enable_thinking' },
+        { effort_levels: ['low', 'medium'] }
+      )
+    ).toEqual(['Model default', 'low']);
   });
 
   it('keeps On and Off when every model can switch reasoning', () => {
-    const shared = sharedReasoningControls([
-      { thinking_toggle: 'enable_thinking' },
-      { system_prompt_switch: { on: '/think', off: '/no_think' } },
-    ]);
-    expect(labels(shared!)).toEqual(['Model default', 'Off', 'On']);
+    expect(
+      labels(
+        { thinking_toggle: 'enable_thinking' },
+        { system_prompt_switch: { on: '/think', off: '/no_think' } }
+      )
+    ).toEqual(['Model default', 'Off', 'On']);
   });
 
   it('narrows the budget to the range every model accepts', () => {
     expect(
-      sharedReasoningControls([
+      reasoningChoices([
         { budget: { field: 'reasoning_budget', minimum: 1, maximum: 32768 } },
         { budget: { field: 'thinking_budget', minimum: 1024, maximum: 8192 } },
       ])?.budget
@@ -149,24 +189,54 @@ describe('sharedReasoningControls', () => {
   });
 
   it('offers an effort one model lists as a level and another as a flag', () => {
-    const shared = sharedReasoningControls([
-      { effort_levels: ['low', 'medium', 'high'] },
-      { effort_flags: { low: 'low_effort', high: null } },
+    expect(
+      labels(
+        { effort_levels: ['low', 'medium', 'high'] },
+        { effort_flags: { low: 'l', high: null } }
+      )
+    ).toEqual(['Model default', 'low', 'high']);
+  });
+
+  it('offers Off when every model can turn reasoning off its own way', () => {
+    expect(
+      labels({ effort_levels: ['none', 'low'] }, { thinking_toggle: 'enable_thinking' })
+    ).toEqual(['Model default', 'Off', 'On']);
+  });
+
+  it("offers another model's efforts when one passes any effort to its provider", () => {
+    expect(labels({ upstream_validates: true }, { effort_levels: ['low', 'high'] })).toEqual([
+      'Model default',
+      'low',
+      'high',
     ]);
-    expect(labels(shared!)).toEqual(['Model default', 'low', 'high']);
+    expect(labels({ effort_levels: ['low', 'high'] }, { upstream_validates: true })).toEqual([
+      'Model default',
+      'low',
+      'high',
+    ]);
+  });
+
+  it('offers On when one model turns on with a default effort and another with a toggle', () => {
+    expect(
+      labels({ effort_levels: ['low', 'high'] }, { thinking_toggle: 'enable_thinking' })
+    ).toEqual(['Model default', 'On']);
+  });
+
+  it('offers no On when a model has no way to turn reasoning on', () => {
+    expect(labels({ effort_flags: { low: 'l' } }, { thinking_toggle: 'enable_thinking' })).toEqual([
+      'Model default',
+    ]);
   });
 
   it('offers no Off when any model always reasons', () => {
-    const shared = sharedReasoningControls([
-      { always_on: true, upstream_validates: true },
-      { upstream_validates: true },
-    ]);
-    expect(labels(shared!)).toEqual(['Model default']);
+    expect(
+      labels({ always_on: true, upstream_validates: true }, { upstream_validates: true })
+    ).toEqual(['Model default', 'On']);
   });
 
   it('drops the budget when the models share no budget range', () => {
     expect(
-      sharedReasoningControls([
+      reasoningChoices([
         { budget: { field: 'b', maximum: 512 } },
         { budget: { field: 'b', minimum: 1024 } },
       ])?.budget
@@ -175,8 +245,7 @@ describe('sharedReasoningControls', () => {
 
   it('drops the budget unless every model has one', () => {
     expect(
-      sharedReasoningControls([{ budget: { field: 'b', maximum: 8192 } }, { effort_levels: [] }])
-        ?.budget
+      reasoningChoices([{ budget: { field: 'b', maximum: 8192 } }, { effort_levels: [] }])?.budget
     ).toBeUndefined();
   });
 });

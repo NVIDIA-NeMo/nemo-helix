@@ -42,11 +42,9 @@ export const chatParamMetadataWithMaxTokens = (maxTokens: number): ChatParamMeta
   max_tokens: { ...CHAT_INFERENCE_PARAM_METADATA.max_tokens, default: maxTokens },
 });
 
-/** The Max Tokens ceiling for a model, with chat's usual ceiling for one that reports no output limit. */
 export const chatMaxTokensLimit = (metadata: ModelMetadata | null | undefined): number =>
   modelMaxTokensLimit(metadata, DEFAULT_MAX_TOKENS_CEILING);
 
-/** Chat's bounds with Max Tokens capped at what the model can generate. */
 export const chatParamMetadataForModel = (maxTokensLimit: number): ChatParamMetadata => ({
   ...CHAT_INFERENCE_PARAM_METADATA,
   max_tokens: {
@@ -56,7 +54,7 @@ export const chatParamMetadataForModel = (maxTokensLimit: number): ChatParamMeta
   },
 });
 
-/** Params with max_tokens lowered to the cap, for a value chosen before switching to a smaller model. */
+/** For a value chosen before switching to a smaller model. */
 export const capMaxTokens = (params: InferenceParams, maxTokens: number): InferenceParams => {
   if (params.max_tokens === undefined || params.max_tokens <= maxTokens) {
     return params;

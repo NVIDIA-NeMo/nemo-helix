@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FieldLabel } from '@nemo/common/src/components/ReasoningSelect/FieldLabel';
-import type {
-  ReasoningBudget,
-  ReasoningSetting,
-} from '@nemo/common/src/components/ReasoningSelect/types';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect/types';
 import { clampBudget, withoutBudget } from '@nemo/common/src/components/ReasoningSelect/utils';
+import type { ReasoningBudget } from '@nemo/sdk/generated/platform/schema';
 import { NumberInput, Stack } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 

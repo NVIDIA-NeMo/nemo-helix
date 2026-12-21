@@ -7,7 +7,7 @@ import { http, HttpResponse } from 'msw';
 
 export const VIRTUAL_MODEL_URL = `${PLATFORM_BASE_URL}/apis/inference-gateway/v2/workspaces/:workspace/virtual-models/:name`;
 
-/** Serves one VirtualModel for every name; without one, a passthrough to the model of the same name. */
+/** Without overrides, serves a passthrough to the model of the same name. */
 export const getVirtualModelHandler = (virtualModel?: Partial<VirtualModel>) =>
   http.get<{ workspace: string; name: string }>(VIRTUAL_MODEL_URL, ({ params }) =>
     HttpResponse.json({

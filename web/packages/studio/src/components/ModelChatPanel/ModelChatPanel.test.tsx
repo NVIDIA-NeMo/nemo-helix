@@ -347,7 +347,7 @@ describe('ModelChatPanel — reasoning', () => {
   };
 
   const reasoningLoaded = () =>
-    waitFor(() => expect(lastSelectProps().paramsReasoning?.controls).toBeDefined());
+    waitFor(() => expect(lastSelectProps().paramsReasoning?.choices).toBeDefined());
 
   beforeEach(() => {
     modelChatSpy.mockClear();
@@ -364,15 +364,19 @@ describe('ModelChatPanel — reasoning', () => {
     await reasoningLoaded();
 
     expect(lastSelectProps().paramsReasoning).toEqual(
-      expect.objectContaining({ controls: reasoningControls, value: undefined })
+      expect.objectContaining({
+        choices: { efforts: ['low', 'high'], canTurnOff: false, canTurnOn: true },
+        value: undefined,
+      })
     );
     expect(modelChatSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ reasoning: undefined })
     );
   });
 
-  it('sends the picked reasoning setting with the next chat request', () => {
+  it('sends the picked reasoning setting with the next chat request', async () => {
     renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
 
     act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
 
@@ -387,7 +391,7 @@ describe('ModelChatPanel — reasoning', () => {
     renderPanel('nvidia/llama-70b');
     await reasoningLoaded();
 
-    expect(lastSelectProps().paramsReasoning?.controls?.budget?.maximum).toBe(511);
+    expect(lastSelectProps().paramsReasoning?.choices?.budget?.maximum).toBe(511);
 
     act(() => lastSelectProps().paramsReasoning?.onChange({ enabled: true, max_tokens: 2048 }));
 
@@ -418,6 +422,33 @@ describe('ModelChatPanel — reasoning', () => {
 
     expect(modelChatSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ model: 'other-model', reasoning: undefined })
+    );
+  });
+
+  it('does not bring back an earlier choice when the panel returns to a model', async () => {
+    const panel = (modelURN: string) => (
+      <TestProviders>
+        <MemoryRouter>
+          <ModelChatPanel
+            panel={panelState(0, modelURN)}
+            fallbackWorkspace="route-workspace"
+            onToggle={vi.fn()}
+            onRemove={vi.fn()}
+            onModelChange={vi.fn()}
+          />
+        </MemoryRouter>
+      </TestProviders>
+    );
+    const { rerender } = render(panel('nvidia/llama-70b'));
+    await reasoningLoaded();
+    act(() => lastSelectProps().paramsReasoning?.onChange({ effort: 'high' }));
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ effort: 'high' });
+
+    rerender(panel('nvidia/other-model'));
+    rerender(panel('nvidia/llama-70b'));
+
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'llama-70b', reasoning: undefined })
     );
   });
 });

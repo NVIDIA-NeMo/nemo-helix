@@ -5,7 +5,10 @@ import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
-import { budgetBelowMaxTokens } from '@nemo/common/src/components/ReasoningSelect';
+import {
+  budgetBelowMaxTokens,
+  reasoningChoices,
+} from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import {
   ADAPTERS_INFIX,
@@ -98,8 +101,8 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     setValue(`roleModels.${role}.reasoningBudgetMinimum`, reasoningBudgetMinimum);
   }, [maxTokensLimit, reasoningBudgetMinimum, role, setValue]);
   const maxTokens = roleMaxTokens(params?.max_tokens, maxTokensLimit);
-  const reasoningControls = useMemo(
-    () => budgetBelowMaxTokens(modelEntity?.metadata?.reasoning, maxTokens),
+  const modelReasoningChoices = useMemo(
+    () => budgetBelowMaxTokens(reasoningChoices([modelEntity?.metadata?.reasoning]), maxTokens),
     [modelEntity?.metadata?.reasoning, maxTokens]
   );
 
@@ -153,7 +156,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
             inferenceParams={params}
             onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
             paramsReasoning={{
-              controls: reasoningControls,
+              choices: modelReasoningChoices,
               loading: modelEntityLoading,
               value: reasoning,
               onChange: (next) => setValue(`roleModels.${role}.reasoning`, next),

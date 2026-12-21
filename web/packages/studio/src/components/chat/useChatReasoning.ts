@@ -3,28 +3,30 @@
 
 import {
   budgetBelowMaxTokens,
-  capReasoningBudget,
-  sharedReasoningControls,
+  offeredReasoning,
+  reasoningChoices,
   type ReasoningSelectProps,
   type ReasoningSetting,
 } from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { getModelsGetModelQueryOptions } from '@nemo/sdk/generated/platform/models';
-import { useQueries } from '@tanstack/react-query';
+import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { useQueries, type UseQueryResult } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 
+const combineReasoning = (results: UseQueryResult<ModelEntity>[]) => ({
+  controlsPerModel: results.map((result) => result.data?.metadata?.reasoning ?? undefined),
+  loading: results.some((result) => result.isLoading),
+});
+
 interface UseChatReasoningOptions {
-  /** URNs of the models a request can reach; the choices offered are the ones all of them accept. */
   modelUrns: readonly string[];
-  /** Clears the choice when it changes, since the options depend on the model. */
   resetKey: string;
-  /** The request's max_tokens, which the reasoning budget is kept below. */
   maxTokens: number;
 }
 
 interface ChatReasoning {
   selectProps: Omit<ReasoningSelectProps, 'disabled'>;
-  /** The setting to send, with its budget kept below max_tokens. */
   reasoning?: ReasoningSetting;
 }
 
@@ -36,34 +38,35 @@ export const useChatReasoning = ({
   const [choice, setChoice] = useState<{ resetKey: string; setting?: ReasoningSetting }>({
     resetKey,
   });
+  if (choice.resetKey !== resetKey) {
+    setChoice({ resetKey });
+  }
   const chosen = choice.resetKey === resetKey ? choice.setting : undefined;
 
-  const entities = useQueries({
+  const { controlsPerModel, loading } = useQueries({
     queries: modelUrns.map((urn) => {
       const { workspace, name } = getPartsFromReference(urn);
       return getModelsGetModelQueryOptions(workspace, name, undefined, {
         query: { enabled: Boolean(workspace && name) },
       });
     }),
+    combine: combineReasoning,
   });
-  const loading = entities.some((entity) => entity.isLoading);
-  const sharedControls = sharedReasoningControls(
-    entities.map((entity) => entity.data?.metadata?.reasoning ?? undefined)
+  const sharedChoices = useMemo(() => reasoningChoices(controlsPerModel), [controlsPerModel]);
+  const choices = useMemo(
+    () => budgetBelowMaxTokens(sharedChoices, maxTokens),
+    [sharedChoices, maxTokens]
   );
-  const controls = budgetBelowMaxTokens(sharedControls, maxTokens);
-  const budgetMinimum = sharedControls?.budget?.minimum ?? undefined;
-  const reasoning = useMemo(
-    () => capReasoningBudget(chosen, maxTokens, budgetMinimum),
-    [chosen, maxTokens, budgetMinimum]
-  );
-
-  return {
-    selectProps: {
-      controls,
+  const reasoning = useMemo(() => offeredReasoning(chosen, choices), [chosen, choices]);
+  const selectProps = useMemo(
+    () => ({
+      choices,
       loading,
       value: reasoning,
-      onChange: (setting) => setChoice({ resetKey, setting }),
-    },
-    reasoning,
-  };
+      onChange: (setting?: ReasoningSetting) => setChoice({ resetKey, setting }),
+    }),
+    [choices, loading, reasoning, resetKey]
+  );
+
+  return { selectProps, reasoning };
 };

@@ -57,7 +57,10 @@ describe('ParamsDropdown', () => {
     render(
       <ParamsDropdown
         open
-        reasoning={{ controls: { effort_levels: ['low'] }, onChange: vi.fn() }}
+        reasoning={{
+          choices: { efforts: ['low'], canTurnOff: false, canTurnOn: true },
+          onChange: vi.fn(),
+        }}
       />
     );
     expect(await screen.findByRole('combobox', { name: /Reasoning/ })).toBeEnabled();

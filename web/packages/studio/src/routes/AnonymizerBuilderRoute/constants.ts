@@ -260,7 +260,7 @@ export const DEFAULT_MODEL_TOP_P = 0.95;
 export const defaultMaxTokens = (maxTokensLimit?: number): number =>
   Math.min(DEFAULT_MODEL_MAX_TOKENS, maxTokensLimit ?? DEFAULT_MODEL_MAX_TOKENS);
 
-/** The max_tokens a role sends: its chosen value or the default, kept within the model's output limit. */
+/** The chosen value or the default, kept within the model's limit. */
 export const roleMaxTokens = (chosen: number | undefined, maxTokensLimit?: number): number => {
   const maxTokens = chosen ?? defaultMaxTokens(maxTokensLimit);
   return Math.min(maxTokens, maxTokensLimit ?? maxTokens);

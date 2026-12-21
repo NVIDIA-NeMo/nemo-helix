@@ -19,10 +19,7 @@ import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelPr
 
 const DEFAULT_WORKSPACE = 'default';
 
-/**
- * The most max_tokens a request to the model should ask for: its output limit, or else the
- * ceiling, lowered to the context window so the request is never refused outright.
- */
+/** The model's output limit, or else the ceiling kept within its context window. */
 export const modelMaxTokensLimit = (
   metadata: ModelMetadata | null | undefined,
   ceiling: number
