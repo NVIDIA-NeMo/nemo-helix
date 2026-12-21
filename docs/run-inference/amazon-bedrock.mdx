@@ -89,7 +89,8 @@ are returned verbatim, not synthesized or filtered by supported inference API.
 The default inference endpoint comes from the SDK's regional `bedrock-runtime` endpoint.
 An optional `backend_config.endpoint_url` overrides **inference only**; catalog discovery still
 uses the regional Bedrock control-plane endpoint. There is no separate discovery override.
-Ambient AWS SDK endpoint overrides do not change these destinations.
+Endpoint overrides from the gateway's AWS SDK environment or config files, such as
+`AWS_ENDPOINT_URL`, do not change these destinations.
 
 An override must be HTTPS, without userinfo, query parameters, or fragment. TLS verification
 remains enabled. A custom/private proxy must accept the gateway's signed requests; the gateway
@@ -111,7 +112,8 @@ It uses the same gateway-owned credential chain and HTTPS restrictions, with sig
 Without an override, the gateway constructs `https://bedrock-mantle.{region}.api.aws` for SDK
 partitions `aws` and `aws-us-gov`. This does not imply availability in every region. Other
 partitions need an explicit HTTPS endpoint. An override still needs an explicit or SDK-resolved
-region for signing. Ambient SDK endpoint overrides are ignored.
+region for signing. Endpoint overrides from the gateway's AWS SDK environment or config files
+are ignored.
 
 Mantle discovery sends one signed `GET /v1/models` to the **origin** of that endpoint, ignoring
 an inference path in the override. For example, inference may use a custom endpoint's `/proxy`
@@ -177,7 +179,12 @@ nemo inference gateway provider post model/openai.gpt-oss-120b-1:0/converse bedr
 Use the native API's body format and encode model IDs correctly when placing them in a URL.
 The gateway preserves unchanged encoded suffixes; it does not parse an ARN or resource path to
 infer the model. On the direct provider route, native event-stream responses remain in their
-upstream format, not OpenAI SSE; use a client that understands that format.
+upstream format, not OpenAI SSE; use a client that understands that format. Native event
+streams work on the provider route only: model and virtual-model routes parse the response as
+JSON or OpenAI SSE and return 502 for a native event stream.
+
+An AWS error response (a non-2xx status) is reduced to its status, error code and request ID.
+An error that AWS sends inside a 200 event stream passes through unchanged.
 
 ### Mantle Responses
 
@@ -234,6 +241,7 @@ for PATCH/PUT semantics, path rules, and query handling.
 
 Use authenticated gateway calls for AWS inference. Static provider-direct helpers cannot
 produce reusable AWS signatures, so they reject AWS providers; Switchyard's provider-direct
-judge transport is not supported for these providers. Generic HTTP direct integrations also
+judge transport is not supported for these providers, and closed-book evaluation refuses a model
+served by an AWS provider. Trial recording works for AWS providers. Generic HTTP direct integrations also
 bypass gateway path rewriting. Studio does not provide an AWS configuration editor; use the
 CLI, typed clients, or API. These limitations do not change ordinary gateway routing.
