@@ -32,6 +32,7 @@ class OidcAdvertisedClientBase(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
 
     client_id: str
+    issuer: str
     default: bool
     bearer_token_source: BearerTokenSource = "access_token"
     default_scopes: str = DEFAULT_AUTH_DISCOVERY_SCOPES

@@ -327,6 +327,7 @@ static_resources:
                               - exact: x-nhx-principal-email
                               - exact: x-nhx-principal-groups
                               - exact: x-nhx-actor-aliases
+                              - exact: x-nhx-client-profile-id
                               - exact: x-nhx-principal-on-behalf-of
                               - exact: x-nhx-subject-account-id
                               - exact: x-nhx-subject-aliases

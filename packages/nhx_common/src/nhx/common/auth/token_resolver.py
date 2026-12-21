@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from nhx.common.config import AuthConfig
+from nhx.common.config.base import OIDCPublicClientProfile
 
 from .broker_tokens import EXCHANGED_TOKEN_SOURCE_CLAIM, is_broker_access_token_candidate, validate_broker_access_token
 from .jwt import JWTValidator
@@ -43,6 +44,7 @@ def _direct_principal_from_claims(claims: TokenClaims) -> Principal:
         id=claims.subject,
         email=claims.email,
         groups=claims.groups,
+        client_profile_id=claims.client_profile_id,
         authz_aliases=_identity_aliases(claims.subject, claims.email),
     )
 
@@ -60,6 +62,7 @@ def _signed_direct_principal_from_claims(claims: TokenClaims) -> Principal:
         account_id=account_id,
         email=claims.email,
         groups=claims.groups,
+        client_profile_id=claims.client_profile_id,
         authz_aliases=verified_aliases,
     )
 
@@ -156,21 +159,40 @@ async def resolve_bearer_token(
         if resolved is not None:
             return resolved
 
-    public = config.oidc.public_client
-    confidential = config.oidc.confidential_client
-    if (public is not None and public.server_side_sessions) or (public is None and confidential is not None):
-        return None
-    if not config.oidc.enabled and not config.allow_unsigned_jwt:
+    oidc = config.oidc
+    public = oidc.public_client
+    if not oidc.enabled and not config.allow_unsigned_jwt:
         return None
 
     validator = jwt_validator or JWTValidator(config)
+    if oidc.enabled and oidc.clients:
+        candidate = validator.select_token_client(token)
+        selected = oidc.clients_by_issuer.get(candidate) if candidate is not None else None
+        if selected is not None and candidate is not None:
+            issuer, client_id = candidate
+            if not isinstance(selected, OIDCPublicClientProfile) or selected.server_side_sessions:
+                return None
+            if selected.bearer_token_source == "id_token":
+                claims = await validator.validate_direct_id_token(token, client_id=client_id, issuer=issuer)
+            else:
+                claims = await validator.validate_token(token, allow_introspection=False, require_signature=True)
+                if claims is not None and not validator.matches_configured_access_client(claims, client_id, issuer):
+                    return None
+            if claims is None:
+                return None
+            return ResolvedBearerToken(
+                replace(claims, client_profile_id=selected.id),
+                ResolvedTokenKind.OIDC_ACCESS_TOKEN,
+                require_api_scope=selected.bearer_token_source == "access_token",
+            )
+
+    if (public is not None and public.server_side_sessions) or (
+        public is None and (oidc.confidential_client is not None or oidc.clients)
+    ):
+        return None
     if public is not None and public.bearer_token_source == "id_token":
         claims = await validator.validate_direct_id_token(token, client_id=public.client_id)
-        return (
-            ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
-            if claims is not None
-            else None
-        )
+        return ResolvedBearerToken(claims, ResolvedTokenKind.OIDC_ACCESS_TOKEN) if claims is not None else None
 
     oidc_claims = await validator.validate_token(token)
     if oidc_claims is None:
@@ -183,14 +205,14 @@ async def resolve_bearer_token(
             return None
 
         audience = raw_claims.get("aud")
-        has_client_audience = audience == public.client_id or (
-            isinstance(audience, list) and public.client_id in audience
-        )
-        # When the API and login audiences overlap, an untyped login token can pass API audience validation.
-        if (
-            "nonce" in raw_claims
-            and has_client_audience
-            and not (oidc_claims.verified_access_token_header or token_use == "access" or token_type == "Bearer")
+        listed_ids = {client.client_id for client in oidc.clients}
+        audiences = audience if isinstance(audience, list) else [audience]
+        if listed_ids and validator.has_configured_client_claim(raw_claims):
+            return None
+        has_access_marker = oidc_claims.verified_access_token_header or token_use == "access" or token_type == "Bearer"
+        if not has_access_marker and (
+            any(isinstance(value, str) and value in listed_ids for value in audiences)
+            or ("nonce" in raw_claims and public.client_id in audiences)
         ):
             return None
     return ResolvedBearerToken(

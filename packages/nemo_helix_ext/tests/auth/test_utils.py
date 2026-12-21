@@ -173,6 +173,7 @@ class TestDiscoverNhxConfig:
                     {
                         "name": "confidential",
                         "client_id": "nhx-app",
+                        "issuer": "https://idp.example.com",
                         "client_authentication": "client_secret_basic",
                         "default": False,
                         "authorization_start_endpoint": "https://nemo.example.com/apis/auth/v2/authorize",
@@ -184,6 +185,7 @@ class TestDiscoverNhxConfig:
                     {
                         "name": "public",
                         "client_id": "nhx-public",
+                        "issuer": "https://idp.example.com",
                         "client_authentication": "public",
                         "default": True,
                         "token_endpoint": "https://idp.example.com/api/login/oauth/access_token",
@@ -207,6 +209,7 @@ class TestDiscoverNhxConfig:
                 AdvertisedOidcClient(
                     name="confidential",
                     client_id="nhx-app",
+                    issuer="https://idp.example.com",
                     client_authentication="client_secret_basic",
                     default=False,
                     server_side_sessions=True,
@@ -219,6 +222,7 @@ class TestDiscoverNhxConfig:
                 AdvertisedOidcClient(
                     name="public",
                     client_id="nhx-public",
+                    issuer="https://idp.example.com",
                     client_authentication="public",
                     default=True,
                     token_endpoint="https://idp.example.com/api/login/oauth/access_token",
@@ -309,7 +313,7 @@ class TestDiscoverNhxConfig:
                 }
             )
 
-    def test_rejects_duplicate_advertised_client_names(self) -> None:
+    def test_rejects_duplicate_advertised_issuer_and_client_id(self) -> None:
         client = {
             "name": "public",
             "client_id": "public",
@@ -320,13 +324,42 @@ class TestDiscoverNhxConfig:
             "device_authorization_requires_device_id": False,
             "device_token_request_includes_scope": True,
         }
-        with pytest.raises(ValueError, match="duplicate 'public' clients"):
+        with pytest.raises(ValueError, match="duplicate client_id"):
             parse_nhx_config(
                 {
                     "auth_enabled": True,
                     "oidc": {"issuer": "https://idp.example.com", "clients": [client, client]},
                 }
             )
+
+    def test_selects_one_of_multiple_public_clients_by_issuer_and_id(self) -> None:
+        issuer = "https://idp.example.com"
+        alternate = f"{issuer}/alternate"
+        client = {
+            "name": "public",
+            "client_id": "shared",
+            "issuer": issuer,
+            "client_authentication": "public",
+            "default": True,
+            "default_scopes": "openid",
+            "bearer_token_source": "access_token",
+            "device_authorization_requires_device_id": False,
+            "device_token_request_includes_scope": True,
+        }
+        config = parse_nhx_config(
+            {
+                "auth_enabled": True,
+                "oidc": {
+                    "issuer": issuer,
+                    "clients": [client, {**client, "issuer": alternate, "default": False}],
+                },
+            }
+        )
+
+        assert select_advertised_client(config).issuer == issuer
+        assert select_advertised_client(config, client_id="shared", issuer=alternate).issuer == alternate
+        with pytest.raises(ValueError, match="exactly one OIDC client"):
+            select_advertised_client(config, client_id="shared")
 
     def test_parses_brokered_public_client(self) -> None:
         result = parse_nhx_config(

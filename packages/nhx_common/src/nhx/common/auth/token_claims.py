@@ -53,6 +53,7 @@ class TokenClaims:
     raw_claims: JsonObject
     actor: ActorClaims | None = None
     verified_access_token_header: bool = False
+    client_profile_id: str | None = None
 
 
 def groups_from_claim(value: object) -> list[str]:

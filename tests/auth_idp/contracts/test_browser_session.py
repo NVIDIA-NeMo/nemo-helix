@@ -1,13 +1,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import re
 from urllib.parse import urlencode, urljoin, urlparse
 from uuid import uuid4
 
 import pytest
 from nhx.common.auth.discovery import AuthDiscoveryResponse, ConfidentialOidcAdvertisedClient
+from nhx.studio.static_files import RUNTIME_CONFIG_ELEMENT_ID, render_runtime_config
 from nhx.testing import grant_workspace_role
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from tests.auth_idp.browser_fixtures import AuthBrowser
 from tests.auth_idp.common import require_capability, runtime_tls_config
@@ -20,28 +23,40 @@ pytestmark = [
 ]
 
 
-def _configure_confidential_studio_client(auth_browser: AuthBrowser, gateway_base_url: str) -> None:
+def _configure_confidential_studio_client(auth_browser: AuthBrowser, gateway_base_url: str, studio_url: str) -> None:
     discovery_response = auth_browser.context.request.get(f"{gateway_base_url}/apis/auth/discovery")
     assert discovery_response.status == 200, discovery_response.text()
 
     discovery = AuthDiscoveryResponse.model_validate(discovery_response.json())
     assert discovery.oidc is not None
-    configured_client = next((client for client in discovery.oidc.clients if client.default), None)
     confidential_client = next(
         (client for client in discovery.oidc.clients if isinstance(client, ConfidentialOidcAdvertisedClient)),
         None,
     )
-    assert configured_client is not None
     assert confidential_client is not None
+    settings_override = {
+        "VITE_AUTH_MODE": "confidential",
+        "VITE_AUTH_CLIENT_ID": confidential_client.client_id,
+        "VITE_AUTH_AUTHORITY": confidential_client.issuer,
+        "VITE_AUTH_BEARER_TOKEN_SOURCE": "access_token",
+    }
+    runtime_config = re.compile(
+        rf'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">(?P<settings>.*?)</script>',
+        re.DOTALL,
+    )
 
-    selected_client = confidential_client.model_copy(update={"client_id": configured_client.client_id, "default": True})
-    browser_discovery = discovery.model_copy(
-        update={"oidc": discovery.oidc.model_copy(update={"clients": [selected_client]})}
-    )
-    auth_browser.page.route(
-        "**/apis/auth/discovery",
-        lambda route: route.fulfill(json=browser_discovery.model_dump(mode="json")),
-    )
+    def serve_confidential_studio(route: Route) -> None:
+        response = route.fetch()
+
+        def render_config(match: re.Match[str]) -> str:
+            settings = json.loads(match["settings"])
+            return render_runtime_config({**settings, **settings_override})
+
+        body, replaced = runtime_config.subn(render_config, response.text(), count=1)
+        assert replaced == 1, "Studio did not include its runtime configuration"
+        route.fulfill(response=response, body=body)
+
+    auth_browser.page.route(f"{studio_url}*", serve_confidential_studio)
 
 
 def test_confidential_callback_sets_a_browser_session_cookie(
@@ -109,7 +124,7 @@ def test_studio_confidential_browser_session_enforces_browser_security_contract(
 
     # The shared runtime uses its public client by default; model Studio configured for the
     # confidential client so this contract exercises the broker-backed browser session.
-    _configure_confidential_studio_client(auth_browser, gateway_base_url)
+    _configure_confidential_studio_client(auth_browser, gateway_base_url, studio_url)
 
     grant_workspace_role(
         auth_idp_runtime.e2e_setup_client(),

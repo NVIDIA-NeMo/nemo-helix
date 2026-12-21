@@ -476,6 +476,7 @@ def _run_token_signing_secret_with_mock_lookup(
         cm_lookup_expr, ".Values.configMapLookup"
     )
     (templates / "secret.yaml").write_text(patched)
+    shutil.copyfile(HELM_DIR / "templates/_oidc.tpl", templates / "_oidc.tpl")
     generate_flag = "true" if generate_secret else ""
     workload_mount_flag = "true" if workload_mount_enabled else ""
     (templates / "_helpers.tpl").write_text(
@@ -554,6 +555,10 @@ def test_upgrade_enabling_workload_auth_first_time_generates_key(tmp_path: Path)
         ),
         (
             {"enabled": True, "access_keys": {"enabled": True}},
+            False,
+        ),
+        (
+            {"enabled": True, "oidc": {"clients": [{"type": "public", "client_id": "cli", "token_exchange": True}]}},
             False,
         ),
     ],

@@ -7,6 +7,7 @@ import {
   isRetryableOidcBrowserAuthenticationError,
   type OidcBrowserAuthentication,
   type OidcServerSessionClient,
+  type OidcServerSessionProfile,
   withOidcServerSessionRequest,
 } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
 import {
@@ -30,6 +31,7 @@ export interface WebSession {
 interface WebSessionState {
   session: WebSession | undefined;
   serverSessionClient: OidcServerSessionClient | undefined;
+  serverSessionProfile?: OidcServerSessionProfile;
   isServerSession: boolean;
   isAuthenticated: boolean;
   requiresSignIn: boolean;
@@ -148,9 +150,10 @@ export const useWebSession = (): WebSessionState => {
   const isAuthDisabledByBuildConfig = !isBrowserAuthConfigured();
   const authentication = isAuthDisabledByBuildConfig ? AUTH_DISABLED : discoveryQuery.data;
   const serverSessionClient = authentication?.serverSessionClient;
+  const serverSessionProfile = authentication?.serverSessionProfile;
   const isServerSession = serverSessionClient !== undefined;
   const sessionQuery = useQuery({
-    queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient],
+    queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient, serverSessionProfile],
     queryFn: () => {
       if (!authentication) {
         throw new Error('OIDC discovery was unavailable');
@@ -168,6 +171,7 @@ export const useWebSession = (): WebSessionState => {
   return {
     session,
     serverSessionClient,
+    serverSessionProfile,
     isServerSession,
     isAuthenticated: session !== undefined,
     requiresSignIn,

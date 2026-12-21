@@ -52,7 +52,7 @@ from nhx.common.auth.workload_delegations import (
 )
 from nhx.common.auth.workload_tokens import has_kubernetes_service_account_subject
 from nhx.common.config import AuthConfig, get_auth_config, get_platform_config
-from nhx.common.config.base import OIDCPublicClientConfig, OIDCWorkloadConfig
+from nhx.common.config.base import OIDCPublicClientConfig, OIDCPublicClientProfile, OIDCWorkloadConfig
 from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.account_resolution import get_account_session_maker
@@ -969,6 +969,7 @@ async def jwks(
 async def _exchange_oidc_token(
     config: AuthConfig,
     public_client: OIDCPublicClientConfig,
+    issuer: str,
     validator: JWTValidator,
     subject_token: str,
     subject_token_type: str,
@@ -990,12 +991,29 @@ async def _exchange_oidc_token(
         if jwt.get_unverified_header(subject_token).get("alg") not in _EXTERNAL_JWT_ALGORITHMS:
             raise jwt.InvalidTokenError("Expected a signed OIDC token")
         if source == "id_token":
-            claims = await validator.validate_direct_id_token(subject_token, client_id=public_client.client_id)
+            claims = await validator.validate_direct_id_token(
+                subject_token, client_id=public_client.client_id, issuer=issuer
+            )
         else:
-            claims = await validator.validate_token(subject_token, allow_introspection=False)
+            if isinstance(public_client, OIDCPublicClientProfile):
+                claims = await validator.validate_token(
+                    subject_token, allow_introspection=False, require_signature=True
+                )
+                if claims is not None and not validator.matches_configured_access_client(
+                    claims, public_client.client_id, issuer
+                ):
+                    claims = None
+            else:
+                claims = await validator.validate_token(subject_token, allow_introspection=False)
+                if (
+                    claims is not None
+                    and config.oidc.clients
+                    and validator.has_configured_client_claim(claims.raw_claims)
+                ):
+                    claims = None
     except jwt.InvalidTokenError:
         claims = None
-    if claims is None or {"cnf", "act"}.intersection(claims.raw_claims):
+    if claims is None or claims.raw_claims.get("iss") != issuer or {"cnf", "act"}.intersection(claims.raw_claims):
         return _oauth_error(400, "invalid_request", "Expected a signed OIDC bearer token")
     if source == "access_token":
         token_use = claims.raw_claims.get("token_use")
@@ -1024,8 +1042,7 @@ async def _exchange_oidc_token(
 
     expires_at = min(provider_exp, now + BROKER_ACCESS_TOKEN_TTL_SECONDS)
     principal = ResolvedBearerToken(claims, ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal
-    issuer = claims.raw_claims.get("iss")
-    if not isinstance(issuer, str) or not issuer or is_service_principal(principal.id):
+    if is_service_principal(principal.id):
         return _oauth_error(400, "invalid_grant", "Expected a provider user identity")
 
     try:
@@ -1047,7 +1064,15 @@ async def _exchange_oidc_token(
         return _oauth_error(503, "temporarily_unavailable", "Provider account resolution is unavailable")
 
     principal = principal.model_copy(update={"account_id": identity.account_id})
-    access_token = await mint_broker_access_token(config, principal, expires_at, scopes, exchange_source=source)
+    access_token = await mint_broker_access_token(
+        config,
+        principal,
+        expires_at,
+        scopes,
+        exchange_source=source,
+        exchange_client_id=public_client.client_id,
+        exchange_issuer=issuer,
+    )
     return WorkloadTokenExchangeResponse(
         access_token=access_token,
         issued_token_type=ACCESS_TOKEN_TYPE,
@@ -1086,20 +1111,20 @@ async def token_exchange(
     """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
     workload = config.oidc.workload if config.enabled else None
-    exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
-    if workload is None and exchange_client_id is None:
+    exchange_clients = config.oidc.exchange_clients if config.enabled else {}
+    if workload is None and not exchange_clients:
         return _oauth_error(400, "invalid_request", "Token exchange is not enabled")
 
     form = await request.form()
     client_id = form.get("client_id")
-    is_external_exchange = exchange_client_id is not None and client_id == exchange_client_id
+    is_oidc_exchange = isinstance(client_id, str) and any(cid == client_id for _, cid in exchange_clients)
 
     if form.get("grant_type") != TOKEN_EXCHANGE_GRANT_TYPE:
         return _oauth_error(400, "unsupported_grant_type", "Only RFC 8693 token exchange is supported")
-    if not is_external_exchange and (workload is None or client_id != workload.client_id):
+    if not is_oidc_exchange and (workload is None or client_id != workload.client_id):
         return _oauth_error(401, "invalid_client", "Unknown token exchange client")
     subject_token_type = str(form.get("subject_token_type") or "")
-    if not is_external_exchange and subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
+    if not is_oidc_exchange and subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
         return _oauth_error(400, "invalid_request", "subject_token_type must be a supported workload token type")
     if form.get("requested_token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
         return _oauth_error(400, "invalid_request", "requested_token_type must be access_token")
@@ -1122,9 +1147,11 @@ async def token_exchange(
     if not subject_token:
         return _oauth_error(400, "invalid_request", "subject_token is required")
 
-    if is_external_exchange:
-        public_client = config.oidc.public_client
-        assert public_client is not None
+    if is_oidc_exchange and isinstance(client_id, str):
+        issuer = JWTValidator.unverified_issuer(str(subject_token))
+        exchange_client = exchange_clients.get((issuer, client_id)) if issuer is not None else None
+        if issuer is None or exchange_client is None:
+            return _oauth_error(400, "invalid_request", "Expected a token for the requested OIDC client and issuer")
         if len(form.getlist("scope")) > 1:
             return _oauth_error(400, "invalid_scope", "Only one scope parameter is supported")
         # The authenticate router also depends on this module for workload verification.
@@ -1143,7 +1170,8 @@ async def token_exchange(
             return _oauth_error(503, "temporarily_unavailable", "OIDC token exchange is unavailable")
         return await _exchange_oidc_token(
             config,
-            public_client,
+            exchange_client,
+            issuer,
             boundary.jwt_validator,
             str(subject_token),
             subject_token_type,
