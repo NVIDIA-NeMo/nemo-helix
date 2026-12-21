@@ -711,8 +711,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 "configured when auth.oidc.workload is configured"
             )
         if (
-            (self.access_keys.enabled or self.oidc.user_token_signing_enabled)
-            and workload_private_key_file
+            workload_private_key_file
             and platform_private_key_file
             and workload_private_key_file != platform_private_key_file
             and key_id.strip() == self.token_signing.key_id.strip()
@@ -720,7 +719,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
             raise ValueError(
                 "auth.oidc.workload.token_key_id must be distinct from auth.token_signing.key_id "
                 "when auth.oidc.workload.token_private_key_file differs from "
-                "auth.token_signing.private_key_file and Scoped Access Keys or OIDC user token signing are enabled"
+                "auth.token_signing.private_key_file; both public keys are advertised in the platform JWKS"
             )
         return self
 

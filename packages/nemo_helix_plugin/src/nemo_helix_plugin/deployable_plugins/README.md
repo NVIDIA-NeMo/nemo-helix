@@ -34,6 +34,12 @@ Display the **preview**, not the authored manifest. It shows environment names a
 
 Version 3 is intentionally distinct from the prototype's external-URL v1 and narrower-default v2. Neither is accepted or automatically upgraded. Migrate and review explicitly: replace remote routes with component targets and specify `callback_workspaces: []` if the old empty scope must stay closed. This SDK contract does not implement authorization or UI deployment.
 
+## Verify managed API requests
+
+Protect managed FastAPI routes with `Depends(PluginTokenVerifier.from_environment())` from `nemo_helix_plugin.deployable_plugins.verifier`. The operator supplies `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` (`nhx-plugin:<name>`) and `NHX_PLUGIN_JWKS_URL`. Use a trusted HTTPS origin and `NHX_CLIENT_SSL_CERT_FILE` for a private CA. The gateway signs a fresh 60-second RS256 assertion for the effective subject, plugin, route workspace and read/write access. A workspace route must bind `{workspace}` in the plugin handler too. These assertions do **not** authorize calls back to Helix. Only the gateway holds the signing key; the workload gets its public verification keys.
+
+With platform auth disabled the JWKS stays empty unless the local operator explicitly sets `NEMO_PLUGINS_LOCAL_ADMIN=true` and configures a signer. This publishes only the platform public key, not a workload grant or an exception to registry authorization.
+
 ## Register a manifest (metadata only)
 
 Run the `plugins`, `entities` and `auth` services with signed human authentication and service workload tokens enabled. Configure `plugins.manifest_origins` (or `NEMO_PLUGINS_MANIFEST_ORIGINS`, a JSON array) on the platform with the exact HTTPS origins of trusted manifest publishers. An empty list denies downloads. Only use trusted publishers: the allowlist covers the **entire origin**, not a path. Explicit HTTP loopback origins are supported for local development. The server does not follow redirects or send the human's credentials to the publisher.

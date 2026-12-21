@@ -587,11 +587,14 @@ async def auth_jwks_response(
     workload_token_exchange_service: WorkloadTokenExchangeService,
 ) -> JsonWebKeySetResponse:
     if not config.enabled:
+        if os.environ.get("NEMO_PLUGINS_LOCAL_ADMIN") == "true" and config.token_signing.private_key_file:
+            # Explicit local demo: publish only the platform verifier key, never the workload key.
+            return JsonWebKeySetResponse(keys=[JsonWebKey(**await public_jwk_from_private_key_pem_async(config))])
         return JsonWebKeySetResponse(keys=[])
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled or (config.oidc.user_token_signing_enabled and config.token_signing.private_key_file):
+    if config.access_keys.enabled or config.token_signing.private_key_file:
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -955,14 +958,14 @@ def _build_delegated_claims(
 
 @router.get(
     "/jwks",
-    summary="Workload identity token exchange JWKS",
-    description="Return the public signing key for workload identity access tokens minted by the NeMo auth service.",
+    summary="Platform token signing keys",
+    description="Return public verification keys for configured platform tokens, including managed plugin requests and workload identity access tokens.",
     response_model=JsonWebKeySetResponse,
 )
 async def jwks(
     workload_token_exchange_service: WorkloadTokenExchangeService = Depends(get_workload_token_exchange_service),
 ) -> JsonWebKeySetResponse:
-    """Return workload identity exchange signing keys."""
+    """Return public verification keys, not signing credentials."""
     return await auth_jwks_response(get_auth_config(), workload_token_exchange_service)
 
 

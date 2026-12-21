@@ -219,9 +219,9 @@ paths:
     get:
       tags:
       - Workload Identity
-      summary: Workload identity token exchange JWKS
-      description: Return the public signing key for workload identity access tokens
-        minted by the NeMo auth service.
+      summary: Platform token signing keys
+      description: Return public verification keys for configured platform tokens,
+        including managed plugin requests and workload identity access tokens.
       operationId: jwks_apis_auth_jwks_get
       responses:
         '200':
