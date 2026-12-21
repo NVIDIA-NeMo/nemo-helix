@@ -83,6 +83,8 @@ compatibility check.
 
 ## Amazon Bedrock Runtime
 
+### Register
+
 Register a Runtime backend without static credentials or a host URL:
 
 ```json
@@ -107,19 +109,33 @@ Discovery switches require JSON booleans; omitted switches retain the defaults s
 
 An optional HTTPS `endpoint_url` overrides **inference only**, including private/custom
 domains with normal TLS verification. Discovery always uses the regional Bedrock
-control-plane endpoint. Ambient SDK endpoint URL overrides are ignored; only the provider's
-explicit HTTPS override can change the inference destination. Requests are signed with
-SigV4 (`bedrock`) after body/header overrides, preserving encoded operation paths and using
-the actual outgoing URL and bytes. Signed requests never follow redirects. AWS errors expose
-only safe status, recognized error-code and request-ID diagnostics, never raw upstream error
-bodies or SDK/transport exception messages.
+control-plane endpoint. Endpoint URL overrides from the gateway's AWS SDK environment or
+config files, such as `AWS_ENDPOINT_URL`, are ignored; only the provider's explicit HTTPS
+override can change the inference destination.
 
-Supply the upstream operation, such as `provider/bedrock/-/v1/chat/completions`.
+### Call
+
+The caller supplies the upstream operation in the request URL, after `/-/`, such as
+`provider/bedrock/-/v1/chat/completions`.
 The model-specific prefixes described below apply to provider, model, and virtual-model
 routes before signing. Native operations without a body model, such as
 `provider/bedrock/-/model/{encoded-model-id}/converse`, retain their path by default.
 No API translation is performed. A direct provider request does not require discovery, READY status, or a registered
 model, and passes the supplied upstream model ID through unchanged.
+
+Requests are signed with SigV4 (`bedrock`) after body/header overrides, preserving encoded
+operation paths and using the actual outgoing URL and bytes. Signed requests never follow
+redirects.
+
+Native Bedrock event streams, such as `converse-stream`, work on the provider route only.
+Model and virtual-model routes parse the upstream response as JSON or OpenAI SSE, so a
+native event stream returns 502 there.
+
+An AWS error response (a non-2xx status) exposes only safe status, recognized error-code
+and request-ID diagnostics, never the raw upstream error body or SDK/transport exception
+messages. An error that AWS sends inside a 200 event stream passes through unchanged.
+
+### Discovery
 
 Discovery synthesizes `GET provider/bedrock/-/v1/models` from `ListFoundationModels`
 and (when enabled) paginated `ListInferenceProfiles(typeEquals=SYSTEM_DEFINED)`.
@@ -135,13 +151,20 @@ discovery: disable profiles or fix IAM permissions. Safe category diagnostics ac
 errors; authoritative auth failures use the existing recoverable ERROR status, while
 transient failures follow existing controller handling. There is no partial-success state.
 
-The static middleware direct-target helper currently rejects AWS providers: it cannot
+### Limits
+
+The static middleware direct-target helper rejects AWS providers: it cannot
 safely issue reusable signed headers or supply per-call platform authentication. Use an
 authenticated gateway request instead. This also means Switchyard's provider-direct
-judge transport does not currently support AWS providers. HTTP-only metadata plugins
+judge transport does not support AWS providers, and closed-book evaluation refuses a
+model served by an AWS provider. Middleware that needs only the served model name and
+callback policy, such as trial recording, reads them with `get_served_model`, which works
+for AWS providers. HTTP-only metadata plugins
 are skipped for AWS; no direct AWS endpoint is fabricated in model artifact metadata.
 
 ## Amazon Bedrock Mantle
+
+### Register
 
 Use `backend_type: "aws_bedrock_mantle"` with optional `backend_config.region` and
 `backend_config.endpoint_url`. Mantle shares Runtime's gateway-owned SDK credential
@@ -152,15 +175,19 @@ category switches are not accepted for Mantle.
 Without an explicit endpoint, the origin is `https://bedrock-mantle.{region}.api.aws`
 for the SDK's commercial and GovCloud partitions. Other partitions require an explicit
 HTTPS `endpoint_url`; no default hostname is assumed. A custom endpoint still needs a
-configured or SDK-resolved region for signing. Ambient endpoint URL overrides are
-ignored. Actual service/model availability in a region is determined by AWS, not a
-hardcoded gateway region matrix.
+configured or SDK-resolved region for signing. Endpoint URL overrides from the gateway's
+AWS SDK environment or config files are ignored. Actual service/model availability in a
+region is determined by AWS, not a hardcoded gateway region matrix.
 
-Supply the upstream operation, such as `provider/mantle/-/v1/responses` or
-`provider/mantle/-/v1/chat/completions`. Model-specific prefixes below also work with
+### Call
+
+The caller supplies the upstream operation in the request URL, after `/-/`, such as
+`provider/mantle/-/v1/responses` or `provider/mantle/-/v1/chat/completions`. Model-specific prefixes below also work with
 the typed client's OpenAI provider URL helper, which uses `/v1`. Choose an operation
 the model supports; prefix selection does not translate Chat Completions to Responses
 or Messages.
+
+### Discovery
 
 Discovery sends one signed `GET /v1/models` to the Mantle origin, ignoring any inference
 path prefix in `endpoint_url`. AWS documents the unpaginated OpenAI Models list; no
