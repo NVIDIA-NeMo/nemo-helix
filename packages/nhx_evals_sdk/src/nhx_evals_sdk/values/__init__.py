@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from nhx_evals_sdk.values.agents import (
         Agent,
         AgentBase,
+        AgentOAuth2ClientCredentials,
         GenericAgent,
         NatAgentConfig,
         NemoAgentToolkitAgent,
@@ -156,6 +157,7 @@ if TYPE_CHECKING:
 _LAZY_ATTRS: dict[str, str] = {
     "Agent": ".agents",
     "AgentBase": ".agents",
+    "AgentOAuth2ClientCredentials": ".agents",
     "GenericAgent": ".agents",
     "NatAgentConfig": ".agents",
     "NemoAgentToolkitAgent": ".agents",
@@ -270,6 +272,7 @@ _LAZY_ATTRS: dict[str, str] = {
 __all__ = [
     "Agent",
     "AgentBase",
+    "AgentOAuth2ClientCredentials",
     "GenericAgent",
     "NatAgentConfig",
     "NemoAgentToolkitAgent",

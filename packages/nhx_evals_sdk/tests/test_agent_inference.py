@@ -1861,6 +1861,253 @@ class TestAgentInferenceFnProtocol:
         assert callable(fn)
 
 
+class TestAgentHeadersAndOAuth2:
+    """Tests for custom headers, secret_headers, and OAuth2 client_credentials auth."""
+
+    def setup_method(self):
+        agent_inference.clear_oauth2_token_cache()
+
+    def teardown_method(self):
+        agent_inference.clear_oauth2_token_cache()
+
+    def test_validation_rejects_invalid_headers_and_conflicting_auth(self):
+        from nhx_evals_sdk.values.agents import AgentOAuth2ClientCredentials
+        from pydantic import ValidationError
+
+        oauth2 = AgentOAuth2ClientCredentials(
+            token_url="https://auth.example.com/token",
+            client_id_secret=SecretRef("CLIENT_ID"),
+            client_secret_secret=SecretRef("CLIENT_SECRET"),
+            scope="tcca-prd-invoke",
+        )
+
+        with pytest.raises(ValidationError, match="either api_key_secret or oauth2"):
+            GenericAgent(
+                url="https://agent.example.com/invoke",
+                name="tcca",
+                api_key_secret=SecretRef("STATIC_TOKEN"),
+                oauth2=oauth2,
+                body={"instruction": "{{ instruction }}"},
+                response_path="$.output_text",
+            )
+
+        with pytest.raises(ValidationError, match="Authorization"):
+            GenericAgent(
+                url="https://agent.example.com/invoke",
+                name="tcca",
+                headers={"Authorization": "Bearer secret"},
+                body={"instruction": "{{ instruction }}"},
+                response_path="$.output_text",
+            )
+
+        with pytest.raises(ValidationError, match="duplicate HTTP header"):
+            GenericAgent(
+                url="https://agent.example.com/invoke",
+                name="tcca",
+                headers={"X-LLM-Api-Key": "plain"},
+                secret_headers={"x-llm-api-key": SecretRef("USER_KEY")},
+                body={"instruction": "{{ instruction }}"},
+                response_path="$.output_text",
+            )
+
+        with pytest.raises(ValidationError, match="clean https URL"):
+            AgentOAuth2ClientCredentials(
+                token_url="http://auth.example.com/token",
+                client_id_secret=SecretRef("CLIENT_ID"),
+                client_secret_secret=SecretRef("CLIENT_SECRET"),
+            )
+
+    def test_iter_secret_refs_includes_secret_headers_and_oauth2(self):
+        from nhx_evals_sdk.values.agents import AgentOAuth2ClientCredentials
+
+        agent = GenericAgent(
+            url="https://agent.example.com/invoke",
+            name="tcca",
+            headers={"X-Auth-Mode": "service_account"},
+            secret_headers={"X-LLM-Api-Key": SecretRef("default/pg-user-key")},
+            oauth2=AgentOAuth2ClientCredentials(
+                token_url="https://auth.example.com/token",
+                client_id_secret=SecretRef("pg-ssa-id"),
+                client_secret_secret=SecretRef("pg-ssa-secret"),
+                scope="tcca-prd-invoke",
+            ),
+            body={"instruction": "{{ instruction }}"},
+            response_path="$.output_text",
+        )
+
+        refs = [(env, ref.root) for env, ref in agent.iter_secret_refs()]
+        assert refs == [
+            ("default_pg_user_key", "default/pg-user-key"),
+            ("pg_ssa_id", "pg-ssa-id"),
+            ("pg_ssa_secret", "pg-ssa-secret"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_oauth2_and_secret_headers_injected_cached_and_refreshed(self, monkeypatch):
+        import base64
+
+        from nhx_evals_sdk.values.agents import AgentOAuth2ClientCredentials
+
+        monkeypatch.setenv("TCCA_CID", "ssa-client-1")
+        monkeypatch.setenv("TCCA_CSEC", "ssa-secret-1")
+        monkeypatch.setenv("USER_INF_KEY", "sk-user-byok")
+
+        token_calls = 0
+        invoke_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal token_calls
+            if str(request.url) == "https://auth.example.com/token":
+                token_calls += 1
+                expected_basic = base64.b64encode(b"ssa-client-1:ssa-secret-1").decode()
+                assert request.headers["authorization"] == f"Basic {expected_basic}"
+                body = request.content.decode()
+                assert "grant_type=client_credentials" in body
+                assert "scope=tcca-prd-invoke" in body
+                return httpx.Response(
+                    200,
+                    json={"access_token": f"tok-{token_calls}", "token_type": "bearer", "expires_in": 900},
+                )
+            if str(request.url) == "https://tcca.example.com/invoke":
+                invoke_headers.append(dict(request.headers))
+                return httpx.Response(200, json={"output_text": "TCCA_API_OK"})
+            return httpx.Response(404)
+
+        agent = GenericAgent(
+            url="https://tcca.example.com/invoke",
+            name="tcca",
+            headers={"X-Auth-Mode": "service_account"},
+            secret_headers={"X-LLM-Api-Key": SecretRef("USER_INF_KEY")},
+            oauth2=AgentOAuth2ClientCredentials(
+                token_url="https://auth.example.com/token",
+                client_id_secret=SecretRef("TCCA_CID"),
+                client_secret_secret=SecretRef("TCCA_CSEC"),
+                scope="tcca-prd-invoke",
+            ),
+            body={"instruction": "{{ instruction }}", "task_id": "{{ task_id }}"},
+            response_path="$.output_text",
+        )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            r1 = await invoke_agent(agent, {"instruction": "hi", "task_id": "t1"}, client=client, max_retries=0)
+            r2 = await invoke_agent(agent, {"instruction": "hi2", "task_id": "t2"}, client=client, max_retries=0)
+
+        assert r1.output_text == "TCCA_API_OK"
+        assert r2.output_text == "TCCA_API_OK"
+        assert token_calls == 1
+        assert len(invoke_headers) == 2
+        for h in invoke_headers:
+            assert h["authorization"] == "Bearer tok-1"
+            assert h["x-auth-mode"] == "service_account"
+            assert h["x-llm-api-key"] == "sk-user-byok"
+
+        # Expire the cached token and confirm the next invocation fetches a fresh token
+        for key, (tok, _) in list(agent_inference._OAUTH2_TOKEN_CACHE.items()):
+            agent_inference._OAUTH2_TOKEN_CACHE[key] = (tok, 0.0)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            r3 = await invoke_agent(agent, {"instruction": "hi3", "task_id": "t3"}, client=client, max_retries=0)
+
+        assert r3.output_text == "TCCA_API_OK"
+        assert token_calls == 2
+        assert invoke_headers[-1]["authorization"] == "Bearer tok-2"
+
+    @pytest.mark.asyncio
+    async def test_oauth2_invalidates_cache_on_401(self, monkeypatch):
+        from nhx_evals_sdk.values.agents import AgentOAuth2ClientCredentials
+
+        monkeypatch.setenv("TCCA_CID", "ssa-client-401")
+        monkeypatch.setenv("TCCA_CSEC", "ssa-secret-401")
+
+        token_calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal token_calls
+            if str(request.url) == "https://auth.example.com/token":
+                token_calls += 1
+                return httpx.Response(
+                    200,
+                    json={"access_token": f"tok-{token_calls}", "token_type": "bearer", "expires_in": 900},
+                )
+            if request.headers.get("authorization") == "Bearer tok-1":
+                return httpx.Response(401, json={"error": "expired"})
+            return httpx.Response(200, json={"output_text": "RECOVERED"})
+
+        agent = GenericAgent(
+            url="https://tcca.example.com/invoke",
+            name="tcca",
+            oauth2=AgentOAuth2ClientCredentials(
+                token_url="https://auth.example.com/token",
+                client_id_secret=SecretRef("TCCA_CID"),
+                client_secret_secret=SecretRef("TCCA_CSEC"),
+            ),
+            body={"instruction": "{{ instruction }}"},
+            response_path="$.output_text",
+        )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await invoke_agent(agent, {"instruction": "hi"}, client=client, max_retries=0)
+            # Cache was invalidated by the 401, so the next request mints tok-2 and succeeds
+            r2 = await invoke_agent(agent, {"instruction": "hi"}, client=client, max_retries=0)
+
+        assert token_calls == 2
+        assert r2.output_text == "RECOVERED"
+
+    @pytest.mark.asyncio
+    async def test_secret_headers_are_redacted_in_stream_evidence(self, monkeypatch):
+        from nhx_evals_sdk.values.evidence import EVIDENCE_REQUEST_HEADERS
+
+        monkeypatch.setenv("USER_INF_KEY", "sk-super-secret-value")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers["x-llm-api-key"] == "sk-super-secret-value"
+            assert request.headers["x-auth-mode"] == "service_account"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"output_text": "done"}\n\ndata: [DONE]\n\n',
+            )
+
+        agent = GenericAgent(
+            url="https://tcca.example.com/stream",
+            name="tcca-stream",
+            headers={"X-Auth-Mode": "service_account"},
+            secret_headers={"X-LLM-Api-Key": SecretRef("USER_INF_KEY")},
+            body={"instruction": "{{ instruction }}"},
+            response_path="$.output_text",
+            stream=True,
+        )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await invoke_agent(
+                agent,
+                {"instruction": "hi"},
+                client=client,
+                max_retries=0,
+                capture_evidence=True,
+            )
+
+        assert result.evidence is not None
+        recorded_headers = result.evidence.descriptors[EVIDENCE_REQUEST_HEADERS].data
+        assert isinstance(recorded_headers, dict)
+        assert recorded_headers["X-Auth-Mode"] == "service_account"
+        assert recorded_headers["X-LLM-Api-Key"] == "<redacted>"
+
+    @pytest.mark.asyncio
+    async def test_missing_secret_header_env_raises_clear_error(self, monkeypatch):
+        monkeypatch.delenv("MISSING_USER_KEY", raising=False)
+        agent = GenericAgent(
+            url="https://tcca.example.com/invoke",
+            name="tcca",
+            secret_headers={"X-LLM-Api-Key": SecretRef("MISSING_USER_KEY")},
+            body={"instruction": "{{ instruction }}"},
+            response_path="$.output_text",
+        )
+        with pytest.raises(RuntimeError, match="MISSING_USER_KEY"):
+            await invoke_agent(agent, {"instruction": "hi"}, max_retries=0)
+
+
 # ============================================================================
 # Helper for async context manager mocking
 # ============================================================================

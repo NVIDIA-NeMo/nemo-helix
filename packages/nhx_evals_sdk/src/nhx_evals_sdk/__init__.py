@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from nhx_evals_sdk.values import (
         Agent,
         AgentBase,
+        AgentOAuth2ClientCredentials,
         BooleanValue,
         CandidateOutput,
         ContinuousScore,
@@ -182,6 +183,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "detect_structured_output_mode": ".structured_output",
     "Agent": ".values",
     "AgentBase": ".values",
+    "AgentOAuth2ClientCredentials": ".values",
     "BooleanValue": ".values",
     "CandidateOutput": ".values",
     "ContinuousScore": ".values",
@@ -222,6 +224,7 @@ __all__ = [
     "BLEUMetric",
     "Agent",
     "AgentBase",
+    "AgentOAuth2ClientCredentials",
     "EvaluationError",
     "EvaluationPhase",
     "DatasetLoadError",
