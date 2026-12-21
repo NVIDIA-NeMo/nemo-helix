@@ -103,6 +103,8 @@ def test_docker_backend_starts_clickhouse_sidecar_on_api_network(
     FakeDockerContainer.start_order = []
 
     monkeypatch.setattr(docker_backend, "DockerContainer", FakeDockerContainer)
+    reap = Mock()
+    monkeypatch.setattr(docker_backend, "_reap_job_resources", reap)
     monkeypatch.setattr(docker_backend, "Network", FakeNetwork)
     monkeypatch.setattr(docker_backend.Docker, "_wait_for_clickhouse_healthy", lambda _self: None)
     monkeypatch.setattr(docker_backend.Docker, "_wait_for_healthy", lambda _self, _container: None)
@@ -123,6 +125,8 @@ def test_docker_backend_starts_clickhouse_sidecar_on_api_network(
             docker_backend.NHX_API_CONTAINER_NAME_PREFIX
         )
         assert api_container.env["NHX_JOBS_DOCKER_OWNER_ID"] == api_container.name
+        assert api_container.env[docker_backend.E2E_DOCKER_JOB_PARENT_ENV] == api_container.name
+        reap.assert_called_once_with()
         assert api_container.network is backend.network
         assert api_container.container_kwargs["user"] == "0:0"
         assert api_container.env["NHX_INTAKE_CLICKHOUSE_URL"] == docker_backend._clickhouse_api_url()
@@ -138,6 +142,35 @@ def test_docker_backend_starts_clickhouse_sidecar_on_api_network(
         ]
     finally:
         backend.stop()
+    reap.assert_called_with(api_container.name)
+
+
+def test_reap_interrupted_platform_skips_live_peers_and_unowned_storage(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(docker_backend, "docker_from_env", lambda: client)
+    label = docker_backend.E2E_DOCKER_JOB_PARENT_LABEL
+    live, gone, stopped = "nhx-api-test-live", "nhx-api-test-gone", "nhx-api-test-stopped"
+
+    def _missing_if_gone(name):
+        if name == gone:
+            raise docker_backend.NotFound("removed")
+        return Mock(status="exited" if name == stopped else "running")
+
+    client.containers.get.side_effect = _missing_if_gone
+    job, peer = Mock(labels={label: gone}), Mock(labels={label: live})
+    scratch, shared = Mock(attrs={"Labels": {label: gone}}), Mock(attrs={"Labels": {}})
+    interrupted = Mock(labels={label: stopped})
+    client.containers.list.return_value = [job, peer, interrupted]
+    client.volumes.list.return_value = [scratch, shared]
+    docker_backend._reap_job_resources()
+
+    client.containers.list.assert_called_once_with(all=True, filters={"label": label})
+    client.volumes.list.assert_called_once_with(filters={"label": label})
+    job.remove.assert_called_once_with(force=True, v=True)
+    scratch.remove.assert_called_once_with()
+    interrupted.remove.assert_called_once_with(force=True, v=True)
+    peer.remove.assert_not_called()
+    shared.remove.assert_not_called()
 
 
 def test_clickhouse_image_can_be_overridden(monkeypatch) -> None:

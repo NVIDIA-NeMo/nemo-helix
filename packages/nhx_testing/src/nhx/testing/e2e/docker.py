@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from docker.errors import APIError
+from docker.errors import APIError, DockerException, NotFound
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.jobs.constants import E2E_DOCKER_JOB_PARENT_ENV, E2E_DOCKER_JOB_PARENT_LABEL
 from nhx.common.docker.gpu_detection import detect_gpu_device_ids
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
@@ -103,6 +104,41 @@ def _create_test_network(network: Network) -> None:
         network.create()
 
 
+def _reap_job_resources(owner: str | None = None) -> None:
+    """Reclaim disposable Jobs resources after their test API has exited or disappeared."""
+    label = E2E_DOCKER_JOB_PARENT_LABEL
+    filters = {"label": f"{label}={owner}" if owner else label}
+    try:
+        client = docker_from_env()
+        try:
+
+            def orphaned(parent: str | None) -> bool:
+                if not parent or not parent.startswith(f"{NHX_API_CONTAINER_NAME_PREFIX}-"):
+                    return False
+                try:
+                    return client.containers.get(parent).status in {"exited", "dead"}
+                except NotFound:
+                    return True
+
+            # Containers first: Docker refuses to remove a volume still mounted by a container.
+            for container in client.containers.list(all=True, filters=filters):
+                if orphaned(container.labels.get(label)):
+                    try:
+                        container.remove(force=True, v=True)
+                    except NotFound:
+                        pass  # Another harness reaped it first.
+            for volume in client.volumes.list(filters=filters):
+                if orphaned((volume.attrs.get("Labels") or {}).get(label)):
+                    try:
+                        volume.remove()
+                    except NotFound:
+                        pass
+        finally:
+            client.close()
+    except DockerException as exc:
+        logger.warning("Could not reap Docker E2E job resources; a later start will retry: %s", exc)
+
+
 class Docker(E2EBackend):
     """Docker-based test backend using testcontainers.
 
@@ -133,6 +169,7 @@ class Docker(E2EBackend):
         self.network: Network | None = None
         self._host_port: int | None = None
         self._data_dir: Path | None = None
+        self._job_owner: str | None = None
 
     def _is_gpu_config(self) -> bool:
         """Return True if this run requested GPU (e.g. pytest --feature gpu)."""
@@ -142,6 +179,7 @@ class Docker(E2EBackend):
         """Start the NeMo Helix API container with the specified configuration."""
         # Clean up any lingering state from a previous failed start attempt
         self._cleanup_existing_resources()
+        _reap_job_resources()  # Also recover jobs left by an interrupted pytest session.
 
         logger.info(f"Starting NeMo Helix API container: {self.image}")
         logger.info(f"Using config: {self.config_path}")
@@ -170,7 +208,9 @@ class Docker(E2EBackend):
             self.container.with_name(api_name)
             # Platforms on the same daemon have independent job databases but identical
             # in-container data paths. Give each reconciler its own Docker label scope.
+            self._job_owner = api_name
             self.container.with_env("NHX_JOBS_DOCKER_OWNER_ID", api_name)
+            self.container.with_env(E2E_DOCKER_JOB_PARENT_ENV, api_name)
             self.container.with_network(self.network)
             self.container.with_network_aliases(NHX_API_NETWORK_ALIAS)
             self.container.with_exposed_ports(CONTAINER_PORT)
@@ -539,6 +579,10 @@ class Docker(E2EBackend):
                 except Exception as force_error:
                     logger.warning(f"Error force removing container: {force_error}")
             self.container = None
+
+        if self._job_owner:
+            _reap_job_resources(self._job_owner)
+            self._job_owner = None
 
         if self.clickhouse_container:
             container_id = None

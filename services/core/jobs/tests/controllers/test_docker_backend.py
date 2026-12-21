@@ -237,6 +237,24 @@ def docker_job(mock_nemo_client, docker_client_mock, mock_platform_config) -> It
         yield docker_job
 
 
+def test_e2e_parent_owns_job_resources_but_not_external_storage(monkeypatch, docker_client_mock, mock_nemo_client):
+    parent = "nhx-api-test-12345678"
+    monkeypatch.setenv("NHX_E2E_DOCKER_JOB_PARENT", parent)
+    config = DockerJobExecutionProfileConfig()
+    backend = CPUDockerJobBackend(mock_nemo_client, config, profile_name="gpu")
+    assert backend._execution_profile_config.storage.volume_name == f"{parent}-jobs"
+    assert config.storage.volume_name == "nemo-jobs-storage"
+    labels = {"nhx.nvidia.com/e2e-job-parent": parent}
+    backend._create_container_once({"image": "test", "labels": {"role": "job"}}, image_source="local")
+    docker_client_mock.containers.create.assert_called_with(image="test", labels={**labels, "role": "job"})
+    backend._create_job_volume("task-config-123")
+    docker_client_mock.volumes.create.assert_called_with("task-config-123", labels=labels)
+    backend._create_job_volume(f"{parent}-jobs", persistent=True)
+    docker_client_mock.volumes.create.assert_called_with(f"{parent}-jobs", labels=labels)
+    backend._create_job_volume("shared", persistent=True)
+    docker_client_mock.volumes.create.assert_called_with("shared")
+
+
 @pytest.fixture
 def test_job_step():
     """Create a test job step for testing."""
