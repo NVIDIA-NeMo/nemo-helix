@@ -12247,6 +12247,94 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/v2/workspaces/{workspace}/calls/{name}/{endpoint}:
+    get:
+      tags:
+      - Plugin Calls
+      summary: Read Plugin
+      operationId: read_plugin_apis_plugins_v2_workspaces__workspace__calls__name___endpoint__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 80
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+      - name: endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonValue'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Plugin Calls
+      summary: Write Plugin
+      operationId: write_plugin_apis_plugins_v2_workspaces__workspace__calls__name___endpoint__post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 80
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+      - name: endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonValue'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
   /apis/secrets/v2/rotate-encryption-keys:
     post:
       tags:
@@ -21099,6 +21187,12 @@ components:
         consent:
           type: boolean
           title: Consent
+        deploy:
+          type: boolean
+          title: Deploy
+          description: Explicitly launch the approved image API on the configured
+            local Docker executor.
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -21117,6 +21211,17 @@ components:
         enabled:
           type: boolean
           title: Enabled
+        workload_status:
+          type: string
+          enum:
+          - registered
+          - pending
+          - stopping
+          - disabled
+          - ready
+          - failed
+          title: Workload Status
+          default: registered
       type: object
       required:
       - manifest

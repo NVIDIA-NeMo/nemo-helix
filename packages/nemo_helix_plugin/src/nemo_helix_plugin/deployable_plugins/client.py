@@ -12,7 +12,9 @@ from nemo_helix_plugin.deployable_plugins.management import (
     InstallRequest,
     ManifestReview,
     ManifestSource,
+    PluginJSONBody,
 )
+from pydantic import JsonValue
 
 _INSTALLATIONS = "/apis/plugins/v2/installations"
 
@@ -42,7 +44,26 @@ def set_plugin_enabled(*, name: str, body: EnableRequest) -> InstallationView: .
 def uninstall_plugin(*, name: str) -> None: ...
 
 
+_CALL = "/apis/plugins/v2/workspaces/{workspace}/calls/{name}/{endpoint:path}"
+
+
+@get(_CALL)
+@abstractmethod
+def read_plugin(
+    *, workspace: str, name: str, endpoint: str, query_params: dict[str, str] | None = None
+) -> JsonValue: ...
+
+
+@post(_CALL)
+@abstractmethod
+def write_plugin(
+    *, workspace: str, name: str, endpoint: str, body: PluginJSONBody, query_params: dict[str, str] | None = None
+) -> JsonValue: ...
+
+
 class _PluginMethods:
+    read_plugin = method(read_plugin)
+    write_plugin = method(write_plugin)
     preview_manifest = method(preview_manifest)
     install_plugin = method(install_plugin)
     get_installation = method(get_installation)

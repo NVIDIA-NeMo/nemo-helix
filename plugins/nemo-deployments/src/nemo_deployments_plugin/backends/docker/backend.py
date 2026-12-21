@@ -108,6 +108,7 @@ from nemo_helix_plugin.auth.workload_identity import (
 )
 from nemo_helix_plugin.capabilities import docker_from_env_kwargs, probe_docker
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES
+from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -260,7 +261,7 @@ class DockerDeploymentBackend(DeploymentBackend):
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
         config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
-        return resolve_deployment_auth_config(config)
+        return resolve_deployment_auth_config(config, allow_plugin_api=True)
 
     async def create_deployment(
         self,
@@ -292,6 +293,12 @@ class DockerDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
+            if (
+                config.workload_identity
+                and config.workload_identity.workload_kind == API_WORKLOAD_KIND
+                and self._executor_config.additional_volume_mounts
+            ):
+                raise DeploymentConfigError("Managed plugin APIs do not accept executor-injected volumes")
             config = await resolve_deployment_config_secrets(self._nemo_client, config)
             plan = build_docker_plan(config, auth_context=auth_context)
         except DeploymentConfigError as exc:
@@ -1085,7 +1092,13 @@ class DockerDeploymentBackend(DeploymentBackend):
             # jobs/agents rewrite loopback platform URLs to that hostname.
             run_kwargs["extra_hosts"] = {"host.docker.internal": "host-gateway"}
             if container.ports:
-                run_kwargs["ports"] = build_port_bindings(container, host_ports)
+                run_kwargs["ports"] = build_port_bindings(
+                    container,
+                    host_ports,
+                    loopback_only=bool(
+                        config.workload_identity and config.workload_identity.workload_kind == API_WORKLOAD_KIND
+                    ),
+                )
             if network:
                 run_kwargs["network"] = network
 
