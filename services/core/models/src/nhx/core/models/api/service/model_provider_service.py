@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from nemo_helix_plugin.models.backends import (
     GenericHTTPBackendConfig,
     ModelProviderBackendConfig,
-    ModelProviderBackendType,
+    is_aws_backend_type,
 )
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import FilterOperation
@@ -252,7 +252,7 @@ class ModelProviderService:
             if isinstance(connection, GenericHTTPBackendConfig):
                 _validate_host_url(connection.host_url)
                 _validate_auth_header_format(connection.auth_header_format)
-            if request.backend_type != ModelProviderBackendType.GENERIC_HTTP and (
+            if is_aws_backend_type(request.backend_type) and (
                 request.calls_back_as_caller
                 if request.calls_back_as_caller is not None
                 else existing_entity.calls_back_as_caller

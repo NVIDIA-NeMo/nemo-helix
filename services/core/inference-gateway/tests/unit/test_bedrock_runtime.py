@@ -16,6 +16,7 @@ from botocore.credentials import Credentials, RefreshableCredentials
 from botocore.exceptions import ClientError, NoRegionError
 from botocore.stub import Stubber
 from multidict import CIMultiDict
+from nemo_helix_plugin.inference_middleware import ServedModel, UnsupportedDirectInferenceTargetError
 from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig, ModelProviderBackendType
 from nemo_helix_plugin.models.types import ModelProvider, ServedModelMapping
 from nhx.core.inference_gateway.api.middleware_registry import InferenceMiddlewareCacheAccessorImpl
@@ -327,8 +328,10 @@ def test_aws_static_middleware_target_fails_closed_and_preserves_backend_identit
     assert view.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
     assert view.host_url is None
     assert isinstance(view.backend_config, BedrockRuntimeBackendConfig)
-    with pytest.raises(ValueError, match="authenticated gateway"):
+    with pytest.raises(UnsupportedDirectInferenceTargetError, match="authenticated gateway"):
         accessor.get_inference_url_and_model(entity_id)
+    served = accessor.get_served_model(entity_id)
+    assert served == ServedModel(served_model_name=old.served_models[0].served_model_name, calls_back_as_caller=False)
 
 
 @pytest.mark.parametrize(

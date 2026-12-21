@@ -3,7 +3,11 @@
 
 import pytest
 from httpx import URL
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
+from nemo_helix_plugin.models.backends import (
+    GenericHTTPBackendConfig,
+    ModelProviderBackendType,
+    is_aws_backend_type,
+)
 from nemo_helix_plugin.models.types import CreateModelProviderRequest, ModelProvider, UpsertModelProviderRequest
 from pydantic import ValidationError
 
@@ -176,6 +180,8 @@ def test_bedrock_config_does_not_require_host_or_resolve_sdk_settings(request_ty
                 )
             },
         },
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https:example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https:/example.com"}},
         {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com?q=value"}},
         {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com/#fragment"}},
         {"backend_type": "aws_bedrock_runtime", "backend_config": {"discovery_endpoint_url": "https://example.com"}},
@@ -228,3 +234,18 @@ def test_bedrock_discovery_boolean_round_trip_and_defaults(field, value):
     discovery = BedrockRuntimeModelDiscovery.model_validate({field: value})
     assert discovery.model_dump() == expected
     assert BedrockRuntimeModelDiscovery.model_validate_json(discovery.model_dump_json()) == discovery
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "expected"),
+    [
+        (ModelProviderBackendType.AWS_BEDROCK_RUNTIME, True),
+        ("aws_bedrock_runtime", True),
+        (ModelProviderBackendType.GENERIC_HTTP, False),
+        ("generic_http", False),
+        ("unknown", False),
+        (None, False),
+    ],
+)
+def test_is_aws_backend_type_accepts_enum_members_and_wire_values(backend_type, expected):
+    assert is_aws_backend_type(backend_type) is expected

@@ -34,6 +34,7 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceMiddlewareError,
     InferenceRequest,
     ModelProviderInferenceTarget,
+    UnsupportedDirectInferenceTargetError,
 )
 
 
@@ -455,6 +456,21 @@ async def test_model_without_a_resolvable_provider_is_refused(model: object) -> 
         await middleware.process_request(ctx, request, ClosedBookConfig())
 
     assert exc_info.value.status_code == 403
+
+
+async def test_model_served_by_an_aws_provider_is_refused() -> None:
+    """An AWS provider has no direct target to read provider policy from, so closed-book says so and refuses."""
+    cache = MagicMock(spec=InferenceMiddlewareCacheAccessor)
+    cache.get_inference_url_and_model.side_effect = UnsupportedDirectInferenceTargetError("AWS providers")
+    middleware = ClosedBookMiddleware()
+    middleware._inject_cache(cache)
+    ctx, request = _request("v1/chat/completions", {"model": "ws/claude", "messages": []})
+
+    with pytest.raises(InferenceMiddlewareError) as exc_info:
+        await middleware.process_request(ctx, request, ClosedBookConfig())
+
+    assert exc_info.value.status_code == 403
+    assert "AWS provider" in exc_info.value.detail
 
 
 @pytest.mark.parametrize(
