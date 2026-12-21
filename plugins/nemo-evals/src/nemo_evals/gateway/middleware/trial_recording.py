@@ -232,13 +232,13 @@ class TrialRecordingMiddleware(NemoInferenceMiddleware):
         if not isinstance(model, str):
             return False
         try:
-            return self.get_inference_url_and_model(model).calls_back_as_caller
+            return self.get_served_model(model).calls_back_as_caller
         except KeyError:
             return False
 
     def _served_model_name(self, model_entity: str) -> str | None:
         try:
-            return self.get_inference_url_and_model(model_entity).served_model_name
+            return self.get_served_model(model_entity).served_model_name
         except KeyError:
             return None
 

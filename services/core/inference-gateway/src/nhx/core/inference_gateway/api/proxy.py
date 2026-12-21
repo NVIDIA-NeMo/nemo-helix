@@ -30,6 +30,7 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
@@ -60,9 +61,15 @@ from nhx.core.inference_gateway.api.request_metrics_middleware import (
     ParsedSSEBody,
 )
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
-from nhx.core.inference_gateway.backends.generic_http import build_next_request
+from nhx.core.inference_gateway.backends.provider import (
+    build_provider_request,
+    error_log_target,
+    sanitize_error_response,
+    sanitize_exception,
+)
 from nhx.core.inference_gateway.backends.request import NextRequestInfo
 from pydantic import BaseModel
+from yarl import URL
 
 if TYPE_CHECKING:
     from nhx.core.inference_gateway.api.model_cache import ModelCache
@@ -136,37 +143,11 @@ RESPONSE_HEADERS_TO_DROP = frozenset(
         "date",  # fastapi adds its own date response header
     }
 )
-# On the error path, FastAPI builds a brand-new JSON body for the HTTPException; it does
-# not reuse the upstream response body, so most upstream headers either describe a body
-# we're not forwarding (Content-Length, Content-Type, ...) or are hop-by-hop and shouldn't
-# cross this boundary at all. Rather than deny-listing every such header (and needing to
-# remember to add the next one), only forward headers a caller actually needs.
-ERROR_RESPONSE_HEADERS_TO_FORWARD = frozenset(
-    {
-        "retry-after",  # read by the evaluator's resilience layer to set its retry backoff floor
-    }
-)
 
 
 def _filter_response_headers(headers: CIMultiDictProxy[str]) -> CIMultiDict[str]:
     """Filter out response headers that should not be forwarded to the client."""
     return CIMultiDict((k, v) for k, v in headers.items() if k.lower() not in RESPONSE_HEADERS_TO_DROP)
-
-
-def _filter_error_response_headers(headers: CIMultiDictProxy[str]) -> CIMultiDict[str]:
-    """Filter response headers for forwarding onto a synthesized error body.
-
-    Unlike :func:`_filter_response_headers`, which drops a known-bad set and
-    forwards everything else, this only forwards headers on
-    :data:`ERROR_RESPONSE_HEADERS_TO_FORWARD`. The error path raises a new
-    HTTPException with its own body rather than forwarding the upstream body
-    byte-for-byte, so most upstream headers (framing headers describing that
-    body, hop-by-hop headers, anything backend-internal) should not cross this
-    boundary at all; an allowlist means a new upstream header type can never
-    leak through by default the way a deny-list would require remembering to
-    block it.
-    """
-    return CIMultiDict((k, v) for k, v in headers.items() if k.lower() in ERROR_RESPONSE_HEADERS_TO_FORWARD)
 
 
 def _close_response(response: aiohttp.ClientResponse | None):
@@ -364,8 +345,8 @@ async def proxy_request(
     model provider rejected the request rather than nemo-helix itself. 424 keeps the
     failure in the non-retryable 4xx class (unlike the old 502, which invited clients to
     retry a request that will never succeed). Other backend errors (429, 422, 5xx, etc.)
-    are passed through with their original status. In all cases the backend's error body
-    is included in the detail for diagnostics.
+    are passed through with their original status. Backend-specific sanitization runs before
+    logging or returning error diagnostics.
 
     Args:
         http_client: The HTTP client session to use for the request
@@ -391,22 +372,24 @@ async def proxy_request(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=next_request_info.url,
+            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.signed,
         )
         upstream_status_seen = response.status
 
-        if response.status >= 400:
-            error_body = await _read_error_body(response)
-            error_headers = dict(_filter_error_response_headers(response.headers))
+        if response.status >= 400 or (next_request_info.signed and not 200 <= response.status < 300):
+            error_body, error_headers = sanitize_error_response(
+                next_request_info, response.status, response.headers, await _read_error_body(response)
+            )
             _close_response(response)
             logger.warning(
                 "Backend error %d from %s: %s",
                 response.status,
-                next_request_info.url,
+                error_log_target(next_request_info),
                 error_body,
             )
             if response.status in _DEPENDENCY_FAILURE_STATUSES:
@@ -434,6 +417,8 @@ async def proxy_request(
             try:
                 async for chunk in response.content.iter_chunked(DEFAULT_CHUNK_SIZE):
                     yield chunk
+            except Exception as exc:
+                raise sanitize_exception(next_request_info, exc) from None
             finally:
                 # Note: we explicitly don't use a `with` block for the request to manage
                 # the lifecycle of the response. If we did, the __exit__ would be called when we
@@ -459,11 +444,15 @@ async def proxy_request(
         # Network error (connection failed, timeout, DNS, etc.)
         record_upstream_request(metric_labels, upstream_status_seen, 502)
         _close_response(response)
-        raise HTTPException(status_code=502, detail=f"Backend networking error: {e}")
+        raise HTTPException(
+            status_code=502, detail=f"Backend networking error: {sanitize_exception(next_request_info, e)}"
+        ) from sanitize_exception(next_request_info, e)
     except Exception as e:
         record_upstream_request(metric_labels, upstream_status_seen, 500)
         _close_response(response)
-        raise HTTPException(status_code=500, detail=f"Internal server error: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Internal server error: {sanitize_exception(next_request_info, e)}"
+        ) from sanitize_exception(next_request_info, e)
 
 
 async def _parse_sse_chunks(
@@ -499,7 +488,9 @@ async def _parse_sse_chunks(
                 yield parsed
 
 
-async def _parse_sse_stream(response: aiohttp.ClientResponse) -> AsyncIterator[dict[str, Any]]:
+async def _parse_sse_stream(
+    response: aiohttp.ClientResponse, request: NextRequestInfo | None = None
+) -> AsyncIterator[dict[str, Any]]:
     """Yield parsed JSON objects from an SSE (text/event-stream) response.
 
     Each ``data:`` line is decoded and yielded as a dict. ``data: [DONE]``
@@ -510,6 +501,10 @@ async def _parse_sse_stream(response: aiohttp.ClientResponse) -> AsyncIterator[d
     try:
         async for parsed in _parse_sse_chunks(response.content.iter_any()):
             yield parsed
+    except Exception as exc:
+        if request is None:
+            raise
+        raise sanitize_exception(request, exc) from None
     finally:
         _close_response(response)
 
@@ -568,23 +563,25 @@ async def fetch_proxy_response(
     try:
         response = await http_client.request(
             next_request_info.method,
-            url=next_request_info.url,
+            url=URL(next_request_info.url, encoded=True) if next_request_info.signed else next_request_info.url,
             headers=next_request_info.headers,
             params=next_request_info.query_params,
             data=next_request_info.body,
             timeout=None,
+            allow_redirects=not next_request_info.signed,
             auto_decompress=True,
         )
         upstream_status_seen = response.status
 
-        if response.status >= 400:
-            error_body = await _read_error_body(response)
-            error_headers = dict(_filter_error_response_headers(response.headers))
+        if response.status >= 400 or (next_request_info.signed and not 200 <= response.status < 300):
+            error_body, error_headers = sanitize_error_response(
+                next_request_info, response.status, response.headers, await _read_error_body(response)
+            )
             _close_response(response)
             logger.warning(
                 "Backend error %d from %s: %s",
                 response.status,
-                next_request_info.url,
+                error_log_target(next_request_info),
                 error_body,
             )
             # Rewrite the served model name out of the error body so the caller
@@ -609,7 +606,7 @@ async def fetch_proxy_response(
         if "text/event-stream" in content_type:
             # Ownership of the live aiohttp response is transferred to the
             # generator for streaming responses.
-            result: ResponseResult = _parse_sse_stream(response)
+            result: ResponseResult = _parse_sse_stream(response, next_request_info)
         else:
             # aiohttp has already decoded Content-Encoding for this request.
             raw = await response.read()
@@ -619,8 +616,8 @@ async def fetch_proxy_response(
             except (json.JSONDecodeError, ValueError) as exc:
                 logger.warning(
                     "Inference Gateway could not parse upstream response from %s as JSON",
-                    next_request_info.url,
-                    exc_info=exc,
+                    error_log_target(next_request_info),
+                    exc_info=sanitize_exception(next_request_info, exc),
                 )
                 # Upstream returned a (2xx) status but an unparseable body, so the
                 # client gets a 502 despite a healthy upstream status. Count it the
@@ -633,7 +630,7 @@ async def fetch_proxy_response(
                         "Inference Gateway could not parse the upstream response as JSON "
                         "for inference middleware processing."
                     ),
-                ) from exc
+                ) from sanitize_exception(next_request_info, exc)
             if not isinstance(result, dict):
                 record_upstream_request(metric_labels, upstream_status_seen, 502)
                 raise HTTPException(
@@ -655,21 +652,25 @@ async def fetch_proxy_response(
         _close_response(response)
         logger.warning(
             "Inference Gateway could not decode upstream response from %s",
-            next_request_info.url,
-            exc_info=exc,
+            error_log_target(next_request_info),
+            exc_info=sanitize_exception(next_request_info, exc),
         )
         raise HTTPException(
             status_code=502,
             detail="Inference Gateway could not decode the upstream response body.",
-        ) from exc
+        ) from sanitize_exception(next_request_info, exc)
     except aiohttp.ClientError as exc:
         record_upstream_request(metric_labels, upstream_status_seen, 502)
         _close_response(response)
-        raise HTTPException(status_code=502, detail=f"Backend networking error: {exc}")
+        raise HTTPException(
+            status_code=502, detail=f"Backend networking error: {sanitize_exception(next_request_info, exc)}"
+        ) from sanitize_exception(next_request_info, exc)
     except Exception as exc:
         record_upstream_request(metric_labels, upstream_status_seen, 500)
         _close_response(response)
-        raise HTTPException(status_code=500, detail=f"Internal server error: {exc}")
+        raise HTTPException(
+            status_code=500, detail=f"Internal server error: {sanitize_exception(next_request_info, exc)}"
+        ) from sanitize_exception(next_request_info, exc)
 
 
 # Headers that describe the upstream body encoding/framing and must be dropped
@@ -1047,7 +1048,12 @@ async def virtual_model_raw_proxy(
         raise_no_providers_for_model_entity(model_ref.workspace, model_ref.name)
     _, provider_info = entity.model_providers[0]
     provider = provider_info.model_provider
-    if provider.api_key_secret_name and not provider_info.secret_value:
+    connection = provider.connection_config
+    if (
+        isinstance(connection, GenericHTTPBackendConfig)
+        and connection.api_key_secret_name
+        and not provider_info.secret_value
+    ):
         raise_unresolved_provider_secret(provider.workspace, provider.name)
     if _is_systemone_path(trailing_uri) or resolve_backend_format(entity, virtual_model) is BackendFormat.SYSTEMONE:
         _refuse_raw_body(f"Model '{model_ref.workspace}/{model_ref.name}' is served by a System One backend")
@@ -1063,23 +1069,20 @@ async def virtual_model_raw_proxy(
             request_body={},
         )
 
-    next_request_info = await build_next_request(
+    next_request_info = await build_provider_request(
         request,
-        host_url=provider.host_url,
-        trailing_uri=trailing_uri,
-        auth_token=provider_info.secret_value,
-        auth_header_format=provider.auth_header_format,
+        provider,
+        trailing_uri,
+        secret_value=provider_info.secret_value,
         body=await request.body(),
-        default_extra_headers=provider.default_extra_headers,
-        required_extra_headers=provider.required_extra_headers,
+        context_headers=context_headers(provider, request.headers, gateway_seal()),
     )
-    next_request_info.headers.update(context_headers(provider, request.headers, gateway_seal()))
     response = await proxy_request(
         http_client,
         next_request_info,
         upstream_context=UpstreamProviderContext(
             model_provider_name=provider.name,
-            provider_host_url=provider.host_url,
+            provider_host_url=provider.configured_endpoint_url,
             model_name=f"{model_ref.workspace}/{model_ref.name}",
             purpose=f"proxying {trailing_uri!r}",
             workspace=workspace,
@@ -1248,7 +1251,9 @@ async def virtual_model_proxy(
             backend_format = BackendFormat.SYSTEMONE
         ctx.backend_format = backend_format
         resolved_served_model_name, resolved_model_provider_info = resolved_model_entity.model_providers[0]
-        http_config = resolved_model_provider_info.model_provider.http_config
+        provider = resolved_model_provider_info.model_provider
+        secret_value = resolved_model_provider_info.secret_value
+        connection = provider.connection_config
 
         # Context used to enrich the 424 message when the upstream provider
         # rejects the request (401/403/404), and to label the upstream-requests
@@ -1257,7 +1262,7 @@ async def virtual_model_proxy(
         restored_model_id = f"{modified_model_ref.workspace}/{modified_model_ref.name}"
         upstream_context = UpstreamProviderContext(
             model_provider_name=resolved_model_provider_info.model_provider.name,
-            provider_host_url=http_config.host_url,
+            provider_host_url=provider.configured_endpoint_url,
             model_name=restored_model_id,
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
@@ -1271,7 +1276,7 @@ async def virtual_model_proxy(
             resolved_model_provider_info.model_provider.host_url,
         )
 
-        if http_config.api_key_secret_name and not resolved_model_provider_info.secret_value:
+        if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value:
             raise_unresolved_provider_secret(
                 resolved_model_provider_info.model_provider.workspace,
                 resolved_model_provider_info.model_provider.name,
@@ -1354,21 +1359,14 @@ async def virtual_model_proxy(
                 path=proxy_path,
             )
 
-            next_request_info = await build_next_request(
+            next_request_info = await build_provider_request(
                 request,
-                host_url=http_config.host_url,
-                trailing_uri=proxy_path,
-                auth_token=resolved_model_provider_info.secret_value,
-                auth_header_format=http_config.auth_header_format,
+                provider,
+                proxy_path,
+                secret_value=secret_value,
                 body=json_body,
-                default_extra_body=resolved_model_provider_info.model_provider.default_extra_body,
-                default_extra_headers=resolved_model_provider_info.model_provider.default_extra_headers,
-                required_extra_body=resolved_model_provider_info.model_provider.required_extra_body,
-                required_extra_headers=resolved_model_provider_info.model_provider.required_extra_headers,
                 request_headers=modified_request.headers,
-            )
-            next_request_info.headers.update(
-                context_headers(resolved_model_provider_info.model_provider, modified_request.headers, gateway_seal())
+                context_headers=context_headers(provider, modified_request.headers, gateway_seal()),
             )
             proxy_response_result, response_headers, response_status = await fetch_proxy_response(
                 http_client,

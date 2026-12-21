@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
+from httpx import URL
+from nemo_helix_plugin.models.backends import (
+    GenericHTTPBackendConfig,
+    ModelProviderBackendType,
+    is_aws_backend_type,
+)
 from nemo_helix_plugin.models.types import CreateModelProviderRequest, ModelProvider, UpsertModelProviderRequest
 from pydantic import ValidationError
 
@@ -136,3 +141,111 @@ def test_nested_config_rejects_unknown_fields():
         CreateModelProviderRequest.model_validate(
             {"name": "provider", "backend_config": {"host_url": "https://example.com", "api_token": "wrong-field"}}
         )
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize("config", [None, {}, {"model_discovery": {"geographic_profiles": True}}])
+def test_bedrock_config_does_not_require_host_or_resolve_sdk_settings(request_type, config):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
+
+    payload = {"backend_type": "aws_bedrock_runtime", "backend_config": config}
+    if request_type is CreateModelProviderRequest:
+        payload["name"] = "bedrock"
+    request = request_type.model_validate(payload)
+    effective = request.connection_config
+    assert isinstance(effective, BedrockRuntimeBackendConfig)
+    assert effective.region is None and effective.endpoint_url is None
+    assert effective.model_discovery.direct_models is True
+    assert effective.model_discovery.global_profiles is False
+    assert effective.model_dump()["model_discovery"]["global_profiles"] is False
+    assert request.host_url is None
+    assert request_type.model_validate(request.model_dump()) == request
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"backend_config": {"region": "us-east-1"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"host_url": "https://example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "host_url": "https://example.com"},
+        {"backend_type": "aws_bedrock_runtime", "api_key_secret_name": "secret"},
+        {"backend_type": "aws_bedrock_runtime", "auth_header_format": "X-Key: <auth_secret>"},
+        {"backend_type": "aws_bedrock_runtime", "calls_back_as_caller": True},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "http://example.com"}},
+        {
+            "backend_type": "aws_bedrock_runtime",
+            "backend_config": {
+                "endpoint_url": str(
+                    URL("https://example.com", username="synthetic-user", password="synthetic-password")
+                )
+            },
+        },
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https:example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https:/example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com?q=value"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"endpoint_url": "https://example.com/#fragment"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"discovery_endpoint_url": "https://example.com"}},
+        {"backend_type": "aws_bedrock_runtime", "backend_config": {"model_discovery": {"application": True}}},
+    ],
+)
+def test_backend_type_is_authoritative_and_aws_rejects_http_credentials(payload):
+    with pytest.raises(ValidationError):
+        CreateModelProviderRequest.model_validate({"name": "bedrock", **payload})
+
+
+def test_bedrock_custom_https_endpoint_and_read_without_http_mirrors():
+    request = CreateModelProviderRequest.model_validate(
+        {
+            "name": "bedrock",
+            "backend_type": "aws_bedrock_runtime",
+            "backend_config": {"endpoint_url": "https://private.example:8443/deployment", "region": "us-east-1"},
+        }
+    )
+    assert request.configured_endpoint_url == "https://private.example:8443/deployment"
+    with pytest.raises(ValueError, match="only available for generic_http"):
+        _ = request.http_config
+
+
+@pytest.mark.parametrize("field", ["direct_models", "geographic_profiles", "global_profiles"])
+@pytest.mark.parametrize("value", ["false", "true", "0", "1", 0, 1, 0.0, 1.0, None, [], {}])
+def test_bedrock_discovery_requires_json_booleans(field, value):
+    import json
+
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    with pytest.raises(ValidationError):
+        BedrockRuntimeModelDiscovery.model_validate_json(json.dumps({field: value}))
+
+
+@pytest.mark.parametrize("field", ["direct", "geographic", "global", "global_"])
+def test_bedrock_discovery_rejects_unshipped_names(field):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        BedrockRuntimeModelDiscovery.model_validate({field: True})
+
+
+@pytest.mark.parametrize("field", ["direct_models", "geographic_profiles", "global_profiles"])
+@pytest.mark.parametrize("value", [False, True])
+def test_bedrock_discovery_boolean_round_trip_and_defaults(field, value):
+    from nemo_helix_plugin.models.backends import BedrockRuntimeModelDiscovery
+
+    expected = {"direct_models": True, "geographic_profiles": False, "global_profiles": False, field: value}
+    discovery = BedrockRuntimeModelDiscovery.model_validate({field: value})
+    assert discovery.model_dump() == expected
+    assert BedrockRuntimeModelDiscovery.model_validate_json(discovery.model_dump_json()) == discovery
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "expected"),
+    [
+        (ModelProviderBackendType.AWS_BEDROCK_RUNTIME, True),
+        ("aws_bedrock_runtime", True),
+        (ModelProviderBackendType.GENERIC_HTTP, False),
+        ("generic_http", False),
+        ("unknown", False),
+        (None, False),
+    ],
+)
+def test_is_aws_backend_type_accepts_enum_members_and_wire_values(backend_type, expected):
+    assert is_aws_backend_type(backend_type) is expected
