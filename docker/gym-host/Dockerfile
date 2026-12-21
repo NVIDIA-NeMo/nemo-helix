@@ -2,13 +2,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Sandboxed Gym host runtime. Two images share this file and differ in the NeMo-Gym they carry:
+# Sandboxed Gym host runtime. Two images share this file. Both carry the same Gym commit, named
+# twice: by docker/locks/nhx-gym-host and by the Gym submodule of NEMO_RL_REF; keep them in step.
+# They differ in how Gym is installed and in the dependency versions around it:
 #
-# - nhx-gym-host (GYM_FLAVOR=locked, target runtime): the Gym commit docker/locks/nhx-gym-host
-#   pins, for Evaluator agent-evaluation jobs.
-# - nhx-gym-host-rl (GYM_FLAVOR=rl, target runtime-rl): the Gym the NeMo-RL training image runs,
-#   from the `nemo-rl` build context at NEMO_RL_REF, for GRPO jobs. Its versions follow NeMo-RL's
-#   uv.lock, so the host matches the training side and the environment packages built against it.
+# - nhx-gym-host (GYM_FLAVOR=locked, target runtime): Gym from git with the host lock's versions,
+#   for Evaluator agent-evaluation jobs.
+# - nhx-gym-host-rl (GYM_FLAVOR=rl, target runtime-rl): Gym from the `nemo-rl` build context at
+#   NEMO_RL_REF, for GRPO jobs. Its versions follow NeMo-RL's uv.lock, so the host matches the
+#   training side and the environment packages built against it.
 #
 ARG NHX_PYTHON_BASE=nhx-python-base
 ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
@@ -74,6 +76,9 @@ FROM host-venv-common AS host-venv-rl
 # tree instead, so it ships the directory empty.
 RUN mkdir /opt/gym.git
 
+# NeMo-RL's pyproject requires this exact uv, so the lock export below runs with it.
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv-nemo-rl
+
 # The Gym tree the host stages its writable checkout from (gym_host.sh), at the path the
 # training image uses, installed editable as the training image's SandboxedGymActor venv does.
 COPY --from=nemo-rl 3rdparty/Gym-workspace/Gym /opt/nemo-rl/3rdparty/Gym-workspace/Gym
@@ -96,7 +101,7 @@ cp -a /opt/nemo-rl/3rdparty/Gym-workspace/Gym /tmp/gym-build/Gym
 bash /tmp/build-gym-wheel.sh /tmp/gym-build/Gym /opt/gym-wheels
 rm -rf /tmp/gym-build
 
-uv export --project /tmp/nemo-rl --frozen --extra nemo_gym --format requirements.txt \
+uv-nemo-rl export --project /tmp/nemo-rl --frozen --extra nemo_gym --format requirements.txt \
     --no-emit-project --no-hashes --no-annotate --no-header \
     --no-emit-package nemo-gym --no-emit-package nemo-sandboxed-gym \
     | grep -Ev '^[[:space:]]*(-e |\.|/|file:|#|$)' > /opt/gym-host-rl-constraints.txt

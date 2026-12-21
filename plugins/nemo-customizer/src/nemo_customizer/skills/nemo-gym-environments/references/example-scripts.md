@@ -35,8 +35,11 @@ uv run --no-project --with datasets --with pillow scripts/grpo-examples/prepare_
 
 **NeMo Gym is not vendored in nemo-helix** and is not a platform dependency. Packaging a Gym
 server (`native-v1`, or `wheels-v1` from a Gym tree) runs on the machine that builds the
-package, so clone Gym there; the training cluster never needs a checkout:
+package, so clone Gym there; the training cluster never needs a checkout. Use the Gym commit the
+sandbox image runs (the commit in `docker/locks/nhx-gym-host/pyproject.toml`): the host refuses a
+package whose `nemo-gym` was built from a different Gym.
 
 ```bash
-git clone https://github.com/NVIDIA-NeMo/Gym ~/workspace/Gym
+git clone https://github.com/soluwalana/Gym ~/workspace/Gym
+git -C ~/workspace/Gym checkout 157924d2aba4f552f375933e666f7a7c8250af9b
 ```

@@ -141,7 +141,7 @@ variable "NEMO_RL_REPO" {
 # RL pins Gym as a git submodule (-> soluwalana/Gym over https), so Gym rides in with the RL git ADD
 # - no separate Gym pin needed.
 variable "NEMO_RL_REF" {
-  default = "609c5c74249d462e3a69d063015e72e215abac38" # soluwalana/RL nhx/rl-20261110
+  default = "2b7825b8045e0edf50500debada4de24fddd20a7" # soluwalana/RL nhx/rl-20261221
 }
 variable "RL_BASE_CONTEXT" {
   default = ""

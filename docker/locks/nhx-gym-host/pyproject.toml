@@ -16,7 +16,7 @@ dependencies = [
 
 [tool.uv.sources]
 # Keep the commit explicit. Development builds may share a version number.
-nemo-gym = { git = "https://github.com/NVIDIA-NeMo/Gym.git", rev = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" }
+nemo-gym = { git = "https://github.com/soluwalana/Gym.git", rev = "157924d2aba4f552f375933e666f7a7c8250af9b" }
 nemo-sandboxed-gym = { path = "../../../packages/sandboxed_gym" }
 # Some first-party packages declare nhx-build-tools in build-system.requires. The standalone
 # gym-host lock project is resolved outside the root workspace, so it must provide an explicit

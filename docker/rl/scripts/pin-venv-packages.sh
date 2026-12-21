@@ -73,12 +73,6 @@ for py in /opt/nemo_rl_venv/bin/python /opt/ray_venvs/*/bin/python /opt/gym_venv
             uv pip install --python "${py}" --no-deps --upgrade-package "${pkg}" "${floor}"
         fi
     done
-    if "${py}" -c 'import importlib.metadata as m; m.version("transformers")' >/dev/null 2>&1; then
-        uv pip install --directory /tmp --python "${py}" \
-            --overrides /tmp/hf-stack-overrides.txt \
-            --upgrade-package transformers --upgrade-package huggingface-hub --upgrade-package tokenizers \
-            -r /tmp/hf-stack-overrides.txt
-    fi
     if "${py}" -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("wandb") or importlib.util.find_spec("opentelemetry") else 1)'; then
         # Outside the project, or uv keeps opentelemetry-api 1.45.
         args=(--directory /tmp --python "${py}" "${OTEL_UPGRADE[@]}" "${OTEL_PINS[@]}")

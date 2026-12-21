@@ -126,8 +126,8 @@ openai==$OPENAI_VERSION
 pip
 setuptools>=61,<81
 setuptools-scm
-hydra-core>=1.3,<1.4
-omegaconf>=2.2,<2.4
+hydra-core>=1.4.0rc3,<1.5
+omegaconf>=2.4.1rc2,<2.5
 -r server.in
 EOF
 uv pip compile closure.in --output-file closure.txt --no-header --no-config \

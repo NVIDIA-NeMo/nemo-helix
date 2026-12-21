@@ -225,31 +225,21 @@ def test_safe_synthesizer_sentence_transformers_security_pin() -> None:
     assert specs == ["sentence-transformers==5.6.1"]
 
 
-def test_rl_generation_security_upgrade_precedes_prefetch_and_survives_source_copy() -> None:
+def test_rl_base_syncs_the_pinned_rl_lock_before_its_source_copy() -> None:
     text = (ROOT / "docker/rl/Dockerfile.nhx-rl-base").read_text()
-    upgrade = text.index("uv add --optional vllm --no-sync")
+    # The RL pin carries the generation stack (vLLM, FlashInfer, Transformers) itself; the image
+    # must not rewrite its manifest, or the prefetched venvs would drift from the shipped lock.
+    assert "uv add --optional vllm" not in text
     warm_cache = text.index("bash /tmp/warm-uv-cache.sh")
     worker_sync = text.index("bash /tmp/sync-worker-venvs.sh")
-    assert upgrade < warm_cache < worker_sync
+    source_copy = text.index("--exclude=**/.git . /opt/nemo-rl")
+    assert warm_cache < worker_sync < source_copy
     warm_script = (ROOT / "docker/rl/scripts/warm-uv-cache.sh").read_text()
     assert 'uv sync ${UV_SYNC_MODE-} --extra vllm --no-install-project "${skip_args[@]}"' in warm_script
     worker_script = (ROOT / "docker/rl/scripts/sync-worker-venvs.sh").read_text()
     assert "uv sync ${UV_SYNC_MODE-} --inexact --no-install-project --directory /opt/nemo-rl" in worker_script
     for worker in ("VllmGenerationWorker", "VllmAsyncGenerationWorker", "SyncRolloutActor"):
         assert re.search(rf"^sync_venv .*\.{worker} --extra vllm(?: --extra nemo_gym)?$", worker_script, re.MULTILINE)
-    for requirement in (
-        "vllm==0.32.0",
-        "transformers==5.16.1",
-        "flashinfer-python==0.7.0.post1",
-        "flashinfer-cubin==0.7.0.post1",
-        "flashinfer-jit-cache==0.7.0.post1",
-        "nvidia-cutlass-dsl[cu13]==4.8.0",
-    ):
-        assert f"'{requirement}'" in text
-    backup = text.index("cp pyproject.toml uv.lock /tmp/nhx-nemo-rl-lock/")
-    source_copy = text.index("--exclude=**/.git . /opt/nemo-rl")
-    restore = text.index("RUN cp /tmp/nhx-nemo-rl-lock/pyproject.toml /tmp/nhx-nemo-rl-lock/uv.lock /opt/nemo-rl/")
-    assert upgrade < backup < warm_cache < worker_sync < source_copy < restore
 
 
 def test_rl_virtualenv_patch_precedes_unreferenced_cache_cleanup() -> None:
@@ -358,11 +348,14 @@ def test_deployments_plugin_is_optional_for_models_service():
 def test_gym_images_share_the_pinned_revision_and_ray_support() -> None:
     project = _load_pyproject(ROOT / "docker/locks/nhx-gym-host/pyproject.toml")
     source = project["tool"]["uv"]["sources"]["nemo-gym"]
-    assert source["git"] == "https://github.com/NVIDIA-NeMo/Gym.git"
+    # Evals and Customizer share one Gym: upstream Gym with the Customizer sandbox commits.
+    assert source["git"] == "https://github.com/soluwalana/Gym.git"
     assert re.fullmatch("[a-f0-9]{40}", source["rev"])
     guide = (ROOT / "docs/evals/agent-eval/gym-runner.mdx").read_text()
     assert "uv pip install --no-config" in guide
     assert f"nemo-gym[ray] @ git+{source['git']}@{source['rev']}" in guide
+    skill = ROOT / "plugins/nemo-customizer/src/nemo_customizer/skills/nemo-gym-environments/references"
+    assert f"git -C ~/workspace/Gym checkout {source['rev']}" in (skill / "example-scripts.md").read_text()
     ray_versions = set()
     for image in ("nhx-gym-host", "nhx-gym-tasks"):
         directory = ROOT / "docker/locks" / image
