@@ -55,7 +55,7 @@ def parse_args() -> argparse.Namespace:
     source.add_argument(
         "--image",
         default=os.environ.get("NHX_GYM_TASKS_IMAGE"),
-        help="nhx-gym-tasks image the platform runs and the matrix reads Gym's pairs from (env: NHX_GYM_TASKS_IMAGE)",
+        help="image carrying the Gym the platform runs; the matrix reads Gym's pairs from it (env: NHX_GYM_TASKS_IMAGE)",
     )
     source.add_argument(
         "--gym-root",

@@ -40,8 +40,6 @@ of a tier.
 - **A deployed platform with mock-provider mode on**, set with
   `platformConfig.inference_gateway.mock_provider_prefix` (the mock model's name starts with that
   prefix, for example `igw-mock-`). Without it the run fails at the first case.
-- **Colocated Gym.** The jobs run in the `nhx-gym-tasks` image. A deployment that runs Gym in a
-  separate host image has not been tried.
 - **One control plane per namespace.** A second install in the same namespace runs its own jobs
   controller, which can delete this install's Kubernetes Jobs right after they finish. The platform
   then marks a job that completed as `error`.
@@ -56,7 +54,7 @@ Run all commands from the repository root.
 
 ```bash
 export NHX_BASE_URL=http://localhost:8080      # the platform's API, as seen from this machine
-export NHX_GYM_TASKS_IMAGE=<nhx-gym-tasks image the platform runs>
+export NHX_GYM_TASKS_IMAGE=<image carrying the Gym the platform runs>
 
 # Preview what would run, without running anything.
 uv run python plugins/nemo-evals/scripts/gym-matrix/run.py --list
@@ -81,8 +79,8 @@ Job pods reach the platform through `NHX_E2E_INTERNAL_BASE_URL` (default
    Gym can also change which pairs exist: the run fails if a pinned pair is no longer declared, and
    `--tier all` shows pairs the new release adds.
 
-`NHX_GYM_TASKS_IMAGE` must be the image the platform itself runs, so the pairs the script reads match the
-Gym the jobs use.
+The image (or `--gym-root`) must carry the same Gym the platform runs the jobs with, so the pairs
+the script reads match what executes.
 
 ## Options
 
