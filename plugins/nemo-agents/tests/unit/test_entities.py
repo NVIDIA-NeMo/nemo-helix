@@ -26,6 +26,7 @@ from nemo_agents_plugin.entities import (
     AgentEnvironment,
     AgentEnvironmentInline,
     AgentEnvironmentSpec,
+    AgentInline,
     AgentSession,
     ComputeResources,
     ComputeSpecInline,
@@ -67,12 +68,46 @@ class TestAgentEntity:
         assert a.workspace == "default"
         assert a.description == ""
         assert a.config == {}
-        assert a.config_format == NAT_WORKFLOW_CONFIG_FORMAT
+        assert a.config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
         assert a.reference is None
+
+    def test_inline_defaults_to_fabric_unless_tagged(self) -> None:
+        assert AgentInline().config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+        assert AgentInline(config={"name": "calc"}).config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+        assert AgentInline(config_format=NAT_WORKFLOW_CONFIG_FORMAT).config_format == NAT_WORKFLOW_CONFIG_FORMAT
+        assert (
+            AgentInline(config={"config_format": NAT_WORKFLOW_CONFIG_FORMAT}).config_format
+            == NAT_WORKFLOW_CONFIG_FORMAT
+        )
+
+    def test_stored_nested_format_takes_precedence_over_the_legacy_fallback(self) -> None:
+        record = {
+            "id": "old-id",
+            "name": "calc",
+            "workspace": "default",
+            "config": {"config_format": NEMO_AGENTS_SPEC_CONFIG_FORMAT},
+        }
+        assert Agent.model_validate(record).config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+        assert AgentResponse.model_validate(record).config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+
+    @pytest.mark.parametrize("tagged", [False, True])
+    def test_legacy_nat_record_round_trips_without_conversion(self, tagged: bool) -> None:
+        workflow = {"workflow": {"_type": "react_agent"}}
+        record = {"id": "old-id", "name": "calc", "workspace": "default", "config": workflow}
+        if tagged:
+            record["config_format"] = NAT_WORKFLOW_CONFIG_FORMAT
+        restored = Agent.model_validate(record)
+        assert restored._get_data_fields()["config_format"] == NAT_WORKFLOW_CONFIG_FORMAT
+        for response in (
+            AgentResponse.model_validate(record),
+            AgentResponse.model_validate_json(restored.model_dump_json()),
+        ):
+            assert response.config_format == NAT_WORKFLOW_CONFIG_FORMAT
+            assert response.config == workflow
 
     def test_config_stored(self) -> None:
         config = {"llms": {"my_llm": {"_type": "nim", "model_name": "llama"}}}
-        a = Agent(name="calc", workspace="default", config=config)
+        a = Agent(name="calc", workspace="default", config=config, config_format=NAT_WORKFLOW_CONFIG_FORMAT)
         assert a.config["llms"]["my_llm"]["_type"] == "nim"
 
     @pytest.mark.parametrize(
@@ -372,11 +407,11 @@ class TestAgentSessionEntity:
 
 class TestRegisterAgentRequest:
     def test_required_fields(self) -> None:
-        req = RegisterAgentRequest(name="calc", config={"llms": {}})
+        req = RegisterAgentRequest(name="calc", config={"name": "calc"})
         assert req.name == "calc"
-        assert req.config == {"llms": {}}
+        assert req.config == {"name": "calc"}
         assert req.description == ""
-        assert req.config_format == NAT_WORKFLOW_CONFIG_FORMAT
+        assert req.config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
 
     def test_name_only_defaults_to_empty_fabric_config(self) -> None:
         req = RegisterAgentRequest(name="calc")

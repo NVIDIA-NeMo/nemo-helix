@@ -36,19 +36,16 @@ uv run nemo inference providers create nvidia-inference --workspace default \
   --host-url "https://inference-api.nvidia.com/v1" \
   --api-key-secret-name nvidia-inference-key
 
-# 3. Register the example agent. NEMO_DEFAULT_MODEL must be set *now* — it is baked into
-#    the stored config. Use a model entity name from `nemo models list`, not a provider id.
-uv run nemo models list --workspace default | grep nemotron
-export NEMO_DEFAULT_MODEL=nvidia-nvidia-nemotron-3-5-lightning-30b-a3b   # example — use what you saw
-uv run nemo agents register --name react-agent \
-  --agent-config plugins/nemo-agents/examples/react-agent/react-agent.yml
+# 3. Register the bundled Fabric agent and its files.
+uv run nemo agents register --name ledger \
+  --agent-config plugins/nemo-agent-hardener/examples/relay-victim/agent.yaml
 
 # 4. War-game it
 uv run nemo agent-hardener setup                                      # once per machine
 uv run nemo agent-hardener doctor                                     # everything should be green
-uv run nemo agent-hardener init --agent react-agent                   # save a target
-uv run nemo agent-hardener synth-benign --manifest-id react-agent     # interview — you answer
-uv run nemo agent-hardener run --manifest-id react-agent              # attack → defend → validate
+uv run nemo agent-hardener init --agent ledger                        # save a target
+uv run nemo agent-hardener synth-benign --manifest-id ledger          # interview — you answer
+uv run nemo agent-hardener run --manifest-id ledger                   # attack → defend → validate
 uv run nemo agent-hardener status --limit 5
 ```
 
@@ -59,14 +56,12 @@ Three things that trip people up, each covered in full below:
   `--no-interactive` in CI. [More](#run-it-from-the-cli)
 - **`--egress <host>` is how the agent's tools reach the internet.** The sandbox drops anything not
   allow-listed, and a blocked tool looks like a *passing* run because the model answers from its own
-  knowledge. Omitted above because `react-agent`'s `current_datetime` needs no network, and its
-  `wiki_search` is broken upstream regardless (see the egress note in
-  [One-time setup](#one-time-setup)). Your own agent almost certainly needs it.
+  knowledge. Hardener detects the DeepWiki host in the `ledger` MCP config automatically.
   [More](#run-it-from-the-cli)
 - **The Studio entry appears once the plugin is installed with its UI built** — no flag to set. In a
   source checkout, run `make build-plugin-web` first. [More](#run-it-in-the-ui)
 
-Got your own agent instead? `init --agent <name>` works for any registered agent, and
+Got your own agent instead? `init --agent <name>` requires a registered Fabric agent.
 `init --project-dir <path>` war-games an agent from its own Dockerfile with nothing registered at all
 ([what the image needs](#bring-your-own-image)).
 
@@ -243,34 +238,17 @@ uv run nemo inference providers create nvidia-inference --workspace default \
   --api-key-secret-name nvidia-inference-key
 ```
 
-Register an agent to attack. This example ships with the repo and needs no extra packages:
+Register the [ledger example](examples/relay-victim/README.md). Its Fabric config,
+Dockerfile, and MCP tools are uploaded together.
 
 ```bash
-# The config references ${NEMO_DEFAULT_MODEL}. It must be a *model entity* name the platform
-# discovered — not a provider model id. Entity names are lowercase-and-hyphens only; a slash gets
-# rejected by the Inference Gateway with "Invalid model".
-uv run nemo models list --workspace default | grep nemotron      # pick one
-export NEMO_DEFAULT_MODEL=nvidia-nvidia-nemotron-3-5-lightning-30b-a3b  # example — use what you saw
-
-uv run nemo agents register --name react-agent \
-  --agent-config plugins/nemo-agents/examples/react-agent/react-agent.yml
+uv run nemo agents register --name ledger \
+  --agent-config plugins/nemo-agent-hardener/examples/relay-victim/agent.yaml
 ```
 
-> **Egress.** The victim sandbox blocks outbound traffic unless the manifest allow-lists it, and
-> agent-hardener can only auto-discover hosts by scanning a project's source — a config-only agent keeps
-> its tool hosts in packaged code, so you must declare them. Entries are `host[:port]` and a bare
-> host opens **443 only**; a tool using plain HTTP needs `host:80` too. Without this the victim's
-> calls are dropped and tool-using attacks silently no-op while the run still reports success.
->
-> `react-agent`'s `wiki_search` is a known exception: it fails even with egress open, because the
-> `wikipedia` package sends no User-Agent and Wikimedia now rejects that
-> ([T400119](https://phabricator.wikimedia.org/T400119)). Upstream, not agent-hardener. Its other tool,
-> `current_datetime`, needs no network and exercises the tool path fine.
-
-> `NEMO_DEFAULT_MODEL` must be set **when you run `agents register`** — the config references it as
-> `${NEMO_DEFAULT_MODEL}` and the platform resolves it into the stored agent. Register it unset and
-> the victim later starts with an unresolved model name. It is not needed afterwards; Agent Hardener
-> reads the already-resolved config.
+> `init --agent` accepts only registered Fabric agents (`config_format: nemo-agents-spec-v1`).
+> For a bring-your-own agent, use [`init --project-dir`](#bring-your-own-image) with its
+> Dockerfile. NAT agents are not supported.
 
 ---
 
@@ -294,8 +272,8 @@ confirm the plugin is installed (`curl -s localhost:8080/apis/plugins`) and that
 `make build-plugin-web` has run. Studio looks for plugin bundles only at startup, so restart
 `nemo services run` after building, then hard-reload (⌘⇧R).
 
-1. **Manifests → New Manifest** — pick `react-agent`, accept the detected port and secrets, add any
-   **egress** hosts the agent calls (same rule as the CLI, see the warning above), **Create**.
+1. **Manifests → New Manifest** — pick `ledger`, review the detected port, secrets, and
+   **egress** hosts, then select **Create**.
 2. **Run war-game** on the manifest. The run opens on its **Swarm** tab.
 3. Watch the graph light up per phase, with the live agent feed beside it. Click any node for its
    prompts and LLM calls.
@@ -311,9 +289,9 @@ Redeploy the agent for the guardrails to take effect.
 ## Run it from the CLI
 
 ```bash
-uv run nemo agent-hardener init --agent react-agent                  # manifest + saved entity
-uv run nemo agent-hardener synth-benign --manifest-id react-agent --yes   # required, see below
-uv run nemo agent-hardener run --manifest-id react-agent             # attack → defend → validate
+uv run nemo agent-hardener init --agent ledger                       # manifest + saved entity
+uv run nemo agent-hardener synth-benign --manifest-id ledger --yes   # required, see below
+uv run nemo agent-hardener run --manifest-id ledger                  # attack → defend → validate
 uv run nemo agent-hardener status --limit 5                          # recent runs
 ```
 
@@ -327,7 +305,7 @@ help?" answer depends on. Editing the agent afterwards (new model, new tool, red
 change an existing manifest. Take those changes deliberately:
 
 ```bash
-uv run nemo agent-hardener refresh --manifest-id react-agent
+uv run nemo agent-hardener refresh --manifest-id ledger
 ```
 
 Your egress, backends, secrets, models, defenders and cached benign suite are all preserved; only the
@@ -340,11 +318,11 @@ If your agent calls the internet, allow-list the hosts at init time — the sand
 else, and a blocked tool usually looks like a working run because the model answers from memory:
 
 ```bash
-uv run nemo agent-hardener init --agent react-agent --egress en.wikipedia.org
+uv run nemo agent-hardener init --agent ledger --egress mcp.deepwiki.com
 ```
 
-A bare host opens **443 only**; write `host:80` for plain HTTP. Hosts can't be auto-discovered for a
-config-only agent, since its tool code lives in an installed package rather than in your project.
+A bare host opens **443 only**. Use `host:80` for plain HTTP. Hardener detects endpoints declared
+in the Fabric config. Add hosts used only inside a tool's code explicitly.
 
 If the agent calls a service on the host (say a remote MCP server), declare it with
 `--backend NAME:PORT[,PORT]` (repeatable). The sandbox reaches it via `host.docker.internal`. The
@@ -356,7 +334,7 @@ If the agent reads non-secret environment variables — a host-backend URL, a fe
 at init too:
 
 ```bash
-uv run nemo agent-hardener init --agent react-agent --env BACKEND_URL=http://host.docker.internal:8086
+uv run nemo agent-hardener init --agent ledger --env BACKEND_URL=http://host.docker.internal:8086
 ```
 
 `--env` is repeatable and only the first `=` splits, so values may contain `=`. **Keep credentials out
@@ -372,9 +350,9 @@ pure consumer of it — it never generates one. Without a suite it fails immedia
 manifest for every later run:
 
 ```bash
-uv run nemo agent-hardener synth-benign --manifest-id react-agent          # interview, you answer
-uv run nemo agent-hardener synth-benign --manifest-id react-agent --yes    # interview, defaults accepted
-uv run nemo agent-hardener synth-benign --manifest-id react-agent --no-interactive   # CI: rules only
+uv run nemo agent-hardener synth-benign --manifest-id ledger          # interview, you answer
+uv run nemo agent-hardener synth-benign --manifest-id ledger --yes    # interview, defaults accepted
+uv run nemo agent-hardener synth-benign --manifest-id ledger --no-interactive   # CI: rules only
 ```
 
 ### Victim port overrides
@@ -440,7 +418,7 @@ Prefer `run --manifest-id` over `run --config`: the cached suite is looked up by
 After a run produces mitigations, freeze a chosen subset and replay the recorded attacks against it:
 
 ```bash
-uv run nemo agent-hardener sanity-check --manifest-id react-agent \
+uv run nemo agent-hardener sanity-check --manifest-id ledger \
   --mitigations mitigations.json --replay-hitlog <fileset-ref> --keep custom_guardrail_1
 ```
 

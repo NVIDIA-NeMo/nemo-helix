@@ -3,7 +3,8 @@
 
 # react-eval.yml
 #
-# Evaluation config for the react agent.
+# Legacy config for the deprecated NAT evaluation job. For registered
+# Fabric agents, use nemo evals agent-evaluate with an AgentEval spec.
 # The agent runs remotely (already deployed).  Pass its name if it is platform-managed:
 #
 #   nemo agents evaluate \
