@@ -16,11 +16,12 @@ from typing import Any, Callable, Iterator, Protocol
 
 import click
 from rich.align import Align
-from rich.console import Console
+from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.text import Text
 
 from nemo_helix_ext.cli.core.help_formatter import _get_terminal_width
 
@@ -175,6 +176,8 @@ LIVE_REFRESH_RATE = 20
 ANSI_MOVE_UP_CLEAR_LINE = "\033[1A\033[2K"
 THINKING_TAG_PATTERN = r"<think>(.*?)</think>"
 THINKING_UNCLOSED_PATTERN = r"<think>(.*?)$"
+PROGRESS_VISIBLE_LINES = 8
+PROGRESS_ICONS = {"running": ("…", ""), "succeeded": ("✓", "green"), "failed": ("✗", "red")}
 
 terminal_width = _get_terminal_width()
 console = Console(width=terminal_width)
@@ -203,11 +206,9 @@ def run_chat_tui(
 
         try:
             if initial_message:
-                result = _process_user_message(initial_message, send_turn)
-                if result:
-                    assistant_message, last_thinking_content = result
-                    if record_assistant_message is not None:
-                        record_assistant_message(assistant_message)
+                assistant_message, last_thinking_content = _process_user_message(initial_message, send_turn)
+                if assistant_message and record_assistant_message is not None:
+                    record_assistant_message(assistant_message)
 
             while True:
                 console.print()
@@ -229,12 +230,10 @@ def run_chat_tui(
                     continue
 
                 _clear_prompt_line()
-                result = _process_user_message(user_input, send_turn)
-                if result:
-                    assistant_message, last_thinking_content = result
-                    thinking_displayed = False
-                    if record_assistant_message is not None:
-                        record_assistant_message(assistant_message)
+                assistant_message, last_thinking_content = _process_user_message(user_input, send_turn)
+                thinking_displayed = False
+                if assistant_message and record_assistant_message is not None:
+                    record_assistant_message(assistant_message)
 
         except (KeyboardInterrupt, EOFError):
             _exit_gracefully(exit_action)
@@ -337,20 +336,58 @@ def _format_streaming_error(response: StreamingResponse, data: str) -> str:
     return "Streaming chat request failed"
 
 
-def _stream_delta_content(delta: dict[str, Any]) -> str:
+def _stream_choice_delta(delta: dict[str, Any]) -> dict[str, Any]:
     choices = delta.get("choices", [])
     if not choices or not isinstance(choices[0], dict):
-        return ""
-
+        return {}
     chunk_delta = choices[0].get("delta", {})
-    if not isinstance(chunk_delta, dict):
-        return ""
+    return chunk_delta if isinstance(chunk_delta, dict) else {}
 
-    content = chunk_delta.get("content")
+
+def _stream_delta_content(delta: dict[str, Any]) -> str:
+    content = _stream_choice_delta(delta).get("content")
     return content if isinstance(content, str) else ""
 
 
-def _process_user_message(user_input: str, send_turn: SendTurn) -> tuple[str, str] | None:
+class _StepLog:
+    def __init__(self) -> None:
+        self._lines: dict[str, Text] = {}
+
+    def update(self, step: Any) -> bool:
+        if not isinstance(step, dict) or not isinstance(step.get("id"), str):
+            return False
+        status, agent = step.get("status"), step.get("agent")
+        name = str(step.get("name", "step"))
+        if step.get("kind") == "model":
+            name = f"Model {name} is thinking" if status == "running" else f"Model {name}"
+        line = f"{agent} › {name}" if isinstance(agent, str) and agent else name
+        duration_ms = step.get("duration_ms")
+        if isinstance(duration_ms, int):
+            line += f" · {_format_progress_duration(duration_ms)}"
+        reason = [e for e in [step.get("error_type")] if isinstance(e, str)]
+        reason += [f"HTTP {h}" for h in [step.get("http_status")] if isinstance(h, int)]
+        if status == "failed" and reason:
+            line += f" · {', '.join(reason)}"
+        self._lines[step["id"]] = Text.assemble(PROGRESS_ICONS.get(str(status), ("…", "")), " ", (line, "dim"))
+        return True
+
+    def renderables(self) -> list[Text]:
+        lines = list(self._lines.values())
+        hidden = len(lines) - PROGRESS_VISIBLE_LINES
+        if hidden <= 0:
+            return lines
+        plural = "s" if hidden > 1 else ""
+        return [Text(f"… {hidden} earlier step{plural}", style="dim"), *lines[-PROGRESS_VISIBLE_LINES:]]
+
+
+def _format_progress_duration(duration_ms: int) -> str:
+    if duration_ms < 1000:
+        return f"{duration_ms}ms"
+    minutes, seconds = divmod(round(duration_ms / 1000), 60)
+    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+
+def _process_user_message(user_input: str, send_turn: SendTurn) -> tuple[str, str]:
     panel_width = int(terminal_width * USER_PANEL_WIDTH_RATIO)
     user_panel = Panel(
         user_input,
@@ -365,12 +402,10 @@ def _process_user_message(user_input: str, send_turn: SendTurn) -> tuple[str, st
     response = send_turn(user_input)
     assistant_message, thinking_content = _stream_response(response)
 
-    if assistant_message:
-        return assistant_message, thinking_content
-
-    logging.warning("Received empty response from API")
-    console.print(Panel.fit("⚠ Received empty response from model", border_style="yellow", padding=(0, 1)))
-    return None
+    if not assistant_message:
+        logging.warning("Received empty response from API")
+        console.print(Panel.fit("⚠ Received empty response from model", border_style="yellow", padding=(0, 1)))
+    return assistant_message, thinking_content
 
 
 def _clear_prompt_line() -> None:
@@ -462,18 +497,20 @@ def _is_inside_thinking_tag(message: str) -> bool:
     return message.count("<think>") > message.count("</think>")
 
 
-def _create_thinking_preview(message: str) -> str:
+def _create_thinking_preview(message: str) -> Text:
     thinking_match = re.search(THINKING_UNCLOSED_PATTERN, message, re.DOTALL)
-    current_thinking = thinking_match.group(1).strip() if thinking_match else ""
+    return _format_thinking_preview(thinking_match.group(1).strip() if thinking_match else "")
 
+
+def _format_thinking_preview(current_thinking: str) -> Text:
     if not current_thinking:
-        return "[dim]💭 Thinking...[/dim]"
+        return Text("💭 Thinking...", style="dim")
 
     lines = current_thinking.split("\n")
     preview = "\n".join(lines[-3:]) if len(lines) > 1 else current_thinking
     if len(preview) > 150:
         preview = "..." + preview[-150:]
-    return f"[dim italic]{preview}[/dim italic]"
+    return Text(preview, style="dim italic")
 
 
 def _extract_display_text(message: str, inside_thinking: bool) -> str:
@@ -485,30 +522,41 @@ def _extract_display_text(message: str, inside_thinking: bool) -> str:
 
 def _stream_response(response: StreamingResponse) -> tuple[str, str]:
     full_message = ""
+    reasoning = ""
+    steps = _StepLog()
     panel_width = int(terminal_width * ASSISTANT_PANEL_WIDTH_RATIO)
 
     with Live("", console=console, refresh_per_second=LIVE_REFRESH_RATE) as live:
         for delta in _iter_stream_deltas(response):
-            content = _stream_delta_content(delta)
-            if not content:
+            chunk_delta = _stream_choice_delta(delta)
+            reasoning_delta = chunk_delta.get("reasoning_content") or chunk_delta.get("reasoning")
+            reasoning += reasoning_delta if isinstance(reasoning_delta, str) else ""
+            progressed = steps.update(chunk_delta.get("nemo_step"))
+            content = chunk_delta.get("content")
+            content = content if isinstance(content, str) else ""
+            if not content and not progressed and not reasoning_delta:
                 continue
 
             full_message += content
             inside_thinking = _is_inside_thinking_tag(full_message)
             display_text = _extract_display_text(full_message, inside_thinking)
 
-            if inside_thinking and not display_text:
-                thinking_indicator = Panel(
-                    _create_thinking_preview(full_message),
+            if not display_text and (inside_thinking or reasoning):
+                preview = (
+                    _create_thinking_preview(full_message)
+                    if inside_thinking
+                    else _format_thinking_preview(reasoning.strip())
+                )
+                panel = Panel(
+                    preview,
                     title="[bold yellow dim]💭 Reasoning[/bold yellow dim]",
                     title_align="left",
                     border_style="yellow dim",
                     padding=(0, 1),
                     width=panel_width,
                 )
-                live.update(Align.left(thinking_indicator))
             else:
-                response_panel = Panel(
+                panel = Panel(
                     Markdown(display_text) if display_text else "",
                     title="[bold magenta]Assistant[/bold magenta]",
                     title_align="left",
@@ -516,9 +564,10 @@ def _stream_response(response: StreamingResponse) -> tuple[str, str]:
                     padding=(0, 1),
                     width=panel_width,
                 )
-                live.update(Align.left(response_panel))
+            live.update(Group(*steps.renderables(), Align.left(panel)))
 
-    thinking_content, regular_content = parse_thinking(full_message)
+    tag_thinking, regular_content = parse_thinking(full_message)
+    thinking_content = "\n\n".join(part for part in (reasoning.strip(), tag_thinking) if part)
     if thinking_content:
         console.print("[dim]💭 Reasoning available! Type [dim cyan]/thinking[/] to view it[/]", markup=True)
 
