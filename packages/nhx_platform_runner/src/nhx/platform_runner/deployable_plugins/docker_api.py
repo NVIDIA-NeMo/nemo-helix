@@ -5,18 +5,21 @@
 
 import os
 import re
+import ssl
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
 from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
-from nemo_helix_plugin.client.tls import client_verify_from_env
+from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 from nemo_helix_plugin.deployable_plugins.deployable import DeploymentManifest, EnvSetting, ImageSource
 from nemo_helix_plugin.deployable_plugins.token_contract import (
     PLUGIN_AUDIENCE_ENV,
     PLUGIN_ISSUER_ENV,
     PLUGIN_JWKS_ENV,
+    PLUGIN_JWKS_PATH,
+    PLUGIN_KEY_ID_ENV,
     plugin_audience,
 )
 from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND, REGISTRY_PRINCIPAL, api_name
@@ -33,12 +36,8 @@ from nemo_helix_plugin.deployments.types import (
     RequestEnvVar,
     WorkloadIdentitySpec,
 )
-from nhx.common.auth.access_keys import (
-    ACCESS_KEY_JWKS_PATH,
-    access_key_jwks_uri,
-    get_platform_signing_key,
-    platform_token_issuer,
-)
+from nhx.common.auth.access_keys import platform_token_issuer
+from nhx.common.auth.plugin_tokens import get_plugin_signing_key
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.common.entities.constants import SYSTEM_WORKSPACE
 from nhx.platform_runner.deployable_plugins.publisher import PluginsConfig
@@ -49,6 +48,7 @@ class Rollout(BaseModel, frozen=True):
     installation_id: UUID = Field(default_factory=uuid4)
     executor: str
     issuer: str
+    key_id: str
     jwks_url: str
     config_id: str | None = None
     deployment_id: str | None = None
@@ -114,15 +114,20 @@ async def approve_rollout(manifest: DeploymentManifest[EnvSetting]) -> Rollout:
     ):
         raise ValueError("Set platform.advertised_base_url to a workload-reachable HTTPS origin")
     auth = get_auth_config()
-    key = await get_platform_signing_key(auth)
+    key = await get_plugin_signing_key(auth)
     async with httpx.AsyncClient(
-        trust_env=False, follow_redirects=False, verify=client_verify_from_env(), timeout=5
+        trust_env=False,
+        follow_redirects=False,
+        verify=ssl.create_default_context(cafile=client_certificate_authority_from_env()),
+        timeout=5,
     ) as client:
-        doc = (await client.get(access_key_jwks_uri(auth))).raise_for_status().json()
+        doc = (await client.get(origin + PLUGIN_JWKS_PATH)).raise_for_status().json()
     matches = [k for k in doc.get("keys", []) if k.get("kid") == key.kid]
     if len(matches) != 1 or any(matches[0].get(f) != key.public_jwk[f] for f in ("kty", "alg", "n", "e")):
         raise ValueError("Auth JWKS does not advertise the gateway signer")
-    return Rollout(executor=executor, issuer=platform_token_issuer(auth), jwks_url=origin + ACCESS_KEY_JWKS_PATH)
+    return Rollout(
+        executor=executor, issuer=platform_token_issuer(auth), key_id=key.kid, jwks_url=origin + PLUGIN_JWKS_PATH
+    )
 
 
 def config_request(manifest: DeploymentManifest[EnvSetting], state: Rollout) -> CreateDeploymentConfigRequest:
@@ -133,6 +138,7 @@ def config_request(manifest: DeploymentManifest[EnvSetting], state: Rollout) -> 
         RequestEnvVar(name=PLUGIN_AUDIENCE_ENV, value=plugin_audience(manifest.plugin.name)),
         RequestEnvVar(name=PLUGIN_ISSUER_ENV, value=state.issuer),
         RequestEnvVar(name=PLUGIN_JWKS_ENV, value=state.jwks_url),
+        RequestEnvVar(name=PLUGIN_KEY_ID_ENV, value=state.key_id),
     ]
     return CreateDeploymentConfigRequest(
         name=api_name(state.installation_id),

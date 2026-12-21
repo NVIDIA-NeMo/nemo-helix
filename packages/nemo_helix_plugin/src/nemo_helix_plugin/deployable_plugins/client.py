@@ -57,6 +57,7 @@ def read_plugin(
 ) -> JsonValue: ...
 
 
+@single_attempt
 @post(_CALL)
 @abstractmethod
 def write_plugin(

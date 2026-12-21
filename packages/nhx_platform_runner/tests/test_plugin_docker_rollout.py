@@ -44,7 +44,9 @@ MANIFEST = parse_manifest(
 
 
 def state() -> Rollout:
-    return Rollout(executor="local", issuer="issuer", jwks_url="https://helix.test/apis/auth/jwks")
+    return Rollout(
+        executor="local", issuer="issuer", key_id="plugin", jwks_url="https://helix.test/apis/auth/plugin-jwks"
+    )
 
 
 @pytest.mark.parametrize("value", ["..", "%2F", "a/b", "{other}", "a?x", ""])
