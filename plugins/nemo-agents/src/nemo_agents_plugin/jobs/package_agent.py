@@ -30,7 +30,12 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 
 import yaml
-from nemo_agents_plugin.container.template import SANDBOX_IMAGE_REGISTRY_ENV, SANDBOX_IMAGE_TAG_ENV
+from nemo_agents_plugin.container.template import (
+    SANDBOX_IMAGE_REGISTRY_ENV,
+    SANDBOX_IMAGE_TAG_ENV,
+    UNRESOLVED_CONTRACT_VERSION,
+    WHEEL_ENV,
+)
 from nemo_agents_plugin.entities import (
     AGENT_CONFIG_FILENAME,
     NEMO_AGENTS_SPEC_CONFIG_FORMAT,
@@ -319,7 +324,8 @@ class PackageAgentJob(NemoJob):
         cls._require_namespaceable_workspace(workspace)
         resolved_profile = profile or _DEFAULT_PROFILE
         subprocess_profile = await cls._require_subprocess_profile(resolved_profile, async_sdk)
-        cls._require_installable_contract({**os.environ, **subprocess_profile.config.env})
+        host_env = {WHEEL_ENV: os.environ[WHEEL_ENV]} if WHEEL_ENV in os.environ else {}
+        cls._require_installable_contract({**host_env, **subprocess_profile.config.env})
 
         spec_dict = spec.model_dump(mode="json")
         # URL workspace is the auth boundary; overwrite whatever to_spec set.
@@ -351,8 +357,9 @@ class PackageAgentJob(NemoJob):
     def _require_installable_contract(env: Mapping[str, str]) -> None:
         """Reject the submission when the build would install a nemo-helix no index serves.
 
-        *env* layers the profile's env over this process's, as the job sees it. The caller sees a
-        short reason; the full remedy, which names host tooling, goes to the server log.
+        *env* is the env the job sees: the profile's env layered over the host variables the
+        subprocess backend passes through, of which only ``NEMO_AGENTS_WHEEL`` matters here. The
+        caller sees a short reason; the full remedy, which names host tooling, goes to the server log.
         """
         from nemo_agents_plugin.container.builder import resolve_env_wheel, wheel_contract_version
         from nemo_agents_plugin.container.template import get_contract_version, require_installable_contract_version
@@ -369,9 +376,12 @@ class PackageAgentJob(NemoJob):
             require_installable_contract_version(contract_version, pins_contract_version=wheel is None, env=env)
         except ValueError as exc:
             logger.warning("Rejected package job: %s", exc)
-            raise HelixJobCompilationError(
-                f"This platform runs an unreleased nemo-helix ({contract_version}) that agent images can't install."
-            ) from exc
+            reason = (
+                "can't determine its installed nemo-helix version, so agent images can't pin it"
+                if contract_version == UNRESOLVED_CONTRACT_VERSION
+                else f"runs an unreleased nemo-helix ({contract_version}) that agent images can't install"
+            )
+            raise HelixJobCompilationError(f"This platform {reason}.") from exc
 
     @staticmethod
     def _require_namespaceable_workspace(workspace: str) -> None:
