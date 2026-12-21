@@ -10,8 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field
 REASONING_FIELD = "reasoning"
 REASONING_EFFORT_FIELD = "reasoning_effort"
 CHAT_TEMPLATE_KWARGS_FIELD = "chat_template_kwargs"
+THINKING_FIELD = "thinking"
+OUTPUT_CONFIG_FIELD = "output_config"
 OFF_EFFORT = "none"
 DEFAULT_ON_EFFORT = "medium"
+DEFAULT_THINKING_BUDGET = 4096
+# Anthropic rejects a thinking budget under 1024 or not below the request's max_tokens.
+MIN_THINKING_BUDGET = 1024
 
 
 class ReasoningRequest(BaseModel):
@@ -60,6 +65,78 @@ def apply_reasoning(body: dict[str, Any], controls: ModelReasoning | None) -> li
     if request.max_tokens is not None and not request.turns_off:
         _set_budget(body, controls.budget, request.max_tokens, notes)
     return notes
+
+
+def apply_messages_reasoning(body: dict[str, Any], controls: ModelReasoning | None) -> list[str]:
+    if controls is None:
+        return []
+    request = _pop_request(body)
+    if request is None:
+        return []
+    types = controls.thinking_types
+    if not types:
+        return ["the model's thinking types are unknown, so the reasoning setting was not applied"]
+
+    notes: list[str] = []
+    if request.turns_off:
+        if "disabled" in types:
+            body.setdefault(THINKING_FIELD, {"type": "disabled"})
+        else:
+            notes.append("the model cannot turn thinking off")
+        return notes
+
+    if request.max_tokens is not None and request.effort is None and "enabled" in types:
+        _set_thinking_budget(body, request.max_tokens, notes)
+        return notes
+    if "adaptive" not in types:
+        if "enabled" not in types:
+            notes.append("the model does not support adaptive or budgeted thinking")
+            return notes
+        _set_thinking_budget(body, request.max_tokens, notes)
+        if request.effort is not None:
+            notes.append(f"the model takes a thinking budget, not an effort, so {request.effort!r} was ignored")
+        return notes
+    body.setdefault(THINKING_FIELD, {"type": "adaptive"})
+    if request.max_tokens is not None:
+        notes.append("adaptive thinking takes no token budget, so max_tokens was ignored")
+    if request.effort is not None and _accepts_effort(controls, request.effort, notes):
+        output_config = body.setdefault(OUTPUT_CONFIG_FIELD, {})
+        if isinstance(output_config, dict):
+            output_config.setdefault("effort", request.effort)
+    return notes
+
+
+def _set_thinking_budget(body: dict[str, Any], requested: int | None, notes: list[str]) -> None:
+    if requested is not None and requested < MIN_THINKING_BUDGET:
+        raise ValueError(f"max_tokens {requested} is below the model's minimum of {MIN_THINKING_BUDGET}")
+    budget = _fit_thinking_budget(body, requested)
+    if budget is None:
+        notes.append("max_tokens leaves no room for a thinking budget, so thinking was not turned on")
+        return
+    if requested is not None and budget != requested:
+        notes.append(f"the thinking budget was changed from {requested} to {budget} to fit the model's limits")
+    body.setdefault(THINKING_FIELD, {"type": "enabled", "budget_tokens": budget})
+
+
+def _fit_thinking_budget(body: dict[str, Any], requested: int | None) -> int | None:
+    max_tokens = body.get("max_tokens")
+    if not isinstance(max_tokens, int):
+        if requested is None:
+            return DEFAULT_THINKING_BUDGET
+        return requested
+    if max_tokens <= MIN_THINKING_BUDGET:
+        return None
+    if requested is None:
+        return min(DEFAULT_THINKING_BUDGET, max(MIN_THINKING_BUDGET, max_tokens // 2))
+    return min(requested, max_tokens - 1)
+
+
+def _accepts_effort(controls: ModelReasoning, effort: str, notes: list[str]) -> bool:
+    if effort in controls.effort_levels or controls.upstream_validates:
+        return True
+    supported = ", ".join(controls.effort_levels) or "none"
+    notes.append(f"the model does not accept reasoning effort {effort!r} (supported: {supported})")
+    return False
 
 
 def _turn_on(body: dict[str, Any], controls: ModelReasoning, notes: list[str]) -> None:
