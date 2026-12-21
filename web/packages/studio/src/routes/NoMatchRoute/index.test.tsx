@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { NoMatchRoute } from '@studio/routes/NoMatchRoute';
+import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { TestProviders } from '@studio/tests/util/TestProviders';
@@ -14,6 +15,10 @@ const renderRoute = () => {
     [
       {
         path: '/',
+        element: <LocationDisplay />,
+      },
+      {
+        path: '/workspaces/*',
         element: <LocationDisplay />,
       },
       {
@@ -38,12 +43,21 @@ describe('NoMatchRoute', () => {
     expect(screen.getByText("Even AI can't find this page!")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "If you're logged in, this might be a permissions issue. Check with your Org or Team Admin. Otherwise, you can return to your previous screen by clicking the link below."
+        "If you're logged in, this might be a permissions issue. Check with your Org or Team Admin. Otherwise, you can go back to your previous screen or return home."
       )
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Go Back' })).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Go Back' }));
     expect(await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent('/');
+  });
+
+  it('navigates to the selected workspace home', async () => {
+    renderRoute();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Go Home' }));
+    expect(await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
+      getWorkspaceDetailsDefaultRoute('test-workspace')
+    );
   });
 });
