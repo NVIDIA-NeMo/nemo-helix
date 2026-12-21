@@ -10,7 +10,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 
-const renderRoute = () => {
+const URL_WORKSPACE = 'url-workspace';
+
+const renderRoute = (initialEntry = '/unknown-404') => {
   const router = createMemoryRouter(
     [
       {
@@ -22,12 +24,21 @@ const renderRoute = () => {
         element: <LocationDisplay />,
       },
       {
+        path: '/workspaces/:workspace/*',
+        element: (
+          <>
+            <LocationDisplay />
+            <NoMatchRoute />
+          </>
+        ),
+      },
+      {
         path: '*',
         element: <NoMatchRoute />,
       },
     ],
     {
-      initialEntries: ['/', '/unknown-404'],
+      initialEntries: ['/', initialEntry],
     }
   );
   return render(
@@ -55,9 +66,22 @@ describe('NoMatchRoute', () => {
   it('navigates to the selected workspace home', async () => {
     renderRoute();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Go Home' }));
+    const homeLink = await screen.findByRole('link', { name: 'Go Home' });
+    expect(homeLink).toHaveAttribute('href', getWorkspaceDetailsDefaultRoute('test-workspace'));
+    await user.click(homeLink);
     expect(await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
       getWorkspaceDetailsDefaultRoute('test-workspace')
+    );
+  });
+
+  it('navigates to the URL workspace home instead of the selected workspace', async () => {
+    renderRoute(`/workspaces/${URL_WORKSPACE}/unknown-404`);
+    const user = userEvent.setup();
+    const homeLink = await screen.findByRole('link', { name: 'Go Home' });
+    expect(homeLink).toHaveAttribute('href', getWorkspaceDetailsDefaultRoute(URL_WORKSPACE));
+    await user.click(homeLink);
+    expect(await screen.findByTestId(LOCATION_DISPLAY_TEST_ID)).toHaveTextContent(
+      getWorkspaceDetailsDefaultRoute(URL_WORKSPACE)
     );
   });
 });

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { IconError } from '@nemo/icons/icons';
 import { Button, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useHomeWorkspace } from '@studio/hooks/useHomeWorkspace';
@@ -34,8 +35,8 @@ export const NotFound: FC<Props> = ({
       <Text kind="title/lg">{subheader}</Text>
       <Text lineHeight="150">{message}</Text>
       <Flex gap="density-sm">
-        <Button onClick={() => navigate(homeRoute)} color="brand">
-          Go Home
+        <Button asChild color="brand">
+          <Link to={homeRoute}>Go Home</Link>
         </Button>
         <Button onClick={() => navigate(-1)} kind="secondary">
           Go Back
