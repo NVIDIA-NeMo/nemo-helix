@@ -5,7 +5,7 @@ import logging
 from typing import Any
 
 import pytest
-from nemo_agents_plugin.agent_config import AgentConfig
+from nemo_agents_plugin.agent_config import AgentConfig, TelemetryConfig
 from nemo_agents_plugin.fabric import eval_tagging
 from nemo_agents_plugin.fabric.eval_tagging import eval_atif_extra, with_atif_extra
 from nemo_agents_plugin.fabric.translator import translate_agent_config
@@ -105,26 +105,24 @@ def test_a_config_without_relay_atif_is_left_alone() -> None:
 
 
 def test_intake_ingest_workspaces_lists_each_intake_sink() -> None:
-    config = {
-        "telemetry": {
-            "atif": {
-                "storage": [
-                    {"type": "http", "endpoint": INTAKE.format("team-a")},
-                    {"type": "http", "endpoint": "https://collector.example/v1/atif"},
-                    {"type": "s3", "endpoint": INTAKE.format("team-c")},
-                    {"type": "http", "endpoint": INTAKE.format("team-b") + "?x=1"},
-                ]
-            }
+    telemetry = TelemetryConfig(
+        atif={
+            "storage": [
+                {"type": "http", "endpoint": INTAKE.format("team-a")},
+                {"type": "http", "endpoint": "https://collector.example/v1/atif"},
+                {"type": "s3", "endpoint": INTAKE.format("team-c")},
+                {"type": "http", "endpoint": INTAKE.format("team-b") + "?x=1"},
+            ]
         }
-    }
+    )
 
-    assert intake_ingest_workspaces(config) == ["team-a", "team-b"]
+    assert intake_ingest_workspaces(telemetry) == ["team-a", "team-b"]
 
 
 def test_intake_ingest_workspaces_is_empty_when_telemetry_is_off() -> None:
-    config = {"telemetry": {"enabled": False, "atif": {"storage": [{"type": "http", "endpoint": INTAKE.format("a")}]}}}
+    telemetry = TelemetryConfig(enabled=False, atif={"storage": [{"type": "http", "endpoint": INTAKE.format("a")}]})
 
-    assert intake_ingest_workspaces(config) == []
+    assert intake_ingest_workspaces(telemetry) == []
 
 
 def test_percent_encoded_values_are_decoded_whitespace_and_all() -> None:

@@ -16,6 +16,7 @@ from typing import Any, Generator
 from urllib.parse import urlsplit
 
 import yaml
+from nemo_agents_plugin.agent_config import TelemetryConfig
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.entities import parse_qualified_name
@@ -319,17 +320,15 @@ def rebind_intake_ingest_workspace(config: dict[str, Any], workspace: str) -> di
     return config
 
 
-def intake_ingest_workspaces(config: dict[str, Any]) -> list[str]:
-    """Return the workspace of each Intake ingest endpoint the config exports ATIF to.
+def intake_ingest_workspaces(telemetry: TelemetryConfig) -> list[str]:
+    """Return the workspace of each Intake ingest endpoint the agent exports ATIF to.
 
     One entry per HTTP storage that points at an Intake ingest URL; other storages
     are left out. Empty when telemetry is switched off.
     """
-    telemetry = config.get("telemetry")
-    if not isinstance(telemetry, dict) or telemetry.get("enabled") is False:
+    if telemetry.enabled is False or telemetry.atif is None:
         return []
-    atif = telemetry.get("atif")
-    storage_configs = atif.get("storage", []) if isinstance(atif, dict) else []
+    storage_configs = telemetry.atif.get("storage", [])
     if not isinstance(storage_configs, list):
         return []
     workspaces: list[str] = []

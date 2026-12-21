@@ -440,14 +440,15 @@ open the Evaluation row to reach its sessions, then follow a session into its tr
 A dataset evaluation job that targets an agent records its own trace of each row, with the row's
 scores. When the agent also sends its traces to Intake, the Evaluation shows each row on the agent's
 own trace instead: the agent's status, latency, cost, tokens, and spans, with the scores the job
-recorded. This happens automatically when all of these hold:
+recorded. This applies to dataset evaluations only. Harbor and Gym agent evaluations already record
+the agent's own trajectory as each row. It happens automatically when all of these hold:
 
 - The job publishes to an Evaluation through `publication.intake.evaluation_name`.
 - The target is an agent called through this platform's Agents gateway (a URL under `/apis/agents/`)
   with no `api_key_secret` of its own.
-- The agent is a NeMo Fabric agent that sends ATIF traces only to Intake in the Evaluation's
+- The agent is a NeMo Fabric agent, and every Intake it sends ATIF traces to is in the Evaluation's
   workspace, which is the default for agents NeMo Helix deploys. An agent that also exports to
-  another workspace records no eval session and logs a warning. Refer to
+  Intake in another workspace records no eval session and logs a warning. Refer to
   [Collect Agent Traces](/documentation/agents/traces-and-insights/collect-agent-traces).
 
 The job sends each row's eval session to the agent in request headers, the agent records it on its

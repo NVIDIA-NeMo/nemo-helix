@@ -8,9 +8,10 @@ ATIF ``extra`` for that one invocation, so Relay writes them onto the trace the 
 Intake files the trace under the Evaluation, and the eval scores it instead of publishing a trace
 of its own.
 
-Tagging is skipped unless every Intake the agent exports to is in the Evaluation's workspace:
-Intake rejects a trace that names an Evaluation it cannot find, which would lose the agent's
-telemetry. Intake shows a skipped row on the eval's own copy of it.
+Tagging is skipped unless every Intake the agent exports to is in the Evaluation's workspace.
+Intake looks the Evaluation up in the workspace it ingests into, so an Intake elsewhere would drop
+the tag or, holding an Evaluation of the same name, file the row under it. Intake shows a skipped
+row on the eval's own copy of it.
 """
 
 from __future__ import annotations
@@ -64,14 +65,13 @@ def with_atif_extra(config: FabricConfig, extra: Mapping[str, Any]) -> FabricCon
     Keys in ``extra`` replace the agent's own keys of the same name. A config without Relay ATIF
     export is returned unchanged.
     """
-    relay = config.relay
+    tagged = config.model_copy(deep=True)
+    relay = tagged.relay
     if relay is None or relay.observability is None or relay.observability.atif is None:
         return config
-    tagged = config.model_copy(deep=True)
-    assert tagged.relay is not None and tagged.relay.observability is not None
-    atif = tagged.relay.observability.atif
+    atif = relay.observability.atif
     if isinstance(atif, dict):
         atif["extra"] = {**(atif.get("extra") or {}), **extra}
-    elif atif is not None:
+    else:
         atif.extra = {**(atif.extra or {}), **extra}
     return tagged

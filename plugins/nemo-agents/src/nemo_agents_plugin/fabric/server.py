@@ -357,7 +357,7 @@ def create_fabric_serving_app(
                 )
             app.state.workspace_baseline = workspace_baseline
             app.state.agent_config = agent_config
-            app.state.intake_export_workspaces = intake_ingest_workspaces(agent_config.model_dump(mode="json"))
+            app.state.intake_export_workspaces = intake_ingest_workspaces(agent_config.telemetry)
             app.state.base_dir = base_dir
             app.state.validation_result = validation_result
             session_registry = FabricSessionRegistry()
