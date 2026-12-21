@@ -207,8 +207,8 @@ class AgentsResource:
             labels: Optional key/value labels for filtering. Keys are
                 ``<name>`` or ``<prefix>/<name>`` with no dots.
             config_format: Config format identifier. Uses the config's format
-                when present; otherwise defaults to Fabric for an empty config
-                or NAT for a nonempty config. Conflicting formats are rejected.
+                when present and defaults to Fabric. For a legacy NAT workflow,
+                pass ``nat-workflow-v1``. Conflicting formats are rejected.
             reference: Optional fileset and container image references.
             workspace: Target workspace. Defaults to the workspace configured
                 on the platform client, or ``"default"`` when the client has no
@@ -357,22 +357,10 @@ class AgentsResource:
         endpoint: str | None = None,
         workspace: str | None = None,
     ) -> JsonMap:
-        """Trigger an evaluation run.
-
-        .. note::
-            Platform-managed evaluation is not yet implemented.
-            Use the CLI instead::
-
-                nemo agents evaluate --eval-config <path>
-                nemo agents evaluate --eval-config <path> --agent <name>
-
-        Raises:
-            NotImplementedError: Always — platform-managed evaluation is not
-                yet available. Use ``nemo agents evaluate`` CLI instead.
-        """
+        """Unimplemented legacy NAT evaluation. Use the Evaluator's AgentEval job for Fabric agents."""
         raise NotImplementedError(
-            "Platform-managed evaluation is not yet implemented. "
-            "Use the CLI: nemo agents evaluate --eval-config <path> [--agent <name>]"
+            "AgentsResource.evaluate is not implemented. Use nemo evals agent-evaluate "
+            "with an AgentEval spec for registered Fabric agents."
         )
 
 

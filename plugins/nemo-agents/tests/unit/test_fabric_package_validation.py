@@ -265,6 +265,7 @@ class TestFabricBuilderValidationHook:
             pyproject,
             agent_version="2.0.0",
             agent_author="Agent Author",
+            config_format="nemo-agents-spec-v1",
             build_env={
                 "agent_framework": "nemo_helix_agent",
                 "contract_version": "1.0.0",

@@ -57,8 +57,8 @@ W&B (and other `from_secret` env vars) are injected by **jobs-launcher** before 
 When neither works, the job step fails instead of training without secrets, with `No jobs-launcher for the job container: ...`. Make the API image pullable from the platform host, or set `launcher_image` (an image that has the launcher at `launcher_tool_path`) or `launcher_tool_path` (an absolute path to a built binary) on the Docker executor in the platform config file Helix services run with: the file passed to `--config` when they were started, or `NHX_CONFIG_FILE_PATH`. Then restart them. `nemo services restart` reuses that file; to switch to an edited copy, pass it with `--config`:
 
 ```bash
-uv run nemo services restart
-uv run nemo services restart --config <platform-config.yaml>
+nemo services restart
+nemo services restart --config <platform-config.yaml>
 ```
 
 Successful injection appears in training logs:
@@ -88,15 +88,14 @@ Store the API key in the **platform** secret store. A local `wandb login` cache 
 
 ```bash
 export NHX_BASE_URL=http://<platform-host>:8080   # omit when using default localhost
-cd /path/to/nemo-helix
 
 # Create (first time)
-uv run nemo secrets create wandb-api-key \
+nemo secrets create wandb-api-key \
   --value "$WANDB_API_KEY" \
   --workspace default
 
 # Update (replace placeholder or rotated key)
-uv run nemo secrets update wandb-api-key \
+nemo secrets update wandb-api-key \
   --value "$WANDB_API_KEY" \
   --workspace default
 ```
@@ -104,7 +103,7 @@ uv run nemo secrets update wandb-api-key \
 Prefer piping when the key has special characters:
 
 ```bash
-printf '%s' "$WANDB_API_KEY" | uv run nemo secrets update wandb-api-key --from-file - --workspace default
+printf '%s' "$WANDB_API_KEY" | nemo secrets update wandb-api-key --from-file - --workspace default
 ```
 
 Get a key from https://wandb.ai/authorize (User settings → API keys).

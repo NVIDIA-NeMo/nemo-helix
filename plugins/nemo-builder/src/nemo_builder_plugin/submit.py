@@ -8,21 +8,22 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from nemo_builder_plugin.backend import Backend, BackendRejectedError
 from nemo_builder_plugin.entities import ContainerImage, Provenance, UpstreamImage
 from nemo_builder_plugin.identity import ImageReference
 from nemo_builder_plugin.plan import BuildPlan, PlannedImage
-from nemo_builder_plugin.schema import BuildSet
+from nemo_builder_plugin.schema import BuildSet, FileSetSource
 from nemo_builder_plugin.upstream import UpstreamError, UpstreamNotFound
-from nemo_helix_plugin.client.errors import ConflictError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities import EntityConflictError, EntityNotFoundError
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +39,11 @@ class _EntityWriter(Protocol):
 
 
 CreateJob = Callable[[CreateHelixJobRequest], Awaitable[object]]
-#: The ``custom_fields`` of the job with this name.
-GetJobFields = Callable[[str], Awaitable[Mapping[str, Any]]]
 #: Whether the caller can read the platform secret ``(workspace, name)``.
 SecretReadable = Callable[[str, str], Awaitable[bool]]
+FilesetReadable = Callable[[str, str], Awaitable[bool]]
+#: Whether the caller may read the named image in the request's workspace.
+ImageReadable = Callable[[str], Awaitable[bool]]
 
 #: The manifest digest an image reference names for a platform. Raises :class:`UpstreamNotFound` or
 #: :class:`UpstreamError`.
@@ -67,6 +69,49 @@ class MissingSecrets(Exception):
     """The job would read platform secrets that don't exist, or that the caller can't read (409)."""
 
 
+@dataclass(frozen=True, slots=True)
+class ExistingJob:
+    """What submit reads of a job already under the request's job name."""
+
+    #: The request digest its creator recorded. Anyone creating a job sets this, so it alone can't show the job is
+    #: this request's.
+    request_digest: str | None
+    #: Whom Jobs records as creating it, and so whom its push step acts for: the only submitter whose rows that
+    #: push step may complete.
+    created_by: str | None
+
+
+#: Reads the job already under a name; raises ``NotFoundError`` when there's none.
+GetJob = Callable[[str], Awaitable[ExistingJob]]
+
+
+class JobsRefused(Exception):
+    """Jobs refused the job, and not because this request's name is taken by another (502). The rows already
+    written stay pending, so the same request can be retried; left alone, they fail once a read finds no job."""
+
+
+class UnreadableFilesets(Exception):
+    """The request names filesets that don't exist, or that the caller can't read (409)."""
+
+
+class UnreadableImages(Exception):
+    """The request's images were submitted by someone else, and the caller may not read images (403)."""
+
+
+def referenced_filesets(plan: BuildPlan) -> list[tuple[str, str]]:
+    """``(workspace, name)`` of each fileset the plan's builds read, contexts and mounts alike, once each."""
+    found: list[tuple[str, str]] = []
+    for image in plan.images:
+        sources = [mount.source for mount in image.mounts]
+        if isinstance(image.spec.source, FileSetSource):
+            sources.insert(0, image.source)
+        for source in sources:
+            workspace, _, name = source.fileset.partition("/")
+            if (ref := (workspace, name)) not in found:
+                found.append(ref)
+    return found
+
+
 def referenced_secrets(spec: HelixJobSpec, workspace: str) -> list[tuple[str, str]]:
     """Each platform secret ``spec`` reads, as ``(workspace, name)``. A bare name is in the job's workspace."""
     found: list[tuple[str, str]] = []
@@ -74,8 +119,9 @@ def referenced_secrets(spec: HelixJobSpec, workspace: str) -> list[tuple[str, st
         for variable in step.environment or []:
             if variable.from_secret is None:
                 continue
-            secret_workspace, _, name = variable.from_secret.name.rpartition("/")
-            if (ref := (secret_workspace or workspace, name)) not in found:
+            # Parsed as Jobs parses it, so this check and the job read the same secret.
+            parsed = parse_entity_ref(variable.from_secret.name, default_workspace=workspace)
+            if (ref := (parsed.workspace, parsed.name)) not in found:
                 found.append(ref)
     return found
 
@@ -169,8 +215,11 @@ async def submit_build_set(
     workspace: str,
     entity_client: _EntityWriter,
     create_job: CreateJob,
-    get_job_fields: GetJobFields,
+    get_job: GetJob,
+    submitter: str | None,
     secret_readable: SecretReadable,
+    fileset_readable: FilesetReadable,
+    image_readable: ImageReadable,
     resolve_upstream: ResolveUpstream,
     default_platform: str,
 ) -> SubmitResult:
@@ -200,23 +249,71 @@ async def submit_build_set(
         raise MissingSecrets(
             "the push step needs platform secrets that don't exist, or that you can't read: " + ", ".join(missing)
         )
+    # A resubmit of a request whose job exists returns that job and creates none, so nothing it does reads a
+    # fileset; only a submit that creates the job needs the filesets checked.
+    existing_job = await _this_requests_job(plan.job_name, digest, get_job)
+    if existing_job is None:
+        # `fetch` reads them as the builder, acting for the caller, and Files then checks only that the caller has
+        # a role in the fileset's workspace; so check here, as the caller, that they may read each one.
+        unreadable = [
+            f"{fileset_workspace}/{name}"
+            for fileset_workspace, name in referenced_filesets(plan)
+            if not await fileset_readable(fileset_workspace, name)
+        ]
+        if unreadable:
+            raise UnreadableFilesets(
+                "the build reads filesets that don't exist, or that you can't read: " + ", ".join(unreadable)
+            )
 
     images: list[ContainerImage] = []
     created: list[ContainerImage] = []
+    adopted: list[ContainerImage] = []
+    moved: list[str] = []
     for row in _rows_for(plan, digest):
         try:
             created.append(await entity_client.create(row))
             images.append(created[-1])
         except EntityConflictError:
             try:
-                images.append(await _adopt(entity_client, row, digest, build_set, workspace))
-            except BuildConflict:
-                await fail_rows(
-                    entity_client,
-                    created,
-                    f"not built: {build_set.name} revision {build_set.revision} belongs to a different request",
-                )
+                adopted.append(await _adopt(entity_client, row, digest, build_set, workspace))
+            except BuildConflict as exc:
+                await fail_rows(entity_client, created, f"not built: {exc}")
                 raise
+            images.append(adopted[-1])
+            if (reason := _moved(images[-1], row)) is not None:
+                moved.append(reason)
+
+    # Another member's rows reach the caller only here, so check, as the caller, that they may read images: they
+    # may submit builds without that. Their own rows were returned to them when first submitted.
+    if submitter is not None and (theirs := [image for image in adopted if image.created_by != submitter]):
+        if not await image_readable(theirs[0].name):
+            await fail_rows(entity_client, created, "not built: the caller may not read this request's images")
+            raise UnreadableImages(
+                "this request's images were submitted by someone else, and you may not read images here"
+            )
+
+    if existing_job is not None:
+        # Its push step acts for its creator, so it can complete only that person's waiting rows, and skips ready
+        # ones: as when another member resubmits a build that's done or under way. A job someone else created under
+        # this name can't. Nor did it fail a row someone else submitted: one this check failed, which the client's
+        # retry of the 409 would otherwise find no longer waiting.
+        if submitter is not None and any(
+            image.status != "ready" and image.created_by != existing_job.created_by for image in images
+        ):
+            await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
+            raise BuildConflict(_held_by_another(plan.job_name))
+        # Never created here: if the job was deleted since, creating it again would skip the fileset check.
+        logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
+        return SubmitResult(job=plan.job_name, images=images)
+    # Built already: a new job would only rebuild them, and its push step can complete only the caller's rows.
+    if not created and all(image.status == "ready" for image in images):
+        logger.info("build set %s is already built; creating no job", sanitize_for_log(build_set.name))
+        return SubmitResult(job=plan.job_name, images=images)
+    # A job is created below. Refuse, while the caller can choose, rows it couldn't build: one waiting at a
+    # destination the builder no longer publishes to would be refused at push, and some can't be built at all.
+    if (reason := moved[0] if moved else _unbuildable(adopted, submitter)) is not None:
+        await fail_rows(entity_client, created, f"not built: {reason}")
+        raise BuildConflict(reason)
 
     request = CreateHelixJobRequest(
         name=plan.job_name,
@@ -228,15 +325,17 @@ async def submit_build_set(
     )
     try:
         await create_job(request)
-    except ConflictError:
-        existing = await get_job_fields(plan.job_name)
-        if existing.get("request_digest") != digest:
-            await fail_rows(
-                entity_client, images, f"not built: job {plan.job_name!r} is held by a job this request did not create"
-            )
-            raise BuildConflict(
-                f"a job named {plan.job_name!r} already exists and was not created by this request"
-            ) from None
+    except ConflictError as exc:
+        try:
+            existing = await get_job(plan.job_name)
+        except (NotFoundError, PermissionDeniedError):
+            # No job holds the name, or none the caller may read, so this may be its own live job. Say what Jobs
+            # said, and write nothing: a retry of the same request may yet succeed.
+            raise JobsRefused(f"Jobs refused the job: {exc.detail}") from None
+        if existing.request_digest != digest or (submitter is not None and existing.created_by != submitter):
+            # Only the rows this attempt wrote: an earlier attempt's are its submitter's to retry.
+            await fail_rows(entity_client, created, f"not built: {_held_by_another(plan.job_name)}")
+            raise BuildConflict(_held_by_another(plan.job_name)) from None
         logger.info("job %s already exists for this request; adopting it", sanitize_for_log(plan.job_name))
 
     logger.info(
@@ -247,6 +346,41 @@ async def submit_build_set(
         len(images),
     )
     return SubmitResult(job=plan.job_name, images=images)
+
+
+async def _this_requests_job(job_name: str, digest: str, get_job: GetJob) -> ExistingJob | None:
+    """The job already under this request's name and digest, if there is one."""
+    try:
+        job = await get_job(job_name)
+    except (NotFoundError, PermissionDeniedError):
+        # A caller who may create jobs but not read them has none to reuse: the submit then checks the filesets
+        # and creates the job, as a first submit does.
+        return None
+    return job if job.request_digest == digest else None
+
+
+def _unbuildable(adopted: list[ContainerImage], submitter: str | None) -> str | None:
+    """Why a job created now couldn't build one of the rows this request already has, if it couldn't."""
+    for image in adopted:
+        if image.status == "failed":
+            return f"{image.name} already failed. Submit a new revision."
+        # The new job's push step acts for this submitter, and may complete only their waiting rows. A ready one
+        # needs no completing, whoever submitted it.
+        if submitter is not None and _waiting(image) and image.created_by != submitter:
+            return (
+                f"{image.name} was submitted by {image.created_by}, and only a job they create can complete it. "
+                "Submit a new revision."
+            )
+    return None
+
+
+def _waiting(image: ContainerImage) -> bool:
+    """Still to be completed by a job's push step."""
+    return image.status in ("queued", "pending")
+
+
+def _held_by_another(job_name: str) -> str:
+    return f"job {job_name!r} is held by a job this request did not create. Submit a new revision."
 
 
 async def fail_rows(entity_client: _EntityWriter, rows: list[ContainerImage], detail: str) -> bool:
@@ -286,6 +420,20 @@ async def _adopt(
     if existing.provenance.request_digest != digest:
         raise _different_request(build_set)
     return existing
+
+
+def _moved(existing: ContainerImage, row: ContainerImage) -> str | None:
+    """Why a job compiled now couldn't publish ``existing``, if it's still waiting at a destination ``row`` isn't at.
+
+    The push step refuses an image whose compiled refs aren't where its row is.
+    """
+    was, now = f"{existing.registry}/{existing.repository}", f"{row.registry}/{row.repository}"
+    if existing.status not in ("queued", "pending") or was == now:
+        return None
+    return (
+        f"{existing.name} is waiting to be published to {was}, but the builder now publishes to {now}. "
+        "Submit a new revision."
+    )
 
 
 def _different_request(build_set: BuildSet) -> BuildConflict:

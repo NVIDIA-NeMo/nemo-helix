@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { getEntityNameError } from '@nemo/common/src/utils/entityName';
 import {
   getCustomizationListJobTemplatesQueryKey,
@@ -106,14 +105,14 @@ export const SaveTemplateModal: FC<Props> = ({ open, onClose, workspace, job, on
           <Button kind="tertiary" onClick={onClose}>
             Cancel
           </Button>
-          <LoadingButton
+          <Button
             color="brand"
             loading={isPending}
-            disabled={nameError !== undefined}
+            disabled={nameError !== undefined || isPending}
             onClick={() => void save()}
           >
             Save
-          </LoadingButton>
+          </Button>
         </Flex>
       </Stack>
     </Modal>

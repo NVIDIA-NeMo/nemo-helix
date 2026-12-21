@@ -44,6 +44,7 @@ from nemo_deployments_plugin.backends.labels import (
     companion_container_name,
     container_name,
     deployment_key,
+    volume_identity_labels,
 )
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import Deployment, DeploymentConfig, WorkloadIdentitySpec
@@ -1477,6 +1478,35 @@ async def test_create_volume_runs_init_chmod_container(
 
 
 @pytest.mark.asyncio
+async def test_create_volume_stays_pending_and_retries_when_init_chmod_fails(
+    docker_backend: DockerDeploymentBackend,
+    mock_docker_client: MagicMock,
+) -> None:
+    """FAILED is terminal and fails every deployment that mounts the volume, so a transient
+    error (here the init image pull) leaves the volume PENDING; the next reconcile retries.
+    """
+    existing = MagicMock(name="vol")
+    existing.attrs = {"Labels": volume_identity_labels("default", "weights", resource_scope=DEFAULT_RESOURCE_SCOPE)}
+    mock_docker_client.volumes.get.side_effect = [NotFound("missing"), existing]
+    mock_docker_client.containers.run.side_effect = [APIError("pull access denied for busybox"), None]
+    backend_config = {"docker": {"initChmod": "0777", "initImage": "docker.io/library/busybox"}}
+
+    first = await docker_backend.create_volume(
+        workspace="default", name="weights", size="40Gi", access_modes=["ReadWriteOnce"], backend_config=backend_config
+    )
+    second = await docker_backend.create_volume(
+        workspace="default", name="weights", size="40Gi", access_modes=["ReadWriteOnce"], backend_config=backend_config
+    )
+
+    assert first.status == "PENDING"
+    assert "retrying" in first.status_message
+    assert "pull access denied" in first.status_message
+    assert second.status == "BOUND"
+    mock_docker_client.volumes.create.assert_called_once()
+    assert mock_docker_client.containers.run.call_count == 2
+
+
+@pytest.mark.asyncio
 async def test_create_volume_without_init_chmod_skips_container(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
@@ -1497,14 +1527,16 @@ async def test_create_volume_without_init_chmod_skips_container(
 
 
 @pytest.mark.asyncio
-async def test_create_volume_skips_init_chmod_when_volume_exists(
+async def test_create_volume_reruns_init_chmod_when_volume_already_exists(
     docker_backend: DockerDeploymentBackend,
     mock_docker_client: MagicMock,
 ) -> None:
-    """The init chmod container runs only on a fresh create, not when reusing an
-    already-initialized volume — otherwise every reconcile would spin one up.
+    """A PENDING volume that already exists may be left over from a controller that stopped
+    before the chmod finished, so the idempotent init container runs again without recreating it.
     """
-    mock_docker_client.volumes.get.return_value = MagicMock(name="vol")  # already exists
+    existing = MagicMock(name="vol")  # already exists, created by this platform scope
+    existing.attrs = {"Labels": volume_identity_labels("default", "weights", resource_scope=DEFAULT_RESOURCE_SCOPE)}
+    mock_docker_client.volumes.get.return_value = existing
 
     update = await docker_backend.create_volume(
         workspace="default",
@@ -1515,6 +1547,45 @@ async def test_create_volume_skips_init_chmod_when_volume_exists(
     )
 
     assert update.status == "BOUND"
+    mock_docker_client.volumes.create.assert_not_called()
+    mock_docker_client.containers.run.assert_called_once()
+    assert mock_docker_client.containers.run.call_args.kwargs["command"] == ["0777", "/vol"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "existing_labels",
+    [
+        pytest.param({}, id="unlabeled"),
+        pytest.param(
+            volume_identity_labels("default", "weights", resource_scope="other-instance"),
+            id="other-resource-scope",
+        ),
+    ],
+)
+async def test_create_volume_refuses_init_chmod_on_volume_owned_by_another_scope(
+    docker_backend: DockerDeploymentBackend,
+    mock_docker_client: MagicMock,
+    existing_labels: dict[str, str],
+) -> None:
+    """The Docker volume name does not include the resource scope, so another platform instance
+    on the same daemon can own a volume with this name. It must not be chmod'ed or adopted.
+    """
+    existing = MagicMock(name="vol")
+    existing.attrs = {"Labels": existing_labels}
+    mock_docker_client.volumes.get.return_value = existing
+
+    update = await docker_backend.create_volume(
+        workspace="default",
+        name="weights",
+        size="40Gi",
+        access_modes=["ReadWriteOnce"],
+        backend_config={"docker": {"initChmod": "0777", "initImage": "docker.io/library/busybox"}},
+    )
+
+    assert update.status == "FAILED"
+    assert "not owned by this platform scope" in update.status_message
+    assert RESOURCE_SCOPE_LABEL in update.status_message
     mock_docker_client.volumes.create.assert_not_called()
     mock_docker_client.containers.run.assert_not_called()
 

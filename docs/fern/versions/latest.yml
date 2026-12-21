@@ -451,6 +451,11 @@ navigation:
                 path: ../../garak/targets/inference-gateway.mdx
               - page: Schema
                 path: ../../garak/targets/schema.mdx
+      - section: User Simulation
+        path: ../../user-sim/index.mdx
+        contents:
+          - page: Custom Scenarios
+            path: ../../user-sim/custom-scenarios.mdx
       - section: Studio
         path: ../../studio/index.mdx
         contents:
@@ -507,6 +512,8 @@ navigation:
                     path: ../../set-up/helm/multinode-networking.mdx
                   - page: Volcano
                     path: ../../set-up/helm/volcano.mdx
+                  - page: KAI Scheduler
+                    path: ../../set-up/helm/kai-scheduler.mdx
                   - page: OpenSandbox
                     slug: open-sandbox
                     path: ../../set-up/helm/opensandbox.mdx
@@ -614,6 +621,9 @@ navigation:
           - section: Release Notes
             path: ../../about/release-notes/index.mdx
             contents:
+              - page: v0.12.1
+                slug: release-0-12-1
+                path: ../../about/release-notes/release-0-12-1.mdx
               - page: v0.12.0
                 slug: release-0-12-0
                 path: ../../about/release-notes/release-0-12-0.mdx

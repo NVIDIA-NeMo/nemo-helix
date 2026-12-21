@@ -47,12 +47,12 @@ export const SwitchyardRoutesDataView: FC<SwitchyardRoutesDataViewProps> = memo(
       defaultSort: [{ id: 'capable', desc: false }],
     });
 
-    const { debouncedSearchBar } = dataViewState;
+    const { state: searchBar } = dataViewState.searchBar;
     const sorting = dataViewState.sorting.state;
     const { pageIndex, pageSize } = dataViewState.pagination.state;
 
     const processedRoutes = useMemo(() => {
-      const search = debouncedSearchBar.trim().toLowerCase();
+      const search = searchBar.trim().toLowerCase();
       const filtered = search
         ? routes.filter((route) => searchableText(route).includes(search))
         : routes;
@@ -65,7 +65,7 @@ export const SwitchyardRoutesDataView: FC<SwitchyardRoutesDataViewProps> = memo(
         const order = sortValue(a, sort.id).localeCompare(sortValue(b, sort.id));
         return sort.desc ? -order : order;
       });
-    }, [routes, debouncedSearchBar, sorting]);
+    }, [routes, searchBar, sorting]);
 
     const lastPageIndex = Math.max(0, Math.ceil(processedRoutes.length / pageSize) - 1);
     const safePageIndex = Math.min(pageIndex, lastPageIndex);
@@ -91,9 +91,9 @@ export const SwitchyardRoutesDataView: FC<SwitchyardRoutesDataViewProps> = memo(
           DataViewTableContent: {
             renderEmptyState: () => (
               <TableEmptyState
-                header={debouncedSearchBar.trim() ? 'No matching routes' : 'No routes'}
+                header={searchBar.trim() ? 'No matching routes' : 'No routes'}
                 emptyMessage={
-                  debouncedSearchBar.trim()
+                  searchBar.trim()
                     ? 'No virtual model matches this search.'
                     : 'This run did not create any virtual models.'
                 }

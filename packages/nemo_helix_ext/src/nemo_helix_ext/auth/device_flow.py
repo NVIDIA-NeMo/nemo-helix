@@ -210,7 +210,7 @@ class DeviceFlow:
                 if response.status_code == 200:
                     data = response.json()
                     return TokenResponse(
-                        access_token=data["access_token"],
+                        access_token=data.get("access_token", ""),
                         id_token=data.get("id_token"),  # Capture ID token if present
                         refresh_token=data.get("refresh_token"),
                         token_type=data.get("token_type", "Bearer"),
@@ -354,7 +354,7 @@ async def refresh_access_token(
         raise DeviceFlowError(str(e)) from e
 
     return TokenResponse(
-        access_token=data["access_token"],
+        access_token=data.get("access_token", ""),
         id_token=data.get("id_token"),
         refresh_token=data.get("refresh_token"),  # May be rotated
         token_type=data.get("token_type", "Bearer"),
@@ -409,7 +409,7 @@ def authenticate_with_password_grant(
 
     resp_data = response.json()
     return TokenResponse(
-        access_token=resp_data["access_token"],
+        access_token=resp_data.get("access_token", ""),
         id_token=resp_data.get("id_token"),
         refresh_token=resp_data.get("refresh_token"),
         token_type=resp_data.get("token_type", "Bearer"),

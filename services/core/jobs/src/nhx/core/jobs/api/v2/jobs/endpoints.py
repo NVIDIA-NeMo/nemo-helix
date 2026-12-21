@@ -149,7 +149,7 @@ def job_operation_errors(operation: str, name: str, workspace: str) -> Iterator[
     """
     try:
         yield
-    except (JobOperationConflictError, JobHasNoAttemptError) as exc:
+    except (JobOperationConflictError, JobHasNoAttemptError, JobSecretValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (StateTransitionConflictError, EntityConflictError) as exc:
         logger.info(

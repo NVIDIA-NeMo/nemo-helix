@@ -72,6 +72,25 @@ chart-managed token signing wiring.
 {{- $_ := set $config "deployments" $deployments -}}
 {{- end -}}
 {{- $auth := default (dict) $config.auth -}}
+{{- if include "nemo-helix.sessionEncryptionSecretName" . -}}
+{{- $env := "NHX_AUTH_SESSION_ENCRYPTION_KEY" -}}
+{{- $oidc := default (dict) $auth.oidc -}}
+{{- $sessions := default (dict) $oidc.server_sessions -}}
+{{- if and $sessions.encryption_key_env_var (ne $sessions.encryption_key_env_var $env) -}}
+{{- fail "auth.oidc.server_sessions.encryption_key_env_var conflicts with secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- range $vars := list .Values.env .Values.api.env -}}
+{{- range $k, $v := $vars -}}
+{{- if or (eq (toString $k) $env) (and (kindIs "slice" $vars) (eq $v.name $env)) -}}
+{{- fail "remove the manual NHX_AUTH_SESSION_ENCRYPTION_KEY env entry before using secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $sessions "encryption_key_env_var" $env -}}
+{{- $_ := set $oidc "server_sessions" $sessions -}}
+{{- $_ := set $auth "oidc" $oidc -}}
+{{- $_ := set $config "auth" $auth -}}
+{{- end -}}
 {{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}
 {{- $roleOverrides := get (default (dict) $platformConfig.auth) "roles" -}}
 {{- if kindIs "map" $roleOverrides -}}
@@ -86,6 +105,26 @@ chart-managed token signing wiring.
 {{- $_ := set $config "auth" $auth -}}
 {{- end -}}
 {{ tpl ($config | toYaml) . }}
+{{- end -}}
+
+{{/* --reuse-values may supply defaults from before this feature existed. */}}
+{{- define "nemo-helix.sessionEncryptionKeyConfig" -}}
+{{- $key := (default dict .Values.secrets).sessionEncryptionKey | default dict -}}
+{{- if and (hasKey $key "generate") (not (kindIs "bool" $key.generate)) -}}
+{{- fail "secrets.sessionEncryptionKey.generate must be a boolean" -}}
+{{- end -}}
+{{- toYaml (mergeOverwrite (dict "generate" false "existingSecret" (dict "name" "" "key" "session-encryption-key")) $key) -}}
+{{- end -}}
+
+{{- define "nemo-helix.sessionEncryptionSecretName" -}}
+{{- $key := include "nemo-helix.sessionEncryptionKeyConfig" . | fromYaml -}}
+{{- if and $key.generate $key.existingSecret.name -}}
+{{- fail "set only one of secrets.sessionEncryptionKey.generate and secrets.sessionEncryptionKey.existingSecret.name" -}}
+{{- else if and $key.generate .Values.api.enabled -}}
+{{- printf "%s-web-key" .Release.Name -}}
+{{- else -}}
+{{- $key.existingSecret.name -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -193,6 +232,16 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.workloadIdentityEnabled" -}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- $auth := default (dict) $config.auth -}}
+{{- $oidc := default (dict) (get $auth "oidc") -}}
+{{- $workload := default (dict) (get $oidc "workload") -}}
+{{- if and (eq (get $auth "enabled") true) (not (empty $workload)) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create a default fully qualified app name.
 We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
@@ -209,6 +258,12 @@ We truncate at 63 chars because some Kubernetes name fields are limited to this 
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/* Truncate fullname before appending suffix so long release names do not collide at 63 chars. */}}
+{{- define "nemo-helix.suffixedName" -}}
+{{- $maxPrefix := sub 63 (len .suffix) | int -}}
+{{- printf "%s%s" (include "nemo-helix.fullname" .root | trunc $maxPrefix | trimSuffix "-") .suffix -}}
+{{- end -}}
 
 {{/*
 Create the name of the configmap to use
@@ -850,13 +905,27 @@ Usage:
 nemo-common.securityContext merges global securityContext with component-specific securityContext.
 Component values override global values.
 
+seccompProfile resolves as a unit, never by recursive merge, in this order:
+  1. a component seccompProfile with a type;
+  2. the global seccompProfile, with a typeless component profile (for example only
+     localhostProfile) merged onto it;
+  3. "defaultSeccomp", when the caller passes one and neither of the above sets a type.
+A recursive merge of a global Localhost profile with a component RuntimeDefault one would keep
+localhostProfile, which Kubernetes rejects with RuntimeDefault.
+
 Usage:
   {{ include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext) }}
+  {{ include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.api.securityContext "defaultSeccomp" "RuntimeDefault") }}
 */}}
 {{- define "nemo-common.securityContext" -}}
 {{- $global := .global | default dict -}}
 {{- $local := .local | default dict -}}
 {{- $merged := mergeOverwrite (deepCopy $global) $local -}}
+{{- if and (kindIs "map" $local.seccompProfile) (hasKey $local.seccompProfile "type") }}
+{{- $_ := set $merged "seccompProfile" (deepCopy $local.seccompProfile) }}
+{{- else if and .defaultSeccomp (not (and (kindIs "map" $merged.seccompProfile) (hasKey $merged.seccompProfile "type"))) }}
+{{- $_ := set $merged "seccompProfile" (dict "type" .defaultSeccomp) }}
+{{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}
 {{- end }}
@@ -873,6 +942,36 @@ Usage:
 {{- if or .Values.multinodeNetworking.aws.enabled .Values.multinodeNetworking.azure.enabled .Values.multinodeNetworking.gcp.enabled .Values.multinodeNetworking.oci.enabled -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The scheduler for multi-node jobs: `volcano`, `kai` or `none`, from `scheduling.scheduler`. Every template reads
+it from here. The deprecated `rbac.volcanoEnabled` is mapped here only: false with `volcano` means `none`, and
+true contradicts `kai` and `none`.
+*/}}
+{{- define "nemo-helix.distributedScheduler" -}}
+{{- $scheduler := .Values.scheduling.scheduler -}}
+{{- if not (has $scheduler (list "volcano" "kai" "none")) -}}
+{{- fail (printf "scheduling.scheduler must be 'volcano', 'kai' or 'none', got '%v'" $scheduler) -}}
+{{- end -}}
+{{- $legacy := dig "volcanoEnabled" nil (.Values.rbac | default dict) -}}
+{{- if and (kindIs "bool" $legacy) (ne $scheduler "volcano") $legacy -}}
+{{- fail (printf "rbac.volcanoEnabled is deprecated and true contradicts scheduling.scheduler '%s'. Remove it." $scheduler) -}}
+{{- else if and (kindIs "bool" $legacy) (not $legacy) (eq $scheduler "volcano") -}}
+{{- $scheduler = "none" -}}
+{{- end -}}
+{{- if eq $scheduler "kai" -}}
+{{- if not .Values.scheduling.kai.queue -}}
+{{- fail "scheduling.kai.queue must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.schedulerName -}}
+{{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.queueLabelKey -}}
+{{- fail "scheduling.kai.queueLabelKey must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- end -}}
+{{- $scheduler -}}
 {{- end -}}
 
 {{/*
@@ -1004,3 +1103,63 @@ Create the name of the models files auth secret (HF_TOKEN for Files service pull
 {{- define "nemo-helix.modelsFilesAuthSecretName" -}}
 {{- printf "%s-models-files-token" (include "nemo-helix.fullname" .) }}
 {{- end }}
+
+{{- define "nemo-helix.resolveWorkloadDirectApiEnabled" -}}
+{{- if kindIs "bool" .explicit -}}
+{{- if .explicit }}true{{- end -}}
+{{- else if not .workloadAuth -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.targetNamespaces" -}}
+{{- $namespaces := list .releaseNamespace -}}
+{{- range .extraNamespaces | default list -}}
+{{- $ns := toString . | trim -}}
+{{- if and $ns (not (has $ns $namespaces)) -}}
+{{- $namespaces = append $namespaces $ns -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{/* Reject builder.namespace so generic jobs-egress cannot block the build supervision step's Kubernetes API access. */}}
+{{- define "nemo-helix.networkPolicies.jobsNamespaces" -}}
+{{- $extra := (.Values.networkPolicies.jobs | default dict).extraNamespaces -}}
+{{- $namespaces := include "nemo-helix.networkPolicies.targetNamespaces" (dict "releaseNamespace" .Release.Namespace "extraNamespaces" $extra) | fromYamlArray -}}
+{{- if .Values.builder.enabled -}}
+{{- $buildNamespace := include "nemo-helix.builder.namespace" . -}}
+{{- if has $buildNamespace $namespaces -}}
+{{- fail (printf "networkPolicies.jobs.extraNamespaces must not include builder.namespace (%s); builder steps are managed separately via networkPolicies.builder and networkPolicies.api.builderSteps" $buildNamespace) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $namespaces -}}
+{{- end -}}
+
+{{- define "nemo-helix.networkPolicies.tlsEndpointEgressRule" -}}
+{{- $tls := .Values.networkPolicies.tlsEndpoint | default dict -}}
+{{- $enabled := true -}}
+{{- if kindIs "bool" $tls.enabled -}}
+{{- $enabled = $tls.enabled -}}
+{{- end -}}
+{{- $peers := $tls.peers | default list -}}
+{{- $blocks := $tls.ipBlocks | default list -}}
+{{- if and $enabled (or $peers $blocks) -}}
+- to:
+    {{- with $peers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- range $block := $blocks }}
+    - ipBlock:
+        cidr: {{ $block.cidr | quote }}
+        {{- with $block.except }}
+        except:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    {{- end }}
+  {{- with $tls.ports }}
+  ports:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+{{- end -}}

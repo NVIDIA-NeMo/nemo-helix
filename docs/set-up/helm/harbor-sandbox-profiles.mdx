@@ -157,6 +157,44 @@ A run is accepted with the mode and the task image it had at submit. One accepte
 
 - The server address and API key aren't profile keys. They come from the `opensandbox` Helm values.
 
+### Sandbox backend
+
+By default a profile's sandboxes run on the platform's OpenSandbox server. A profile can run them on another sandbox service instead, through a sandbox backend: a package that registers the service in the `nhx_sandbox.backends` entry-point group.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `backend` | unset | The registered backend's name. Unset: the platform's OpenSandbox server |
+| `backend_options` | `{}` | The backend's own settings, passed to it as given. Only with `backend` |
+| `platform_egress` | `false` | Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`. Only with `backend`, and with no `egress_allow` or `agent_channel` hosts |
+
+- The package that registers the backend must be installed where the task Job runs Harbor: use a `dispatcher_image` that includes it.
+- A backend reads its credential from a file. Mount the Secret that holds it in a Jobs execution profile used only by task Jobs, and make that profile the only `dispatcher_profiles` entry, so other jobs don't get it. This isn't access control: anyone who can create jobs in a workspace can choose that profile. The OpenSandbox API key has the same exposure today. Use a credential that can only manage sandboxes.
+- In `backend_options`, give the file's path under an option ending in `_file` or `_path`, such as `token_file: /etc/sandbox-backend/token`. Don't put the credential itself there: run plans and Harbor's job files keep a copy of these options, so the config refuses anything that looks like a credential.
+- `connection`, `egress_verification`, `agent_setup_egress` and `gpu_types` only apply to OpenSandbox, so a backend profile refuses them.
+- A backend runs single-container tasks only. Submit refuses a compose task on a backend profile with `multi_container_not_yet_supported`.
+- On a backend that sets egress per sandbox, `egress_allow` and `agent_channel` work as on OpenSandbox. Agents install themselves under the sandbox's own rules: there's no setup window.
+- With agent layers on (the default), trials skip the agent install. With `agent_layers: false`, add the hosts the agent installs from to `egress_allow`, or its install fails.
+- A backend that can only apply its platform's network rules to every sandbox refuses every task unless the profile sets `platform_egress: true`. With it, `public` tasks run under the platform's rules, whatever they allow, and submit refuses `no-network` and `allowlist` tasks with `network_mode_unsupported`, since nothing would enforce them. Users see `platform rules` in the profile's NETWORK column. Don't set `platform_egress` for a backend that sets egress per sandbox: it refuses every task.
+- `nemo evals runs sandbox-profiles network` doesn't preview backend profiles yet.
+- If the backend can't make a task's working directory writable, the task fails before its sandbox is created.
+- If the agent or verifier must run as a user the backend can't run as, the trial fails when that user runs its first command. For the verifier, that's after the agent has already run.
+
+```yaml
+platformConfig:
+  evals:
+    runs:
+      harbor:
+        sandbox_profiles:
+          managed:
+            backend: <registered backend name>
+            backend_options:
+              token_file: /etc/sandbox-backend/token
+            egress_allow:
+              - <api-service>.<namespace>.svc.cluster.local
+            agent_channel:
+              - <api-service>.<namespace>.svc.cluster.local
+```
+
 ## What users see
 
 Anyone who can read a workspace can list the deployment's profiles with `nemo evals runs sandbox-profiles list`, so you don't have to share names. The user guide [explains the output](/documentation/evaluate-models/agent-eval/harbor-kubernetes#before-you-begin). Each column comes from these profile keys:
@@ -164,15 +202,16 @@ Anyone who can read a workspace can list the deployment's profiles with `nemo ev
 | Column or JSON field | Profile key |
 | --- | --- |
 | ACCESS | `restricted`, and whether the caller was granted it: `open`, `restricted (granted)` or `restricted (no access)`. In JSON, `restricted` and `can_use` |
-| EGRESS CHECK | `egress_verification`, as you set it |
-| NETWORK | `egress_allow` |
+| RUNS ON | `backend`, or `opensandbox` when it's unset |
+| EGRESS CHECK | `egress_verification`, as you set it; `-` on a backend profile |
+| NETWORK | `egress_allow`, or `platform rules` with `platform_egress` |
 | `agent_channel`, `agent_setup_egress` (JSON only) | The same keys |
 | MAX CPUS, MAX MEMORY | `max_cpus`, `max_memory_mb` |
 | MAX STORAGE | The lower of `max_storage_mb` and, while `enforce_disk_limit` is on, `max_disk_mb`: the ceiling submit checks |
 | MAX GPUS | `max_gpus`, followed by `gpu_types` when the profile lists any |
 | `max_sandbox_lifetime_s` (JSON only) | The same key |
 
-- Hidden from users: the `connection` settings, the disk-limit keys, and the timing keys other than the lifetime.
+- Hidden from users: `backend_options`, the `connection` settings, the disk-limit keys, and the timing keys other than the lifetime.
 - The list is the same in every workspace: profiles belong to the deployment. Only `can_use` depends on the workspace, because a restricted profile is granted per workspace.
 - The cross-workspace path, `-` as the workspace, returns 400: a caller's permission is checked in the workspace the path names.
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.

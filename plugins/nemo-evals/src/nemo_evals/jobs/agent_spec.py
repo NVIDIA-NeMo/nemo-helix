@@ -29,14 +29,21 @@ from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefin
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef, is_fileset_glob_pattern
 from nemo_evals.jobs.gateway_agents import GatewayAgentEnv, gateway_agent_env, validate_gateway_env
-from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities
+from nemo_evals.jobs.harbor_agent_capabilities import harbor_agent_capabilities, harbor_agent_forbids_option
 from nemo_evals.jobs.publication_spec import PublicationSpec
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_helix_plugin.agents.types import EnvironmentSpecInline, FilesetSkillSource
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nhx_evals_sdk.agent_eval.runtimes.fabric.env import validate_fabric_env
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import SCORING_DESCRIPTION, GymScoring
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import (
+    BIND_DESCRIPTION,
+    HYDRA_DESCRIPTION,
+    REWARD_KEY_DESCRIPTION,
+    SCORING_DESCRIPTION,
+    GymHydraParams,
+    GymScoring,
+)
 from nhx_evals_sdk.agent_eval.runtimes.gym.dataset import ID_PREFIX_PATTERN, check_id_prefix
 from nhx_evals_sdk.agent_eval.runtimes.harbor.env import validate_harbor_env
 from nhx_evals_sdk.agent_eval.runtimes.harbor.mcp_servers import HarborMcpServer, require_unique_mcp_server_names
@@ -516,6 +523,12 @@ class HarborRunnerTarget(_EvalTarget):
     agent_timeout_multiplier: float | None = Field(
         default=None, gt=0, description="Harbor agent-phase timeout multiplier, applied to every trial."
     )
+    verifier_timeout_multiplier: float | None = Field(
+        default=None,
+        gt=0,
+        exclude_if=lambda value: value is None,
+        description="Harbor verifier-phase timeout multiplier, applied to every trial.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -624,6 +637,40 @@ class HarborRunnerTarget(_EvalTarget):
         return (env.model_prefix if env is not None else "") + name
 
 
+def _validate_harbor_fabric_options(target: HarborRunnerTarget) -> None:
+    """Check known agent contracts without running preflight against the submitter's files or environment."""
+    kwargs = target.agent_kwargs
+    # Harbor also accepts module:Class in the name field.
+    agent = target.agent_import_path or target.agent_name
+    if agent in {
+        REGISTERED_AGENT_HARBOR_IMPORT_PATH,
+        "nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent",
+    }:
+        # FabricInstalledAgent wraps NemoFabricAgent, whose constructor rejects even explicit defaults.
+        from nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent import FLAT_CONFIG_KWARGS
+
+        rejected = sorted(FLAT_CONFIG_KWARGS.intersection(kwargs))
+        if not rejected:
+            return
+        fields = ", ".join(f"agent_kwargs.{key}" for key in rejected)
+        if isinstance(target.source, RegisteredAgentSource):
+            hint = "Set telemetry.enabled" if "fabric_telemetry" in rejected else "Configure these settings"
+            raise ValueError(f"Remove {fields}. {hint} in the registered agent's definition.")
+        hint = "Configure telemetry and relay" if "fabric_telemetry" in rejected else "Configure these settings"
+        raise ValueError(f"Remove {fields}. {hint} in agent_kwargs.fabric_config.")
+
+    if "fabric_telemetry" not in kwargs:
+        return
+    if agent in {
+        "nemo_fabric.integrations.harbor:FabricAgent",
+        "nemo_fabric.integrations.harbor.fabric_agent:FabricAgent",
+    }:
+        if kwargs["fabric_telemetry"] not in ("none", "relay"):
+            raise ValueError("FabricAgent expects agent_kwargs.fabric_telemetry to be 'none' or 'relay'.")
+    elif harbor_agent_forbids_option(target.agent_name, target.agent_import_path, "fabric_telemetry"):
+        raise ValueError(f"Harbor agent {agent!r} does not accept agent_kwargs.fabric_telemetry. Remove it.")
+
+
 class GymAgentSource(BaseModel):
     """A Gym agent, selected the way ``gym`` selects one: a component, its config, and the instance.
 
@@ -713,8 +760,7 @@ class GymRunnerTarget(_EvalTarget):
     )
     bind_resources_server: bool = Field(
         default=True,
-        description="Auto-bind the agent's `resources_server.name` via a Hydra override. Set False for "
-        "self-contained agents that already bind their own resources-server.",
+        description=BIND_DESCRIPTION,
     )
     docker: bool = Field(
         default=False,
@@ -722,12 +768,9 @@ class GymRunnerTarget(_EvalTarget):
         "Requires sandboxed Gym and the deployment's `sandbox_docker_profile`; a deployment without them "
         "refuses the job at submit.",
     )
-    hydra_params: dict[str, Any] = Field(
+    hydra_params: GymHydraParams = Field(
         default_factory=dict,
-        description="Parameters merged into Gym's Hydra config, as nested data — {'model': {'temperature': 0.7}} "
-        "rather than pre-serialized Hydra strings — so a spec survives being sent as JSON. Flattened to "
-        "Hydra's grammar at invocation, after the auto-derived resources-server binding. Distinct from "
-        "`env_vars`: these configure the Gym environment, not the OS environment.",
+        description=HYDRA_DESCRIPTION,
     )
     env_vars: dict[str, str] = Field(
         default_factory=dict,
@@ -766,7 +809,7 @@ class GymRunnerTarget(_EvalTarget):
         gt=0,
         description="Grace period for the Gym subprocess group to exit on SIGTERM before escalating to SIGKILL.",
     )
-    reward_key: str = Field(default="reward", description="Key read from each rollout record.")
+    reward_key: str = Field(default="reward", description=REWARD_KEY_DESCRIPTION)
     scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("environment")
@@ -1243,6 +1286,14 @@ class AgentEvalInputSpec(_AgentEvalSpecCommon):
             raise ValueError(f"a FileSet task source needs a `gym` target, not {source}")
         return self
 
+    @field_validator("target")
+    @classmethod
+    def _check_harbor_fabric_options(cls, target: Target | None) -> Target | None:
+        # The same target also appears in stored jobs, which must remain readable.
+        if isinstance(target, HarborRunnerTarget) and target.agent_kwargs:
+            _validate_harbor_fabric_options(target)
+        return target
+
     @model_validator(mode="after")
     def _reject_empty_inline_tasks(self) -> Self:
         # A TasksetRef is validated (and required non-empty) when it is expanded during resolution; an
@@ -1371,7 +1422,7 @@ class AgentEvalOutputSpec(_AgentEvalSpecCommon):
         default=None,
         exclude_if=lambda value: value is None,
         description="The file that holds the job's tasks and trials, set when the job keeps them outside its "
-        "record. Helix deletes it once the job succeeds.",
+        "record. Helix deletes it once the job succeeds; the result bundle keeps a copy, `frozen_tasks.json`.",
     )
 
     @model_validator(mode="after")

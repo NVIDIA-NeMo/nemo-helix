@@ -4,7 +4,6 @@
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { CodeEditor } from '@nemo/common/src/components/CodeEditor';
 import { ContentType } from '@nemo/common/src/components/CodeEditor/constants';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Refresh } from '@nemo/icons/icons';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
@@ -16,6 +15,7 @@ import {
   SidePanelRoot,
   Stack,
   Text,
+  Button,
 } from '@nvidia/foundations-react-core';
 import {
   type AgentSpecSource,
@@ -82,17 +82,18 @@ export const AgentConfigPanel: FC<AgentConfigPanelProps> = ({
                   Tracking {specSource.trackedRevision} at {shortRevision(specSource.revision)}.
                   Running deployments keep the commit they were created with.
                 </Text>
-                <LoadingButton
+                <Button
+                  color="brand"
                   kind="secondary"
                   size="small"
-                  height={32}
                   className="shrink-0"
                   onClick={onRefresh}
                   loading={isPending}
+                  disabled={isPending}
                 >
                   <Refresh size="14" aria-hidden />
                   Update to latest
-                </LoadingButton>
+                </Button>
               </Flex>
             ) : null}
             <CodeEditor

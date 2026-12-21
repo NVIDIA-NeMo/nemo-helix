@@ -5,8 +5,16 @@ import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
+import {
+  budgetBelowMaxTokens,
+  reasoningChoices,
+} from '@nemo/common/src/components/ReasoningSelect';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
-import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
+import {
+  ADAPTERS_INFIX,
+  modelMaxTokensLimit,
+  toInferenceModelEntityId,
+} from '@nemo/common/src/utils/models';
 import { CopyGeneric } from '@nemo/icons/icons';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
@@ -14,9 +22,11 @@ import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   anonymizerParamMetadata,
+  DEFAULT_MAX_TOKENS_CEILING,
   ROLE_LABELS,
+  roleMaxTokens,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
-import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
+import type { RoleModelsFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import { useController, useFormContext, useWatch } from 'react-hook-form';
 
@@ -64,7 +74,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
   applyModel,
   onCopyToAllRoles,
 }) => {
-  const { control, setValue } = useFormContext<AnonymizerFormData>();
+  const { control, setValue } = useFormContext<RoleModelsFormData>();
   const workspace = useWorkspaceFromPath();
   const { field, fieldState } = useController({ control, name: `roleModels.${role}.modelId` });
   const params = useWatch({ control, name: `roleModels.${role}.params` });
@@ -81,12 +91,20 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     { query: { enabled: Boolean(baseModel?.name), retry: false } }
   );
 
-  const metadata = modelEntity?.metadata;
-  const maxOutputTokens = metadata?.max_output_tokens ?? metadata?.context_length ?? undefined;
-  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
+  const maxTokensLimit = modelEntity
+    ? modelMaxTokensLimit(modelEntity.metadata, DEFAULT_MAX_TOKENS_CEILING)
+    : undefined;
+  const reasoningBudgetMinimum = modelEntity?.metadata?.reasoning?.budget?.minimum ?? undefined;
+  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxTokensLimit), [maxTokensLimit]);
   useEffect(() => {
-    setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
-  }, [maxOutputTokens, role, setValue]);
+    setValue(`roleModels.${role}.maxTokensLimit`, maxTokensLimit);
+    setValue(`roleModels.${role}.reasoningBudgetMinimum`, reasoningBudgetMinimum);
+  }, [maxTokensLimit, reasoningBudgetMinimum, role, setValue]);
+  const maxTokens = roleMaxTokens(params?.max_tokens, maxTokensLimit);
+  const modelReasoningChoices = useMemo(
+    () => budgetBelowMaxTokens(reasoningChoices([modelEntity?.metadata?.reasoning]), maxTokens),
+    [modelEntity?.metadata?.reasoning, maxTokens]
+  );
 
   const isServed = useCallback(
     (model: ModelEntity) => servedModelIds.has(toInferenceModelEntityId(model)),
@@ -138,7 +156,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
             inferenceParams={params}
             onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
             paramsReasoning={{
-              controls: modelEntity?.metadata?.reasoning,
+              choices: modelReasoningChoices,
               loading: modelEntityLoading,
               value: reasoning,
               onChange: (next) => setValue(`roleModels.${role}.reasoning`, next),

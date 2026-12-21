@@ -39,6 +39,21 @@ class HarborSandboxProfile(BaseModel):
             "to create taskset runs. With authentication off no restricted profile can be used."
         )
     )
+    # Defaults to None so a client reads an older server's profiles, which all ran on OpenSandbox.
+    backend: Annotated[str | None, NullInSpec()] = Field(
+        default=None,
+        description=(
+            "Where the profile's sandboxes run: a registered sandbox backend, by name, or null for the platform's "
+            "OpenSandbox server. A backend runs single-container tasks only."
+        ),
+    )
+    platform_egress: bool = Field(
+        default=False,
+        description=(
+            "True when the profile's sandboxes run under their platform's own network rules rather than "
+            "egress_allow and agent_channel, which are then empty. Only tasks with public network access run on it."
+        ),
+    )
     egress_allow: list[str] = Field(
         description=(
             "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public task is allowed to "
@@ -60,9 +75,10 @@ class HarborSandboxProfile(BaseModel):
             "when the agent is already installed on the task's image, or when egress_verification is off."
         )
     )
-    egress_verification: Literal["strict", "default_action", "off"] = Field(
+    egress_verification: Annotated[Literal["strict", "default_action", "off"] | None, NullInSpec()] = Field(
         description=(
-            "How the egress rules are checked on each sandbox after it is created. With strict "
+            "How the egress rules are checked on each OpenSandbox sandbox after it is created; null on a backend "
+            "profile, whose backend applies the rules itself and isn't read back. With strict "
             "and default_action the sandbox's egress policy is read back, and the trial fails if it can't be "
             "read or its default isn't deny. strict also fails the trial if a requested rule is missing or "
             "the sandbox allows a host that wasn't requested; an extra deny rule is accepted. default_action "
@@ -119,10 +135,12 @@ def public_profile(
         is_default=is_default,
         restricted=profile.restricted,
         can_use=can_use_restricted or not profile.restricted,
+        backend=profile.backend,
+        platform_egress=profile.platform_egress,
         egress_allow=list(profile.egress_allow),
         agent_channel=list(profile.agent_channel),
         agent_setup_egress=list(profile.agent_setup_egress),
-        egress_verification=profile.egress_verification,
+        egress_verification=profile.egress_verification if profile.backend is None else None,
         max_cpus=profile.max_cpus,
         max_memory_mb=profile.max_memory_mb,
         max_storage_mb=min(storage_ceilings, default=None),

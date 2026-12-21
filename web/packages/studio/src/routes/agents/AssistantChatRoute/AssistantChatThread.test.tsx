@@ -42,7 +42,7 @@ vi.mock('@nemo/common/src/components/AssistantChat/AssistantChatThread', () => (
 }));
 
 const WORKSPACE = 'default';
-const CHAT_PATH = generatePath(ROUTES.workspace.assistantChat, { workspace: WORKSPACE });
+const CHAT_PATH = generatePath(ROUTES.workspace.dashboard, { workspace: WORKSPACE });
 
 const makeStudioNavigationRequest = (
   overrides?: Partial<StudioNavigationRequest>
@@ -85,7 +85,7 @@ const renderThread = (studioNavigationRequest = makeStudioNavigationRequest()) =
   const router = createMemoryRouter(
     [
       {
-        path: ROUTES.workspace.assistantChat,
+        path: ROUTES.workspace.dashboard,
         element: <AssistantChatThread chat={makeChat(studioNavigationRequest)} />,
       },
       { path: ROUTES.workspace.guardrails, element: <div data-testid="guardrails-route" /> },

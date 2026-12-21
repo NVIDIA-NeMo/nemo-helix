@@ -5663,7 +5663,8 @@ paths:
         '404':
           description: Evaluation not found
         '409':
-          description: Attempt to remove a baseline Evaluation from its Experiment
+          description: Evaluation ID or version mismatch, or attempt to remove a baseline
+            membership
         '422':
           description: Validation Error
           content:
@@ -6749,6 +6750,129 @@ paths:
                 $ref: '#/components/schemas/Session'
         '404':
           description: Session not found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Sessions
+      summary: Delete Session
+      description: 'Soft-delete a session''s current spans and traces.
+
+
+        An evaluation association found before the deletion writes blocks the request.
+
+        Conflicting ownership of a root span''s trace-index key prevents deletion
+        of the entire session.'
+      operationId: delete_session_apis_intake_v2_workspaces__workspace__sessions__id__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '403':
+          description: Insufficient permission or write scope
+        '404':
+          description: Session not found
+        '409':
+          description: Session is associated with an evaluation or root ownership
+            conflicts
+        '503':
+          description: Telemetry storage is unavailable or session deletion was incomplete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/intake/v2/workspaces/default/sessions/my-session\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
+  /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission:
+    get:
+      tags:
+      - Sessions
+      summary: Get Session Deletion Permission
+      description: 'Check deletion permission without requiring existing telemetry.
+
+
+        This is a UI hint; DELETE still enforces permissions, write scopes, and
+
+        evaluation protection. It remains available during partial-cleanup retries.'
+      operationId: get_session_deletion_permission_apis_intake_v2_workspaces__workspace__sessions__id__deletion_permission_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDeletionPermission'
         '422':
           description: Validation Error
           content:
@@ -14793,17 +14917,16 @@ components:
           type: string
         service_attributes:
           title: Service Attributes
-          description: 'Facts the creating platform service vouches for, signed into
-            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
-            claim; backends that issue no workload token, such as OpenShell, carry
-            none. With auth on, only a platform service acting for a principal may
-            set them; with auth off, a valid value is ignored. A definition update
-            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
-            that starts afterwards, including later steps of an attempt already running;
-            a step already running keeps receiving tokens with them until it ends.
-            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
-            as a Scoped Access Key''s service_attributes, checked in every mode: an
-            invalid value, such as an empty object, gets 422 even with auth off.'
+          description: Facts the creating platform service vouches for, signed into
+            the initial attempt's workload access tokens under that service's name
+            in the nhx_service_attributes claim. Every step of that attempt keeps
+            them, even if the Job definition or controls change before the step starts.
+            Replacement definitions and reruns do not inherit them. Backends that
+            issue no workload token, such as OpenShell, carry none. With auth on,
+            only a platform service acting for a principal may set them. With auth
+            off, a valid value is ignored. The same limits as a Scoped Access Key's
+            service_attributes apply in every mode. An invalid value, such as an empty
+            object, gets 422 even with auth off.
           nullable: true
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -16320,6 +16443,11 @@ components:
       type: object
     EvaluationPatchRequest:
       properties:
+        expected_id:
+          title: Expected Id
+          description: Reject the patch with 409 if the name now refers to a different
+            Evaluation ID.
+          type: string
         experiment_ids:
           title: Experiment Ids
           description: Replace the Experiments this Evaluation belongs to. Must be
@@ -16336,7 +16464,14 @@ components:
           format: uri
         metadata:
           title: Metadata
-          description: Free-form producer metadata.
+          description: Replace all producer metadata. Null clears it.
+          additionalProperties:
+            type: string
+          type: object
+        metadata_updates:
+          title: Metadata Updates
+          description: Set only these metadata keys, preserving other keys. Cannot
+            be combined with metadata.
           additionalProperties:
             type: string
           type: object
@@ -19235,6 +19370,10 @@ components:
       title: HelixJobLogPage
     HelixJobResponse:
       properties:
+        created_by:
+          title: Created By
+          description: Authenticated principal that created the job
+          type: string
         id:
           type: string
           title: Id
@@ -19710,6 +19849,26 @@ components:
           title: Gateway Read Filesets
           description: Input filesets readable by a provider-bearing sandbox; authorized
             at job creation.
+        secret_refs:
+          items:
+            type: string
+          type: array
+          title: Secret Refs
+          description: Secrets, as `name` or `workspace/name`, whose values the step
+            reads through the Secrets API while it runs. Authorized at job creation.
+            A step's workload can read the value of only these Secrets and its `from_secret`
+            ones.
+        secret_ids:
+          additionalProperties:
+            oneOf:
+            - type: string
+            - type: 'null'
+          type: object
+          title: Secret Ids
+          description: 'Set by the Jobs service when it authorizes the job: the ID
+            of each Secret the step declares, keyed by `workspace/name`. The step''s
+            workload can read a Secret''s value only while the name still refers to
+            that Secret. A submitted value is replaced.'
         lifecycle:
           allOf:
           - $ref: '#/components/schemas/StepLifecycle'
@@ -20046,6 +20205,12 @@ components:
       additionalProperties: false
       description: Filter options for listing platform jobs.
       properties:
+        created_by:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Authenticated principal that created the job.
+          title: Created By
         workspace:
           description: Workspace of the job.
           title: Workspace
@@ -20092,6 +20257,14 @@ components:
       type: object
     HelixSecretAccessResponse:
       properties:
+        id:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Id
+          description: The ID of the secret whose value this is. A secret deleted
+            and created again under the same name gets a new ID. Null for the platform's
+            default NGC API key, which is read from the environment.
         name:
           type: string
           title: Name
@@ -20106,6 +20279,7 @@ components:
           description: The payload of the secret
       type: object
       required:
+      - id
       - name
       - workspace
       - value
@@ -20156,6 +20330,14 @@ components:
       description: Request body for creating a new platform secret.
     HelixSecretResponse:
       properties:
+        id:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Id
+          description: The secret's ID. A secret deleted and created again under the
+            same name gets a new ID. Null for the platform's default NGC API key,
+            which is read from the environment.
         name:
           type: string
           title: Name
@@ -21124,6 +21306,45 @@ components:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
           description: Kubernetes workload identity configuration.
+        queue:
+          title: Queue
+          description: KAI Scheduler queue the job runs in, set as a label (key `queue_label_key`)
+            on the Job and its pods. Unset adds no label. The Helm chart sets it from
+            `scheduling.kai.queue`.
+          type: string
+        queue_label_key:
+          type: string
+          title: Queue Label Key
+          description: Label key that carries `queue`. NVIDIA Run:ai reads `runai/queue`.
+          default: kai.scheduler/queue
+        priority_class_name:
+          title: Priority Class Name
+          description: Priority class, set as the `priorityClassName` label on the
+            Job and its pods. KAI ignores it unless a PriorityClass of that name exists.
+            Unset adds no label.
+          type: string
+        ttl_seconds_waiting_for_capacity:
+          title: Ttl Seconds Waiting For Capacity
+          description: Seconds a step may stay pending once its pods exist, for example
+            while a node autoscaler adds nodes. Replaces `ttl_seconds_before_active`
+            when longer. Unset keeps `ttl_seconds_before_active`.
+          type: integer
+          minimum: 1.0
+        max_preemptions:
+          type: integer
+          minimum: 0.0
+          title: Max Preemptions
+          description: How many times a preempted step resumes automatically before
+            it fails. 0 turns it off.
+          default: 5
+        enable_multi_node_networking:
+          type: boolean
+          title: Enable Multi Node Networking
+          description: Annotate multi-node job pods so the Kyverno policies from the
+            Helm chart inject the multi-node networking resources, such as EFA or
+            RDMA devices. Needs the `multinodeNetworking` policies installed; see
+            the Multinode Networking page of the Helm setup docs.
+          default: false
       type: object
       title: KubernetesJobExecutionProfileConfig
       description: Configuration for Kubernetes execution environment.
@@ -25267,6 +25488,17 @@ components:
       title: Session
       description: Aggregate telemetry for one Intake session; does not include traces
         or span payloads.
+    SessionDeletionPermission:
+      properties:
+        allowed:
+          type: boolean
+          title: Allowed
+      type: object
+      required:
+      - allowed
+      title: SessionDeletionPermission
+      description: Permission hint for session deletion; write scopes and protection
+        are checked on DELETE.
     SingleCallConfig:
       properties:
         enabled:

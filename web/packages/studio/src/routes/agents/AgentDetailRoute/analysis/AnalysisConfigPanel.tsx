@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
@@ -141,7 +140,7 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
             >
               Cancel
             </Button>
-            <LoadingButton
+            <Button
               color="brand"
               size="small"
               onClick={handleSave}
@@ -149,21 +148,20 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
               disabled={saving || invalidRef || incomplete}
             >
               Save
-            </LoadingButton>
+            </Button>
           </Flex>
         ) : (
           <Flex gap="density-sm">
-            <LoadingButton
+            <Button
               kind="secondary"
               color="neutral"
               size="small"
-              height={28}
               onClick={() => setRunModalOpen(true)}
               loading={triggerRun.isPending}
-              disabled={!config || blocksNewRun}
+              disabled={!config || blocksNewRun || triggerRun.isPending}
             >
               Run analysis now
-            </LoadingButton>
+            </Button>
             <Button
               kind="secondary"
               size="small"

@@ -10,6 +10,7 @@ from typing import Any, ClassVar, cast
 from data_designer_nemo.context.validation import create_validation_context
 from data_designer_nemo.errors import raise_if_errors
 from data_designer_nemo.runnable import resolve_runnable_config
+from data_designer_nemo.seed import seed_secret_refs
 from nemo_data_designer_plugin.jobs.run import run_step_config_result
 from nemo_data_designer_plugin.jobs.spec import DataDesignerJobConfig, DataDesignerStepConfig
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -70,6 +71,7 @@ class CreateJob(NemoJob):
         options: dict[str, Any] | None = None,
     ) -> HelixJobSpec:
         del workspace, entity_client, job_name, async_sdk, options
+        step_config = cast(DataDesignerStepConfig, spec)
 
         return HelixJobSpec(
             steps=[
@@ -86,6 +88,7 @@ class CreateJob(NemoJob):
                     ),
                     config=spec.model_dump(),
                     environment=[],
+                    secret_refs=seed_secret_refs(step_config.job_config.config),
                 )
             ],
         )

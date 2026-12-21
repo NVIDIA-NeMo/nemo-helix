@@ -162,3 +162,11 @@ class TestCompletingACopy:
         with pytest.raises(CompletionConflict, match="copies"):
             await _complete(rows, digest=DIGEST)
         assert rows.writes == 0
+
+    @pytest.mark.asyncio
+    async def test_a_remote_backends_copy_completes_at_the_digest_its_service_published(self) -> None:
+        """A remote build service builds a copy as `FROM` the manifest, so its digest is its own."""
+        ready = await complete(
+            FakeRows(self._copy()), workspace="ws-a", name="build-1-0", digest=DIGEST, copies_unchanged=False
+        )
+        assert (ready.status, ready.digest) == ("ready", DIGEST)

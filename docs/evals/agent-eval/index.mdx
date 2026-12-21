@@ -19,10 +19,10 @@ got there*. Each task carries its own metrics, so a single suite can grade heter
 **Local interfaces and durable platform interfaces are available.**
 - Use `await AgentEvaluator().run(tasks=..., target=...)` for local task-driven SDK runs
 that do not require running nemo-helix.
-- Use the Evals plugin's `uv run nemo evals agent-evaluate` job for durable runs with inline
-tasks or stored tasksets. For a `GymAgentTaskRunner` that you have already validated locally,
-`evaluator.submit(tasks=TasksetRef(...), target=runner)` provides a high-level submission
-path; build other runner targets in an agent-evaluate spec.
+- For durable jobs, submit an `AgentEvalInputSpec` with
+[`evaluator.submit(spec=spec)`](/documentation/evaluate-models/sdk-resources#submit-an-agent-evaluation)
+or use `nemo evals agent-evaluate --spec-file agent-eval.json`. For a stored taskset, the
+`tasks=TasksetRef(...)` shortcut accepts a live Gym or Harbor runner or precomputed trials.
 
 </Note>
 
@@ -125,9 +125,10 @@ create FileSets in the workspace.
   To see the tasks of a job that hasn't succeeded, download that file. Jobs submitted to earlier
   releases keep their tasks in the job record, and their replies still show them.
 - **Helix deletes the FileSet once the job succeeds.** The job's result bundle keeps its tasks and
-  trials, in `tasks.jsonl` and `trials.jsonl`. A job that fails or is cancelled keeps the FileSet,
-  because a failed job reruns from it. Delete it yourself once you no longer need such a job; deleting
-  the job doesn't delete it.
+  trials, in `tasks.jsonl` and `trials.jsonl`, and `frozen_tasks.json`, the exact bytes of
+  `tasks.json`, so its SHA-256 matches `frozen_tasks.digest`. A job that fails or is cancelled keeps
+  the FileSet, because a failed job reruns from it. Delete it yourself once you no longer need such a
+  job; deleting the job doesn't delete it.
 - **A job's definition can't be changed.** Updating an `agent-evaluate` job's `spec` is refused with
   `422`; its description can still change. Submit a new job instead.
 

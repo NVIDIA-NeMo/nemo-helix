@@ -191,7 +191,10 @@ async def test_driver_exchanges_a_workload_proof_for_the_creators_token(
             assert claims["sub"] == "creator@example.com"
             assert claims["groups"] == "editors"
             assert claims["act"]["sub"] == DELEGATION_NAME
-            assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
+            assert claims["nhx_service_attributes"] == {
+                "auth": {"delegation_id": delegation.id},
+                "jobs": {"workspace": "helix-team"},
+            }
             # The gateway stops injecting the token before Helix stops accepting it.
             assert datetime.fromisoformat(credential["expiration_time"]).timestamp() <= claims["exp"] - 30
             assert proof not in json.dumps(response)

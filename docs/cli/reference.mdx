@@ -6451,7 +6451,7 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 *Jobs:*
 
 * `list-jobs`: List agent jobs (evaluations, executions, packaging),...
-* `evaluate`: Evaluate an agent workflow against a dataset as a...
+* `evaluate`: Evaluate a NAT workflow (deprecated).
 * `execute`: Execute an agent to completion as a scheduled platform job.
 * `package-agent`: Build a container image for an agent stored on the platform.
 
@@ -6655,6 +6655,7 @@ nemo agents register [OPTIONS]
 
 * `--name, -n`: Agent name.
 * `--agent-config, -c <FILE>`: Optional path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--description`: [default: ]
 * `--label, -l`: Agent label as KEY=VALUE, e.g. team=search. Repeatable. [default: ]
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
@@ -6805,6 +6806,7 @@ nemo agents redeploy [OPTIONS]
 
 * `--agent, -a`: Name of the deployed agent to rebuild.
 * `--agent-config, -c <FILE>`: Path to the new agent YAML config file to redeploy from.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--description`: Agent description (as on register). [default: ]
 * `--label, -l`: Agent label as KEY=VALUE. Repeatable. Replaces the agent's labels; omit to keep them. [default: ]
 * `--clear-labels`: Recreate the agent with no labels. Cannot be combined with `--label`.
@@ -7774,7 +7776,7 @@ nemo agents list-jobs [OPTIONS]
 
 #### nemo agents evaluate
 
-Evaluate an agent workflow against a dataset as a scheduled platform job.
+Evaluate a NAT workflow (deprecated). For registered Fabric agents, use nemo evals agent-evaluate.
 
 **Usage:**
 
@@ -7979,6 +7981,7 @@ nemo agents invoke [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--input, -i`: Input query string for local invocation.
 * `--input-file <PATH>`: JSON file containing a list of input queries for batch invocation.
 * `--agent, -a`: Name of a platform-deployed agent to invoke (platform required).
@@ -8004,6 +8007,7 @@ nemo agents run [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--host`: [default: 0.0.0.0]
 * `--port, -p <INTEGER>`: [default: 8080]
 
@@ -8037,7 +8041,8 @@ nemo agents package [OPTIONS]
 
 **Options:**
 
-* `--agent, -c <FILE>`: Path to an agent YAML config file: a Fabric agent spec ('config_format: nemo-agents-spec-v1') or a NAT workflow ('config_format: nat-workflow-v1', the default when omitted).
+* `--agent, -c <FILE>`: Path to an agent YAML file. Defaults to Fabric. For a raw NAT workflow, pass `--config-format` nat-workflow-v1.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--pyproject <FILE>`: Path to pyproject.toml (enables project mode).
 * `--no-build`: Stop after render — emit Dockerfile + .dockerignore only (no image built).
 * `--publish`: After building, tag and push to `--registry`.
@@ -8223,7 +8228,7 @@ nemo data-designer personas make-fileset [OPTIONS]
 
 **Options:**
 
-* `--locale <CHOICE>`: Locale fileset to create. [possible values: de_DE, en_GB, en_IN, en_SG, en_US, fr_FR, hi_Deva_IN, hi_Latn_IN, ja_JP, ko_KR, pt_BR]
+* `--locale <CHOICE>`: Locale fileset to create. [possible values: de_DE, en_GB, en_IN, en_SG, en_US, es_SV, fr_FR, hi_Deva_IN, hi_Latn_IN, ja_JP, ko_KR, pt_BR, vi_VN]
 * `--api-key-secret`: Fully qualified NGC API key secret reference (WORKSPACE/NAME).
 * `--api-key-env-var`: Environment variable containing an NGC API key to create at `--api-key-secret`.
 
@@ -9581,6 +9586,7 @@ nemo anonymizer [OPTIONS] COMMAND [ARGS]...
 *Jobs:*
 
 * `list-jobs`: List this plugin's jobs, newest first.
+* `evaluate`: Run LLM-as-judge evaluation on a completed anonymizer run
 * `run`: Anonymize a dataset of records
 
 #### nemo anonymizer validate
@@ -9615,8 +9621,12 @@ nemo anonymizer preview [OPTIONS]
 **Function Spec:**
 
 * `--config.detect.gliner-threshold <FLOAT>`: GLiNER detection confidence threshold (0.0-1.0).
-* `--config.detect.validation-max-entities-per-call <INTEGER>`: Maximum number of candidate entities included in a single validator LLM call. When a row has more candidates than this, validation is split into chunks that are dispatched (round-robin) across the validator pool.
+* `--config.detect.validation-max-entities-per-call <INTEGER>`: Target maximum number of candidate entities per validator LLM call. Overlapping alternatives stay in one chunk; a group larger than this target is sent alone with a warning. Chunks are dispatched round-robin across the validator pool.
 * `--config.detect.validation-excerpt-window-chars <INTEGER>`: Number of characters to include before and after a chunk's entity span when building the text excerpt sent to the validator. Bounds the prompt context the validator sees per chunk; it is NOT the LLM's context window limit.
+* `--config.detect.builtin-regexes`: Run built-in regex recognizers for labels in the effective detection scope.
+* `--config.detect.regex-limits.max-matches-per-rule <INTEGER>`: Override `config.detect.regex_limits.max_matches_per_rule` in the spec.
+* `--config.detect.regex-limits.min-timeout-seconds <FLOAT>`: Override `config.detect.regex_limits.min_timeout_seconds` in the spec.
+* `--config.detect.regex-limits.timeout-seconds-per-million-characters <FLOAT>`: Override `config.detect.regex_limits.timeout_seconds_per_million_characters` in the spec.
 * `--config.rewrite.privacy-goal.protect`: What to protect (e.g. direct identifiers, quasi-identifiers).
 * `--config.rewrite.privacy-goal.preserve`: What to preserve (e.g. utility, semantic meaning).
 * `--config.rewrite.instructions`: Additional instructions for the rewrite LLM.
@@ -9647,12 +9657,12 @@ nemo anonymizer preview [OPTIONS]
 
 Function Spec flags are generated from the PreviewRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.entity_label_examples`, `config.detect.excluded_entity_labels`, `config.detect.regex_rules`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 #### nemo anonymizer list-jobs
 
-List this plugin's jobs, newest first. Job types: run.
+List this plugin's jobs, newest first. Job types: evaluate, run.
 
 **Usage:**
 
@@ -9662,7 +9672,7 @@ nemo anonymizer list-jobs [OPTIONS]
 
 **Options:**
 
-* `--type, -t TYPE`: Only list jobs of this type, one of: run. Repeat for several. Default: all.
+* `--type, -t TYPE`: Only list jobs of this type, one of: evaluate, run. Repeat for several. Default: all.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 * `--sort <CHOICE>`: Sort field. Prefix with '-' for descending. Default: -created_at. [possible values: created_at, -created_at, updated_at, -updated_at]
 
@@ -9689,6 +9699,65 @@ nemo anonymizer list-jobs [OPTIONS]
 * `--page-size <INTEGER RANGE>`: Page size.
 * `--all-pages`: Fetch all pages.
 
+#### nemo anonymizer evaluate
+
+Run LLM-as-judge evaluation on a completed anonymizer run
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate [OPTIONS] [COMMAND] [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Job Spec:**
+
+* `--job`: Name of a completed anonymizer run job in this workspace whose result is evaluated.
+* `--config.compute-detection-validity`: Override `config.compute_detection_validity` in the spec.
+
+**Spec Source:**
+
+* `--spec`: Spec as a JSON string. [default: \{}]
+* `--spec-file <PATH>`: Path to a YAML or JSON spec file (used as base; per-flag values override).
+
+**Submission:**
+
+* `-o`: Backend option override, 'backend.key=value' (repeatable). [default: ]
+* `--options-file <PATH>`: Path to a YAML or JSON options file (nested by backend name).
+* `--profile`: Execution profile (operator-configured). Required unless the active cluster has a 'default' profile.
+* `--output-location`: Existing fileset for the job's logs and results (in the submission workspace).
+* `--workspace, -w`: Workspace scope for the submission. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+Job Spec flags are generated from the EvaluateRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
+
+Some spec fields cannot be represented as CLI flags: `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+​
+
+**Commands:**
+
+* `explain`: Show input/output schemas.
+
+##### nemo anonymizer evaluate explain
+
+Show input/output schemas.
+
+**Usage:**
+
+```shell
+nemo anonymizer evaluate explain [OPTIONS]
+```
+
+**Options:**
+
+* `--profile`: Annotate the bundle with this profile.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
 #### nemo anonymizer run
 
 Anonymize a dataset of records
@@ -9706,8 +9775,12 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 **Job Spec:**
 
 * `--config.detect.gliner-threshold <FLOAT>`: GLiNER detection confidence threshold (0.0-1.0).
-* `--config.detect.validation-max-entities-per-call <INTEGER>`: Maximum number of candidate entities included in a single validator LLM call. When a row has more candidates than this, validation is split into chunks that are dispatched (round-robin) across the validator pool.
+* `--config.detect.validation-max-entities-per-call <INTEGER>`: Target maximum number of candidate entities per validator LLM call. Overlapping alternatives stay in one chunk; a group larger than this target is sent alone with a warning. Chunks are dispatched round-robin across the validator pool.
 * `--config.detect.validation-excerpt-window-chars <INTEGER>`: Number of characters to include before and after a chunk's entity span when building the text excerpt sent to the validator. Bounds the prompt context the validator sees per chunk; it is NOT the LLM's context window limit.
+* `--config.detect.builtin-regexes`: Run built-in regex recognizers for labels in the effective detection scope.
+* `--config.detect.regex-limits.max-matches-per-rule <INTEGER>`: Override `config.detect.regex_limits.max_matches_per_rule` in the spec.
+* `--config.detect.regex-limits.min-timeout-seconds <FLOAT>`: Override `config.detect.regex_limits.min_timeout_seconds` in the spec.
+* `--config.detect.regex-limits.timeout-seconds-per-million-characters <FLOAT>`: Override `config.detect.regex_limits.timeout_seconds_per_million_characters` in the spec.
 * `--config.rewrite.privacy-goal.protect`: What to protect (e.g. direct identifiers, quasi-identifiers).
 * `--config.rewrite.privacy-goal.preserve`: What to preserve (e.g. utility, semantic meaning).
 * `--config.rewrite.instructions`: Additional instructions for the rewrite LLM.
@@ -9736,7 +9809,7 @@ nemo anonymizer run [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the AnonymizerRequest Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.excluded_entity_labels`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.detect.entity_labels`, `config.detect.entity_label_examples`, `config.detect.excluded_entity_labels`, `config.detect.regex_rules`, `config.replace`, `model_configs`, `selected_models.detection`, `selected_models.replace`, `selected_models.rewrite`, `selected_models.evaluate`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -10062,10 +10135,15 @@ needs a grant from a workspace admin: "restricted (granted)" means you may submi
 in this workspace, "restricted (no access)" means a submit with it is refused with 403
 restricted_sandbox_profile. Ask a workspace admin for the EvalsRestrictedSandbox role.
 
+RUNS ON is where the profile's sandboxes run: opensandbox, the platform's OpenSandbox server, or
+the name of a sandbox backend. A backend runs single-container tasks only.
+
 NETWORK is the profile's configured rule for tasks with public network access: the hosts their
 sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
 reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
 task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+A profile shows "platform rules" when its sandboxes run under their platform's own network rules:
+only tasks with public network access run on it.
 A task's own network policy can narrow a profile's rules, never widen them.
 
 EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
@@ -10073,7 +10151,8 @@ the sandbox's policy back, and a trial fails if it can't be read or doesn't deny
 strict also fails a trial if a requested rule is missing or the sandbox allows a host that
 wasn't requested; extra deny rules are accepted. default_action only logs those. off: the
 rules are still sent to the sandbox, but its policy is never read back, so nothing confirms
-the sandbox enforces them. Treat such a profile's rules as unenforced.
+the sandbox enforces them. Treat such a profile's rules as unenforced. A backend profile shows -:
+its backend applies the rules itself, and nothing reads them back.
 
 MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
 MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;
@@ -12582,6 +12661,7 @@ nemo intake sessions [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `get`: Get Session
+* `delete`: Delete one session's current telemetry (workspace Admin...
 
 ##### nemo intake sessions get
 
@@ -12600,6 +12680,41 @@ nemo intake sessions get [OPTIONS] ID
 **Options:**
 
 * `--workspace`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo intake sessions delete
+
+Delete one session's current telemetry (workspace Admin required).
+
+An evaluation association found before the deletion writes blocks the request.
+Use `--yes` for explicit confirmation in scripts.
+
+After a storage failure, repeat the command with the same workspace and
+session ID to repair incomplete deletion, even if sessions get returns 404.
+
+Example: nemo intake sessions delete session-1 `--workspace` team-a `--yes`
+
+**Usage:**
+
+```shell
+nemo intake sessions delete [OPTIONS] ID
+```
+
+**Arguments:**
+
+* `<ID>`: Session whose entire current telemetry will be deleted.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
 
 **Help:**
 

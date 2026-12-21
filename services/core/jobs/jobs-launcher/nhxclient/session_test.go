@@ -57,7 +57,7 @@ func TestSessionCredentialModes(t *testing.T) {
 							t.Error("bearer mixed with trusted identity")
 						}
 					}
-					fmt.Fprint(w, `{"value":"synthetic","config":{}}`)
+					fmt.Fprint(w, `{"id":"synthetic-id","value":"synthetic","config":{}}`)
 				}
 			}))
 			defer server.Close()
@@ -237,7 +237,7 @@ func TestSessionBearerOverUDS(t *testing.T) {
 						t.Error("bearer mixed with trusted identity")
 					}
 					if r.URL.Path != "/logs" {
-						fmt.Fprint(w, `{"value":"synthetic-secret","config":{"setting":true}}`)
+						fmt.Fprint(w, `{"id":"synthetic-id","value":"synthetic-secret","config":{"setting":true}}`)
 					}
 				}
 			})}
@@ -300,7 +300,7 @@ func TestSessionBearerOverUDS(t *testing.T) {
 				if r.Header.Get("Authorization") == "" {
 					t.Error("service override lost bearer authentication")
 				}
-				fmt.Fprint(w, `{"value":"tcp-secret"}`)
+				fmt.Fprint(w, `{"id":"synthetic-id","value":"tcp-secret"}`)
 			}))
 			defer tcpServer.Close()
 			tcpEndpoint, err := ParseEndpoint(tcpServer.URL)
@@ -455,7 +455,7 @@ func TestSessionUDSDiscoveryWithExternalExchange(t *testing.T) {
 					if r.Header.Get("Authorization") != "Bearer exchanged" {
 						t.Error("exchanged bearer lost")
 					}
-					fmt.Fprint(w, `{"value":"synthetic-secret"}`)
+					fmt.Fprint(w, `{"id":"synthetic-id","value":"synthetic-secret"}`)
 				default:
 					t.Errorf("exchange was routed through platform socket: %s", r.URL)
 					http.NotFound(w, r)

@@ -12,7 +12,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from http.client import HTTPResponse
-from typing import Any, Generic, Mapping, TypeVar
+from typing import Any, Generic, Literal, Mapping, TypeVar
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -20,6 +20,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sandboxed_gym.config import K8S_LABEL_VALUE_RE
 from sandboxed_gym.egress import EgressAllowlist
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
+
+#: The Gym commit the Gym host and tasks images install (``docker/locks/nhx-gym-{host,tasks}/pyproject.toml``).
+#: Evals requires a host to report it, so an older ``sandbox_runtime_image`` cannot skip the rollout contract.
+PINNED_GYM_REVISION = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25"
 
 DEFAULT_JOB_ID = "nemo-rl-job"
 DEFAULT_RUNTIME_HTTP_PORT = 8080
@@ -120,6 +124,9 @@ class GymHostSpec(BaseModel):
     # Nameservers to keep out of the deny ranges. Defaults to the trusted process's own.
     resolver_addresses: tuple[str, ...] | None = None
     entrypoint: tuple[str, ...] | None = None
+    # The protocol the orchestrator will use to send rollouts. A provider whose connection to the host can drop
+    # mid-request, such as one reached through port connections, refuses ``sync``: a drop there loses the batch.
+    rollout_protocol: Literal["sync", "async"] = "sync"
 
     @field_validator("job_id")
     @classmethod
@@ -258,12 +265,34 @@ class SandboxConfig(BaseModel):
     rollout_max_in_flight: int = Field(default=DEFAULT_ROLLOUT_MAX_IN_FLIGHT, gt=0)
     rollout_max_attempts: int = Field(default=DEFAULT_ROLLOUT_MAX_ATTEMPTS, ge=1)
     rollout_retry_backoff_s: float = Field(default=DEFAULT_ROLLOUT_RETRY_BACKOFF_S, ge=0)
+    # How a chunk reaches the host. "sync" holds one request open per chunk until its results return.
+    # "async" submits the chunk under a request id and asks for its results in short requests, so a dropped
+    # connection costs a retry instead of the batch; it needs a host image that advertises async_rollouts_v1.
+    rollout_protocol: Literal["sync", "async"] = "sync"
+    # How long one async results request waits on the host for a chunk to finish.
+    rollout_results_wait_s: float = Field(default=30.0, gt=0, le=60)
     host_provider_options: dict[str, Any] = Field(default_factory=dict)
     entrypoint: list[str] | None = None
     # Operator settings for a Gym host image with a container engine: the size of its storage file in bytes
     # (unset keeps the image's default), and whether to mount it with discard.
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
+
+    @model_validator(mode="after")
+    def _async_in_flight_fits_the_host(self) -> "SandboxConfig":
+        # The host keeps every async batch until its result is acknowledged and refuses more than its limit,
+        # so a job with more chunks in flight would spend its retries on refusals instead of failing up front.
+        if self.rollout_protocol != "async":
+            return self
+        # Imported here: the host module is large, and only the async protocol needs its limit.
+        from sandboxed_gym.runtime.gym_host_runtime import DEFAULT_MAX_PENDING_ROLLOUTS
+
+        if self.rollout_max_in_flight > DEFAULT_MAX_PENDING_ROLLOUTS:
+            raise ValueError(
+                f"rollout_max_in_flight ({self.rollout_max_in_flight}) is above the {DEFAULT_MAX_PENDING_ROLLOUTS} "
+                f"batches the Gym host keeps for rollout_protocol async"
+            )
+        return self
 
 
 class NemoGymSandboxedConfig(BaseModel):

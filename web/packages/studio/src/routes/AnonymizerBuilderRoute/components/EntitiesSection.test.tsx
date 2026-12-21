@@ -11,15 +11,24 @@ import {
   getAnonymizerFormDefaults,
 } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { FC, ReactNode } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 
+const { mockEntityLabels } = vi.hoisted(() => ({
+  mockEntityLabels: vi.fn(),
+}));
+
 vi.mock('@nemo/sdk/generated/anonymizer/anonymizer', () => ({
-  useAnonymizerListEntityLabels: () => ({
+  useAnonymizerListEntityLabels: mockEntityLabels,
+}));
+
+beforeEach(() => {
+  mockEntityLabels.mockReturnValue({
     data: { data: ['email', 'ssn', 'first_name'] },
     isLoading: false,
-  }),
-}));
+  });
+});
 
 vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
   useWorkspaceFromPath: () => 'default',
@@ -60,5 +69,34 @@ describe('EntitiesSection', () => {
       await screen.findByText(/Custom mode only outputs the labels selected below/)
     ).toBeInTheDocument();
     expect(screen.getByText('Also include all 3 available entities')).toBeInTheDocument();
+  });
+
+  it('shows the loading row in the label picker while labels load', async () => {
+    mockEntityLabels.mockReturnValue({ data: undefined, isLoading: true });
+    render(
+      <TestWrapper defaultValues={{ entityMode: ENTITY_MODE_CUSTOM }}>
+        <EntitiesSection />
+      </TestWrapper>
+    );
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Entity Labels' }));
+
+    const listbox = await screen.findByRole('listbox');
+    expect(listbox).toHaveAttribute('aria-busy', 'true');
+    expect(listbox).toHaveAttribute('data-empty-message', 'No matching labels.');
+    expect(screen.getAllByText('Loading labels…')).not.toHaveLength(0);
+  });
+
+  it('lists the labels once they load', async () => {
+    render(
+      <TestWrapper defaultValues={{ entityMode: ENTITY_MODE_CUSTOM }}>
+        <EntitiesSection />
+      </TestWrapper>
+    );
+
+    await userEvent.click(screen.getByRole('combobox', { name: 'Entity Labels' }));
+
+    expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText('Loading labels…')).not.toBeInTheDocument();
   });
 });

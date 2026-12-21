@@ -10,10 +10,12 @@ import { type AuthState, hasAuthParams, useAuth } from 'react-oidc-context';
 
 const RENEWAL_LEAD_MS = 60_000;
 const RENEWAL_RETRY_DELAY_MS = 5_000;
-const MAX_TIMEOUT_MS = 2_147_483_647;
+const CALLBACK_RECHECK_DELAY_MS = 1_000;
+// Browser timers take a signed 32-bit delay in milliseconds.
+const MAX_BROWSER_TIMEOUT_MS = 2 ** 31 - 1;
 
 interface RenewalAttempt {
-  expiresAtMs: number;
+  token: string;
   errorAtStart: AuthState['error'];
   retried: boolean;
 }
@@ -27,19 +29,19 @@ export const IdTokenLifecycleProvider = ({ children }: { children: ReactNode }) 
     'id_token'
   );
   const isActive = Boolean(token);
-  const canRenew = !isLoading && !activeNavigator && !hasAuthParams();
+  const canRenew = !isLoading && !activeNavigator;
   const attempt = useRef<RenewalAttempt | undefined>(undefined);
   const usesRefreshToken = Boolean(user?.refresh_token);
   const [, notifyExpiry] = useReducer((version: number) => version + 1, 0);
 
   useEffect(() => {
-    if (expiresAtMs === undefined || !isActive) {
+    if (expiresAtMs === undefined || !token) {
       return;
     }
 
     const now = Date.now();
     const renewAt = expiresAtMs - Math.min(RENEWAL_LEAD_MS, (expiresAtMs - now) / 2);
-    const lastAttempt = attempt.current?.expiresAtMs === expiresAtMs ? attempt.current : undefined;
+    const lastAttempt = attempt.current?.token === token ? attempt.current : undefined;
     const cause = error?.innerError;
     // A refresh-token timeout can mean the IdP already rotated the token.
     const retryable =
@@ -66,13 +68,22 @@ export const IdTokenLifecycleProvider = ({ children }: { children: ReactNode }) 
 
       const canSend = canRenew && window.navigator.onLine;
       if (canSend && now >= nextAttemptAt && nextAttemptAt < expiresAtMs) {
-        attempt.current = { expiresAtMs, errorAtStart: error, retried: isRetry };
-        nextAttemptAt = expiresAtMs;
-        void signinSilent().catch(() => undefined);
+        if (hasAuthParams()) {
+          // Studio can leave the sign-in callback without re-rendering this provider.
+          nextAttemptAt = Math.min(now + CALLBACK_RECHECK_DELAY_MS, expiresAtMs);
+        } else {
+          attempt.current = { token, errorAtStart: error, retried: isRetry };
+          nextAttemptAt = expiresAtMs;
+          void signinSilent().catch(() => undefined);
+        }
       }
 
-      const deadline = canSend ? Math.min(nextAttemptAt, expiresAtMs) : expiresAtMs;
-      timer = window.setTimeout(checkExpiry, Math.min(MAX_TIMEOUT_MS, Math.ceil(deadline - now)));
+      const deadline =
+        canSend && nextAttemptAt > now ? Math.min(nextAttemptAt, expiresAtMs) : expiresAtMs;
+      timer = window.setTimeout(
+        checkExpiry,
+        Math.min(MAX_BROWSER_TIMEOUT_MS, Math.ceil(deadline - now))
+      );
     };
 
     checkExpiry();
@@ -83,7 +94,7 @@ export const IdTokenLifecycleProvider = ({ children }: { children: ReactNode }) 
       document.removeEventListener('visibilitychange', checkExpiry);
       window.removeEventListener('online', checkExpiry);
     };
-  }, [canRenew, error, expiresAtMs, isActive, signinSilent, usesRefreshToken]);
+  }, [canRenew, error, expiresAtMs, signinSilent, token, usesRefreshToken]);
 
   const status = useMemo(
     () => (enabled ? { expiresAtMs, isActive, isExpired } : undefined),

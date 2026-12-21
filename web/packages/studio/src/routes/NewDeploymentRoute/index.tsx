@@ -13,7 +13,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { resourceRefSchema, type ResourceRef } from '@nemo/common/src/types';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import {
@@ -196,9 +195,14 @@ export const NewDeploymentRoute: FC = () => {
                       >
                         Cancel
                       </Button>
-                      <LoadingButton type="submit" loading={isSubmitting} disabled={isSubmitting}>
+                      <Button
+                        color="brand"
+                        type="submit"
+                        loading={isSubmitting}
+                        disabled={isSubmitting}
+                      >
                         Deploy
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Stack>
                 }

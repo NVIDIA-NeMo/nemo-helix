@@ -3,10 +3,9 @@
 
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { ModelSelectV2 } from '@nemo/common/src/components/ModelSelectV2/ModelSelectV2';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
-import { Flex, FormField, Stack } from '@nvidia/foundations-react-core';
+import { Flex, FormField, Stack, Button } from '@nvidia/foundations-react-core';
 import { PROMPT_SUGGESTIONS } from '@studio/components/CreateFilesetStart/constants';
 import { GeneratedConfigResult } from '@studio/components/CreateFilesetStart/GeneratedConfigResult';
 import type { DescribeWithAiPanelProps } from '@studio/components/CreateFilesetStart/types';
@@ -93,14 +92,15 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
           />
 
           <Flex justify="start">
-            <LoadingButton
+            <Button
+              color="brand"
               type="submit"
               kind="secondary"
               loading={pendingAction === 'generate'}
-              disabled={isBusy}
+              disabled={isBusy || pendingAction === 'generate'}
             >
               {validation || requestError ? 'Regenerate' : 'Generate'}
-            </LoadingButton>
+            </Button>
           </Flex>
         </Stack>
 

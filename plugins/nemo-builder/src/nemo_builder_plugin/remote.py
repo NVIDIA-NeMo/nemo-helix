@@ -43,14 +43,24 @@ class RemoteBackend:
 
     def check(self, plan: BuildPlan) -> None:
         """Refuse a deployment whose step can't run, and what the service can't build: it takes one context with
-        a root Dockerfile, and publishes to its one repository."""
+        a root Dockerfile, and publishes to its one repository.
+
+        A copy is accepted: the service builds it from a context holding only ``FROM <image>`` (see
+        :func:`~nemo_builder_plugin.run.remote_context.pack_copy`), from the registries the deployment allows
+        copies from, as an in-cluster copy is.
+        """
         remote = self._remote()
         if not any((p.provider, p.profile) == ("cpu", remote.profile) for p in self._profiles):
             raise BackendRejectedError(f"Jobs has no execution profile cpu/{remote.profile} to run a build step on")
+        allowed = self._config.import_registries
         for image in plan.images:
             spec = image.spec
-            if image.upstream is not None:
-                refusal = "source.image: the build service builds from a context; it cannot copy an image"
+            upstream = image.upstream
+            if upstream is not None and upstream.registry not in allowed:
+                refusal = (
+                    f"source.image: copies from {upstream.registry}, which this deployment doesn't allow "
+                    f"(allowed: {', '.join(allowed) or 'none'})"
+                )
             elif spec.output is not None:
                 refusal = "output: the build service publishes to one repository, so a request cannot name one or a tag"
             elif spec.mounts:
@@ -89,7 +99,9 @@ class RemoteBackend:
             images=[
                 RemoteBuildImage(
                     name=image.name,
-                    source=image.source,
+                    # A copy is built from `FROM` the one manifest submit pinned, so it is the image its row records.
+                    source=image.source if image.upstream is None else None,
+                    base_image=image.pinned_upstream if image.upstream is not None else None,
                     platform=image.platform,
                     registry=image.placed.registry,
                     repository=image.placed.repository,

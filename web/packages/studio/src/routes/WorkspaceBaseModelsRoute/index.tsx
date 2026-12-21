@@ -10,7 +10,10 @@
  * its affiliates is strictly prohibited.
  */
 
-import { useBaseModels } from '@nemo/common/src/api/entity-store/useBaseModels';
+import {
+  getBaseModelsQueryKeyPrefix,
+  useBaseModels,
+} from '@nemo/common/src/api/entity-store/useBaseModels';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParam } from '@nemo/common/src/utils/query';
@@ -20,6 +23,10 @@ import { Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
 import { CreateModelButton } from '@studio/components/CreateModelButton';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import { ModelCatalogDataView } from '@studio/components/dataViews/ModelCatalogDataView';
+import {
+  ALL_MODELS_TAB,
+  FINE_TUNABLE_TAB,
+} from '@studio/components/dataViews/ModelCatalogDataView/catalogTabs';
 import {
   isSupportedFilter,
   toModelEntityFilter,
@@ -33,12 +40,14 @@ import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/env
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, type FC } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const { modelName: modelNameParam, modelTab } = useParams<{
     modelName?: string;
@@ -49,9 +58,10 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     items: [{ slotLabel: 'Model Catalog' }],
   });
 
-  // Column filter ids aren't all API fields (e.g. `customizable`, `lora`); toModelEntityFilter maps them.
+  // Column filter ids aren't all API fields (e.g. `lora`, `size`); toModelEntityFilter maps them.
   const dataViewState = useStudioDataViewState<Record<string, unknown>>({
     defaultSort: [{ id: 'name', desc: false }],
+    defaultTab: ALL_MODELS_TAB,
   });
 
   const { set: setColumnFilters, state: columnFilters } = dataViewState.columnFiltering;
@@ -67,9 +77,10 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
+  const isFineTunableTab = CUSTOMIZER_ENABLED && dataViewState.tab.state === FINE_TUNABLE_TAB;
   const filter = useMemo(
-    () => toModelEntityFilter(allColumnFilters, nameSearch),
-    [allColumnFilters, nameSearch]
+    () => toModelEntityFilter(allColumnFilters, nameSearch, isFineTunableTab),
+    [allColumnFilters, nameSearch, isFineTunableTab]
   );
   const hasActiveFilters = !!filter;
 
@@ -80,7 +91,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     filter,
     sort,
   });
-  const { models, refetch } = baseModels;
+  const { models } = baseModels;
 
   const modelInList = useMemo(
     () => !!modelNameFromPath && models.some((m) => m.name === modelNameFromPath),
@@ -144,7 +155,12 @@ export const WorkspaceBaseModelsRoute: FC = () => {
       <ModelPanel
         allowModelDelete={allowModelDelete}
         onModelDeleted={() => {
-          void refetch();
+          if (!selectedModel) {
+            return;
+          }
+          void queryClient.invalidateQueries({
+            queryKey: getBaseModelsQueryKeyPrefix(selectedModel.workspace),
+          });
         }}
         open={!!modelNameFromPath && (!!selectedModel || isModelFromApiLoading)}
         loading={!!modelNameFromPath && !selectedModel && isModelFromApiLoading}

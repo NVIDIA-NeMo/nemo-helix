@@ -63,6 +63,7 @@ def acceptance(plan: TasksetRunPlan) -> RunAcceptance:
     accepted_at = datetime(2026, 10, 5, tzinfo=timezone.utc)
     return RunAcceptance(
         plan=plan,
+        frozen_tasks_digest="a" * 64,
         idempotency_key="key",
         request_digest="request-digest",
         accepted_at=accepted_at,

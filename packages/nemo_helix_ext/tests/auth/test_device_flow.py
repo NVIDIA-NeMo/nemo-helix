@@ -320,10 +320,12 @@ class TestDeviceFlow:
                 await device_flow.start_device_authorization()
 
     @pytest.mark.asyncio
-    async def test_poll_for_token_success(self, device_flow):
+    @pytest.mark.parametrize("source", ["access_token", "id_token"])
+    async def test_poll_for_token_success(self, device_flow, source):
         """Test successful token polling."""
+        device_flow.bearer_token_source = source
         mock_token_response = {
-            "access_token": "access_123",
+            source: "selected_token",
             "refresh_token": "refresh_456",
             "token_type": "Bearer",
             "expires_in": 3600,
@@ -347,7 +349,7 @@ class TestDeviceFlow:
                     expires_in=60,
                 )
 
-            assert result.access_token == "access_123"
+            assert result.token_for_nhx == "selected_token"
             assert result.refresh_token == "refresh_456"
             assert mock_client.post.call_args.kwargs["data"]["scope"] == "openid email profile"
 

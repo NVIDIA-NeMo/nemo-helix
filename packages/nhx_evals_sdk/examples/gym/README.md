@@ -7,18 +7,21 @@
 
 Mapping: one Gym dataset → one run; each distinct row → one `AgentEvalTask` (id = content hash of the row); each attempt (`--num-repeats`) → one `AgentEvalTrial`. So `--num-repeats 2` over a 5-row dataset yields 5 tasks × 2 = 10 trials.
 
+See [Migrate to native Gym routing and replies](../../../../docs/evals/agent-eval/gym-runner.mdx#migrate-to-native-gym-routing-and-replies) for verifier, Codex and rollout changes.
+
 ## Prerequisites
 
 **1. NeMo Gym installed in its own environment, with that environment's `bin` on `PATH`**, plus the target environment's own dependencies. Gym imports Ray at module load and nemo-helix excludes Ray by constraint, so the two generally cannot share a virtualenv; the runner resolves `gym` from `PATH` only. Environments ship in the `nemo-gym` wheel — `resources_servers` and friends install beside `nemo_gym`, configs and `data/example.jsonl` included — so no checkout is needed:
 
 ```bash
-uv venv ~/gym-env --python 3.13.14
+uv venv ~/gym-env --python 3.13.15
 # tiktoken is mcqa's own dependency; each resources_server ships a requirements.txt
-uv pip install --python ~/gym-env/bin/python nemo-gym tiktoken
+uv pip install --no-config --python ~/gym-env/bin/python \
+  "nemo-gym[ray] @ git+https://github.com/NVIDIA-NeMo/Gym.git@b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25" tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 
-`nemo-gym` declares `Requires-Python: >=3.13.14`, which `uv` downloads on demand. A `uv` predating that build fails with `No interpreter found for Python 3.13.14` — upgrade `uv` instead of dropping to an earlier Python, and note the checkout-pinned `uv` in this repo is too old for it.
+`nemo-gym` requires Python 3.13.14 or newer. If `uv` cannot find the requested Python build, update `uv` and retry.
 
 The runner shells out to whatever `gym` is on PATH. There is deliberately no setting for a checkout, another venv, or a search root: this config becomes a serialized job spec when Gym runs as a platform job, and a local path means nothing on the other side of that boundary.
 
@@ -36,7 +39,7 @@ YAML
 
 ## Run
 
-From the directory holding `env.yaml`:
+Run from the repository root with `env.yaml` there. The example asks `gym list resources-servers mcqa --json` where Gym found MCQA and reads its `data/example.jsonl`. Pass `--dataset path/to/rows.jsonl` to skip this lookup.
 
 ```bash
 uv run python -m packages.nhx_evals_sdk.examples.gym.run_gym_eval
@@ -96,7 +99,7 @@ The runner uses Gym's **two-step** flow, which reads a dataset file directly (no
 1. `gym env start …` — brings up the resources-server + agent + model servers.
 2. `gym eval run --no-serve --input <dataset> …` — collects rollouts against them.
 
-It does **not** import `nemo_gym` and does **not** handle secrets — it invokes whichever `gym` executable is on `PATH`, resolved once to an absolute path so the subprocesses cannot pick up a different one, and Gym reads credentials from the `env.yaml` in the directory you run from.
+The runner resolves `gym` on `PATH` and uses that executable for validation, startup and collection. Gym reads credentials from `env.yaml` in the directory you run from.
 
 The dataset handed to step 2 is not your source file. The runner **materializes** a normalized one into the run's work directory: one row per requested task, with `_ng_task_index` stamped explicitly. Gym honors a caller-supplied `_ng_task_index` (it only assigns one when a row lacks it) and echoes it back on every rollout record, so rollouts join back to tasks through a map the runner owns rather than a guess about Gym's internal row ordering. It also means running a *subset* of tasks only rolls out that subset.
 

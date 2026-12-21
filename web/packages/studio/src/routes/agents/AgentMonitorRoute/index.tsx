@@ -151,6 +151,14 @@ export const AgentMonitorRoute: FC = () => {
               value={agentFilter}
               onValueChange={setAgentFilter}
               onScrollToBottom={loadMoreAgents}
+              loading={
+                agentsListQuery.isLoading ||
+                agentsListQuery.isFetchingNextPage ||
+                // Options also include agents seen only in telemetry runs.
+                filesListQuery.isLoading ||
+                runsQuery.isLoading
+              }
+              slotLoading="Loading agents…"
               placeholder="All agents"
               aria-label="Filter by agent"
             />

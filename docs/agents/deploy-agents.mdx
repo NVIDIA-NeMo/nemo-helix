@@ -257,13 +257,16 @@ the agent's Python project into the image.
 
 <Note>
 
-The image pins the installed `nemo-helix` version, which a source checkout cannot resolve from a
-package index. From a checkout, build a wheel first and point packaging at it:
+The image pins the installed `nemo-helix` version. A released CLI, installed as described in
+[Setup](/documentation/get-started/setup), needs nothing more. A source checkout reports a development
+version that no package index serves, so build a wheel from the checkout root and point packaging at it:
 
 ```bash
-uv build --package nemo-helix --wheel --out-dir dist
+mise exec -- uv build --package nemo-helix --wheel --out-dir dist   # uses the checkout's pinned uv
 export NEMO_AGENTS_WHEEL=LATEST   # newest wheel in dist/
 ```
+
+For image builds started from Studio, export `NEMO_AGENTS_WHEEL` before `nemo services run`.
 
 </Note>
 
@@ -315,6 +318,10 @@ nemo agents environments create research \
 
 nemo agents deploy --agent research-agent --environment default/research
 ```
+
+In [NeMo Studio](/documentation/studio/agents), choose the environment in the **Environment** field of
+the **Deploy Agent** dialog. For a Docker or Kubernetes runtime, the dialog warns when an MCP server
+reads a `${VAR}` that neither the agent config nor the chosen environment sets.
 
 The environment is merged into the agent config and snapshotted onto the deployment when it is
 created. Where both set the same field, the environment wins. The same environments work for

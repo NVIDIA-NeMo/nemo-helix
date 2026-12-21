@@ -3,11 +3,13 @@
 
 import { Block, Button, Flex, Modal, Text } from '@nvidia/foundations-react-core';
 import { AnonymizerRecordView } from '@studio/components/AnonymizerRecordView/AnonymizerRecordView';
+import { readRecordEvaluation } from '@studio/components/AnonymizerRecordView/evaluation';
 import {
   buildAnonymizerRecord,
   outputColumn,
   REWRITTEN_SUFFIX,
 } from '@studio/components/AnonymizerRecordView/parse';
+import { readRewriteMetrics } from '@studio/components/AnonymizerRecordView/rewriteMetrics';
 import type { DataFileRow } from '@studio/components/FileRowEditor/types';
 import { RecordPager } from '@studio/routes/AnonymizerBuilderRoute/components/RecordPager';
 import {
@@ -38,9 +40,16 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
     () => (row ? buildAnonymizerRecord(row, resolvedColumn) : undefined),
     [row, resolvedColumn]
   );
-  const outputHeading = outputColumn(row ?? {}, resolvedColumn)?.endsWith(REWRITTEN_SUFFIX)
-    ? OUTPUT_HEADING_REWRITTEN
-    : OUTPUT_HEADING_REPLACED;
+  const isRewritten = !!outputColumn(row ?? {}, resolvedColumn)?.endsWith(REWRITTEN_SUFFIX);
+  const outputHeading = isRewritten ? OUTPUT_HEADING_REWRITTEN : OUTPUT_HEADING_REPLACED;
+  const rewriteMetrics = useMemo(
+    () => (row && isRewritten ? readRewriteMetrics(row) : undefined),
+    [row, isRewritten]
+  );
+  const evaluation = useMemo(
+    () => (row ? readRecordEvaluation(row, isRewritten) : undefined),
+    [row, isRewritten]
+  );
 
   return (
     <Modal
@@ -68,7 +77,14 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
       }
     >
       <Block className="max-h-[70vh] overflow-auto">
-        {record ? <AnonymizerRecordView outputHeading={outputHeading} record={record} /> : null}
+        {record ? (
+          <AnonymizerRecordView
+            outputHeading={outputHeading}
+            evaluation={evaluation}
+            record={record}
+            rewriteMetrics={rewriteMetrics}
+          />
+        ) : null}
       </Block>
     </Modal>
   );

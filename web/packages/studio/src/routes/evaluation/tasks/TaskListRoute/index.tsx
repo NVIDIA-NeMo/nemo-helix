@@ -7,12 +7,11 @@ import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { TasksDataView } from '@studio/routes/evaluation/tasks/TaskListRoute/TasksDataView';
-import { getTasksRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 
 export const TaskListRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
-  useBreadcrumbs({ items: [{ href: getTasksRoute(workspace), slotLabel: 'Tasks' }] });
+  useBreadcrumbs({ items: [{ slotLabel: 'Tasks' }] });
 
   return (
     <AccessibleTitle title="Tasks">

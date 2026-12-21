@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
 import { useModelsGetLatestDeployment } from '@nemo/sdk/generated/platform/model-deployments';
@@ -13,7 +14,6 @@ import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { DeleteDeploymentButton } from '@studio/routes/ModelDetailRoute/DeploymentTab/DeleteDeploymentButton';
 import { useModelTabRoute } from '@studio/routes/ModelDetailRoute/useModelTabRoute';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 export interface DeploymentActionsProps {
   model: ModelEntity;

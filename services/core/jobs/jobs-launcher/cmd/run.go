@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -132,11 +134,23 @@ type secretReference struct {
 	envVarName string
 	workspace  string
 	secretName string
+	// secretID is the ID the Secret had when the Job was authorized. Empty for the platform's environment-backed
+	// default NGC API key, which has no stored entity.
+	secretID string
 }
 
-// parseSecretReferences parses the NEMO_JOB_SECRETS environment variable
-// Format: ENV_VAR=workspace/secret_name,ENV_VAR2=workspace/secret_name2
-// Returns a list of secret references
+var (
+	// environmentVariableName matches the names the Jobs service accepts for from_secret variables.
+	environmentVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// recordedSecretID matches the IDs the entity store generates; empty is the default NGC key's binding.
+	recordedSecretID = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
+	// encodedReferenceSegment matches a percent-encoded workspace or name: unreserved characters and %XX escapes.
+	encodedReferenceSegment = regexp.MustCompile(`^(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+$`)
+)
+
+// parseSecretReferences parses NEMO_JOB_SECRETS: comma-separated ENV=workspace/name#id entries, workspace and name
+// percent-encoded. The ID is empty for the default NGC API key; an entry without '#' predates IDs and is refused.
+// The Python subprocess runtime shares this grammar through cmd/testdata/secret_references.json.
 func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	if secretsEnv == "" {
 		return nil, nil
@@ -146,45 +160,62 @@ func parseSecretReferences(secretsEnv string) ([]secretReference, error) {
 	result := make([]secretReference, 0, len(pairs))
 
 	for _, pair := range pairs {
-		pair = strings.TrimSpace(pair)
+		pair = strings.Trim(pair, " \t")
 		if pair == "" {
 			continue
 		}
 
-		// Split by '=' to get env var name and secret reference
-		eqParts := strings.Split(pair, "=")
-		if len(eqParts) != 2 {
-			return nil, fmt.Errorf("invalid secret reference format: %s (expected ENV_VAR=workspace/secret_name)", pair)
+		if strings.Count(pair, "=") != 1 {
+			return nil, fmt.Errorf("invalid secret reference format: %s (expected ENV_VAR=workspace/secret_name#secret_id)", pair)
+		}
+		envVarName, reference, _ := strings.Cut(pair, "=")
+		if !environmentVariableName.MatchString(envVarName) {
+			return nil, fmt.Errorf("invalid environment variable name in secret reference: %q", envVarName)
 		}
 
-		envVarName := strings.TrimSpace(eqParts[0])
-		secretRef := strings.TrimSpace(eqParts[1])
-
-		if envVarName == "" {
-			return nil, fmt.Errorf("invalid secret reference: %s (environment variable name cannot be empty)", pair)
+		hash := strings.LastIndex(reference, "#")
+		if hash < 0 {
+			return nil, fmt.Errorf("secret %s for %s: no Secret ID was recorded when the job was authorized, so the "+
+				"launcher cannot confirm it is the Secret the job was given. Resubmit the job", reference, envVarName)
+		}
+		secretRef, secretID := reference[:hash], reference[hash+1:]
+		if !recordedSecretID.MatchString(secretID) {
+			return nil, fmt.Errorf("invalid secret ID in secret reference for %s: %q", envVarName, secretID)
 		}
 
-		// Split secret reference by '/' to get workspace and secret name
-		parts := strings.Split(secretRef, "/")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid secret reference format: %s (expected workspace/secret_name)", secretRef)
-		}
-
-		workspace := strings.TrimSpace(parts[0])
-		secretName := strings.TrimSpace(parts[1])
-
-		if workspace == "" || secretName == "" {
-			return nil, fmt.Errorf("invalid secret reference: %s (workspace and secret_name cannot be empty)", secretRef)
+		encodedWorkspace, encodedName, ok := strings.Cut(secretRef, "/")
+		workspace, workspaceOK := decodeReferenceSegment(encodedWorkspace)
+		secretName, nameOK := decodeReferenceSegment(encodedName)
+		if !ok || !workspaceOK || !nameOK {
+			return nil, fmt.Errorf("invalid secret reference format: %q (expected workspace/secret_name)", secretRef)
 		}
 
 		result = append(result, secretReference{
 			envVarName: envVarName,
 			workspace:  workspace,
 			secretName: secretName,
+			secretID:   secretID,
 		})
 	}
 
 	return result, nil
+}
+
+// decodeReferenceSegment decodes a percent-encoded workspace or name. It reports false for anything but unreserved
+// characters and %XX escapes, for invalid UTF-8, and for a decoded '/', the same rules the Python subprocess runtime
+// applies. Other decoded characters are allowed: the fetch escapes them again.
+func decodeReferenceSegment(segment string) (string, bool) {
+	if !encodedReferenceSegment.MatchString(segment) {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(segment)
+	if err != nil || !utf8.ValidString(decoded) {
+		return "", false
+	}
+	if strings.Contains(decoded, "/") {
+		return "", false
+	}
+	return decoded, true
 }
 
 func fetchSecretsWithContext(ctx context.Context, client nhxclient.SecretClient, secretRefs []secretReference) ([]string, error) {
@@ -201,6 +232,13 @@ func fetchSecretsWithContext(ctx context.Context, client nhxclient.SecretClient,
 		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch secret %s/%s: %w", ref.workspace, ref.secretName, err)
+		}
+
+		// Rotating a Secret's value keeps its ID; deleting it and creating another under the name does not.
+		// The empty binding is the env-backed default NGC key's, and only its explicit null ID matches it.
+		if (ref.secretID == "" && secret.ID != nil) || (ref.secretID != "" && (secret.ID == nil || *secret.ID != ref.secretID)) {
+			return nil, fmt.Errorf("secret %s/%s was replaced after the job was submitted: it no longer has the ID "+
+				"the job was authorized with. Resubmit the job to use the new Secret", ref.workspace, ref.secretName)
 		}
 
 		// Use the specified environment variable name
@@ -375,7 +413,7 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 	go func() {
 		for sig := range signals {
 			logger.Printf("Received signal: %s, forwarding to subprocess...\n", sig)
-			syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal)) // nolint:errcheck
+			syscall.Kill(signalTarget(cmd.Process.Pid, sig.(syscall.Signal), os.Getenv("NHX_SIGTERM_MODE")), sig.(syscall.Signal)) // nolint:errcheck
 		}
 	}()
 

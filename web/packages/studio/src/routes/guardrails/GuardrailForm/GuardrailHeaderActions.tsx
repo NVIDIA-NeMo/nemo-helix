@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { Button, Flex } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { GuardrailFormValues } from '@studio/routes/guardrails/GuardrailForm/formModel';
@@ -47,9 +46,9 @@ export const GuardrailHeaderActions: FC = () => {
       <Button kind="secondary" color="neutral" onClick={resetToServer} disabled={isSaving}>
         Reset
       </Button>
-      <LoadingButton color="brand" onClick={() => save()} loading={isSaving} disabled={isSaving}>
+      <Button color="brand" onClick={() => save()} loading={isSaving} disabled={isSaving}>
         Save Guardrail
-      </LoadingButton>
+      </Button>
     </Flex>
   );
 };

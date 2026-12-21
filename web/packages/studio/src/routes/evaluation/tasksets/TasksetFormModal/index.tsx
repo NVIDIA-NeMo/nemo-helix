@@ -179,9 +179,10 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
           label="Tasks"
           disabled={isSubmitting}
           loading={tasksPending}
+          slotLoading="Loading tasks…"
           items={items}
           placeholder="Select tasks..."
-          emptyStateMessage={tasksPending ? 'Loading tasks...' : 'No tasks in this workspace.'}
+          emptyStateMessage="No tasks in this workspace."
           useControllerProps={{ name: 'tasks', control }}
           formFieldProps={{
             slotHelp: taskset

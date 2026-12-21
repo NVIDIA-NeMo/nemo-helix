@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
-import { type ComponentProps, useCallback } from 'react';
+import { prefetchRoute } from '@nemo/common/src/utils/prefetchRoute';
+import { type ComponentProps, useCallback, useRef } from 'react';
 
 const INTERACTIVE_ELEMENT_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [data-no-row-click]';
@@ -16,6 +17,9 @@ export type RowClickHandler<DataType> = (
   index: number,
   event: React.MouseEvent
 ) => void;
+
+/** The in-app path a row opens, or `undefined` when the row opens no page. */
+export type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 
 function findRowFromEvent(
   target: EventTarget | null
@@ -118,11 +122,37 @@ function RowKeyboardTarget({
  *
  * When `onRowClick` is `undefined` all three are no-ops/empty, so the component
  * can be toggled with zero conditional logic.
+ *
+ * With `getRowHref`, it also returns `onMouseOver` and `onFocus` handlers that start loading the
+ * code of the page a row opens when the pointer enters the row or its keyboard target gets focus.
  */
 export function useRowClick<DataType>(
   onRowClick: RowClickHandler<DataType> | undefined,
-  data: DataType[]
+  data: DataType[],
+  getRowHref?: RowHrefGetter<DataType>
 ) {
+  // Pointer moves within a row fire many events; prefetch once per row entered.
+  const lastPrefetchedRow = useRef<HTMLTableRowElement | null>(null);
+  const prefetchRow = useCallback(
+    (e: React.SyntheticEvent) => {
+      if (!getRowHref) {
+        return;
+      }
+      const row = findRowFromEvent(e.target);
+      if (!row || row.tr === lastPrefetchedRow.current) {
+        return;
+      }
+      lastPrefetchedRow.current = row.tr;
+      const resolved = resolveRowData(data, row.tr);
+      const href = resolved && getRowHref(resolved.item);
+      if (href) {
+        // A path can carry a query or hash; the router matches the pathname alone.
+        prefetchRoute(href.split(/[?#]/)[0]);
+      }
+    },
+    [getRowHref, data]
+  );
+
   const activate = useCallback(
     (e: React.MouseEvent) => {
       if (!onRowClick) {
@@ -218,6 +248,8 @@ export function useRowClick<DataType>(
     wrapColumns,
     onClick: onRowClick ? activate : undefined,
     onAuxClick: onRowClick ? onAuxClick : undefined,
+    onMouseOver: getRowHref ? prefetchRow : undefined,
+    onFocus: getRowHref ? prefetchRow : undefined,
     className: onRowClick ? '[&_tbody_tr]:cursor-pointer' : '',
   };
 }

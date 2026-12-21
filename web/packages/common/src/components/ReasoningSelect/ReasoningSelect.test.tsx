@@ -2,13 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ReasoningSelect } from '@nemo/common/src/components/ReasoningSelect/ReasoningSelect';
+import { reasoningChoices } from '@nemo/common/src/components/ReasoningSelect/utils';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 describe('ReasoningSelect', () => {
   it('reports the picked effort', async () => {
     const onChange = vi.fn();
-    render(<ReasoningSelect controls={{ effort_levels: ['low', 'high'] }} onChange={onChange} />);
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([{ effort_levels: ['low', 'high'] }])}
+        onChange={onChange}
+      />
+    );
 
     await userEvent.click(screen.getByRole('combobox', { name: /Reasoning/ }));
     await userEvent.click(await screen.findByRole('option', { name: 'high' }));
@@ -20,8 +26,26 @@ describe('ReasoningSelect', () => {
     const onChange = vi.fn();
     render(
       <ReasoningSelect
-        controls={{ thinking_toggle: 'enable_thinking' }}
+        choices={reasoningChoices([{ thinking_toggle: 'enable_thinking' }])}
         value={{ enabled: false }}
+        onChange={onChange}
+      />
+    );
+
+    await userEvent.click(screen.getByRole('combobox', { name: /Reasoning/ }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Model default' }));
+
+    expect(onChange).toHaveBeenCalledWith(undefined);
+  });
+
+  it('drops the budget when Model default is picked', async () => {
+    const onChange = vi.fn();
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([
+          { thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 8192 } },
+        ])}
+        value={{ enabled: true, max_tokens: 2048 }}
         onChange={onChange}
       />
     );
@@ -39,7 +63,9 @@ describe('ReasoningSelect', () => {
   });
 
   it('is left out when the model has nothing to choose', () => {
-    render(<ReasoningSelect controls={{ always_on: true }} onChange={vi.fn()} />);
+    render(
+      <ReasoningSelect choices={reasoningChoices([{ always_on: true }])} onChange={vi.fn()} />
+    );
 
     expect(screen.queryByRole('combobox', { name: /Reasoning/ })).not.toBeInTheDocument();
   });
@@ -56,13 +82,18 @@ describe('ReasoningSelect token cap', () => {
   const capInput = () => screen.getByRole('spinbutton', { name: 'Max Reasoning Tokens' });
 
   it('is left out for a model without a budget field', () => {
-    render(<ReasoningSelect controls={{ effort_levels: ['low'] }} onChange={vi.fn()} />);
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([{ effort_levels: ['low'] }])}
+        onChange={vi.fn()}
+      />
+    );
 
     expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
   });
 
   it('is the only control for a model that has a budget and nothing else', () => {
-    render(<ReasoningSelect controls={{ budget }} onChange={vi.fn()} />);
+    render(<ReasoningSelect choices={reasoningChoices([{ budget }])} onChange={vi.fn()} />);
 
     expect(capInput()).toBeEnabled();
     expect(screen.queryByRole('combobox', { name: /Reasoning/ })).not.toBeInTheDocument();
@@ -72,7 +103,7 @@ describe('ReasoningSelect token cap', () => {
     const onChange = vi.fn();
     render(
       <ReasoningSelect
-        controls={{ effort_levels: ['low'], budget }}
+        choices={reasoningChoices([{ effort_levels: ['low'], budget }])}
         value={{ effort: 'low' }}
         onChange={onChange}
       />
@@ -86,7 +117,11 @@ describe('ReasoningSelect token cap', () => {
   it('clamps the cap to the model bounds on blur', async () => {
     const onChange = vi.fn();
     render(
-      <ReasoningSelect controls={{ budget }} value={{ max_tokens: 20 }} onChange={onChange} />
+      <ReasoningSelect
+        choices={reasoningChoices([{ budget }])}
+        value={{ max_tokens: 20 }}
+        onChange={onChange}
+      />
     );
 
     await userEvent.click(capInput());
@@ -97,7 +132,13 @@ describe('ReasoningSelect token cap', () => {
 
   it('reports no setting when the cap is cleared and nothing else is set', async () => {
     const onChange = vi.fn();
-    render(<ReasoningSelect controls={{ budget }} value={{ max_tokens: 2 }} onChange={onChange} />);
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([{ budget }])}
+        value={{ max_tokens: 2 }}
+        onChange={onChange}
+      />
+    );
 
     await userEvent.clear(capInput());
 
@@ -108,7 +149,7 @@ describe('ReasoningSelect token cap', () => {
     const onChange = vi.fn();
     render(
       <ReasoningSelect
-        controls={{ thinking_toggle: 'enable_thinking', budget }}
+        choices={reasoningChoices([{ thinking_toggle: 'enable_thinking', budget }])}
         value={{ max_tokens: 2048 }}
         onChange={onChange}
       />
@@ -123,10 +164,22 @@ describe('ReasoningSelect token cap', () => {
     expect(onChange).toHaveBeenLastCalledWith({ enabled: false });
   });
 
+  it('shows a stored cap above the maximum at the maximum', () => {
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([{ budget }])}
+        value={{ max_tokens: 9000 }}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(capInput()).toHaveValue(8192);
+  });
+
   it('is hidden while reasoning is off', () => {
     render(
       <ReasoningSelect
-        controls={{ thinking_toggle: 'enable_thinking', budget }}
+        choices={reasoningChoices([{ thinking_toggle: 'enable_thinking', budget }])}
         value={{ enabled: false }}
         onChange={vi.fn()}
       />

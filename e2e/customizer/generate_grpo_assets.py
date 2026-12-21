@@ -87,8 +87,9 @@ def main() -> int:
     platform_dir = repo_root()
 
     with tempfile.TemporaryDirectory(prefix="nemo-rl-") as tmp:
-        rl_dir = args.rl_dir.resolve() if args.rl_dir else _clone_rl(platform_dir, Path(tmp) / "RL")
-        gym_root = rl_dir / GYM_SUBMODULE
+        build_root = Path(tmp) / "RL"
+        rl_dir = args.rl_dir.resolve() if args.rl_dir else _clone_rl(platform_dir, build_root)
+        gym_root = _prepare_image_gym(platform_dir, rl_dir, build_root)
         # The packagers pip-install into the interpreter that runs them, so they get their own
         # environment instead of the platform venv the tests run in. The conversion extra
         # supplies pip for the wheels build and verifiers for the hub dataset materialization.
@@ -146,6 +147,17 @@ def main() -> int:
 
     logger.info("Wrote the environment packages and datasets under %s", output_root)
     return 0
+
+
+def _prepare_image_gym(platform_dir: Path, rl_dir: Path, build_root: Path) -> Path:
+    """Package from the same verifiers_agent project and lock as Dockerfile.nhx-rl-base."""
+    gym_root = build_root / GYM_SUBMODULE
+    if rl_dir != build_root:
+        # --rl-dir is caller-owned. Patch a scratch copy, never their checkout.
+        shutil.copytree(rl_dir / GYM_SUBMODULE, gym_root, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"))
+    patch = platform_dir / "docker/rl/patches/nemo-rl-verifiers-pin.patch"
+    _run(["git", "apply", str(patch)], cwd=build_root)
+    return gym_root
 
 
 def _clone_rl(platform_dir: Path, dest: Path) -> Path:

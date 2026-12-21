@@ -91,7 +91,7 @@ def store_resources(client: Any) -> None:
 
 
 def build_agent_eval_spec(metric_bundle: Any) -> Any:
-    """Build a durable task evaluation with a runner target."""
+    """Replace the provider/model placeholder with a model available to the Codex adapter."""
     from nemo_evals.api.schemas import TaskInputs
     from nemo_evals.jobs.agent_spec import (
         AgentEvalInputSpec,
@@ -114,7 +114,8 @@ def build_agent_eval_spec(metric_bundle: Any) -> Any:
                 config={
                     "metadata": {"name": "geography-smoke"},
                     "harness": {"adapter_id": "nvidia.fabric.codex"},
-                }
+                },
+                model="<provider>/<model>",
             )
         ),
         max_concurrent_tasks=2,

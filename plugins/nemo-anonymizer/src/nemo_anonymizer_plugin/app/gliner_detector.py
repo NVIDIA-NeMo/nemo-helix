@@ -5,7 +5,7 @@
 
 The Anonymizer entity detector is GLiNER2 (``fastino/gliner2-privacy-filter-PII-multi``).
 Upstream ``anonymizer`` ships a lazy, dependency-isolated GLiNER2 runtime
-(``anonymizer.notebooks._runtime.create_anonymizer``) that downloads the pinned
+(``anonymizer.create_anonymizer`` with ``NativeGliner``) that downloads the pinned
 checkpoint with ``huggingface_hub.snapshot_download`` and serves it on a loopback
 OpenAI-compatible endpoint. We reuse that runtime unchanged and only control
 *where the weights come from*: a system-owned HuggingFace-backed Fileset, so the
@@ -27,6 +27,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from data_designer.config.models import ModelProvider as DDModelProvider
 from huggingface_hub import snapshot_download
 from huggingface_hub.file_download import repo_folder_name
 from nemo_anonymizer_plugin.app.errors import AnonymizerInternalError
@@ -52,6 +53,8 @@ _FILES_HF_ENDPOINT_SUFFIX = "/apis/files/v2/hf"
 #: weight-puller's ``service:models`` convention).
 _GLINER_HF_TOKEN = "service:anonymizer"
 
+_UNSERVED_DETECTOR_ENDPOINT = "http://127.0.0.1:9/v1"
+
 #: Serializes concurrent first-use cache prewarm + align (the preview path runs
 #: ``prewarm_gliner_cache`` off-thread, so two cold previews can race the align).
 _prewarm_lock = threading.Lock()
@@ -59,15 +62,14 @@ _prewarm_lock = threading.Lock()
 
 def gliner_model_id() -> str:
     """Upstream-pinned GLiNER2 repo id, read from the library so a bump moves the Fileset pin too."""
-    # Imported on use: anonymizer.notebooks loads its whole runtime (data_designer, nltk) on import.
-    from anonymizer.notebooks.local_inference.gliner2 import MODEL_ID
+    from anonymizer.engine.local_inference.gliner2 import MODEL_ID
 
     return MODEL_ID
 
 
 def gliner_model_revision() -> str:
     """Upstream-pinned GLiNER2 revision; see :func:`gliner_model_id`."""
-    from anonymizer.notebooks.local_inference.gliner2 import MODEL_REVISION
+    from anonymizer.engine.local_inference.gliner2 import MODEL_REVISION
 
     return MODEL_REVISION
 
@@ -418,8 +420,35 @@ def caller_supplied_entity_detector(selected_models: object | None) -> bool:
     return bool(detection) and bool(detection.get("entity_detector"))
 
 
+def with_unserved_gliner_detector(
+    *,
+    model_configs_yaml: str,
+    dd_providers: list[DDModelProvider] | None,
+    selected_models: object | None,
+) -> tuple[str, list[DDModelProvider] | None]:
+    # Adds the GLiNER detector alias that the library's alias check requires, pointed at an endpoint nothing serves:
+    # evaluate() never calls the detector.
+    if caller_supplied_entity_detector(selected_models):
+        return model_configs_yaml, dd_providers
+    # Upstream exposes this injection only inside create_anonymizer, which returns a client rather than the config.
+    from anonymizer.interface.factory import (
+        GlinerEndpoint,
+        _build_gliner_model_configuration,
+        _parse_gliner_model_inputs,
+    )
+
+    parsed, providers = _parse_gliner_model_inputs(model_configs=model_configs_yaml, model_providers=dd_providers)
+    configuration = _build_gliner_model_configuration(
+        parsed=parsed,
+        providers=providers,
+        endpoint=GlinerEndpoint(url=_UNSERVED_DETECTOR_ENDPOINT, model=gliner_model_id(), api_key_env=None),
+        extra_body=None,
+    )
+    return configuration.model_configs, configuration.model_providers
+
+
 def stop_gliner_runtime() -> None:
     """Stop the owned GLiNER2 runtime child process (safe to call repeatedly)."""
-    from anonymizer.notebooks._runtime import stop_local_runtime
+    from anonymizer.engine.local_inference.runtime import stop_local_runtime
 
     stop_local_runtime()

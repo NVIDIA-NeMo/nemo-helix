@@ -2216,11 +2216,11 @@ def test_job_config_still_rejects_a_malformed_agent_ref() -> None:
 @pytest.mark.asyncio
 async def test_to_spec_resolves_an_inline_agent_without_touching_the_entity_store() -> None:
     entity_client = AsyncMock()
+    config = _agent_config()
+    del config["config_format"]
 
     spec = await ExecuteAgentJob.to_spec(
-        ExecuteAgentJobConfig(
-            agent=AgentInline(config=_agent_config(), config_format="nemo-agents-spec-v1"), input="hello"
-        ),
+        ExecuteAgentJobConfig(agent=AgentInline(config=config), input="hello"),
         workspace="research",
         entity_client=entity_client,
         async_sdk=_sdk_with_files(),
@@ -2232,6 +2232,7 @@ async def test_to_spec_resolves_an_inline_agent_without_touching_the_entity_stor
     assert step_config.agent.name == "calc"
     assert step_config.agent.workspace == "research"
     assert step_config.agent.config_format == "nemo-agents-spec-v1"
+    assert step_config.agent.config["config_format"] == "nemo-agents-spec-v1"
     # Not an entity, so the job belongs to no agent's runs.
     assert step_config.agent_ref is None
     entity_client.get.assert_not_awaited()
@@ -2319,7 +2320,9 @@ def test_agent_inline_matches_the_agent_entity_shape() -> None:
 def test_inline_agent_rejects_a_non_fabric_config_format_at_request_time() -> None:
     """The narrowing lives on the job, not on the shared AgentInline model."""
     with pytest.raises(ValueError, match="only support 'nemo-agents-spec-v1'"):
-        ExecuteAgentJobConfig(agent=AgentInline(config={"workflow": {}}), input="hello")
+        ExecuteAgentJobConfig(
+            agent=AgentInline(config={"workflow": {}}, config_format="nat-workflow-v1"), input="hello"
+        )
 
 
 def test_inline_agent_rejects_an_empty_config() -> None:
@@ -2328,8 +2331,8 @@ def test_inline_agent_rejects_an_empty_config() -> None:
 
 
 def test_agent_entity_may_still_hold_a_nat_workflow_config() -> None:
-    """AgentInline stays permissive so the entity keeps its legacy default."""
-    entity = Agent(name="legacy", workspace="default", config={"workflow": {}})
+    """The execute job's restriction does not apply to stored NAT agents."""
+    entity = Agent(name="legacy", workspace="default", config={"workflow": {}}, config_format="nat-workflow-v1")
 
     assert entity.config_format == "nat-workflow-v1"
 

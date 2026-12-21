@@ -5,6 +5,7 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { IconError } from '@nemo/icons/icons';
 import { PageHeader, Stack, StatusMessage } from '@nvidia/foundations-react-core';
 import { NoSpanSelected } from '@studio/components/IntakeDetail/NoSpanSelected';
+import { SessionDeleteButton } from '@studio/components/IntakeDetail/SessionDeleteButton';
 import { TraceDetailLayout } from '@studio/components/IntakeDetail/TraceDetailLayout';
 import { TraceSpanTree } from '@studio/components/IntakeDetail/TraceDetailSpanTree';
 import {
@@ -37,6 +38,11 @@ import { useSearchParams } from 'react-router';
 export type SessionDetailRouteContext =
   | { readonly kind: 'intake' }
   | {
+      readonly kind: 'agent';
+      readonly parentBreadcrumbs: BreadcrumbsItemProps[];
+      readonly getSessionHref: (sessionId: string) => string;
+    }
+  | {
       readonly kind: 'evaluation';
       readonly parentBreadcrumbs: BreadcrumbsItemProps[];
       readonly getSessionHref: (sessionId: string) => string;
@@ -68,7 +74,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     [workspace]
   );
   const getSessionHref =
-    routeContext?.kind === 'evaluation' ? routeContext.getSessionHref : defaultGetSessionHref;
+    routeContext && routeContext.kind !== 'intake'
+      ? routeContext.getSessionHref
+      : defaultGetSessionHref;
 
   const {
     session,
@@ -94,10 +102,16 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const agentName = trajectories.find(({ trace }) => trace.agent_name)?.trace.agent_name;
   const baseBreadcrumbs = useMemo(
     () =>
-      routeContext?.kind === 'evaluation'
+      routeContext && routeContext.kind !== 'intake'
         ? routeContext.parentBreadcrumbs
         : agentName
-          ? [{ slotLabel: 'Trace runs', href: getIntakeTracesRoute(workspace, { agentName }) }]
+          ? [
+              {
+                slotLabel: 'Trace runs',
+                href: getIntakeTracesRoute(workspace, { agentName }),
+                preserveQuery: true,
+              },
+            ]
           : [{ slotLabel: 'Agents', href: getAgentsListRoute(workspace) }],
     [agentName, routeContext, workspace]
   );
@@ -162,10 +176,16 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
 
   if (sessionError?.response?.status === 404) {
     return (
-      <NotFound
-        subheader="Session Not Found"
-        message="The session does not exist or you do not have permission to view it."
-      />
+      <Stack padding="density-2xl" gap="density-lg">
+        <NotFound
+          subheader="Session Not Found"
+          message={
+            routeContext?.kind === 'agent'
+              ? 'No traces found for this session. Traces appear once the agent answers a message and its telemetry reaches Intake. The session may also have been deleted, or you may not have permission to view it.'
+              : 'The session does not exist or you do not have permission to view it.'
+          }
+        />
+      </Stack>
     );
   }
 
@@ -262,7 +282,19 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
         <PageHeader
           className="p-0"
           slotHeading={title}
-          slotActions={routeContext?.kind === 'evaluation' ? routeContext.headerActions : undefined}
+          slotActions={
+            <Stack direction="row" gap="density-sm">
+              {routeContext?.kind === 'evaluation' ? routeContext.headerActions : null}
+              {routeContext?.kind !== 'evaluation' && (
+                <SessionDeleteButton
+                  key={[workspace, sessionId].join('/')}
+                  workspace={workspace}
+                  sessionId={sessionId}
+                  agentName={agentName}
+                />
+              )}
+            </Stack>
+          }
         />
         {routeContext?.kind === 'evaluation' && routeContext.renderBody
           ? routeContext.renderBody({ trajectories, traceView })

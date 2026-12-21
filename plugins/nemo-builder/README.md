@@ -325,7 +325,7 @@ job, and each spec becomes one `ContainerImage` row.
 | `dockerfile` | Path relative to the context, or an absolute path to a file inside one of the spec's `mounts`. `..` is rejected. Defaults to `Dockerfile`. A copy takes none. |
 | `mounts` | Optional. Files the build's `RUN` instructions read that the context mustn't hold: see [Mounting files into a build](#mounting-files-into-a-build). A copy takes none. |
 | `platform` | Passed to kaniko. Defaults to `linux/amd64`. |
-| `labels` | Optional string map, passed as it is to the build service's client with `backend: remote`; the in-cluster build ignores it. `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
+| `labels` | Optional string map the requester sets. Builder doesn't read it, and passes it as it is to the build service's client with `backend: remote`, which may act on labels it knows; the in-cluster build ignores it. Builder defines one label: `role` is `main`, the default, or `helper`, for an image that isn't a workload's main container, such as a sidecar. |
 | `output.repository`, `output.tag` | Optional. Where the image is published, within your workspace's part of the registry. Tags containing `--` or starting with `sha256-` are reserved for system tags and signatures. |
 
 A misspelt field is a `422`, never silently ignored.
@@ -368,6 +368,9 @@ for the spec's `platform`, and records the reference and that manifest's digest 
 registry, even if the tag has moved since. The job pulls exactly that manifest and pushes it unchanged, so the published
 digest is the upstream one; the push step and `complete` both refuse any other. The copy is signed
 like a build. Copies skip the build step, so a set of nothing but copies runs no sandbox.
+With the [remote backend](#remote-backend), the build service builds a copy from a context holding
+only a `Dockerfile` that reads `FROM <registry>/<repository>@<manifest digest>`, so its published
+digest is the service's own, not the upstream one.
 
 Only registries in the deployment's `import_registries` can be copied from, and only public images.
 A copy from any other registry is a `409`. A reference that doesn't resolve, or names no image for
@@ -394,11 +397,29 @@ status is `queued` and the rows stay `pending`.
 | `201` | Rows created and job submitted, or the same request was submitted before and these are its rows and job. |
 | `400` | Two specs would publish the same `repository:tag`, or the workspace name can't be a repository path component. Or an image to copy doesn't resolve to a public image for its platform. |
 | `401` | Platform auth is on and the request names no one. |
-| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. |
-| `409` | An image to copy is on a registry the deployment doesn't allow. Or the deployment can't build: `registry` is unset, or the build's [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree. Or the push step's secrets don't exist in the workspace, or you can't read them. Or this `name` and `revision` were already submitted with a different request, or the job's name is held by a job this request didn't create; the request's rows are then failed. |
+| `403` | You may not submit builds in the workspace, or read Jobs' execution profiles, which every user can by default. Or you may, but may not create jobs there: the rows were already written, and fail five minutes on. Or you're a service that isn't acting for a person. Or the request's images were already submitted by someone else, and you may not read images in the workspace: a token with `builder:write` but not `builder:read`, say. |
+| `409` | The deployment can't take the request, or it conflicts with an earlier submit: see [the list below](#why-a-submit-gets-409). |
 | `422` | The body failed validation: for example a path outside the context or fileset, a set or spec name that doesn't fit, more than 100 specs, duplicate spec names, a `revision` below 1, a repository or tag that isn't valid or is reserved, or an unknown field such as `output.registry`. |
-| `502` | Another platform service refused the build. If Jobs refused the job, the rows were already written, and fail five minutes on. Or the registry of an image to copy couldn't be reached. |
+| `502` | Another platform service refused the build. If Jobs refused the job, the detail gives Jobs' reason, and the rows already written stay waiting, so the same request can be retried; left alone, they fail five minutes on. Or the registry of an image to copy couldn't be reached. |
 | `500` | Anything else. |
+
+#### Why a submit gets `409`
+
+- An image to copy is on a registry the deployment doesn't allow.
+- The deployment can't build: `registry` is unset, or the build's
+  [Jobs execution profiles](#jobs-execution-profiles) are missing, aren't on Kubernetes, or disagree.
+- The push step's secrets don't exist in the workspace, or you can't read them.
+- A fileset the build reads, as a context or a mount, doesn't exist, or you can't read it.
+- This `name` and `revision` were already submitted with a different request.
+- The job's name is held by a job this request didn't create: one recording another request's digest, or
+  created by someone other than whoever submitted its images, since its push step can complete only their rows.
+- A job would be created, but couldn't build an image the request already has: it already failed, or another
+  member submitted it, it's still waiting, and the job they created no longer exists. While that job exists,
+  or once their image is ready, their build is returned instead, as for any resubmit.
+- The request's images are still waiting to be published under a `registry` or `repository_prefix` the
+  deployment has since changed, and the job this request created no longer exists.
+
+In the last four cases, the waiting rows this submit wrote are failed.
 
 ### Read the results: `GET /container-images` and `GET /container-images/{name}`
 
@@ -526,14 +547,18 @@ sequenceDiagram
 
 1. **Submit.** The request is resolved into a job name and a row name per image, and each image is
    placed: registry, repository and system tag. Anything the deployment can't honor is refused
-   before anything is written, including a push step secret the caller can't read, and execution
+   before anything is written, including a push step secret or a fileset the caller can't read, and execution
    profiles the sandbox can't follow. Then one `pending` row per image is written, then the job.
    Each row records a digest of the request, so the same request submitted again returns the same
-   rows, and a different request under the same `name` and `revision` is refused.
+   rows and job, even another member's while their job exists, and a different request under the
+   same `name` and `revision` is refused. Once every image is `ready`, the same request returns them
+   and creates no job, even if theirs is gone; the response's `job` then names the job that built
+   them, which may no longer exist. Another member's images are returned only to a caller
+   who may also read images in the workspace, which submitting doesn't need.
 2. **`fetch`** clears what an earlier run left behind, then copies each fileset, or just its
    `context_path`, onto the work volume, for both contexts and mounts. It calls Files as `service:builder`, acting for the
-   submitter: a fileset in a workspace where the submitter has no role fails here, and so the whole
-   set does. It downloads each archive to the work volume and unpacks it, once, with Python's
+   submitter. Submit has already checked that the submitter may read each fileset; one that has
+   since become unreadable fails here, and so the whole set does. It downloads each archive to the work volume and unpacks it, once, with Python's
    `data` filter, which keeps every entry inside the archive's directory. It refuses an archive that
    unpacks to more than 4 GiB or 100,000 entries.
 3. **`build`** creates one sandbox per distinct context and set of mounts, one at a time,
@@ -792,8 +817,10 @@ builder:
     settings: {endpoint: https://builds.example.com}   # passed as-is to the client
 ```
 
-Submit returns `409` if `remote` or its profile is missing, or if a request uses a copy, `mounts`,
-an `output`, an unsupported platform, or a Dockerfile other than `Dockerfile` at the context root.
+Submit returns `409` if `remote` or its profile is missing, or if a request uses `mounts`, an
+`output`, an unsupported platform, a Dockerfile other than `Dockerfile` at the context root, or a
+copy from a registry outside `import_registries`. A copy is sent to the service as a context holding
+only `FROM <image>@<manifest digest>` (see [Copying a published image](#copying-a-published-image)).
 With `per_workspace: false`, every workspace's images share `remote.repository`, so anyone who can
 pull from it can pull them all.
 
@@ -810,8 +837,8 @@ def main() -> int:
 `RetryableError` for failures worth retrying and `PermanentError` for the rest. `upload_context`
 and `start` must be safe to repeat with the same `key`. The context arrives as a `.tar.gz` of plain
 files and directories with `Dockerfile` at the root. If the service takes its own timeout, pass it
-`timeout_seconds`. `labels` are the spec's: `role: helper` marks an image such as a sidecar.
-Ignore labels you don't know.
+`timeout_seconds`. `labels` are the spec's, set by the requester: `role: helper` marks an image
+such as a sidecar, and a client may act on other labels it knows. Ignore labels you don't know.
 
 **The GKE client.** `nhx-build remote-gke`, in the builder's own `nhx-builder-tasks` image, builds
 with Google Cloud Build and publishes to Artifact Registry. It uploads each context to
@@ -937,8 +964,7 @@ generic (the cause is in the step's log), and `Succeeded.attributes` is logged b
 - **A sandbox has an hour.** The images from one context build one after another in one sandbox.
   `build` stops watching it after an hour, and the kubelet ends it five minutes later; its
   unfinished images fail.
-- **`build` gives up on a dropped watch, and on a leftover sandbox.** If its watch on a sandbox
-  closes early, the sandbox's unfinished images fail. A retried `build` step fails while the
+- **`build` gives up on a leftover sandbox.** A retried `build` step fails while the
   previous attempt's sandbox still exists, and a sandbox whose `build` was killed is never deleted:
   it stays until someone deletes it.
 - **A failed build holds its space for hours.** Jobs deletes a build's directory on the work
@@ -948,8 +974,6 @@ generic (the cause is in the step's log), and `Succeeded.attributes` is logged b
   default, and a cancelled build's until Jobs' next retention pass, every 5 minutes by default.
   Size the work volume for a burst of failures as well as for the burst itself (see
   [Jobs execution profiles](#jobs-execution-profiles)).
-- **`fetch` reads each file of a fileset whole into memory.** A build context with very large files
-  can exhaust the step's memory. An archive is streamed to the work volume instead.
 - **An archive unpacks to at most 4 GiB and 100,000 entries.** A larger one fails the whole set,
   as an unreadable fileset does.
 

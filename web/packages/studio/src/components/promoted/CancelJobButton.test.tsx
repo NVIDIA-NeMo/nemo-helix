@@ -106,7 +106,7 @@ describe('CancelJobButton', () => {
     const modalSubmit = submitButtons[submitButtons.length - 1];
     await user.click(modalSubmit);
 
-    expect(await screen.findByRole('status')).toBeInTheDocument();
+    await waitFor(() => expect(modalSubmit).toHaveAttribute('aria-busy', 'true'));
   });
 
   const CANCEL_URL = `${PLATFORM_BASE_URL}/apis/jobs/v2/workspaces/:workspace/jobs/:name/cancel`;

@@ -4,7 +4,6 @@
 import datetime
 import logging
 import threading
-import time
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -14,7 +13,7 @@ import pytest
 from kubernetes import client as kubernetes_client
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
-from nhx.common.controller import Loop, TimedLoopWaiter, TrackLastExecutionTime
+from nhx.common.controller import Heartbeat, TrackLastExecutionTime
 from nhx.common.entities import EntityConflictError, EntityNotFoundError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
@@ -137,7 +136,8 @@ def test_job_reconciler_syncs_active_job(
             "page_size": RETENTION_PAGE_SIZE,
         },
     )
-    assert mock_jobs_client.list_steps.call_count == 3
+    # The tick's housekeeping also lists paused steps to retry lost resumes.
+    assert mock_jobs_client.list_steps.call_count == 4
 
     # Test backend should have received one sync call for our test job
     assert len(test_backend.mock.sync_calls) == 1
@@ -1038,53 +1038,79 @@ def test_step_listing_reports_progress_for_each_step_received(
     assert reconciler.emit_heartbeat.call_count == 3
 
 
-def test_reconciler_loop_stays_healthy_during_a_slow_retention_scan(
+class _CountingHeartbeat(Heartbeat):
+    """Counts reported progress, so a test can tell whether any was reported without reading the clock."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.beats = 0
+
+    def beat(self) -> None:
+        super().beat()
+        self.beats += 1
+
+
+def test_retention_scan_reports_loop_progress_between_pages(
     backend_registry: BackendRegistry,
     mock_nemo_client,
     mock_jobs_client,
     test_step_error: HelixJobStepWithContext,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """A multi-page retention scan yields between bounded pages and stays healthy."""
+    """A multi-page retention scan stays healthy and reports progress to the loop after every page.
+
+    ``Loop.is_healthy`` reads the time of the last heartbeat, so a scan that held the loop for all its
+    pages without reporting would turn unhealthy once the scan outlasts three loop intervals.
+    Counting heartbeats per page proves this without measuring a busy runner's wall clock.
+    """
     swept = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
     swept.status_details = {**(swept.status_details or {}), STORAGE_SWEPT_AT: "2026-01-01T00:00:00+00:00"}
-    scan_started, scan_finished = threading.Event(), threading.Event()
-    scan_seconds, step_seconds = 1.0, 0.05
+    total_pages = 20
+    pages_fetched: list[int] = []
+    beats_before_fetch: list[int] = []
+    unhealthy_at_fetch: list[int] = []
 
     def list_steps(**kwargs):
         query = kwargs["query_params"]
         if HelixJobStatus.PAUSED.value not in query.get("filter[status]", ""):
             return paginated_response([])
-        scan_started.set()
-        time.sleep(step_seconds)
+        # Fail fast: with an unbounded budget a scan that never finishes would otherwise spin.
+        assert len(pages_fetched) < total_pages, f"fetched past the last page: {pages_fetched + [query['page']]}"
+        pages_fetched.append(query["page"])
+        beats_before_fetch.append(heartbeat.beats)
+        if not tracker.is_healthy:
+            unhealthy_at_fetch.append(query["page"])
         response = paginated_response([swept])
-        response.page.return_value.metadata["total_pages"] = int(scan_seconds / step_seconds)
-        if query["page"] == int(scan_seconds / step_seconds):
-            scan_finished.set()
+        response.page.return_value.metadata["total_pages"] = total_pages
         return response
 
     mock_jobs_client.list_steps.side_effect = list_steps
+    # Keep the whole scan in one step(), which is what would hold the loop, even on a stalled runner.
+    monkeypatch.setattr("nhx.core.jobs.controllers.reconciler.RETENTION_BUDGET_SECONDS", float("inf"))
     reconciler, _ = _reconciler(backend_registry, mock_nemo_client)
-    stop_signal = threading.Event()
-    interval = 0.1  # the loop is unhealthy after 3 intervals without progress
-    loop = Loop(
-        TimedLoopWaiter(interval, stop_signal=stop_signal), TrackLastExecutionTime(reconciler), stop_signal=stop_signal
-    )
-    unhealthy: list[str | None] = []
-    loop.start()
-    try:
-        assert scan_started.wait(timeout=5)
-        deadline = time.monotonic() + 5
-        while not scan_finished.is_set():
-            assert time.monotonic() < deadline
-            if not loop.is_healthy:
-                unhealthy.append(loop.unhealthy_reason)
-            time.sleep(0.02)
-    finally:
-        stop_signal.set()
-        loop.join(timeout=5)
+    created: list[_CountingHeartbeat] = []
 
-    assert scan_seconds > 3 * interval
-    assert not unhealthy
+    def counting_heartbeat() -> _CountingHeartbeat:
+        created.append(_CountingHeartbeat())
+        return created[-1]
+
+    # The heartbeat the tracker creates is the one Loop.is_healthy reads.
+    with patch("nhx.common.controller.controller.Heartbeat", counting_heartbeat):
+        tracker = TrackLastExecutionTime(reconciler)
+    (heartbeat,) = created
+
+    tracker.step()
+
+    assert pages_fetched == list(range(1, total_pages + 1))
+    # Each page must be followed by a beat: before the next fetch, or before step() returns for the last.
+    beats_after_page = [*beats_before_fetch[1:], heartbeat.beats]
+    stalled = [
+        page
+        for page, before, after in zip(pages_fetched, beats_before_fetch, beats_after_page, strict=True)
+        if after <= before
+    ]
+    assert not stalled, f"no progress reported after retention pages {stalled}"
+    assert not unhealthy_at_fetch, f"reconciler reported itself unhealthy while fetching pages {unhealthy_at_fetch}"
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
@@ -1533,3 +1559,41 @@ def test_rerun_recovery_excludes_initial_attempts_before_pagination(backend_regi
             controller._recover_unstarted_reruns()
         assert store.get_by_id(HelixJobAttempt, rerun.id).status == HelixJobStatus.ERROR
         assert all(store.get_by_id(HelixJobAttempt, attempt.id).status == HelixJobStatus.CREATED for attempt in initial)
+
+
+@pytest.mark.parametrize(
+    ("status", "details", "conflict", "resumed"),
+    [
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, False, True),
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted"}, True, True),  # 409: the user moved on
+        (HelixJobStatus.PAUSED, {}, False, False),  # the user paused it
+        (HelixJobStatus.PAUSED, {"pause_reason": "preempted", "user_paused": True}, False, False),
+        (HelixJobStatus.PAUSING, {"pause_reason": "preempted"}, False, False),  # still saving its checkpoint
+    ],
+)
+def test_only_a_step_paused_by_a_preemption_is_resumed(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing, status, details, conflict, resumed
+):
+    if conflict:
+        response = httpx.Response(409, request=httpx.Request("POST", "http://test"))
+        mock_jobs_client.resume_job.side_effect = NemoHTTPError(response)
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+
+    reconciler._resume_if_preempted(test_step_pausing, SimpleNamespace(status=status, status_details=details))
+
+    assert mock_jobs_client.resume_job.called is resumed
+
+
+def test_housekeeping_resumes_preempted_steps_whose_resume_was_lost(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_pausing
+):
+    preempted = SimpleNamespace(
+        job="job-a", workspace="default", status=HelixJobStatus.PAUSED, status_details={"pause_reason": "preempted"}
+    )
+    by_user = SimpleNamespace(job="job-b", workspace="default", status=HelixJobStatus.PAUSED, status_details={})
+    reconciler = JobReconciler(backend_registry, mock_nemo_client)
+    reconciler._list_steps_with_status = lambda statuses, on_progress=None: [preempted, by_user]  # type: ignore[method-assign]
+
+    reconciler._resume_preempted_steps()
+
+    mock_jobs_client.resume_job.assert_called_once_with(name="job-a", workspace="default")

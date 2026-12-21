@@ -60,6 +60,31 @@ const renderTab = (
     />
   );
 
+describe('DeploymentsTab build error', () => {
+  it('shows why the build could not start and can be dismissed', async () => {
+    const onDismissBuildError = vi.fn();
+    renderRoute(
+      <DeploymentsTab
+        deployments={[]}
+        isDeploymentsLoading={false}
+        isDeploying={false}
+        onDeploy={vi.fn()}
+        onChat={vi.fn()}
+        onDelete={vi.fn()}
+        onViewLogs={vi.fn()}
+        canDeploy
+        workspace="default"
+        buildError="Could not start the image build: no index serves it"
+        onDismissBuildError={onDismissBuildError}
+      />
+    );
+
+    expect(screen.getByText(/no index serves it/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss banner' }));
+    expect(onDismissBuildError).toHaveBeenCalled();
+  });
+});
+
 describe('DeploymentsTab pending image build', () => {
   it('shows the build in place of the empty state', () => {
     renderTab([], undefined, { mode: 'docker', jobName: 'pkg-1', isStalled: false });

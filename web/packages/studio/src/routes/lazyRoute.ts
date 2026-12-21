@@ -24,8 +24,9 @@ export const PRELOAD_RETRY_MAX_MS = 5 * 60_000;
 
 /**
  * How long preloads skip a page after `failures` consecutive failed imports: 5 s, 10 s, 20 s, 40 s,
- * and so on up to 5 min. Hovering across the sidebar would otherwise refetch a missing file on
- * every pass. Rendering the page never waits: a click always tries the import.
+ * and so on up to 5 min. Hovering across the sidebar would otherwise request a missing file on
+ * every pass. Rendering the page never waits: a click always starts a new import, though the
+ * browser may answer it with the failure it remembers for that file (see `lazyRoute`).
  */
 export const preloadRetryDelay = (failures: number): number =>
   Math.min(PRELOAD_RETRY_BASE_MS * 2 ** (failures - 1), PRELOAD_RETRY_MAX_MS);
@@ -43,8 +44,11 @@ export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
 /**
  * A route's page, loaded on first render like `React.lazy`, plus `preload()`. The router's render
  * and every preload share one in-flight import, so a prefetch warms exactly the module the router
- * will render. A failed import is forgotten, so the router's first render of the page tries again,
- * and so does a preload once its backoff (`preloadRetryDelay`) has passed. A render that already joined the failed import can't retry:
+ * will render. A failed import is forgotten, so the router's first render of the page starts a new
+ * one, and so does a preload once its backoff (`preloadRetryDelay`) has passed. A new import is not
+ * always a new download: Chromium remembers a module file that failed to load for the life of the
+ * tab, so a file that was briefly unreachable can keep failing until the tab reloads. The route's
+ * error then asks the user to refresh. A render that already joined the failed import can't retry:
  * `React.lazy` keeps a rejected import for good, so the page shows the route's error on that visit
  * and on later ones, until a preload succeeds or the tab reloads.
  *
