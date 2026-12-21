@@ -98,9 +98,12 @@ class ModelsController(HeartbeatMixin, Controller):
         """Clean up controller resources.
 
         Closes the asyncio event loop. Should be called when the controller
-        is no longer needed (e.g., during shutdown).
+        is no longer needed (e.g., during shutdown). A loop still running a step
+        in another thread is left open; the control loop closes it once the step returns.
         """
-        if self._loop is not None and not self._loop.is_closed():
+        if self._loop.is_running():
+            logger.warning("Models controller step is still running; leaving its event loop open")
+        elif not self._loop.is_closed():
             try:
                 self._loop.run_until_complete(self._client.close())
             except Exception as e:
