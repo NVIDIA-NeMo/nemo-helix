@@ -5,7 +5,10 @@ import {
   INFERENCE_PARAMETER_FIELDS,
   type InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
-import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
+import {
+  capReasoningBudget,
+  type ReasoningSetting,
+} from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
   AnonymizerConfigInput,
@@ -25,7 +28,7 @@ import {
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
-  defaultMaxTokens,
+  roleMaxTokens,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
   ENTITY_MODE_AUTO,
@@ -60,7 +63,8 @@ export const roleModelSchema = z.object({
   provider: z.string().default(''),
   params: z.custom<Partial<InferenceParams>>().optional(),
   reasoning: z.custom<ReasoningSetting>().optional(),
-  maxOutputTokens: z.number().optional(),
+  maxTokensLimit: z.number().optional(),
+  reasoningBudgetMinimum: z.number().optional(),
 });
 
 export type RoleModel = z.infer<typeof roleModelSchema>;
@@ -260,7 +264,8 @@ const buildRoleParams = (
   role: string,
   overrides: Partial<InferenceParams> = {},
   reasoning: ReasoningSetting | undefined,
-  maxOutputTokens: number | undefined,
+  maxTokensLimit: number | undefined,
+  reasoningBudgetMinimum: number | undefined,
   includeDefaultTimeout = true
 ): Record<string, unknown> => {
   const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
@@ -272,14 +277,15 @@ const buildRoleParams = (
   }
 
   // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
-  const reasoningBody = reasoning ? { extra_body: { reasoning } } : {};
-  const maxTokens = overrides.max_tokens ?? defaultMaxTokens(maxOutputTokens);
+  const maxTokens = roleMaxTokens(overrides.max_tokens, maxTokensLimit);
+  const cappedReasoning = capReasoningBudget(reasoning, maxTokens, reasoningBudgetMinimum);
+  const reasoningBody = cappedReasoning ? { extra_body: { reasoning: cappedReasoning } } : {};
   return {
     ...defaultTimeout,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
     ...overrides,
-    max_tokens: Math.min(maxTokens, maxOutputTokens ?? maxTokens),
+    max_tokens: maxTokens,
     ...reasoningBody,
   };
 };
@@ -295,7 +301,8 @@ export const buildRoleModelConfig = (
     role,
     roleModel?.params,
     roleModel?.reasoning,
-    roleModel?.maxOutputTokens,
+    roleModel?.maxTokensLimit,
+    roleModel?.reasoningBudgetMinimum,
     includeDefaultTimeout
   ) as ModelConfig['inference_parameters'],
 });

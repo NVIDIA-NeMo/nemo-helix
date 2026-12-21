@@ -7,12 +7,23 @@ import {
 } from '@nemo/common/src/api/models/modelPages';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import type { ResourceRef } from '@nemo/common/src/types';
-import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
+import type {
+  Adapter,
+  ModelEntity,
+  ModelMetadata,
+  ModelProvider,
+} from '@nemo/sdk/generated/platform/schema';
 import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
 import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
 import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 
 const DEFAULT_WORKSPACE = 'default';
+
+/** The model's output limit, or else the ceiling kept within its context window. */
+export const modelMaxTokensLimit = (
+  metadata: ModelMetadata | null | undefined,
+  ceiling: number
+): number => metadata?.max_output_tokens ?? Math.min(metadata?.context_length ?? ceiling, ceiling);
 
 /**
  * Groups a flat list of models into {@link ModelWorkspaceGroup}s keyed by

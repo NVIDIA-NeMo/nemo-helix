@@ -117,20 +117,13 @@ describe('VirtualModelDetailRoute', () => {
     expect(screen.getAllByText('missing-vm').length).toBeGreaterThan(0);
   });
 
-  it('renders the chat tab without requesting the virtual model', async () => {
+  it('renders the chat tab before the virtual model loads', async () => {
     const user = userEvent.setup();
-    let detailRequests = 0;
-    server.use(
-      http.get(VM_DETAIL_URL, () => {
-        detailRequests += 1;
-        return HttpResponse.json(sampleVm);
-      })
-    );
+    server.use(http.get(VM_DETAIL_URL, () => delay('infinite')));
     renderDetailAt('/workspaces/default/virtual-models/my-vm/chat');
 
     expect(await screen.findByRole('textbox', { name: 'Task prompt' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Message my-vm')).toBeInTheDocument();
-    expect(detailRequests).toBe(0);
 
     await user.click(screen.getByRole('button', { name: 'Model parameters' }));
     expect(await screen.findByRole('spinbutton', { name: 'Max Tokens value' })).toHaveValue(4096);

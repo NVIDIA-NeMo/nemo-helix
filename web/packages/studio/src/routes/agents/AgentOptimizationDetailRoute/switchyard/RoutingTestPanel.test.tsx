@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { server } from '@studio/mocks/node';
 import { RoutingTestPanel } from '@studio/routes/agents/AgentOptimizationDetailRoute/switchyard/RoutingTestPanel';
 import { fireEvent, render, screen } from '@studio/tests/util/render';
+import { http, HttpResponse } from 'msw';
 
 const modelChatSpy = vi.fn();
 
@@ -52,5 +55,36 @@ describe('RoutingTestPanel — inference params', () => {
         promptData: { inference_params: { temperature: 1.2, max_tokens: 1024 } },
       })
     );
+  });
+});
+
+describe('RoutingTestPanel — reasoning', () => {
+  beforeEach(() => modelChatSpy.mockClear());
+
+  it('offers only the reasoning efforts both routed models accept', async () => {
+    const efforts: Record<string, string[]> = {
+      frontier: ['low', 'medium', 'high'],
+      nano: ['low', 'high'],
+    };
+    server.use(
+      http.get(
+        `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/default/models/:name`,
+        ({ params }) =>
+          HttpResponse.json({
+            workspace: 'default',
+            name: params.name,
+            metadata: { reasoning: { effort_levels: efforts[params.name as string] } },
+          })
+      )
+    );
+    render(<RoutingTestPanel workspace="default" route={route} />);
+    const trigger = screen.getByTestId('params-dropdown-trigger');
+    fireEvent.pointerDown(trigger, { button: 0 });
+    fireEvent.click(trigger);
+
+    fireEvent.click(await screen.findByRole('combobox', { name: /Reasoning/ }));
+
+    expect(await screen.findByRole('option', { name: 'high' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'medium' })).not.toBeInTheDocument();
   });
 });
