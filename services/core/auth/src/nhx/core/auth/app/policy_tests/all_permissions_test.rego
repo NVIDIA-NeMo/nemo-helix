@@ -210,3 +210,68 @@ test_allow_missing_permissions if {
 
     result.allowed == false
 }
+
+
+test_route_and_query_combine_permissions_from_separate_groups if {
+    principals := {
+        "readers": {"workspaces": {"test-ns": ["Viewer"]}},
+        "updaters": {"workspaces": {"test-ns": ["Updater"]}},
+    }
+    roles := object.union(mock_multi_permission_data.roles, {"Updater": {"permissions": ["models.update"]}})
+    identity := {"principal_id": "alice", "principal_groups": ["readers", "updaters"]}
+    request := object.union(identity, {
+        "method": "PATCH",
+        "path": "/apis/models/v2/workspaces/test-ns/models/123",
+    })
+    query := object.union(identity, {
+        "workspace": "test-ns",
+        "actor_permissions": ["models.read", "models.update"],
+    })
+    data.authz.allow.allowed with input as request
+        with data.authz.endpoints as mock_multi_permission_data.endpoints
+        with data.authz.workspaces as mock_multi_permission_data.workspaces
+        with data.authz.principals as principals
+        with data.authz.roles as roles
+    data.authz.has_permissions.allowed with input as query
+        with data.authz.principals as principals
+        with data.authz.roles as roles
+}
+
+test_delegated_query_combines_subject_groups_but_keeps_actor_grants_separate if {
+    principals := {
+        "worker": {"workspaces": {"test-ns": ["Updater"]}},
+        "readers": {"workspaces": {"test-ns": ["Viewer"]}},
+        "updaters": {"workspaces": {"test-ns": ["Updater"]}},
+    }
+    roles := object.union(mock_multi_permission_data.roles, {"Updater": {"permissions": ["models.update"]}})
+    query := {
+        "principal_id": "worker",
+        "on_behalf_of_principal_id": "alice",
+        "principal_groups": ["readers", "updaters"],
+        "workspace": "test-ns",
+        "actor_permissions": ["models.update"],
+        "subject_permissions": ["models.read", "models.update"],
+    }
+    data.authz.has_permissions.allowed with input as query
+        with data.authz.principals as principals
+        with data.authz.roles as roles
+    not data.authz.has_permissions.allowed with input as object.union(query, {"principal_groups": ["readers"]})
+        with data.authz.principals as principals
+        with data.authz.roles as roles
+}
+
+
+test_restricted_actor_does_not_combine_its_application_role_with_group_grants if {
+    principals := {"readers": {"workspaces": {"test-ns": ["Viewer"]}}}
+    roles := object.union(mock_multi_permission_data.roles, {"Updater": {"permissions": ["models.update"]}})
+    query := {
+        "principal_id": "service:model-metadata",
+        "principal_groups": ["readers"],
+        "workspace": "test-ns",
+        "actor_permissions": ["models.read", "models.update"],
+    }
+    not data.authz.has_permissions.allowed with input as query
+        with data.authz.restricted_service_roles as {"service:model-metadata": "Updater"}
+        with data.authz.principals as principals
+        with data.authz.roles as roles
+}
