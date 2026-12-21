@@ -52,14 +52,35 @@ print(llm("Hello, world!"))
   - Document QA
   - Codebase comprehension
 - Function calling
+- ~~Image input~~ (text only)
+
+### Deployment steps
+
+1. Download the weights.
+2. Register the model with the Inference Gateway.
+3. Send a test prompt.
+
+### Release checklist
+
+- [x] Publish weights
+- [x] Publish model card
+- [ ] Publish quantized variants
 
 ### Recommended hyperparameters
 
 | Parameter | Default | Range |
-| --- | --- | --- |
+| :--- | :---: | ---: |
 | Temperature | 0.7 | 0.0 – 1.5 |
 | Top-p | 0.9 | 0.0 – 1.0 |
 | Max tokens | 512 | 1 – 8192 |
+
+#### Sampling notes
+
+##### Temperature
+
+###### Top-p
+
+Lower temperature gives more deterministic output.[^1]
 
 ## Notes
 
@@ -69,12 +90,24 @@ print(llm("Hello, world!"))
 > [!TIP]
 > For best latency, deploy with vLLM and enable continuous batching.
 
+> [!IMPORTANT]
+> Use the chat template that ships with the tokenizer.
+
 > [!WARNING]
 > The base model is not safety-tuned. Pair it with a guardrails layer in production.
 
+> [!CAUTION]
+> Fine-tuning on unfiltered data can remove refusal behavior.
+
+> "Open models move the whole field forward."
+> — Model card authors
+
 ---
 
-See the [model card](https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct) for benchmarks.
+See the [model card](https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct) for benchmarks,
+or jump back to [Quickstart](#quickstart).
+
+[^1]: Measured on the MT-Bench prompt set.
 `;
 
 /** A representative README exercising headings, prose, code, lists, tables, callouts, and links. */
@@ -199,6 +232,18 @@ export const Tables: Story = {
 | llama-3.1-8b-instruct | 8B | 128k | General dialogue |
 | nemotron-nano-llama-3.1-8b | 8B | 4k | Compact, instruction-tuned |
 | phi-4 | 14B | 16k | Strong reasoning, small footprint |
+`,
+  },
+};
+
+/** GFM column alignment: default, left (`:---`), center (`:---:`), and right (`---:`). */
+export const TableColumnAlignment: Story = {
+  args: {
+    content: `| Default | Left | Center | Right |
+| --- | :--- | :---: | ---: |
+| llama-3.1-8b-instruct | General dialogue | 128k | 8B |
+| nemotron-nano | Compact | 4k | 8B |
+| phi-4 | Reasoning | 16k | 14B |
 `,
   },
 };

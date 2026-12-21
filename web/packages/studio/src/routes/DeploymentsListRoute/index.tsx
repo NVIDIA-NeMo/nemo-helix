@@ -86,7 +86,6 @@ export const DeploymentsListRoute: FC = () => {
   useBreadcrumbs({
     items: [
       {
-        href: getWorkspaceDeploymentsRoute(workspace),
         slotLabel: 'Deployments',
       },
     ],

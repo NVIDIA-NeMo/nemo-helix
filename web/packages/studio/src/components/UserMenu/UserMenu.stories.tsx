@@ -32,6 +32,9 @@ export const SignedIn: Story = {};
 /** Telemetry builds add Report a Trace above the account actions. */
 export const WithReportTrace: Story = { args: { onReportTrace: () => {} } };
 
+/** Builds that know their version show it as a footer. */
+export const WithVersion: Story = { args: { versionLabel: 'v1.2.3' } };
+
 /** The collapsed trigger as it appears in the nav bar. */
 export const Closed: Story = { args: { defaultOpen: false } };
 

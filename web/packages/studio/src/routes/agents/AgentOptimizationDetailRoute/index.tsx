@@ -193,7 +193,7 @@ export const AgentOptimizationDetailRoute: FC = () => {
               <Text kind="title/md">{jobName}</Text>
               <StatusBadge status={job.status} />
               {!isTerminal && (
-                <Spinner size="small" aria-label={isQueued ? 'Study queued' : 'Study running'} />
+                <Spinner kind="ring" aria-label={isQueued ? 'Study queued' : 'Study running'} />
               )}
               <Flex align="center" gap="2" wrap="wrap">
                 {job.updated_at && isTerminal && (

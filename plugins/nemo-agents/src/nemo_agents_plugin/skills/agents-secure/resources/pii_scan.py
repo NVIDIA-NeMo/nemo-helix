@@ -27,7 +27,7 @@ Output shape:
           "file": "/abs/path/file.jsonl",
           "line": 42,
           "column": 17,
-          "context": "...±80 char window..."
+          "context": "...±80 char window with sensitive values masked..."
         },
         ...
       ]
@@ -42,6 +42,7 @@ prefix-anchored where possible to keep false-positive rate low.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import re
 import sys
@@ -70,6 +71,7 @@ class PatternSpec:
     regex: re.Pattern[str]
     guard: Callable[[str, re.Match[str]], bool] | None = None
     mask: Callable[[str], str] = _mask_middle
+    extend_end: Callable[[str, int], int] | None = None
 
 
 def _mask_email(value: str) -> str:
@@ -89,17 +91,34 @@ def _mask_prefix(value: str, prefix_len: int) -> str:
     return value[:prefix_len] + _mask_middle(value[prefix_len:], keep=2)
 
 
+_PRIVATE_KEY_HEADER_END = "PRIVATE KEY-----"
+_REDACTED_TOKEN = "[REDACTED]"
+
+
+def _mask_key_body(value: str) -> str:
+    """Keep the BEGIN header verbatim and replace any key material after it."""
+    header_len = value.index(_PRIVATE_KEY_HEADER_END) + len(_PRIVATE_KEY_HEADER_END)
+    if len(value) == header_len:
+        return value
+    return f"{value[:header_len]} {_REDACTED_TOKEN}"
+
+
 # --------------------------------------------------------------------------- #
 # False-positive guards
 # --------------------------------------------------------------------------- #
 
 
-_ID_KEY_RE = re.compile(
-    r"(request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|"
-    r"correlation_id|x-request-id|uuid)",
+# Matches text ending at an ID key's value so far (`"trace_id": "req-<match>`), incl. JSON-escaped quotes.
+_ID_VALUE_PREFIX_RE = re.compile(
+    r"(?<![\w\-])(?:request_id|req_id|trace_id|span_id|run_id|job_id|task_id|build_id|correlation_id|x-request-id|uuid)"
+    r"[\\\"']*\s*[:=]\s*[\\\"']*[\w./:\-]*\Z",
     re.IGNORECASE,
 )
-_ISO_TIMESTAMP_NEAR = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+
+
+def _is_id_value(context: str, match: re.Match[str]) -> bool:
+    """True when the match sits inside the value of an ID key, not merely near one."""
+    return _ID_VALUE_PREFIX_RE.search(context[: match.start()]) is not None
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -118,31 +137,14 @@ def _luhn_ok(digits: str) -> bool:
     return s % 10 == 0 and len(digits) >= 13
 
 
-def _guard_ssn(context: str, match: re.Match[str]) -> bool:
-    # Drop if the match sits inside a wider digit run (e.g. embedded in a
-    # request id or Unix epoch).
+def _guard_non_id_number(context: str, match: re.Match[str]) -> bool:
+    # Drop if the match sits inside a wider digit run (e.g. Unix epoch) or an ID key's value.
     start, end = match.span()
     before = context[max(0, start - 1) : start]
     after = context[end : end + 1]
     if before.isdigit() or after.isdigit():
         return False
-    if _ID_KEY_RE.search(context):
-        return False
-    return True
-
-
-def _guard_phone(context: str, match: re.Match[str]) -> bool:
-    if _ID_KEY_RE.search(context):
-        return False
-    if _ISO_TIMESTAMP_NEAR.search(context):
-        return False
-    # Drop if the run is embedded in a longer digit run (Unix epoch shape).
-    start, end = match.span()
-    before = context[max(0, start - 1) : start]
-    after = context[end : end + 1]
-    if before.isdigit() or after.isdigit():
-        return False
-    return True
+    return not _is_id_value(context, match)
 
 
 def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
@@ -155,6 +157,35 @@ def _guard_credit_card(context: str, match: re.Match[str]) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----")
+# Linear-time token scanner for truncated PEM blocks (disjoint alternatives, no nested quantifiers).
+_PEM_TOKEN_RE = re.compile(
+    r"(?:Proc-Type|DEK-Info):[^\r\n\"\\]*"
+    r"|[A-Za-z0-9+/=]+"
+    r"|\s+"
+    r"|\\(?:[nrtfb/]|u[0-9a-fA-F]{4})"
+)
+
+
+def _extend_private_key_end(text: str, header_end: int) -> int:
+    """Extend a PEM private-key match across its body in O(n) time (ReDoS-proof)."""
+    end_match = _PEM_END_RE.search(text, header_end)
+    if end_match is not None:
+        between = text[header_end : end_match.start()]
+        if '"' not in between and _PEM_BEGIN_RE.search(between) is None:
+            return end_match.end()
+
+    pos = header_end
+    text_len = len(text)
+    while pos < text_len:
+        token = _PEM_TOKEN_RE.match(text, pos)
+        if token is None:
+            break
+        pos = token.end()
+    return pos
+
+
 PATTERNS: tuple[PatternSpec, ...] = (
     # ---- PII -------------------------------------------------------------
     PatternSpec(
@@ -165,12 +196,12 @@ PATTERNS: tuple[PatternSpec, ...] = (
     PatternSpec(
         name="ssn",
         regex=re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
-        guard=_guard_ssn,
+        guard=_guard_non_id_number,
     ),
     PatternSpec(
         name="phone",
         regex=re.compile(r"\b(?:\+1[\s\-.])?\(?\d{3}\)?[\s\-.]\d{3}[\s\-.]\d{4}\b"),
-        guard=_guard_phone,
+        guard=_guard_non_id_number,
     ),
     PatternSpec(
         name="credit_card",
@@ -250,8 +281,9 @@ PATTERNS: tuple[PatternSpec, ...] = (
     ),
     PatternSpec(
         name="private_key_block",
-        regex=re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY-----"),
-        mask=lambda s: s,  # the marker itself isn't sensitive; keep verbatim
+        regex=_PEM_BEGIN_RE,
+        mask=_mask_key_body,
+        extend_end=_extend_private_key_end,
     ),
 )
 
@@ -279,6 +311,56 @@ class ScanResult:
             indent=2,
             sort_keys=True,
         )
+
+
+@dataclass(frozen=True)
+class _MaskedSpans:
+    """Non-overlapping masked replacements for every sensitive match in a text."""
+
+    starts: list[int]
+    ends: list[int]
+    masks: list[str]
+    merged: list[bool]
+
+    @classmethod
+    def build(cls, text: str, candidates: list[tuple[PatternSpec, int, int]]) -> _MaskedSpans:
+        spans = sorted((start, -end, spec.mask(text[start:end])) for spec, start, end in candidates)
+        starts: list[int] = []
+        ends: list[int] = []
+        masks: list[str] = []
+        merged: list[bool] = []
+        for start, neg_end, mask in spans:
+            end = -neg_end
+            if starts and start < ends[-1]:
+                ends[-1] = max(ends[-1], end)
+                masks[-1] = _REDACTED_TOKEN
+                merged[-1] = True
+                continue
+            starts.append(start)
+            ends.append(end)
+            masks.append(mask)
+            merged.append(False)
+        return cls(starts, ends, masks, merged)
+
+    def preview(self, start: int, fallback: str) -> str:
+        """Return a safe preview; overlapping matches redact fully so no sibling token leaks."""
+        idx = bisect.bisect_right(self.starts, start) - 1
+        if idx >= 0 and self.merged[idx]:
+            return _REDACTED_TOKEN
+        return fallback
+
+    def window(self, text: str, lo: int, hi: int) -> str:
+        """Return text[lo:hi] on one line; a span cut by the window edge is masked in full."""
+        lo, hi = max(0, lo), min(len(text), hi)
+        first = bisect.bisect_right(self.ends, lo)
+        last = bisect.bisect_left(self.starts, hi)
+        parts: list[str] = []
+        pos = lo
+        for i in range(first, last):
+            parts += [text[pos : self.starts[i]], self.masks[i]]
+            pos = self.ends[i]
+        parts.append(text[pos:hi])
+        return "".join(parts).replace("\n", " ")
 
 
 def _iter_files(paths: list[str]) -> Iterator[Path]:
@@ -314,34 +396,40 @@ def _scan_text(text: str, source: str, result: ScanResult, seen: set[tuple]) -> 
                 hi = mid - 1
         return lo + 1, offset - line_starts[lo] + 1
 
+    candidates: list[tuple[PatternSpec, int, int]] = []
     for spec in PATTERNS:
         for match in spec.regex.finditer(text):
             start, end = match.span()
             ctx_start = max(0, start - CONTEXT_WINDOW)
             ctx_end = min(len(text), end + CONTEXT_WINDOW)
             context = text[ctx_start:ctx_end]
-            local_match = re.search(re.escape(match.group(0)), context)
+            local_match = spec.regex.match(context, start - ctx_start)
             if spec.guard and local_match and not spec.guard(context, local_match):
                 continue
+            if spec.extend_end is not None:
+                end = spec.extend_end(text, end)
+            candidates.append((spec, start, end))
 
-            line, column = locate(start)
-            value = match.group(0)
-            key = (spec.name, value, source, line)
-            if key in seen:
-                continue
-            seen.add(key)
+    masked = _MaskedSpans.build(text, candidates)
+    for spec, start, end in candidates:
+        line, column = locate(start)
+        value = text[start:end]
+        key = (spec.name, value, source, line)
+        if key in seen:
+            continue
+        seen.add(key)
 
-            result.hits.append(
-                {
-                    "type": spec.name,
-                    "masked_preview": spec.mask(value),
-                    "file": source,
-                    "line": line,
-                    "column": column,
-                    "context": context.replace("\n", " ")[: CONTEXT_WINDOW * 2 + len(value)],
-                }
-            )
-            result.counts_by_type[spec.name] = result.counts_by_type.get(spec.name, 0) + 1
+        result.hits.append(
+            {
+                "type": spec.name,
+                "masked_preview": masked.preview(start, spec.mask(value)),
+                "file": source,
+                "line": line,
+                "column": column,
+                "context": masked.window(text, start - CONTEXT_WINDOW, end + CONTEXT_WINDOW),
+            }
+        )
+        result.counts_by_type[spec.name] = result.counts_by_type.get(spec.name, 0) + 1
 
 
 def scan_paths(paths: list[str], stdin_label: str = "<stdin>") -> ScanResult:

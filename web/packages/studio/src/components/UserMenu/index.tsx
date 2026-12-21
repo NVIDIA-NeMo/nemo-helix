@@ -27,6 +27,8 @@ export interface UserMenuProps {
   onSignOut: () => void | Promise<void>;
   /** Adds a "Report a Trace" item when provided. */
   onReportTrace?: () => void;
+  /** Helix version or build commit, shown as a footer when provided. */
+  versionLabel?: string;
   defaultOpen?: boolean;
 }
 
@@ -35,6 +37,7 @@ export const UserMenu: FC<UserMenuProps> = ({
   profile,
   onSignOut,
   onReportTrace,
+  versionLabel,
   defaultOpen = false,
 }) => (
   <DropdownRoot defaultOpen={defaultOpen}>
@@ -67,6 +70,16 @@ export const UserMenu: FC<UserMenuProps> = ({
           </DropdownItem>
         </>
       )}
+      {versionLabel ? (
+        <>
+          {profile || onReportTrace ? <Divider /> : null}
+          <DropdownHeading>
+            <Text kind="mono/sm" className="text-center w-full text-secondary">
+              {versionLabel}
+            </Text>
+          </DropdownHeading>
+        </>
+      ) : null}
     </DropdownContent>
   </DropdownRoot>
 );

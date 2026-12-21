@@ -5,7 +5,7 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { getSortParamWithWhitelist } from '@nemo/common/src/utils/query';
 import type { Trace, TraceFilter, TraceSortField } from '@nemo/sdk/generated/platform/schema';
@@ -49,7 +49,9 @@ export const IntakeTracesTable: FC<IntakeTracesTableProps> = ({
   agentName,
 }) => {
   const [defaultStartedAtFilter] = useState(makeDefaultStartedAtFilter);
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: Trace) =>
+    getIntakeSessionTraceRoute(requestWorkspace, row.session_id, row.id)
+  );
   const routeWorkspace = useWorkspaceFromPathIfExists();
   const workspace = workspaceProp ?? routeWorkspace;
   const hasWorkspace = Boolean(workspace);
@@ -110,9 +112,7 @@ export const IntakeTracesTable: FC<IntakeTracesTableProps> = ({
       makeColumns={agentName ? makePinnedTraceColumns : makeTraceColumns}
       slotEndPortalTargetId={slotEndPortalTargetId}
       toolbarSlotEnd={<IntakeColumnsMenu />}
-      onRowClick={(trace, _index, event) =>
-        openRow(event, getIntakeSessionTraceRoute(requestWorkspace, trace.session_id, trace.id))
-      }
+      {...rowLinks}
       attributes={{
         DataViewRoot: {
           data: tracesResponse?.data ?? [],

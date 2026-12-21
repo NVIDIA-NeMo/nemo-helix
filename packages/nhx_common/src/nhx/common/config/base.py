@@ -645,6 +645,12 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         description="Master switch for authorization. If False, all requests are allowed.",
     )
 
+    direct_bearer_ingress: bool = Field(
+        default=False,
+        description="Use the platform API monolith as the bearer ingress. Reject unsigned identity headers "
+        "and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process.",
+    )
+
     policy_decision_point_base_url: str = Field(
         default="http://localhost:8080",
         description="Base URL for the Policy Decision Point (auth service or external OPA).",
@@ -706,6 +712,19 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
         default_factory=AccessKeyConfig,
         description="Scoped Access Key configuration.",
     )
+
+    @model_validator(mode="after")
+    def validate_direct_bearer_ingress(self) -> Self:
+        if self.direct_bearer_ingress:
+            if not self.enabled or self.allow_unsigned_jwt or not self.oidc.enabled or self.oidc.workload is None:
+                raise ValueError(
+                    "auth.direct_bearer_ingress requires enabled auth, signed tokens and OIDC workload exchange"
+                )
+            if self.oidc.brokered_login_enabled and not self.token_signing.private_key_file:
+                raise ValueError(
+                    "auth.direct_bearer_ingress with web sessions requires auth.token_signing.private_key_file"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_workload_token_signing_config(self) -> Self:

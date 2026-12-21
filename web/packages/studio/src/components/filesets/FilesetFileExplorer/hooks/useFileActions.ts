@@ -19,6 +19,9 @@ export interface SortOrder {
   order: 'asc' | 'desc';
 }
 
+/** Order used when no column is sorted: the tree's natural, name-ascending order. */
+const DEFAULT_SORT_ORDER: SortOrder = { sortBy: 'name', order: 'asc' };
+
 export interface UseFileActionsOptions {
   /** Raw files list from API (for search across all files) */
   filesList: FilesetFileOutput[] | undefined;
@@ -29,8 +32,9 @@ export interface UseFileActionsOptions {
 }
 
 export interface UseFileActionsResult {
-  sortOrder: SortOrder;
-  sortFiles: (sortBy: 'name' | 'size') => void;
+  /** The sorted column and direction, or `null` when the user has cleared sorting. */
+  sortOrder: SortOrder | null;
+  setSortOrder: (sortOrder: SortOrder | null) => void;
   searchQuery: string;
   handleSearchQueryChange: (value: string, onClearSelection: () => void) => void;
   rowContents: FileSystemNode[];
@@ -49,7 +53,7 @@ export interface UseFileActionsResult {
 
 /**
  * Manages file table actions: sorting, searching, and row content computation
- * - Sort by name or size with asc/desc order
+ * - Sort by name or size with asc/desc order; clearing the sort falls back to name ascending
  * - Search filtering across all files
  * - Includes pending uploads in row contents
  */
@@ -62,19 +66,8 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
     pendingFileOid = '------PENDING------',
   } = options;
 
-  const [sortOrder, setSortOrder] = useState<SortOrder>({
-    sortBy: 'name',
-    order: 'asc',
-  });
-
-  const sortFiles = useCallback(
-    (sortBy: 'name' | 'size') =>
-      setSortOrder((q) => ({
-        sortBy: sortBy,
-        order: q.sortBy !== sortBy ? 'desc' : q.order === 'desc' ? 'asc' : 'desc',
-      })),
-    []
-  );
+  const [sortOrder, setSortOrder] = useState<SortOrder | null>(DEFAULT_SORT_ORDER);
+  const appliedSortOrder = sortOrder ?? DEFAULT_SORT_ORDER;
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -195,12 +188,12 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
       }
 
       const sorted = [...baseRows].sort((a, b) => {
-        if (sortOrder.sortBy === 'name') {
-          return sortOrder.order === 'asc'
+        if (appliedSortOrder.sortBy === 'name') {
+          return appliedSortOrder.order === 'asc'
             ? a.path.localeCompare(b.path)
             : b.path.localeCompare(a.path);
         }
-        return sortOrder.order === 'asc' ? a.size - b.size : b.size - a.size;
+        return appliedSortOrder.order === 'asc' ? a.size - b.size : b.size - a.size;
       });
 
       return {
@@ -223,7 +216,7 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
     }
 
     const fileTree = mapFileListToFileTree(fileEntries);
-    const flattened = flattenFileTree(fileTree, expandedFolders, sortOrder);
+    const flattened = flattenFileTree(fileTree, expandedFolders, appliedSortOrder);
 
     return {
       rowContents: flattened.map((t) => t.node),
@@ -232,7 +225,7 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
   }, [
     filesList,
     searchQuery,
-    sortOrder,
+    appliedSortOrder,
     isFilesFetching,
     isUploading,
     pendingUploads,
@@ -242,7 +235,7 @@ export function useFileActions(options: UseFileActionsOptions): UseFileActionsRe
 
   return {
     sortOrder,
-    sortFiles,
+    setSortOrder,
     searchQuery,
     handleSearchQueryChange,
     rowContents,

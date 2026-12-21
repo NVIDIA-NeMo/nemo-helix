@@ -61,6 +61,7 @@ def test_retention_yields_for_cancellation_and_resumes_before_interval(
     with (
         patch.object(reconciler, "_recover_unstarted_reruns"),
         patch.object(reconciler, "_cleanup_pending_jobs"),
+        patch.object(reconciler, "_resume_preempted_steps"),
         patch.object(reconciler._delegation_cleanup, "sweep"),
     ):
         reconciler.step()

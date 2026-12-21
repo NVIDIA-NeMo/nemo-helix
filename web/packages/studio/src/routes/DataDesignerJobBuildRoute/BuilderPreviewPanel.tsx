@@ -117,13 +117,7 @@ export const BuilderPreviewPanel: FC<BuilderPreviewPanelProps> = memo(function B
           ) : (
             <Flex align="center" gap="density-sm" className="h-10">
               <Text kind="label/bold/md">Preview Rows</Text>
-              {isPreviewing ? (
-                <Spinner
-                  size="small"
-                  aria-label="Generating preview rows"
-                  className="[&>div:first-child]:h-4!"
-                />
-              ) : null}
+              {isPreviewing ? <Spinner kind="ring" aria-label="Generating preview rows" /> : null}
             </Flex>
           )}
           <Button

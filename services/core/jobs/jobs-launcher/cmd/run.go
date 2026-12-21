@@ -413,7 +413,7 @@ func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *
 	go func() {
 		for sig := range signals {
 			logger.Printf("Received signal: %s, forwarding to subprocess...\n", sig)
-			syscall.Kill(-cmd.Process.Pid, sig.(syscall.Signal)) // nolint:errcheck
+			syscall.Kill(signalTarget(cmd.Process.Pid, sig.(syscall.Signal), os.Getenv("NHX_SIGTERM_MODE")), sig.(syscall.Signal)) // nolint:errcheck
 		}
 	}()
 

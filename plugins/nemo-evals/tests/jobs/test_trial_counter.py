@@ -166,11 +166,18 @@ async def test_rollouts_unfinished_when_collection_stops_count_as_cancelled() ->
     reports = Reports()
     counter = GymTrialCounter(reports, reward_key="reward")
     await counter.planned(3)
-    await counter.finished([_rollout(0, 0, reward=1.0)])
+    await counter.finished(
+        [
+            _rollout(0, 0, reward=1.0),
+            _rollout(0, 1, _ng_failure_class="cancelled", _ng_omitted_rollout=True, _ng_dispatch_drained=True),
+        ]
+    )
+    assert (await reports.last())["phases"] == {"succeeded": 1, "pending": 2}
 
     await counter.stopped()
 
     assert (await reports.last())["phases"] == {"succeeded": 1, "cancelled": 2}
+    assert (await reports.last())["errors"] == {}
 
 
 @pytest.mark.parametrize("reward", [True, "1.0", float("nan"), None])
@@ -281,3 +288,27 @@ async def test_a_gym_record_without_a_task_index_is_not_counted_as_the_final_eva
     await counter.finished([{"reward": 1.0}, {NG_TASK_INDEX: True, "reward": 1.0}, _rollout(0, 0, reward=1.0)])
 
     assert (await reports.last())["phases"] == {"succeeded": 1}
+
+
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_execute_only_progress_selects_only_verified_scores(scoring):
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="score", scoring=scoring)
+    answer = {
+        "response": {"output": "Paris"},
+        "execute_only": True,
+        "score": 0.8,
+        "reward_components": {"correctness": 0.6},
+    }
+    await counter.finished(
+        [
+            _rollout(0, 0, **answer),
+            _rollout(1, 0, reward=0.0, **answer),
+            _rollout(2, 0, _ng_failure_class="environment_protocol_violation", _ng_failure_type="InvalidRolloutResult"),
+        ]
+    )
+    report = await reports.last()
+    assert report["phases"] == {"succeeded": 2, "errored": 1}
+    assert report["errors"] == {"environment_protocol_violation": 1}
+    assert report["rewarded"] == (1 if scoring == "gym" else 0)
+    assert report["reward"] == (0.8 if scoring == "gym" else None)

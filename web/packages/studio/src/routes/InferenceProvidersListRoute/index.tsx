@@ -46,7 +46,6 @@ export const InferenceProvidersListRoute: FC = () => {
   useBreadcrumbs({
     items: [
       {
-        href: getWorkspaceInferenceProvidersRoute(workspace),
         slotLabel: 'Inference Providers',
       },
     ],

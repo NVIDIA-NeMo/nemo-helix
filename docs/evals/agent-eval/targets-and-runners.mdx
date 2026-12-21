@@ -133,9 +133,9 @@ The SDK ships three runners you'll usually reach for first:
 ### `GymAgentTaskRunner`
 
 Runs an existing [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) environment against your tasks and
-adapts its rollouts into trials, scoring each rollout's reward. `GymRuntimeConfig` requires `agent`,
-`agent_config`, and `resources_server`; `discover_gym_tasks` builds the tasks from a Gym jsonl
-dataset.
+adapts its rollouts into trials, scoring each rollout's reward. `GymRuntimeConfig` requires `agent`
+and `agent_config`. Self-scoring agents can omit `resources_server`. Use `discover_gym_tasks` to
+build tasks from a Gym JSONL dataset.
 
 Gym is **not** a dependency of this SDK — it imports Ray at module load, which nemo-helix excludes
 by constraint. Install it into its own environment and put its `bin` on `PATH`.
@@ -154,12 +154,7 @@ what the setting is *about*:
   sandboxed host routes rollouts to). On the target, the agent is one field, `source`, holding the
   `component`, its `config`, and that `instance`.
 
-```python
-evaluator.submit(tasks=..., target=runner, placement=GymPlacement(environment=...))
-```
-
-The overloads accept a `GymPlacement` only with a `GymAgentTaskRunner`, so a placement cannot be
-paired with a runner that has no use for it.
+Pass `placement=GymPlacement(environment=...)` to `evaluator.submit` only with a `GymAgentTaskRunner`.
 
 Full setup, configuration reference, and caveats:
 [Evaluate a NeMo Gym Environment](/documentation/evaluate-models/agent-eval/gym-runner).

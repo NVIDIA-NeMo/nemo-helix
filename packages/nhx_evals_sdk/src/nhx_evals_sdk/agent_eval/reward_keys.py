@@ -38,6 +38,10 @@ REWARD_ENTRY_REJECTIONS_KEY = "reward_entry_rejections"
 #: resources-server returns beside its scalar ``reward`` (Gym's ``BaseMultiRewardVerifyResponse``), as
 #: ``{name: finite float}``.
 GYM_REWARD_COMPONENTS_KEY = "reward_components"
+# Set only on the failure selected for scoring after resolving retries.
+GYM_COUNT_AS_ZERO_KEY = "gym_count_as_zero"
+# A terminal skip stays in the trial history but has no measurable attempt for pass@k.
+GYM_OMITTED_KEY = "_ng_omitted"
 
 # ``<output>.pass@<k>`` is how the SDK names pass@k aggregates of a metric output; a reward name
 # carrying that suffix would collide with them in the summary.

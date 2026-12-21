@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
 import { IconError } from '@nemo/icons/icons';
 import { Button, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
@@ -30,7 +29,6 @@ export const AgentsListRoute: FC = () => {
   const agentsInstalled = usePluginInstalled('agents');
   const workspace = useWorkspaceFromPath();
   const [searchParams, setSearchParams] = useSearchParams();
-  const openRow = useRowNavigation();
   const [createDeploymentAgent, setCreateDeploymentAgent] = useState<string | null>(null);
   const [newAgentTab, setNewAgentTab] = useState<NewAgentTab | null>(null);
   const [cloneSource, setCloneSource] = useState<AgentTableRow | null>(null);
@@ -69,8 +67,7 @@ export const AgentsListRoute: FC = () => {
     },
   ]);
 
-  const handleOpenDetails = (agent: AgentTableRow, event?: React.MouseEvent) =>
-    openRow(event, getAgentDetailRoute(workspace, agent.name));
+  const agentHref = (agent: AgentTableRow) => getAgentDetailRoute(workspace, agent.name);
 
   if (!pluginsLoaded && !pluginsError) {
     return null;
@@ -104,7 +101,7 @@ export const AgentsListRoute: FC = () => {
           }
         />
         <AgentsTable
-          onAgentRowClick={handleOpenDetails}
+          getAgentRowHref={agentHref}
           onCreateDeployment={(agentName) => setCreateDeploymentAgent(agentName)}
           onCloneAgent={setCloneSource}
         />

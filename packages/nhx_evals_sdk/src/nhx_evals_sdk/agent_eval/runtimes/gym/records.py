@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,11 @@ NG_FAILURE_CLASS = "_ng_failure_class"
 FABRIC_RESULT_KEY = "fabric_result"
 #: Fields excluded from a row's content hash (runtime-injected, not task-defining).
 RUNTIME_KEYS = frozenset({NG_TASK_INDEX, NG_ROLLOUT_INDEX})
+
+
+def is_undispatched(record: Mapping[str, Any]) -> bool:
+    """Gym writes this sidecar evidence when the dispatch budget expires before a row starts."""
+    return record.get("_ng_omitted_rollout") is True and record.get("_ng_dispatch_drained") is True
 
 
 #: Lines of subprocess output retained in memory for inclusion in a failure message.

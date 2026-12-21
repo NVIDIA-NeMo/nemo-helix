@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Literal
 
 from nhx_evals_sdk.agent_eval.reward_keys import (
+    GYM_COUNT_AS_ZERO_KEY,
     GYM_REWARD_COMPONENTS_KEY,
     REWARD_DETAILS_KEY,
     HarborRewardValueRejection,
@@ -44,7 +45,8 @@ class GymRewardMetric(MetricBase):
     The Gym analogue of :class:`HarborRewardMetric`: reads the per-trial ``reward`` off the
     candidate metadata (populated by ``GymAgentTaskRunner``); a trial with no reward is left
     **unscored** (``None`` → ``nan``), excluded from the mean and surfaced as ``nan_count`` rather
-    than counted as a spurious ``0.0``. Gym owns the scoring — this metric only surfaces it.
+    than counted as a spurious ``0.0``. Gym's explicit count_as_zero policy contributes a
+    metric zero while keeping the failed trial's parsed reward absent.
 
     A multi-reward resources-server also returns per-objective ``reward_components``. Each one named in
     ``reward_components`` is emitted as an optional score of its own, omitted on a trial that did not
@@ -88,6 +90,8 @@ class GymRewardMetric(MetricBase):
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         reward = input.candidate.metadata.get("reward")
+        if reward is None and input.candidate.metadata.get(GYM_COUNT_AS_ZERO_KEY) is True:
+            reward = 0.0
         value = float(reward) if reward is not None else float("nan")
         outputs = [MetricOutput(name=self.output_name, value=value)]
         components = input.candidate.metadata.get(GYM_REWARD_COMPONENTS_KEY)
