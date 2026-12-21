@@ -98,7 +98,7 @@ def test_stream_response_shows_agent_steps(monkeypatch: pytest.MonkeyPatch) -> N
             "nemo_step": {
                 "id": "t2",
                 "kind": "tool",
-                "name": "[/x]",
+                "name": "[/x] 50:100:0",
                 "status": "failed",
                 "result": "secret",
                 "error_type": "HTTPStatusError",
@@ -115,7 +115,7 @@ def test_stream_response_shows_agent_steps(monkeypatch: pytest.MonkeyPatch) -> N
     assert "✓ Model nemotron · 900ms" in output
     assert "✓ task · 1m 5s" in output
     assert "… researcher › Model nemotron is thinking" in output
-    assert "✗ researcher › [/x] · HTTPStatusError, HTTP 404" in output
+    assert "✗ researcher › [/x] 50:100:0 · HTTPStatusError, HTTP 404" in output
     assert "secret" not in output
     assert "Found it." in output
 
@@ -146,7 +146,21 @@ def test_stream_response_keeps_reasoning_content_for_thinking(monkeypatch: pytes
     assert _stream_response(_binary_response(body)) == ("Answer.", "Weighing options.\n\ntag")
 
 
+def test_stream_response_reads_reasoning_field_for_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
+    _recording_console(monkeypatch)
+    body = _sse({"reasoning": "Weighing."}, {"content": "Answer."})
+
+    assert _stream_response(_binary_response(body)) == ("Answer.", "Weighing.")
+
+
+def test_process_user_message_keeps_thinking_when_answer_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    _recording_console(monkeypatch)
+    body = _sse({"reasoning_content": "Only thoughts."})
+
+    assert chat_tui._process_user_message("hi", lambda _: _binary_response(body)) == ("", "Only thoughts.")
+
+
 def test_thinking_preview_renders_markup_literally() -> None:
     console = Console(record=True, width=100)
-    console.print(chat_tui._format_thinking_preview("compare [/x] next"))
-    assert "compare [/x] next" in console.export_text()
+    console.print(chat_tui._format_thinking_preview("compare [/x] ratio 7:100:3"))
+    assert "compare [/x] ratio 7:100:3" in console.export_text()
