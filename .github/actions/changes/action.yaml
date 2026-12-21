@@ -350,7 +350,6 @@ runs:
           gym-host-docker:
             - 'docker/gym-host/**'
             - 'docker/locks/nhx-gym-host/**'
-            - 'docker/rl/scripts/build-gym-wheel.sh'
             - 'packages/nhx_build_tools/**'
             - 'packages/sandboxed_gym/**'
           helm:

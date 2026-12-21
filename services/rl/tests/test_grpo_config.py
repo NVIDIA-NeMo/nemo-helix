@@ -104,7 +104,7 @@ def _make_grpo_step(
             sandbox_environment_path="/job/environment",
             sandbox_dataset_path="/job/dataset",
             sandboxed=True,
-            gym_runtime_image="nvcr.io/nvidia/nhx-gym-host-rl:test",
+            gym_runtime_image="nvcr.io/nvidia/nhx-gym-host:test",
         ),
         training=TrainingStepConfig.TrainingConfig(
             training_type=TrainingType.GRPO,
@@ -205,7 +205,8 @@ def test_compile_grpo_config_sandboxed_paths(
 
     sandbox = nemo_gym["sandbox"]
     # OpenSandbox runs no image CMD, so the image's launcher is named as the start command.
-    assert sandbox["entrypoint"] == ["/opt/gym-host-venv/bin/sandboxed-gym-host"]
+    # No launcher: the host provider starts the Gym host runtime directly.
+    assert "entrypoint" not in sandbox
     assert sandbox["environment_pvc_claim"] == "nhx-job-storage"
     assert sandbox["workspace_pvc_claim"] == "nhx-job-storage"
     assert sandbox["dataset_pvc_claim"] == "nhx-job-storage"
@@ -241,7 +242,7 @@ def test_compile_grpo_config_image_environment(
     assert "environment_path" not in nemo_gym
     assert nemo_gym["environment_offline"] is not allow_internet
     assert nemo_gym["sandbox"]["image"] == image
-    assert nemo_gym["sandbox"]["entrypoint"] == ["/opt/gym-host-venv/bin/sandboxed-gym-host"]
+    assert "entrypoint" not in nemo_gym["sandbox"]
     assert nemo_gym["sandbox"]["environment_sub_path"] == "jobs/default/job-123/environment"
     assert (job_ctx.storage_path / "environment").is_dir()
 

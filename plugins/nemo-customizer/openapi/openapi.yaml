@@ -5978,11 +5978,10 @@ components:
         image:
           title: Image
           description: Image pinned by digest (registry/repo@sha256:<64 hex>), built
-            FROM the nhx-gym-host-rl image of this release with the environment's
-            servers under /opt/nemo-rl/3rdparty/Gym-workspace/Gym and their venvs
-            prefetched. The platform operator approves it in platformConfig.rl.gym_environment_images.
-            Set this or container_image; for a container_image, submit sets it to
-            the image the builder recorded.
+            FROM the nhx-gym-host image of this release with the environment's servers
+            under /opt/gym-environment and their venvs prefetched. The platform operator
+            approves it in platformConfig.rl.gym_environment_images. Set this or container_image;
+            for a container_image, submit sets it to the image the builder recorded.
           examples:
           - nvcr.io/my-org/math-env@sha256:0000000000000000000000000000000000000000000000000000000000000000
           type: string
@@ -6003,9 +6002,9 @@ components:
           type: array
           minItems: 1
           title: Config Paths
-          description: Gym config YAMLs to load, relative to the image's Gym tree
-            (/opt/nemo-rl/3rdparty/Gym-workspace/Gym). Include the policy model server's
-            config, such as responses_api_models/vllm_model/configs/vllm_model_for_training.yaml.
+          description: Gym config YAMLs to load, relative to /opt/gym-environment
+            or to Gym's built-ins. Include the policy model server's config, such
+            as responses_api_models/vllm_model/configs/vllm_model_for_training.yaml.
           examples:
           - - responses_api_models/vllm_model/configs/vllm_model_for_training.yaml
             - resources_servers/math_with_judge/configs/math_with_judge.yaml

@@ -584,7 +584,7 @@ def test_grpo_training_step_config_sandboxed(sandbox_capable: None) -> None:
     assert sc.gym.sandbox_environment_path == "/job/environment"
     # FileSet environments run on the platform's own Gym host image.
     assert sc.gym.gym_runtime_image is not None
-    assert "/nhx-gym-host-rl:" in sc.gym.gym_runtime_image
+    assert "/nhx-gym-host:" in sc.gym.gym_runtime_image
     assert sc.gym.config_paths is None
     assert sc.training.grpo is not None
     assert sc.training.grpo.num_generations_per_prompt == 8

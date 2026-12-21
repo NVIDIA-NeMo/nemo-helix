@@ -78,9 +78,8 @@ class RlConfig(create_service_config_class("rl")):  # type: ignore[misc]  # ty: 
         default=None,
         description=(
             "Image the Gym sandbox runs for sandboxed GRPO jobs with an environment FileSet "
-            "(registry/name:tag). Defaults to nhx-gym-host-rl, the Gym host built with the "
-            "NeMo-Gym the training image runs. The sandbox starts with that image's launcher, "
-            "/opt/gym-host-venv/bin/sandboxed-gym-host, so build a replacement FROM it."
+            "(registry/name:tag). Defaults to nhx-gym-host, the Gym host evaluations run too, "
+            "with the NeMo-Gym commit the training image runs. Build a replacement FROM it."
         ),
     )
 

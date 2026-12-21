@@ -345,8 +345,8 @@ def test_rl_dpo_smoke(
 # deepscaler-math adapter package, with each policy that should train. Sandbox internet is
 # platform-wide, and turning it on stops forcing the wheels formats offline, so the formats that
 # install from an index run in a second phase with it on.
-# The image environment runs nhx-gym-host-rl itself, pinned by digest, with Gym's built-in
-# math_with_judge. That image prebuilds only the policy model server's venv, so the environment's
+# The image environment runs nhx-gym-host itself, pinned by digest, with Gym's built-in
+# math_with_judge. That image prebuilds the policy model server's venv but not math_with_judge's, so the environment's
 # servers install on first use, in the internet phase. The digest is the run's own build, so CI
 # passes it in and adds it to the platform's gym_environment_images.
 GRPO_ENVIRONMENT_IMAGE = os.environ.get("E2E_GRPO_ENVIRONMENT_IMAGE")
@@ -460,7 +460,7 @@ def test_rl_grpo_internet_formats_smoke(
     environment_image = None
     if env_format == "image":
         if not GRPO_ENVIRONMENT_IMAGE:
-            pytest.skip("E2E_GRPO_ENVIRONMENT_IMAGE (nhx-gym-host-rl@sha256:..., approved on the platform) is unset")
+            pytest.skip("E2E_GRPO_ENVIRONMENT_IMAGE (nhx-gym-host@sha256:..., approved on the platform) is unset")
         cell, environment = "im", None
         environment_image = {"image": GRPO_ENVIRONMENT_IMAGE, "config_paths": GRPO_IMAGE_CONFIG_PATHS}
     else:

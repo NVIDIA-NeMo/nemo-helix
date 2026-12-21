@@ -865,8 +865,11 @@ def trains_lora_adapter(training: TrainingMethod) -> bool:
     return isinstance(training, GRPOTraining) and training.finetuning_type == "lora"
 
 
-GYM_IMAGE_TREE = "/opt/nemo-rl/3rdparty/Gym-workspace/Gym"
-"""Where the Gym tree sits in nhx-gym-host-rl and the environment images built from it."""
+GYM_IMAGE_ENVIRONMENT_ROOT = "/opt/gym-environment"
+"""Where an environment image built FROM nhx-gym-host puts its servers, as ``<kind>/<name>/``.
+
+nhx-gym-host lists it in NEMO_GYM_EXTRA_ROOTS, so Gym finds those servers and their configs before its built-ins.
+"""
 
 ENVIRONMENT_DESCRIPTION = "Environment fileset reference. A GRPO job sets this or environment_image, not both."
 
@@ -878,8 +881,9 @@ class GymEnvironmentImage(RlSchema):
         default=None,
         pattern=PINNED_IMAGE_REF_PATTERN,
         description=(
-            "Image pinned by digest (registry/repo@sha256:<64 hex>), built FROM the nhx-gym-host-rl image of "
-            f"this release with the environment's servers under {GYM_IMAGE_TREE} and their venvs prefetched. "
+            "Image pinned by digest (registry/repo@sha256:<64 hex>), built FROM the nhx-gym-host image of "
+            f"this release with the environment's servers under {GYM_IMAGE_ENVIRONMENT_ROOT} and their venvs "
+            "prefetched. "
             "The platform operator approves it in platformConfig.rl.gym_environment_images. Set this or "
             "container_image; for a container_image, submit sets it to the image the builder recorded."
         ),
@@ -898,7 +902,7 @@ class GymEnvironmentImage(RlSchema):
     config_paths: list[str] = Field(
         min_length=1,
         description=(
-            f"Gym config YAMLs to load, relative to the image's Gym tree ({GYM_IMAGE_TREE}). Include the "
+            f"Gym config YAMLs to load, relative to {GYM_IMAGE_ENVIRONMENT_ROOT} or to Gym's built-ins. Include the "
             "policy model server's config, such as "
             "responses_api_models/vllm_model/configs/vllm_model_for_training.yaml."
         ),

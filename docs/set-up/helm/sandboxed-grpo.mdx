@@ -148,7 +148,7 @@ Turning internet on does not open a public address range, and it does not open t
 
 ## Environment images
 
-The Gym sandbox runs the release's `nhx-gym-host-rl` image. A job may instead name an environment image in `environment_image`, which then runs as the sandbox in its place, so approve each one explicitly. List the approved images, pinned by digest, in `platformConfig.rl.gym_environment_images`:
+The Gym sandbox runs the release's `nhx-gym-host` image, the one evaluations run. A job may instead name an environment image in `environment_image`, which then runs as the sandbox in its place, so approve each one explicitly. List the approved images, pinned by digest, in `platformConfig.rl.gym_environment_images`:
 
 ```yaml
 platformConfig:

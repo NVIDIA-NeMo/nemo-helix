@@ -2,31 +2,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Sandboxed Gym host runtime. Two images share this file. Both carry the same Gym commit, named
-# twice: by docker/locks/nhx-gym-host and by the Gym submodule of NEMO_RL_REF; keep them in step.
-# They differ in how Gym is installed and in the dependency versions around it:
-#
-# - nhx-gym-host (GYM_FLAVOR=locked, target runtime): Gym from git with the host lock's versions,
-#   for Evaluator agent-evaluation jobs.
-# - nhx-gym-host-rl (GYM_FLAVOR=rl, target runtime-rl): Gym from the `nemo-rl` build context at
-#   NEMO_RL_REF, for GRPO jobs. Its versions follow NeMo-RL's uv.lock, so the host matches the
-#   training side and the environment packages built against it.
+# Sandboxed Gym host runtime for Evaluator agent-evaluation jobs and GRPO training: one Gym, one image, so
+# an environment runs alike in training and in evaluation. The Gym commit is named twice, by
+# docker/locks/nhx-gym-host and by the Gym submodule of NEMO_RL_REF; keep them in step.
 #
 ARG NHX_PYTHON_BASE=nhx-python-base
 ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
-ARG GYM_FLAVOR=locked
 
-FROM ${NHX_PYTHON_BASE} AS host-venv-common
-
-# Copy local sources used by the host venv, including build-system requirements.
-COPY packages/nhx_build_tools /app/packages/nhx_build_tools
-
-# Copy the complete package inputs at the path used by the lock's local source.
-COPY packages/sandboxed_gym/pyproject.toml /app/packages/sandboxed_gym/pyproject.toml
-COPY packages/sandboxed_gym/README.md /app/packages/sandboxed_gym/README.md
-COPY packages/sandboxed_gym/src /app/packages/sandboxed_gym/src
-
-FROM host-venv-common AS host-venv-locked
+FROM ${NHX_PYTHON_BASE} AS builder
 
 # Copy the host's standalone dependency manifest and lockfile.
 COPY docker/locks/nhx-gym-host /app/docker/locks/nhx-gym-host
@@ -46,6 +29,14 @@ subprocess.run(
     check=True,
 )
 PY
+
+# Copy local sources used by the standalone lock, including build-system requirements.
+COPY packages/nhx_build_tools /app/packages/nhx_build_tools
+
+# Copy the complete package inputs at the path used by the lock's local source.
+COPY packages/sandboxed_gym/pyproject.toml /app/packages/sandboxed_gym/pyproject.toml
+COPY packages/sandboxed_gym/README.md /app/packages/sandboxed_gym/README.md
+COPY packages/sandboxed_gym/src /app/packages/sandboxed_gym/src
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     UV_CACHE_DIR=/root/.cache/uv \
@@ -70,61 +61,6 @@ if Version(version("cryptography")) < Version("50.0.0"):
     raise SystemExit("Gym host requires cryptography >= 50.0.0")
 PY
 
-FROM host-venv-common AS host-venv-rl
-
-# runtime-base copies the locked flavor's Gym origin. This flavor installs Gym from the NeMo-RL
-# tree instead, so it ships the directory empty.
-RUN mkdir /opt/gym.git
-
-# NeMo-RL's pyproject requires this exact uv, so the lock export below runs with it.
-COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv-nemo-rl
-
-# The Gym tree the host stages its writable checkout from (gym_host.sh), at the path the
-# training image uses, installed editable as the training image's SandboxedGymActor venv does.
-COPY --from=nemo-rl 3rdparty/Gym-workspace/Gym /opt/nemo-rl/3rdparty/Gym-workspace/Gym
-
-# nemo-gym==<this fork> is published nowhere, and Gym pins that version when it installs a server
-# that sits outside its checkout, so ship a local wheel for UV_FIND_LINKS. See build-gym-wheel.sh.
-# The constraints are NeMo-RL's lock for the nemo_gym extra: the host gets the training image's
-# nemo-gym, ray and openai, which wheels-v1 packages are built against.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=bind,from=nemo-rl,target=/tmp/nemo-rl,readonly \
-    --mount=type=bind,source=docker/rl/scripts/build-gym-wheel.sh,target=/tmp/build-gym-wheel.sh,readonly \
-    <<'EOF' bash -eu
-set -o pipefail
-export UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy
-apt-get update
-apt-get install -y --no-install-recommends unzip
-rm -rf /var/lib/apt/lists/*
-mkdir -p /tmp/gym-build
-cp -a /opt/nemo-rl/3rdparty/Gym-workspace/Gym /tmp/gym-build/Gym
-bash /tmp/build-gym-wheel.sh /tmp/gym-build/Gym /opt/gym-wheels
-rm -rf /tmp/gym-build
-
-uv-nemo-rl export --project /tmp/nemo-rl --frozen --extra nemo_gym --format requirements.txt \
-    --no-emit-project --no-hashes --no-annotate --no-header \
-    --no-emit-package nemo-gym --no-emit-package nemo-sandboxed-gym \
-    | grep -Ev '^[[:space:]]*(-e |\.|/|file:|#|$)' > /opt/gym-host-rl-constraints.txt
-grep -q '^ray==' /opt/gym-host-rl-constraints.txt
-grep -q '^openai==' /opt/gym-host-rl-constraints.txt
-
-# sandboxed_gym builds with nhx-build-tools, which no index carries.
-uv build --no-config --wheel --out-dir /tmp/build-wheels /app/packages/nhx_build_tools
-uv venv --python /usr/local/bin/python3 /opt/gym-host-venv
-uv pip install --no-config --python /opt/gym-host-venv/bin/python \
-    --constraints /opt/gym-host-rl-constraints.txt \
-    --find-links /tmp/build-wheels \
-    -e "/opt/nemo-rl/3rdparty/Gym-workspace/Gym[sandbox]" \
-    "ray[default]" \
-    tiktoken \
-    "/app/packages/sandboxed_gym[runtime]"
-rm -rf /tmp/build-wheels
-EOF
-
-# The rest of the build is the same for both flavors.
-FROM host-venv-${GYM_FLAVOR} AS builder
-ARG GYM_FLAVOR
-
 # Apply the host lock's reviewed pins when Gym provisions component venvs,
 # including any created at runtime. Older Datasets releases cap fsspec below
 # the fixed version, so inherit its compatible locked version as well.
@@ -140,22 +76,15 @@ ENV PATH="/opt/gym-host-venv/bin:$PATH" \
     UV_OVERRIDE=/opt/gym-host-overrides.txt \
     UV_CACHE_DIR=/home/ubuntu/.cache/uv
 RUN mkdir -p "${NEMO_GYM_VENV_DIR}" "${UV_CACHE_DIR}"
-# The rl flavor prefetches the policy model server every GRPO job runs, and fails the build if
-# that fails: an image environment runs offline and brings no policy model server of its own, so
-# it cannot build that venv at run time. An environment's own servers are prefetched by the
-# image that adds them.
-# The locked flavor resolves its two models separately, because both are named policy_model.
+# Both models are named policy_model, so resolve their configurations separately. The last is
+# GRPO's policy model server, which every training job runs: image environments run offline and
+# bring none of their own, so they cannot build that venv at run time.
 RUN set -eu; \
     prefetch() { \
       UV_LINK_MODE=copy gym env prefetch "$@" \
         "++policy_base_url=http://127.0.0.1:9/v1" "++policy_api_key=unused" "++policy_model_name=unused" \
         "++uv_venv_dir=${NEMO_GYM_VENV_DIR}" "++uv_cache_dir=${UV_CACHE_DIR}"; \
     }; \
-    if [ "${GYM_FLAVOR}" = rl ]; then \
-      prefetch "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml]"; \
-      uv cache clean mlflow ray; \
-      exit 0; \
-    fi; \
     prefetch "+config_paths=[responses_api_agents/simple_agent/configs/simple_agent.yaml,responses_api_models/inference_provider/configs/inference_provider.yaml,resources_servers/mcqa/configs/mcqa.yaml,environment_servers/legacy_agent/configs/legacy_agent.yaml]" \
       "++simple_agent.responses_api_agents.simple_agent.resources_server.name=mcqa" \
       "++legacy_agent_environment_server.environment_servers.legacy_agent.agent_server.name=simple_agent"; \
@@ -165,6 +94,7 @@ RUN set -eu; \
       "++codex_agent.responses_api_agents.codex_agent.resources_server.name=mcqa" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.agent_server.name=codex_agent" \
       "++single_agent_turn_legacy.environment_servers.single_agent_turn_legacy.resources_server.name=mcqa"; \
+    prefetch "+config_paths=[responses_api_models/vllm_model/configs/vllm_model_for_training.yaml]"; \
     uv cache clean mlflow ray
 
 # Full MLflow carries gateway server CVEs, while this image only needs Gym's client-side imports.
@@ -235,17 +165,17 @@ ENV NHX_GYM_HOST_OVERRIDES=${UV_OVERRIDE}
 
 # Check the final environments after dependency removal, in both published variants.
 # The runtime imports Gym lazily, so importing gym_host_runtime alone misses API drift.
-ARG GYM_FLAVOR
 RUN --network=none python -I - <<'PY'
-import os
 import ray
 from nemo_gym.cli.env import RunHelper
 from nemo_gym.global_config import GlobalConfigDictParserConfig, get_global_config_dict
 from nemo_gym.rollout_collection import RolloutCollectionHelper
 from nemo_gym.server_utils import BaseServerConfig, HEAD_SERVER_KEY_NAME
+# The host starts a loopback Ray head by Gym's own rule for which servers use Ray.
+from nemo_gym.config.global_config import RAY_HEAD_NODE_ADDRESS_KEY_NAME
+from nemo_gym.server_runtime.supervisor.server_supervisor import _configured_servers, _ray_server_names
 from sandboxed_gym.runtime import gym_host_runtime
-# The rl flavor installs Gym editable from the NeMo-RL tree, which records no commit.
-if os.environ["GYM_FLAVOR"] != "rl" and not gym_host_runtime.image_gym_revision():
+if not gym_host_runtime.image_gym_revision():
     raise SystemExit("Missing Gym commit provenance")
 # A successful import check certifies this image venv for wheels-v1 component reuse.
 from pathlib import Path
@@ -253,12 +183,11 @@ import sys
 from nemo_gym.utils.venv_setup import SETUP_COMPLETE_MARKER
 (Path(sys.prefix) / SETUP_COMPLETE_MARKER).touch()
 PY
-# The locked flavor's prefetched venvs. smoke-test-rl checks the rl flavor's.
 RUN --network=none set -eu; \
-    if [ "${GYM_FLAVOR}" = rl ]; then exit 0; fi; \
     for component in responses_api_agents/simple_agent responses_api_models/inference_provider \
         resources_servers/mcqa environment_servers/legacy_agent responses_api_agents/codex_agent \
-        responses_api_models/openai_model environment_servers/single_agent_turn_legacy; do \
+        responses_api_models/openai_model environment_servers/single_agent_turn_legacy \
+        responses_api_models/vllm_model; do \
       venv="${NEMO_GYM_VENV_DIR}/${component}/.venv"; \
       test -f "${venv}/bin/activate"; \
       "${venv}/bin/python" -I -c \
@@ -266,8 +195,11 @@ RUN --network=none set -eu; \
         "${component}"; \
     done
 
+# Environment images built FROM this one put their servers under /opt/gym-environment as <kind>/<name>/.
+# Gym searches NEMO_GYM_EXTRA_ROOTS before its built-ins, and the host keeps this root behind a mounted package.
+ENV NEMO_GYM_EXTRA_ROOTS=/opt/gym-environment
 # Create the mount points used by the OpenSandbox provider.
-RUN mkdir -p /job/environment /job/work
+RUN mkdir -p /job/environment /job/work /opt/gym-environment
 WORKDIR /job/work
 
 EXPOSE 8080
@@ -352,32 +284,5 @@ RUN --mount=type=bind,source=docker/gym-host,target=/smoke \
     GIT_ALLOW_PROTOCOL=file HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
     NO_PROXY=pypi.org,files.pythonhosted.org,127.0.0.1 \
     timeout 600 python /smoke/smoke_custom_server.py finance_qa
-
-# GRPO's sandbox image (GYM_FLAVOR=rl): the Gym tree gym_host.sh stages its writable checkout from,
-# and the local nemo-gym wheel. The host starts through sandboxed_gym's `sandboxed-gym-host` script,
-# which runs gym_host.sh. The RL service names that script as the sandbox entrypoint
-# (GYM_HOST_LAUNCHER), because OpenSandbox does not run an image's CMD; the CMD is the same script,
-# for a runtime that does run it (Docker).
-FROM runtime AS runtime-rl
-COPY --from=builder /opt/nemo-rl /opt/nemo-rl
-COPY --from=builder /opt/gym-wheels /opt/gym-wheels
-# No .git in the Gym tree: skip the git lookup a Gym import would otherwise fork.
-# GRPO environments keep Gym's own component constraints: the host pins are not appended.
-ENV UV_FIND_LINKS=/opt/gym-wheels \
-    NO_VCS_VERSION=1 \
-    NHX_GYM_HOST_OVERRIDES=
-CMD ["/opt/gym-host-venv/bin/sandboxed-gym-host"]
-
-FROM runtime-rl AS smoke-test-rl
-# The rl prefetch fails the build rather than warn, so these only confirm what it left behind,
-# and that the start script was installed.
-RUN test -x /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/python \
-    && test -f /opt/gym_venvs/responses_api_models/vllm_model/.venv/bin/activate \
-    && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
-        -path '*/mlflow-*.dist-info/METADATA' -print -quit)" \
-    && test -z "$(find /opt/gym-host-venv /opt/gym_venvs /home/ubuntu/.cache/uv \
-        -path '*/ray/jars/*' -print -quit)" \
-    && ls /opt/gym-wheels/nemo_gym-*.whl \
-    && test -x /opt/gym-host-venv/bin/sandboxed-gym-host
 
 FROM runtime

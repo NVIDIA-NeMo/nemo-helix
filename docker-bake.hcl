@@ -432,10 +432,9 @@ group "docker-build-tools-ci" {
   ]
 }
 
-# The Gym host is published separately from the general CPU runtimes. nhx-gym-host-rl is GRPO's
-# sandbox image; it is CPU-only and built from the same Dockerfile.
+# The Gym host is published separately from the general CPU runtimes.
 group "docker-gym-host" {
-  targets = ["nhx-gym-host-docker", "nhx-gym-host-rl-docker"]
+  targets = ["nhx-gym-host-docker"]
 }
 
 group "docker-gym-host-ci" {
@@ -444,7 +443,6 @@ group "docker-gym-host-ci" {
     "nhx-gym-host-smoke-test",
     "nhx-gym-host-podman-docker",
     "nhx-gym-host-podman-smoke-test",
-    "nhx-gym-host-rl-smoke-test",
   ]
 }
 
@@ -485,8 +483,6 @@ group "nhx-rl" {
     "nhx-rl-base-builder",
     "nhx-rl-training",
     "nhx-rl-training-smoke-test",
-    "nhx-gym-host-rl-docker",
-    "nhx-gym-host-rl-smoke-test",
     "nhx-customizer-tasks",
   ]
 }
@@ -576,7 +572,7 @@ target "nhx-rl-base-builder" {
   platforms  = get_platforms()
 }
 
-# GPU DPO + GRPO training image: base + platform glue. GRPO's Gym sandbox runs nhx-gym-host-rl.
+# GPU DPO + GRPO training image: base + platform glue. GRPO's Gym sandbox runs nhx-gym-host.
 # Bootstraps Ray at runtime.
 target "nhx-rl-training" {
   target     = "runtime"
@@ -1036,46 +1032,6 @@ target "nhx-gym-host-smoke-test" {
 
 # Sandboxed Gym host with rootless Podman behind the Docker CLI, for environments whose resource
 # servers run `docker compose`. Opt-in through `sandbox_runtime_image`; Kata sandboxes only.
-# GRPO's Gym sandbox image: the same host, with the Gym the training image runs. The nemo-rl context
-# is the RL fork at NEMO_RL_REF, as nhx-rl-base clones it, so both images move with one pin.
-target "nhx-gym-host-rl-docker" {
-  target     = "runtime-rl"
-  context    = "."
-  dockerfile = "docker/gym-host/Dockerfile"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-    nemo-rl         = "${NEMO_RL_REPO}#${NEMO_RL_REF}"
-  }
-  args = {
-    GYM_FLAVOR          = "rl"
-    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
-    NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
-  }
-  cache-to   = maybe_registry_cache_to("nhx-gym-host-rl")
-  cache-from = concat(maybe_registry_cache_from("nhx-gym-host"), maybe_registry_cache_from("nhx-gym-host-rl"))
-  tags       = sha_and_maybe_latest_tags("nhx-gym-host-rl")
-  output     = image_output()
-  platforms  = get_platforms()
-}
-
-target "nhx-gym-host-rl-smoke-test" {
-  target     = "smoke-test-rl"
-  context    = "."
-  dockerfile = "docker/gym-host/Dockerfile"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-    nemo-rl         = "${NEMO_RL_REPO}#${NEMO_RL_REF}"
-  }
-  args = {
-    GYM_FLAVOR          = "rl"
-    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
-    NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
-  }
-  cache-from = concat(maybe_registry_cache_from("nhx-gym-host"), maybe_registry_cache_from("nhx-gym-host-rl"))
-  output     = ["type=cacheonly"]
-  platforms  = get_platforms()
-}
-
 target "nhx-gym-host-podman-docker" {
   target     = "podman"
   context    = "."

@@ -37,7 +37,7 @@ environment FileSet (purpose=environment)   dataset FileSet (purpose=dataset)
 
 The job JSON references both as strings: `"environment": "default/<env-fileset>"`, `"dataset": "default/<dataset-fileset>"`.
 
-An environment can also ship as a container image instead of a FileSet: built `FROM` the release's `nhx-gym-host-rl`, pinned by digest and approved by the operator (or built by the platform's Builder, which needs no approval), and named in the job's `environment_image` with its `config_paths`. That path builds no package, so this skill does not cover it; see `docs/customizer/grpo-training.mdx`, "Run an environment from a container image".
+An environment can also ship as a container image instead of a FileSet: built `FROM` the release's `nhx-gym-host` with its servers under `/opt/gym-environment`, pinned by digest and approved by the operator (or built by the platform's Builder, which needs no approval), and named in the job's `environment_image` with its `config_paths`. That path builds no package, so this skill does not cover it; see `docs/customizer/grpo-training.mdx`, "Run an environment from a container image".
 
 ## Before you start
 

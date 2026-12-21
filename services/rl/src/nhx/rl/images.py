@@ -19,7 +19,7 @@ from nhx.rl.config import config
 
 BASE_IMAGE_NAME = "nhx-rl-base"
 TRAINING_IMAGE_NAME = "nhx-rl-training"
-GYM_HOST_IMAGE_NAME = "nhx-gym-host-rl"
+GYM_HOST_IMAGE_NAME = "nhx-gym-host"
 
 RL_PYTHON_ENTRYPOINT = CUSTOMIZER_PYTHON_ENTRYPOINT
 
@@ -55,5 +55,5 @@ def get_training_image() -> str:
 
 
 def get_gym_host_image() -> str:
-    """GRPO's Gym sandbox: the Gym host built with the Gym the training image runs."""
+    """GRPO's Gym sandbox: the Gym host image evaluations run, with the training image's Gym commit."""
     return get_rl_qualified_image(GYM_HOST_IMAGE_NAME, config.gym_runtime_image)

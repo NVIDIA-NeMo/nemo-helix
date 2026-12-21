@@ -15,8 +15,6 @@ build an explicit entrypoint for a compatible image that needs the shell bootstr
 from __future__ import annotations
 
 import os
-import sys
-from os import execv
 from pathlib import Path
 
 # Image layout defaults (overridable).
@@ -82,14 +80,3 @@ def default_gym_host_entrypoint(
         writable_gym_src or gym_writable_src_dir(),
         runtime or gym_host_runtime_path(git_root=root),
     ]
-
-
-def main() -> None:
-    """Console script ``sandboxed-gym-host``: start the Gym host in the image this package is installed in.
-
-    The packaged-file paths resolve against this installation, which is the host image's own, so the
-    command takes no paths from a caller. OpenSandbox does not run an image's CMD, so an orchestrator
-    names this script as the sandbox entrypoint.
-    """
-    argv = default_gym_host_entrypoint(venv=sys.prefix)
-    execv(argv[0], argv)
