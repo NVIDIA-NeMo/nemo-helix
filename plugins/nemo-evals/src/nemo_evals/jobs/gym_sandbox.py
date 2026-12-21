@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.util
+import json
 import math
 import os
 import posixpath
@@ -359,8 +360,11 @@ def resolve_sandbox_plan(
             setting = "`sandbox_docker_profile.resources`" if docker else "`sandbox_resources`"
             raise SandboxUnavailableError(f"{setting}: {exc}") from None
     checkpoint_rollouts = (profile or "default") in config.sandboxed_gym_checkpoint_profiles
-    if checkpoint_rollouts and (target.num_repeats != 1 or rollout_parallelism(target.concurrency)[0] != 1):
-        raise SandboxUnavailableError("Gym checkpoints require num_repeats=1 and one example per request")
+    if checkpoint_rollouts:
+        if target.num_repeats != 1 or rollout_parallelism(target.concurrency)[0] != 1:
+            raise SandboxUnavailableError("Gym checkpoints require num_repeats=1 and one example per request")
+        if target.reward_key != "reward" or target.scoring != "gym":
+            raise SandboxUnavailableError('Gym checkpoints require reward_key="reward" and scoring="gym"')
     return SandboxPlan(
         checkpoint_rollouts=checkpoint_rollouts,
         host_provider=config.sandbox_host_provider,
@@ -677,6 +681,19 @@ def serve_config(
     }
 
 
+def _require_rollout_recording(host: gym_host_models.GymHostHandle) -> None:
+    """A matching Gym revision alone does not guarantee active collector recording."""
+    message = "Gym checkpoints require active rollout recording. Upgrade the Gym host image and enable recording."
+    try:
+        with gym_host_models.open_host(host, host.health_url, timeout=30) as response:
+            health = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise SandboxUnavailableError(f"Could not verify Gym host health. {message}") from exc
+    features = health.get("features") if isinstance(health, dict) else None
+    if not isinstance(features, list) or "rollout_recording_v1" not in features or health.get("status") != "ready":
+        raise SandboxUnavailableError(message)
+
+
 class SessionBackedGymRunner:
     """Provisions a sandboxed Gym host for the duration of one ``run_tasks`` and collects from it.
 
@@ -784,8 +801,9 @@ class SessionBackedGymRunner:
         reject_reward_views(tasks, self._target.scoring)
         checkpoint = None
         if self._plan.checkpoint_rollouts:
-            from nemo_evals.jobs.gym_checkpoints import CheckpointWriter
+            from nemo_evals.jobs.gym_checkpoints import CheckpointWriter, require_checkpoint_metrics
 
+            require_checkpoint_metrics(tasks)
             if self._checkpoint_context is None or config is None or not config.run_id:
                 raise SandboxUnavailableError("Gym checkpoints require a job context and SDK run ID")
             checkpoint = CheckpointWriter.from_job(self._checkpoint_context, config.run_id, tasks)
@@ -836,6 +854,7 @@ class SessionBackedGymRunner:
             descriptor = session.descriptor()
             collect = session.arun_rollouts
             if checkpoint is not None:
+                await asyncio.to_thread(_require_rollout_recording, session.host)
                 collect = functools.partial(collect, checkpoint=checkpoint)
             self._delegate = SandboxedGymAgentTaskRunner(
                 config=SandboxedGymRuntimeConfig(

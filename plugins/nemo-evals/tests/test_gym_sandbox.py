@@ -2047,13 +2047,72 @@ def test_checkpointing_is_profile_scoped_and_requires_single_rollouts() -> None:
     assert plan and SandboxPlan.model_validate_json(plan.serialized()).checkpoint_rollouts
     with pytest.raises(SandboxUnavailableError, match="num_repeats"):
         resolve_sandbox_plan(config, target(num_repeats=2), profile="durable")
+    for selection in (target(reward_key="exact"), target(scoring="external")):
+        with pytest.raises(SandboxUnavailableError, match="reward_key.*scoring"):
+            resolve_sandbox_plan(config, selection, profile="durable")
+        assert resolve_sandbox_plan(config, selection, profile="other") is not None
 
 
-async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, armed, reaps
+async def test_checkpoint_metrics_are_checked_before_dispatch_and_recovery_preflight(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    import sandboxed_gym
+    from nemo_evals.jobs.gym_checkpoints import RecoveredRollouts
+    from nhx_evals_sdk import LLMJudgeMetric, RangeScore
+    from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
+    from nhx_evals_sdk.values.models import Model
+
+    dataset = tmp_path / "tasks.jsonl"
+    dataset.write_text('{"responses_create_params":{"input":"prompt"}}\n')
+    runner = SessionBackedGymRunner(
+        target=target(), plan=capable_plan(sandboxed_gym_checkpoint_profiles=("default",)), job_id=None
+    )
+    start = Mock()
+    monkeypatch.setattr(sandboxed_gym.SandboxedGymOrchestrator, "start", start)
+    preflight, grade, infer = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(LLMJudgeMetric, "preflight", preflight)
+    monkeypatch.setattr(LLMJudgeMetric, "compute_scores", grade)
+    judge = LLMJudgeMetric(
+        model=Model(name="judge", url="http://example.test/v1"),
+        scores=[RangeScore(name="quality", minimum=1, maximum=5)],
+    )
+    judge.set_inference_fn(infer)
+    identity = {"_ng_task_index": 0, "_ng_rollout_index": 0, "_ng_rollout_id": "r"}
+    row = {**identity, "_nhx_collector_record": identity, "reward": 1, "response": "answer"}
+    for metrics in (
+        [GymRewardMetric(), judge],
+        [GymRewardMetric(output_name="exact")],
+        [GymRewardMetric(reward_components=("exact",))],
+    ):
+        tasks = discover_gym_tasks(dataset, metrics=metrics)
+        with pytest.raises(ValueError, match="default GymRewardMetric"):
+            await runner.run_tasks(tasks)
+        recovered = RecoveredRollouts("run", {0: row}, (tasks[0].id,))
+        with pytest.raises(ValueError, match="default GymRewardMetric"):
+            await recovered.score(tasks, tmp_path)
+    start.assert_not_called()
+    preflight.assert_not_called()
+    grade.assert_not_called()
+    infer.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "health", "compatible"),
+    [
+        (True, {"status": "ready", "features": ["rollout_recording_v1"]}, True),
+        (True, {"status": "ready", "gym_revision": PINNED_GYM_REVISION}, False),
+        (True, {"status": "ready", "features": ["async_rollouts_v1"]}, False),
+        (True, {"status": "ready", "features": "rollout_recording_v1"}, False),
+        (True, {"status": "starting", "features": ["rollout_recording_v1"]}, False),
+        (True, None, False),
+        (False, None, True),
+    ],
+)
+async def test_checkpointing_session_checks_recording_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, armed, reaps, enabled, health, compatible
 ) -> None:
-    import json
-    from unittest.mock import Mock
+    from io import BytesIO
+    from unittest.mock import AsyncMock, Mock
 
     import sandboxed_gym
     from nemo_helix_plugin.job_context import JobContext, StoragePaths
@@ -2061,6 +2120,7 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
     from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
     from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric, discover_gym_tasks
     from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+    from sandboxed_gym.host import models
 
     dataset = tmp_path / "tasks.jsonl"
     dataset.write_text(json.dumps({"responses_create_params": {"input": "prompt"}}) + "\n")
@@ -2079,37 +2139,51 @@ async def test_checkpointing_session_writes_before_counting_and_scores_with_sdk(
         results=sink,
     )
 
-    class Session:
-        def descriptor(self):
-            return SimpleNamespace(rollout_url="http://host", rollout_auth_token=None, headers={})
+    probe = Mock(return_value=BytesIO(json.dumps(health).encode() if health else b""))
+    monkeypatch.setattr(models, "open_host", probe)
+    host = models.GymHostHandle(host_id="host", rollout_url="http://host", health_url="http://host/prefix/health")
 
-        def shutdown(self):
-            pass
-
-        async def arun_rollouts(self, examples, *, checkpoint):
-            identity = {"_ng_task_index": 0, "_ng_rollout_index": 0, "_ng_rollout_id": "rollout"}
-            rows = [{**identity, "reward": 1.0, "response": "answer", "_nhx_collector_record": identity}]
-            await checkpoint(examples, rows)
+    async def collect(examples, **options):
+        identity = {"_ng_task_index": 0, "_ng_rollout_index": 0, "_ng_rollout_id": "rollout"}
+        rows: list[dict[str, Any]] = [{**identity, "reward": 1.0, "response": "answer"}]
+        if enabled:
+            rows[0]["_nhx_collector_record"] = identity
+            await options["checkpoint"](examples, rows)
             assert saved[f"checkpoint-0-{pod}"]["row"]["_nhx_collector_record"] == identity
-            return rows
+        else:
+            assert options == {}
+        return rows
 
-    class Orchestrator:
-        def start(self, config):
-            return Session()
-
-    monkeypatch.setattr(sandboxed_gym, "SandboxedGymOrchestrator", Orchestrator)
+    session = Mock(host=host, arun_rollouts=AsyncMock(side_effect=collect))
+    session.descriptor.return_value = SimpleNamespace(rollout_url=host.rollout_url, rollout_auth_token=None, headers={})
+    monkeypatch.setattr(sandboxed_gym.SandboxedGymOrchestrator, "start", Mock(return_value=session))
     runner = SessionBackedGymRunner(
         target=target(),
-        plan=capable_plan(sandboxed_gym_checkpoint_profiles=("default",)),
+        plan=capable_plan(sandboxed_gym_checkpoint_profiles=("default",) if enabled else ()),
         job_id=ctx.job_id,
         job_uid=ctx.job_uid,
         checkpoint_context=ctx,
     )
-    result = await AgentEvaluator().run(
+    run = AgentEvaluator().run(
         tasks=tasks, target=runner, config=AgentEvalRunConfig(run_id="original", work_dir=tmp_path / "run")
     )
-    assert saved[f"checkpoint-0-{pod}"]["run_id"] == "original"
-    assert result.trials[0].metadata["reward"] == 1.0
+    if compatible:
+        result = await run
+        session.arun_rollouts.assert_awaited_once()
+        assert result.trials[0].metadata["reward"] == 1.0
+        if enabled:
+            assert saved[f"checkpoint-0-{pod}"]["run_id"] == "original"
+    else:
+        with pytest.raises(SandboxUnavailableError, match="Upgrade the Gym host"):
+            await run
+        session.arun_rollouts.assert_not_called()
+    session.shutdown.assert_called_once()
+    if enabled:
+        probe.assert_called_once_with(host, host.health_url, timeout=30)
+    else:
+        probe.assert_not_called()
+    if not enabled or not compatible:
+        assert not saved
 
 
 def test_named_codex_keeps_policy_and_literal_metadata_keys():

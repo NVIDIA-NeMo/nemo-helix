@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Private, attempt-scoped Gym results. A registration, not an uploaded file, commits a row."""
+"""Attempt-scoped Gym checkpoints. Registration commits each uploaded row."""
 
 from __future__ import annotations
 
@@ -21,14 +21,26 @@ from nemo_helix_plugin.job_results import HelixJobResults
 from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_TASK_ENVVAR
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
+from nhx_evals_sdk.agent_eval.reward_keys import GYM_OMITTED_KEY
+from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_FAILURE_CLASS, NG_ROLLOUT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import trials_from_rollouts
 from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import _unpack_model_call_captures, _write_records
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
+from sandboxed_gym.rollout_events import reliable_rollout_events
 
 COLLECTOR_RECORD = "_nhx_collector_record"
 ROLLOUT_ID = "_ng_rollout_id"
+COUNT_AS_ZERO = "_ng_failure_counts_as_zero"
+
+
+def require_checkpoint_metrics(tasks: Sequence[AgentEvalTask]) -> None:
+    """Imported trials must score identically without runner hooks or inference."""
+    default = GymRewardMetric()
+    for task in tasks:
+        if len(task.metrics) != 1 or type(task.metrics[0]) is not GymRewardMetric or task.metrics[0] != default:
+            raise ValueError("Gym checkpoints require exactly one default GymRewardMetric per task")
 
 
 def _matches(row: Any, index: int) -> bool:
@@ -44,42 +56,41 @@ def _matches(row: Any, index: int) -> bool:
 def _validate_row(row: dict[str, Any], index: int) -> None:
     if not _matches(row, index):
         raise ValueError("invalid rollout identity")
+    rollout_id = row.get(ROLLOUT_ID)
+    if ROLLOUT_ID in row and (not isinstance(rollout_id, str) or not rollout_id):
+        raise ValueError("invalid rollout identity")
     merged = row.get(COLLECTOR_RECORD)
     if merged is not None and (
-        not _matches(merged, index)
-        or not isinstance(row.get(ROLLOUT_ID), str)
-        or not row[ROLLOUT_ID]
-        or merged.get(ROLLOUT_ID) != row[ROLLOUT_ID]
+        not _matches(merged, index) or rollout_id is None or merged.get(ROLLOUT_ID) != rollout_id
     ):
         raise ValueError("invalid collector identity")
 
 
 def _for_scoring(row: dict[str, Any]) -> dict[str, Any]:
-    """Keep the original evidence in the checkpoint, never count a masked reward."""
+    """Project the registered row into the SDK's scalar reward or failure sidecar."""
+    if row.get("reward_components"):
+        raise ValueError("Gym checkpoints do not support reward_components")
     result = row.copy()
     merged = result.pop(COLLECTOR_RECORD, None)
-    failed = merged is None
-    for source in (row, merged or {}):
-        events = source.get("_ng_failure_events", [])
-        if (
-            source.get("_ng_failure_events_omitted", False) is not False
-            or source.get(NG_FAILURE_CLASS) is not None
-            or source.get("_ng_failure_record") is not None
-            or not isinstance(events, list)
-            or any(
-                not isinstance(event, dict)
-                or (
-                    event.get("boundary") == "collection"
-                    and event.get("operation") == "scored_despite_failure"
-                    and event.get("failure_kind") == "transport_peer_drop"
-                )
-                for event in events
-            )
-        ):
-            failed = True
-    if failed:
-        result[NG_FAILURE_CLASS] = result.get(NG_FAILURE_CLASS) or "unconfirmed_collection"
-        result.pop("reward", None)
+    # Only the matched collector can authorize a metric zero, never the reply alone.
+    result.pop(COUNT_AS_ZERO, None)
+    if row.get(GYM_OMITTED_KEY) is True:
+        result[NG_FAILURE_CLASS] = "skipped"
+    elif merged is None or not all(
+        reliable_rollout_events(source) and source.get("mask_sample") is not True for source in (row, merged)
+    ):
+        result[NG_FAILURE_CLASS] = row.get(NG_FAILURE_CLASS) or "unconfirmed_collection"
+    elif any(
+        source.get(NG_FAILURE_CLASS) is not None or source.get("_ng_failure_record") is not None
+        for source in (row, merged)
+    ):
+        failure = row.get(NG_FAILURE_CLASS) or merged.get(NG_FAILURE_CLASS)
+        result[NG_FAILURE_CLASS] = failure or "unconfirmed_collection"
+        if failure and failure == merged.get(NG_FAILURE_CLASS) and merged.get(COUNT_AS_ZERO) is True:
+            result[COUNT_AS_ZERO] = True
+    else:
+        return result
+    result.pop("reward", None)
     return result
 
 
@@ -157,9 +168,9 @@ class CheckpointWriter:
             await self._invalidate("invalid rollout identity", index)
         rollout_id = row.get(ROLLOUT_ID)
         with self._lock:
-            duplicate = index in self._reserved or (isinstance(rollout_id, str) and rollout_id in self._rollouts)
+            duplicate = index in self._reserved or rollout_id in self._rollouts
             self._reserved.add(index)
-            if isinstance(rollout_id, str):
+            if rollout_id is not None:
                 self._rollouts.add(rollout_id)
         if duplicate:
             await self._invalidate("duplicate rollout identity", index)
@@ -185,6 +196,7 @@ class RecoveredRollouts:
         """Score only covered tasks. Pass imported trials so recovery cannot start a runner."""
         from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 
+        require_checkpoint_metrics(tasks)
         trials = self.trials(tasks, work_dir)
         if not trials:
             return None
@@ -221,10 +233,14 @@ def read_checkpoints(
     )
     writers = set()
     checkpoints = {}
+    names = set()
     index = {str(i): task.id for i, task in enumerate(tasks)}
     for record in registrations:
-        if record.attempt_id != attempt_id or record.workspace != workspace:
+        if record.job != job_id or record.attempt_id != attempt_id or record.workspace != workspace:
             raise ValueError("foreign checkpoint registration")
+        if record.name in names:
+            raise ValueError("duplicate job result name")
+        names.add(record.name)
         if record.name.startswith("validation-failed-"):
             raise ValueError("worker reported a validation failure")
         if record.name.startswith("worker-final-"):
@@ -264,7 +280,7 @@ def read_checkpoints(
         _validate_row(row, i)
         rollout_id = row.get(ROLLOUT_ID)
         if rollout_id is not None:
-            if not isinstance(rollout_id, str) or rollout_id in seen:
+            if rollout_id in seen:
                 raise ValueError("duplicate checkpoint rollout identity")
             seen.add(rollout_id)
         rows[i] = row

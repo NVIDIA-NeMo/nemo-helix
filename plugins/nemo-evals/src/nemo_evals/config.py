@@ -532,8 +532,9 @@ class EvaluatorConfig(NemoConfig):
     )
     sandboxed_gym_checkpoint_profiles: tuple[str, ...] = Field(
         default=(),
-        description="Sandboxed Gym profiles that save each rollout as a private job result. "
-        "Requires a Kubernetes task UID, a single repeat and one example per request.",
+        description="Sandboxed Gym profiles that save raw rollouts and captures as job results. "
+        "Use a private output FileSet and restrict job result access. Requires active host recording, "
+        "a Kubernetes task UID, one repeat, one example per request and default scalar Gym scoring.",
     )
     gym_job_executor_profile: str = Field(
         default="default",
