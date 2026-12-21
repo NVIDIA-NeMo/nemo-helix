@@ -121,6 +121,7 @@
 {"name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc", "license": "APACHE-2.0", "compatible": true}
 {"name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp", "license": "APACHE-2.0", "compatible": true}
 {"name": "go.opentelemetry.io/otel", "license": "APACHE-2.0 AND BSD-3-CLAUSE", "compatible": true}
+{"name": "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc", "license": "APACHE-2.0", "compatible": true}
 {"name": "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp", "license": "APACHE-2.0 AND BSD-3-CLAUSE", "compatible": true}
 {"name": "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc", "license": "APACHE-2.0 AND BSD-3-CLAUSE", "compatible": true}
 {"name": "go.opentelemetry.io/otel/exporters/otlp/otlptrace", "license": "APACHE-2.0 AND BSD-3-CLAUSE", "compatible": true}

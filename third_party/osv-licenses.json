@@ -4326,6 +4326,17 @@
         },
         {
           "package": {
+            "name": "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc",
+            "version": "0.21.0",
+            "ecosystem": "Go"
+          },
+          "licenses": [
+            "Apache-2.0",
+            "BSD-3-Clause"
+          ]
+        },
+        {
+          "package": {
             "name": "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp",
             "version": "0.21.0",
             "ecosystem": "Go"
@@ -4990,11 +5001,11 @@
     },
     {
       "name": "Apache-2.0",
-      "count": 169
+      "count": 170
     },
     {
       "name": "BSD-3-Clause",
-      "count": 83
+      "count": 84
     },
     {
       "name": "non-standard",

@@ -16,7 +16,14 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config import ConfigException, load_incluster_config, load_kube_config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    NHX_JOB_LOG_SOURCE_ENVVAR,
+    PAUSE_EXIT_CODE,
+)
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
 from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
@@ -84,6 +91,7 @@ from nhx.core.jobs.controllers.backends.base import (
     WORKLOAD_IDENTITY_VOLUME_NAME,
     WORKLOAD_IDENTITY_VOLUME_PATH,
     get_job_runtime_shared_envvars,
+    get_launcher_job_log_export_envvars,
     get_logs_endpoint_from_fileset,
     get_workload_identity_token_audience,
     is_workload_identity_token_exchange_enabled,
@@ -1624,11 +1632,17 @@ def create_pod_template_spec(
         A configured V1PodTemplateSpec object.
     """
 
+    assert step.step_spec is not None
+    step_environment = step.step_spec.environment or ()
     platform_config = get_platform_config()
     workload_identity_enabled = step.auth_context is not None and is_workload_identity_token_exchange_enabled()
 
     # Profile-level env vars first (e.g. HOME=/tmp); system, step, and shared env override these
-    env = [client.V1EnvVar(name=name, value=value) for name, value in config.env.items()]
+    env = [
+        client.V1EnvVar(name=name, value=value)
+        for name, value in config.env.items()
+        if name != NHX_JOB_LOG_SOURCE_ENVVAR
+    ]
     if not num_gpus and NVIDIA_VISIBLE_DEVICES_ENVVAR not in config.env:
         # NGC-derived images bake in NVIDIA_VISIBLE_DEVICES=all, so on nodes where the
         # nvidia runtime is the default (e.g. `minikube start --gpus all`) every device
@@ -1640,7 +1654,7 @@ def create_pod_template_spec(
             ),
         )
     env.extend(_opensandbox_job_env(platform_config))
-    validate_step_environment(step.step_spec.environment or [], source="Job step environment keys")
+    validate_step_environment(step_environment, source="Job step environment keys")
     env.extend(
         [
             client.V1EnvVar(name=NEMO_JOB_STEP_CONFIG_FILE_PATH_ENVVAR, value=DEFAULT_NEMO_JOB_STEP_CONFIG_FILE_PATH),
@@ -1690,19 +1704,37 @@ def create_pod_template_spec(
 
     job_storage_mount = ""
     task_storage_mount = DEFAULT_TASK_STORAGE_PATH
-    if step.step_spec.environment:
-        for envvar in step.step_spec.environment:
-            if envvar.value is not None:
-                # Allow step to override the default persistent storage mount path.
-                if envvar.name == PERSISTENT_JOB_STORAGE_PATH_ENVVAR:
-                    job_storage_mount = envvar.value
+    for envvar in step_environment:
+        if envvar.value is not None:
+            # Allow step to override the default persistent storage mount path.
+            if envvar.name == PERSISTENT_JOB_STORAGE_PATH_ENVVAR:
+                job_storage_mount = envvar.value
 
-                # The job has explicitly overridden the mount path for task storage.
-                # Since this fields has already been set via environment variables, we should update the appropriate variable instead.
-                elif envvar.name == EPHEMERAL_TASK_STORAGE_PATH_ENVVAR:
-                    task_storage_mount = envvar.value
+            # The job has explicitly overridden the mount path for task storage.
+            # Since this fields has already been set via environment variables, we should update the appropriate variable instead.
+            elif envvar.name == EPHEMERAL_TASK_STORAGE_PATH_ENVVAR:
+                task_storage_mount = envvar.value
 
-                env.append(client.V1EnvVar(name=envvar.name, value=str(envvar.value)))
+            env.append(client.V1EnvVar(name=envvar.name, value=str(envvar.value)))
+
+    env_names = {variable.name for variable in env}
+    log_export_env = get_launcher_job_log_export_envvars(config.env, env_names, step_environment)
+    if log_export_env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_ENDPOINT_ENVVAR]:
+        del log_export_env[NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR]
+        env.append(
+            client.V1EnvVar(
+                name=NHX_JOB_LAUNCHER_CONSOLE_LOGS_POD_UID_ENVVAR,
+                value_from=client.V1EnvVarSource(field_ref=client.V1ObjectFieldSelector(field_path="metadata.uid")),
+            )
+        )
+    env.extend(client.V1EnvVar(name=name, value=value) for name, value in log_export_env.items())
+    if log_export_env[NHX_JOB_LAUNCHER_APPLICATION_LOG_ENVVAR] and "NHX_K8S_POD_UID" not in env_names:
+        env.append(
+            client.V1EnvVar(
+                name="NHX_K8S_POD_UID",
+                value_from=client.V1EnvVarSource(field_ref=client.V1ObjectFieldSelector(field_path="metadata.uid")),
+            )
+        )
 
     # Prepare volume mounts
     volume_mounts = [
