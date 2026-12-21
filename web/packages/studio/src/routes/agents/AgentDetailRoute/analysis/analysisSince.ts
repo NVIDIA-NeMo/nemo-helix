@@ -18,7 +18,10 @@ const msAgo = (now: Date, ms: number) => new Date(now.getTime() - ms).toISOStrin
 
 const monthAgo = (now: Date) => {
   const date = new Date(now);
+  date.setDate(1);
   date.setMonth(date.getMonth() - 1);
+  const daysInMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  date.setDate(Math.min(now.getDate(), daysInMonth));
   return date.toISOString();
 };
 

@@ -51,7 +51,6 @@ const sinceHelp = ({ since, invalidCustom, missingCursor }: SinceHelpInputs) => 
 interface RunAnalysisModalProps {
   workspace: string;
   agent: string;
-  /** Absent before the agent's first run; the picked models are then required and saved. */
   config?: AnalysisConfig;
   running: boolean;
   onClose: () => void;

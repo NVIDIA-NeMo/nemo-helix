@@ -24,7 +24,6 @@ export const analysisConfig = (overrides: Partial<AnalysisConfig> = {}): Analysi
 
 type ConfigQueryResult = ReturnType<typeof useCompassGetAnalysisConfig>;
 
-/** A settled config query; `undefined` settles as the 404 an agent with no config returns. */
 export const analysisConfigQuery = (
   data: AnalysisConfig | undefined,
   status = data === undefined ? 404 : undefined

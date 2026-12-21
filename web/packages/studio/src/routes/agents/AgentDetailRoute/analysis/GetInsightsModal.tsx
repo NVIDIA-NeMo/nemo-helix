@@ -30,6 +30,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
 }) => {
   const toast = useToast();
   const [saving, setSaving] = useState(false);
+  const [setupPending, setSetupPending] = useState(!config);
   const triggerRun = useTriggerInsightsRun(workspace);
 
   const saveFirstRunModels = async ({ overrides }: TriggerInsightsRunVariables) => {
@@ -43,7 +44,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
           defaultModel: overrides?.default_model ?? '',
           fastModel: overrides?.fast_model ?? '',
         },
-        undefined
+        config
       );
     } catch (saveError) {
       toast.error(
@@ -59,10 +60,11 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
   };
 
   const handleRun = async (variables: TriggerInsightsRunVariables) => {
-    const storedConfig = config ?? (await saveFirstRunModels(variables));
+    const storedConfig = setupPending ? await saveFirstRunModels(variables) : config;
     if (!storedConfig) {
       return;
     }
+    setSetupPending(false);
     const runVariables = { ...variables, options: { ...variables.options, storedConfig } };
     triggerRun.mutate(runVariables, {
       onSuccess: ({ status, jobName, message }) => {
@@ -81,7 +83,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
     <RunAnalysisModal
       workspace={workspace}
       agent={agent}
-      config={config}
+      config={setupPending ? undefined : config}
       running={saving || triggerRun.isPending}
       onClose={onClose}
       onRun={(variables) => void handleRun(variables)}

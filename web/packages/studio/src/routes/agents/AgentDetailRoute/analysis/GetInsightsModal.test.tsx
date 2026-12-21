@@ -160,6 +160,44 @@ describe('GetInsightsModal', () => {
     });
   });
 
+  it('finishes turning periodic analysis off when a first run is retried after a partial save', async () => {
+    const user = userEvent.setup();
+    const halfSaved = analysisConfig({ enabled: true, ...PICKED_MODELS });
+    const saved = analysisConfig({ enabled: false, ...PICKED_MODELS });
+    save.mockRejectedValueOnce(new Error('Analysis could not be turned off.'));
+    save.mockResolvedValueOnce(saved);
+
+    const { rerender } = renderModal();
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Analysis could not be turned off.')
+    );
+    expect(mutateRun).not.toHaveBeenCalled();
+
+    rerender(
+      <GetInsightsModal
+        workspace="demo-epa"
+        agent="email-security-triage"
+        config={halfSaved}
+        onClose={onClose}
+        onStarted={onStarted}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
+
+    await waitFor(() => expect(mutateRun).toHaveBeenCalled());
+    expect(save).toHaveBeenLastCalledWith(
+      'demo-epa',
+      'email-security-triage',
+      { enabled: false, defaultModel: 'demo-epa/picked-slow', fastModel: 'demo-epa/picked-fast' },
+      halfSaved
+    );
+    expect(mutateRun).toHaveBeenCalledWith(
+      expect.objectContaining({ options: { storedConfig: saved } }),
+      expect.anything()
+    );
+  });
+
   it('does not start the first run when saving its models fails', async () => {
     const user = userEvent.setup();
     save.mockRejectedValue(new Error('Model not found.'));

@@ -16,7 +16,6 @@ export interface InsightsModelPairFieldsProps {
   agent?: string;
   /** True once the stored config lookup settled without producing a config. */
   unresolved: boolean;
-  /** True when the agent has no stored config yet, so the picked pair is saved as its config. */
   firstRun?: boolean;
   defaultModel: string;
   fastModel: string;

@@ -371,6 +371,7 @@ export const AgentDetailRoute: FC = () => {
             </Button>
             {OPTIMIZER_ENABLED && selectedTab === 'insights' && agentName ? (
               <InsightsHeaderActions
+                key={`${agent?.workspace ?? workspace}/${agent?.name ?? agentName}`}
                 workspace={agent?.workspace ?? workspace}
                 agent={agent?.name ?? agentName}
               />

@@ -22,7 +22,6 @@ interface InsightsTabProps {
   agent?: Agent;
 }
 
-/** The agent's insights and the analysis runs that produced them. */
 export const InsightsTab: FC<InsightsTabProps> = ({ workspace, agentName, agent }) => {
   const ws = agent?.workspace ?? workspace;
   const name = agent?.name ?? agentName;
@@ -35,7 +34,7 @@ export const InsightsTab: FC<InsightsTabProps> = ({ workspace, agentName, agent 
     return null;
   }
 
-  // Replacing the params drops the other table's page and sort, which share the same keys.
+  // Both tables share the page and sort params.
   const setView = (next: string) => {
     setSearchParams(
       { [TAB_SEARCH_PARAM]: 'insights', [VIEW_SEARCH_PARAM]: next },

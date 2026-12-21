@@ -8,10 +8,8 @@ import { useLatestAnalysisRunStatus } from '@studio/api/useLatestAnalysisRun';
 export interface AnalysisConfigState {
   config?: AnalysisConfig;
   isLoading: boolean;
-  /** The agent has never had analysis set up, so its first run saves the picked models. */
   notFound: boolean;
   loadFailed: boolean;
-  /** A new run can start: the config settled (or is absent) and no earlier run is in flight. */
   canRun: boolean;
 }
 

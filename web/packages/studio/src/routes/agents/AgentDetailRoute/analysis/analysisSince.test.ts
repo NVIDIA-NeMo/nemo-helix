@@ -19,6 +19,11 @@ describe('sinceFor', () => {
     expect(sinceFor('month', { now })).toBe('2026-09-09T12:00:00.000Z');
   });
 
+  it('clamps Last month to the end of a shorter month', () => {
+    const endOfMarch = new Date(2026, 2, 31, 12);
+    expect(sinceFor('month', { now: endOfMarch })).toBe(new Date(2026, 1, 28, 12).toISOString());
+  });
+
   it('has no bound for all history, a missing cursor, or an unusable custom date', () => {
     expect(sinceFor('all', { now })).toBeUndefined();
     expect(sinceFor('periodic-cursor', { now })).toBeUndefined();

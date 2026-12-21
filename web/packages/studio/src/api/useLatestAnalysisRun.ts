@@ -38,7 +38,6 @@ const IN_FLIGHT_STATUSES: HelixJobStatus[] = [
   HelixJobStatus.active,
 ];
 
-/** The agent's analysis runs: execute jobs of the Compass agent type whose subject is the agent. */
 export const analysisRunsParams = (
   agent: string,
   {
@@ -62,7 +61,6 @@ export const latestAnalysisRunParams = (agent: string): AgentsListExecuteJobsPar
 const isInFlight = (status?: HelixJobStatus): boolean =>
   !!status && IN_FLIGHT_STATUSES.includes(status);
 
-/** Polls fast while a listed run is in flight, and slowly otherwise to notice new runs. */
 export const runPollInterval = (
   page: ExecuteJobsPage | undefined,
   fetchFailureCount: number
@@ -104,7 +102,6 @@ interface LatestAnalysisRunState {
   blocksNewRun: boolean;
 }
 
-/** The agent's most recent analysis run, polled while in flight. */
 export const useLatestAnalysisRunStatus = (
   workspace: string,
   agent: string | undefined
@@ -126,10 +123,7 @@ export const useLatestAnalysisRunStatus = (
   return { latestRun, isActive, blocksNewRun: isActive };
 };
 
-/**
- * {@link useLatestAnalysisRunStatus}, plus a toast when a watched run ends. Call it from one
- * component per page, or each caller toasts.
- */
+// Call from one component per page; every caller toasts.
 export const useLatestAnalysisRun = (
   workspace: string,
   agent: string | undefined

@@ -35,6 +35,16 @@ const contextString = (job: ExecuteJob, key: string): string | undefined => {
   return typeof value === 'string' && value ? value : undefined;
 };
 
+const requestStatusFor = (failed: boolean, loading: boolean) => {
+  if (failed) {
+    return 'error';
+  }
+  if (loading) {
+    return 'loading';
+  }
+  return undefined;
+};
+
 const makeColumns: MakeColumns = ({ accessor }) => [
   accessor('status', {
     header: 'Status',
@@ -92,7 +102,6 @@ interface AnalysisJobsTableProps {
   agent: string;
 }
 
-/** The agent's analysis runs, newest first, each opening its job. */
 export const AnalysisJobsTable: FC<AnalysisJobsTableProps> = ({ workspace, agent }) => {
   const rowLinks = useRowLinks((row: ExecuteJob) =>
     row.name ? getWorkspaceJobDetailRoute(workspace, row.name) : undefined
@@ -102,7 +111,7 @@ export const AnalysisJobsTable: FC<AnalysisJobsTableProps> = ({ workspace, agent
   });
   const ascending = dataViewState.sorting.state[0]?.desc === false;
 
-  const { data, isFetching, error } = useAgentsListExecuteJobs(
+  const { data, isFetching, isPlaceholderData, error } = useAgentsListExecuteJobs(
     workspace,
     analysisRunsParams(agent, {
       page: dataViewState.pagination.state.pageIndex + 1,
@@ -126,7 +135,7 @@ export const AnalysisJobsTable: FC<AnalysisJobsTableProps> = ({ workspace, agent
         DataViewRoot: {
           data: data?.data ?? [],
           totalCount: data?.pagination?.total_results,
-          requestStatus: error ? 'error' : isFetching ? 'loading' : undefined,
+          requestStatus: requestStatusFor(!!error, isFetching && (isPlaceholderData || !data)),
         },
         DataViewTableContent: {
           renderEmptyState: () => <EntityEmptyState entity="analysisRuns" variant="first-use" />,
