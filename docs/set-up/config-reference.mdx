@@ -131,6 +131,13 @@ auth:
     discovery_cache_ttl: 300
     # Seconds of clock difference allowed when checking a token's iat, nbf and exp claims. Without it, a token issued a moment ago by an identity provider whose clock is slightly ahead is rejected as not yet valid. Workload tokens and access keys use the same allowance. | default: 30
     clock_skew_leeway_seconds: 30
+  plugin_request_signing:
+    # default: 'nhx-plugin-requests'
+    key_id: nhx-plugin-requests
+    # Dedicated RSA private PEM mounted only in the Plugins gateway process.
+    private_key_file:
+    # Corresponding RSA public PEM mounted in Auth for publication in its JWKS.
+    public_key_file:
   # Shared token signing configuration for NeMo Helix-minted JWTs.
   token_signing:
     # Shared issuer for NeMo Helix-minted JWTs. Defaults to <platform.base_url>/apis/auth.

@@ -21,7 +21,9 @@ def key() -> rsa.RSAPrivateKey:
 
 @pytest.fixture
 def client(key: rsa.RSAPrivateKey, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    verifier = PluginTokenVerifier(issuer="helix", audience="nhx-plugin:demo", jwks_url="http://localhost/jwks")
+    verifier = PluginTokenVerifier(
+        issuer="helix", audience="nhx-plugin:demo", jwks_url="http://localhost/plugin-jwks", key_id="test"
+    )
     jwk = jwt.PyJWK.from_dict(RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | {"kid": "test", "alg": "RS256"})
     monkeypatch.setattr(verifier.keys, "get_signing_key_from_jwt", lambda _: jwk)
     app = FastAPI()

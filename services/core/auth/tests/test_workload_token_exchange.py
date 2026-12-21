@@ -429,6 +429,38 @@ def test_plugin_demo_jwks_is_opt_in(
         assert not {"d", "p", "q", "dp", "dq", "qi"}.intersection(key)
 
 
+def test_plugin_public_keys_are_separate_from_healthy_workload_keys(
+    tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
+) -> None:
+    from nhx.common.config.base import PluginRequestSigningConfig
+
+    workload = tmp_path / "workload.key"
+    workload.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    public_file = tmp_path / "plugin.pub"
+    config = AuthConfig(
+        enabled=True,
+        token_signing=TokenSigningConfig(private_key_file=str(tmp_path / "unmounted-platform.key")),
+        plugin_request_signing=PluginRequestSigningConfig(public_key_file=str(public_file)),
+        oidc=OIDCConfig(
+            enabled=True,
+            audience="test",
+            workload=OIDCWorkloadConfig(
+                client_id="workload", token_key_id="workload", token_private_key_file=str(workload)
+            ),
+        ),
+    )
+    client = _jwks_test_client(config, exchange_service)
+    assert [k["kid"] for k in client.get("/jwks").json()["keys"]] == ["workload"]
+    assert client.get("/plugin-jwks").json() == {"keys": []}
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_file.write_bytes(
+        key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+    (plugin_key,) = client.get("/plugin-jwks").json()["keys"]
+    assert plugin_key["kid"] == config.plugin_request_signing.key_id and "d" not in plugin_key
+    assert [k["kid"] for k in client.get("/jwks").json()["keys"]] == ["workload"]
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:
