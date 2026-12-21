@@ -37,6 +37,7 @@ import functools
 import inspect
 import string
 from collections.abc import AsyncIterable, Callable, Iterable
+from dataclasses import replace
 from typing import get_type_hints
 
 from nemo_helix_plugin.client.types import (
@@ -234,6 +235,16 @@ def _make_endpoint(
 # ---------------------------------------------------------------------------
 # Decorator factories
 # ---------------------------------------------------------------------------
+
+
+def single_attempt(endpoint: Callable[P, PreparedRequest[ResponseT]]) -> Callable[P, PreparedRequest[ResponseT]]:
+    """Prevent automatic SDK retries, even when the calling CLI/client supplied a retry policy."""
+
+    @functools.wraps(endpoint)
+    def prepare(*args: P.args, **kwargs: P.kwargs) -> PreparedRequest[ResponseT]:
+        return replace(endpoint(*args, **kwargs), allow_automatic_retry=False)
+
+    return prepare
 
 
 def get(
