@@ -12445,6 +12445,8 @@ nemo intake ingest [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `atif`: Manage atif
+* `claude`: Import Claude Code history
+* `codex`: Import Codex history
 * `chat-completions`: Manage chat_completions
 * `spans`: Manage spans
 
@@ -12514,6 +12516,91 @@ nemo intake ingest atif create [OPTIONS]
 **Output Options:**
 
 * `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo intake ingest claude
+
+Import Claude Code history
+
+**Usage:**
+
+```shell
+nemo intake ingest claude [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Import turn traces, model replies, and tools from a...
+
+###### nemo intake ingest claude create
+
+Import turn traces, model replies, and tools from a Claude Code project.
+
+Use `--project`=NAME when the encoded directory name starts with a hyphen.
+Turns outside Intake's retention window are skipped.
+
+Example: nemo intake ingest claude create `--workspace` my-workspace `--project`=-code-my-project
+
+**Usage:**
+
+```shell
+nemo intake ingest claude create [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace`: Destination workspace. The default workspace is disallowed.
+* `--project`: Encoded directory name of the Claude Code project.
+* `--directory <PATH>`: Directory containing the Claude Code project directories. [default: ~/.claude/projects]
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo intake ingest codex
+
+Import Codex history
+
+**Usage:**
+
+```shell
+nemo intake ingest codex [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Import turn traces and recorded tools from Codex sessions.
+
+###### nemo intake ingest codex create
+
+Import turn traces and recorded tools from Codex sessions.
+
+Turns outside Intake's retention window are skipped. Import only trusted logs.
+
+Example: nemo intake ingest codex create `--workspace` my-workspace `--project` ~/code/my-project
+
+**Usage:**
+
+```shell
+nemo intake ingest codex create [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace`: Destination workspace. The default workspace is disallowed.
+* `--directory <PATH>`: Directory containing Codex rollout files (searched recursively). [default: ~/.codex/sessions]
+* `--project <PATH>`: Filter by the working directory recorded in the transcript.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
 
 ##### nemo intake ingest chat-completions
 
