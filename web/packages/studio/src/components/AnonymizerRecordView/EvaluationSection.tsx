@@ -317,6 +317,13 @@ export const EvaluationSection: FC<EvaluationSectionProps> = memo(({ evaluation 
   return (
     <Stack gap="density-lg">
       <Grid cols={{ base: 2, md: 3 }} gap="density-lg">
+        {judgeScores?.length === 0 ? (
+          <KVPair
+            orientation="vertical"
+            label="Judge"
+            value={<VerdictBadge verdict="unavailable" />}
+          />
+        ) : null}
         {judgeScores?.map(({ criterion, score }) => (
           <KVPair
             key={criterion}

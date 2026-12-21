@@ -128,6 +128,25 @@ describe('AnonymizerRecordView', () => {
     }
   });
 
+  it('shows the judge as unavailable when it wrote no scores', () => {
+    render(
+      <MemoryRouter>
+        <AnonymizerRecordView
+          evaluation={readRecordEvaluation(
+            { ...rewriteEvaluationRow, judge_evaluation: null },
+            true
+          )}
+          outputHeading="Rewritten"
+          record={buildAnonymizerRecord(rewriteEvaluationRow, 'biography')}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Judge')).toBeInTheDocument();
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('Judge reasoning')).not.toBeInTheDocument();
+  });
+
   it('omits the evaluation section on a run record', () => {
     renderRecord(traceRow);
 

@@ -122,6 +122,15 @@ describe('readRecordEvaluation', () => {
     });
   });
 
+  it('keeps an empty judge result when the judge wrote no scores', () => {
+    const evaluation = readRecordEvaluation(
+      { ...rewriteEvaluationRow, judge_evaluation: null },
+      true
+    );
+
+    expect(evaluation?.judgeScores).toEqual([]);
+  });
+
   it('reads Rewrite judge scores in their written order', () => {
     const evaluation = readRecordEvaluation(rewriteEvaluationRow, true);
 

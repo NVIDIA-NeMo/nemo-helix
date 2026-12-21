@@ -94,6 +94,7 @@ export interface RecordEvaluation {
   readonly typeFidelity?: AgreementCheck<ReplacementFinding>;
   readonly attributeFidelity?: AgreementCheck<AttributeCheck>;
   readonly relationalConsistency?: AgreementCheck<RelationCheck>;
+  /** Empty when the judge ran but wrote no scores, as the library does when the judge fails. */
   readonly judgeScores?: readonly JudgeScore[];
 }
 
