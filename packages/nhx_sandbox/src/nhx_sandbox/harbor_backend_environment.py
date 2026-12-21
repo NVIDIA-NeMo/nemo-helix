@@ -111,6 +111,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import ipaddress
 import json
 import logging
@@ -122,7 +123,7 @@ import stat
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, override
@@ -276,6 +277,27 @@ def _covered_by_volume(helper: HelperService, folder: str) -> bool:
     return any(
         not mount.read_only and PurePosixPath(folder).is_relative_to(mount.path) for mount in helper.volume_mounts
     )
+
+
+def _verifier_network_plan(
+    resolve: Callable[..., Any], *, task: TaskConfig, trial: Any, step: Any, mode: Any, env_config: EnvironmentConfig
+) -> Any:
+    """Harbor's network plan for a separate verifier, from ``resolve_trial_network_plan`` as the installed Harbor has it.
+
+    Called with keywords, because Harbor inserted a parameter in the middle of this function's positional ones.
+    """
+    kwargs: dict[str, Any] = {
+        "task_cfg": task,
+        "trial_agent_cfg": trial.agent,
+        "trial_env_cfg": trial.environment,
+        "step_cfg": step,
+        "verifier_mode": mode,
+        "env_config": env_config,
+    }
+    # Harbor added the trial's verifier config to this call after 0.24.
+    if "trial_verifier_cfg" in inspect.signature(resolve).parameters:
+        kwargs["trial_verifier_cfg"] = trial.verifier
+    return resolve(**kwargs)
 
 
 def _output_tail(result: ExecResult | BackendExecResult) -> str:
@@ -819,21 +841,42 @@ class SandboxBackendEnvironment(BaseEnvironment):
         Harbor will build for it (see ``_separate_verifier_environments``), through the same ``_checked_spec``, so
         it's the one that environment's own ``start`` will ask for.
 
+        The check is early only: Harbor builds and starts the verifier's environment itself later. So when building
+        it here breaks in a way that points at a Harbor whose internals have moved on (a changed signature,
+        attribute or key), the check is skipped with a warning rather than failing a trial that may well run.
+        Harbor's own refusals (``ValueError``) and the backend's still fail the start.
+
         Raises:
             UnsupportedOperation: The backend refuses a verifier's sandbox, or the verifier's environment can't be
                 built; the message has the reason.
         """
         if sandbox_role(self.session_id, self.trial_paths.trial_dir.name) != "agent":
             return
-        name = "verifier"
         try:
-            for name, verifier in self._separate_verifier_environments():
+            verifiers = self._separate_verifier_environments()
+        except (TypeError, AttributeError, KeyError) as exc:
+            self.logger.warning(
+                "Skipped checking the separate verifier's sandbox before the agent's (%s: %s); the backend checks it "
+                "when Harbor creates it after the agent's run.",
+                type(exc).__name__,
+                exc,
+            )
+            return
+        except ValueError as exc:
+            raise self._verifier_refused("verifier", exc) from exc
+
+        for name, verifier in verifiers:
+            try:
                 await verifier._checked_spec(backend)
-        except (UnsupportedOperation, ValueError) as exc:
-            raise UnsupportedOperation(
-                f"The task's separate verifier ({name}) can't run on the {self._backend_name} sandbox backend, so "
-                f"the agent's sandbox wasn't created: {exc}"
-            ) from exc
+            except (UnsupportedOperation, ValueError) as exc:
+                raise self._verifier_refused(name, exc) from exc
+
+    def _verifier_refused(self, name: str, exc: Exception) -> UnsupportedOperation:
+        """The error that fails the agent's start because a separate verifier can't run on the backend."""
+        return UnsupportedOperation(
+            f"The task's separate verifier ({name}) can't run on the {self._backend_name} sandbox backend, so "
+            f"the agent's sandbox wasn't created: {exc}"
+        )
 
     def _separate_verifier_environments(self) -> list[tuple[str, SandboxBackendEnvironment]]:
         """Each separate verifier's environment, named for messages, built with the calls Harbor's trial makes.
@@ -846,6 +889,13 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
         Nothing is checked without both files (an environment Harbor didn't make for a trial), when the run turns
         verification off, or on a Harbor without separate verifier steps (0.20).
+
+        This leans on Harbor internals that aren't a public API, checked against 0.24 and 0.28:
+        ``TrialConfig``/``TaskConfig`` and their ``verifier``, ``steps`` and ``environment`` fields,
+        ``resolve_verifier_environment_definition``, ``resolve_trial_network_plan`` (and its plan's
+        ``verifier_env_baseline`` and ``verifier_phase``), ``EnvironmentFactory.create_environment_from_config``,
+        and the ``<trial>__verifier__<step or "trial">`` session name. Every call passes keywords, so a parameter
+        Harbor inserts doesn't shift the others.
 
         Raises:
             ValueError: A verifier's environment can't be built from the trial's config.
@@ -872,16 +922,16 @@ class SandboxBackendEnvironment(BaseEnvironment):
         environments: list[tuple[str, SandboxBackendEnvironment]] = []
         # A task without steps has one verifier, the task's own, which Harbor resolves for step None.
         for step in task.steps or [None]:
-            definition = resolve_verifier_environment_definition(task, task_paths, step)
+            definition = resolve_verifier_environment_definition(task_cfg=task, paths=task_paths, step_cfg=step)
             if definition is None:
                 continue
 
-            plan = resolve_trial_network_plan(
-                task,
-                trial.agent,
-                trial.environment,
-                step,
-                verifier_mode=VerifierEnvironmentMode.SEPARATE,
+            plan = _verifier_network_plan(
+                resolve_trial_network_plan,
+                task=task,
+                trial=trial,
+                step=step,
+                mode=VerifierEnvironmentMode.SEPARATE,
                 env_config=definition.config,
             )
             # Harbor keys a verifier's session by its step, or by "trial" for the task's own.
