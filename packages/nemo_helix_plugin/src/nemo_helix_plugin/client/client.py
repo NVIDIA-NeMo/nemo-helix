@@ -328,7 +328,7 @@ def _should_retry(
     when it is the reason, rather than on every attempt that was never going to
     be retried anyway.
     """
-    if attempt >= policy.max_retries:
+    if not request.allow_automatic_retry or attempt >= policy.max_retries:
         return None
     failure: httpx.Response | httpx.TransportError
     if exc is not None:
