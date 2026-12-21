@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime
 import logging
 from collections.abc import Callable
 from typing import Generic, TypeVar
@@ -104,6 +105,9 @@ from nhx.core.jobs.controllers.backends.workload_tokens import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: How long a finished Job whose step is unknown to this control plane is left alone before cleanup removes it.
+UNKNOWN_STEP_CLEANUP_GRACE_SECONDS = 300
 
 ProviderT = TypeVar("ProviderT", bound=ExecutionProviderT)
 KubernetesEventDetails = dict[str, object]
@@ -984,6 +988,17 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                     is_terminal = self.check_step_is_terminal(
                         job=job_id, step_name=step_name, workspace=workspace_id, attempt_id=attempt_id
                     )
+                    if is_terminal and not leader_done and _finished_within(job, UNKNOWN_STEP_CLEANUP_GRACE_SECONDS):
+                        # An unknown step also reads as terminal. A Job can belong to another control plane that
+                        # shares this namespace and has no record of it, and deleting it now would remove it before
+                        # its own controller has stored the outcome, which then reads as an error. Wait out the
+                        # grace period; the Job's TTL removes a real orphan, such as one whose workspace is gone.
+                        is_terminal = (
+                            self.get_step_safe(
+                                job=job_id, step_name=step_name, workspace=workspace_id, attempt_id=attempt_id
+                            )
+                            is not None
+                        )
                 except Exception:
                     # One failed lookup must not stop the cleanup of the other jobs. The next pass retries it.
                     logger.exception("Could not check whether the step is terminal", extra={"job_id": job_id})
@@ -1155,6 +1170,16 @@ def _leader_completed(job: V1Job) -> bool:
         if first.isdigit() and int(first) <= 0 <= int(last or first):
             return True
     return False
+
+
+def _finished_within(job: V1Job, seconds: float) -> bool:
+    """Whether the Job completed less than ``seconds`` ago; a Job with no completion time has not."""
+    completed = job.status.completion_time if job.status is not None else None
+    if completed is None:
+        return False
+    if completed.tzinfo is None:
+        completed = completed.replace(tzinfo=datetime.UTC)
+    return (datetime.datetime.now(datetime.UTC) - completed).total_seconds() < seconds
 
 
 def _step_workload_has_finished(job: V1Job) -> bool:

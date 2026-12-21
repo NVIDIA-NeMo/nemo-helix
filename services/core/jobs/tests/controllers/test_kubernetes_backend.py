@@ -100,6 +100,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     volume_to_k8s,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
+    UNKNOWN_STEP_CLEANUP_GRACE_SECONDS,
     CPUKubernetesJobBackend,
     GPUKubernetesJobBackend,
 )
@@ -3026,6 +3027,66 @@ def test_cleanup_steps_by_ttl(kubernetes_job, cleanup_completed_jobs_immediately
         assert kubernetes_job._batch_v1.delete_namespaced_job.call_args.kwargs["name"] == "test-job-completed"
     else:
         assert kubernetes_job._batch_v1.delete_namespaced_job.call_count == 0
+
+
+def _finished_job(*, finished_seconds_ago: float) -> client.V1Job:
+    return client.V1Job(
+        metadata=client.V1ObjectMeta(
+            name="step-job",
+            labels={
+                JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
+                JOB_WORKSPACE_ID_LABEL: "default",
+                JOB_ID_LABEL: "test-job-id",
+                JOB_STEP_NAME_LABEL: "test-step",
+            },
+        ),
+        status=client.V1JobStatus(
+            succeeded=1,
+            completion_time=datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=finished_seconds_ago),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("finished_seconds_ago", "step_known", "deleted"),
+    [
+        (2, False, False),  # another control plane's Job just finished: it has not stored the outcome yet
+        (UNKNOWN_STEP_CLEANUP_GRACE_SECONDS + 60, False, True),  # a real orphan is still cleaned up later
+        (2, True, True),  # this control plane's own finished step is cleaned up at once
+    ],
+)
+def test_cleanup_waits_before_deleting_a_just_finished_job_whose_step_is_unknown(
+    kubernetes_job, finished_seconds_ago, step_known, deleted
+):
+    """A step this control plane cannot find reads as terminal; it must not delete the Job straight away."""
+    kubernetes_job._execution_profile_config.cleanup_completed_jobs_immediately = True
+    job = _finished_job(finished_seconds_ago=finished_seconds_ago)
+    # check_step_is_terminal answers True for a known terminal step and for an unknown one alike.
+    with (
+        patch.object(kubernetes_job, "get_kubernetes_job_list_by_labels", return_value=[job]),
+        patch.object(kubernetes_job, "cancelled_step_workloads", return_value=[]),
+        patch.object(kubernetes_job, "check_step_is_terminal", return_value=True),
+        patch.object(kubernetes_job, "get_step_safe", return_value=MagicMock() if step_known else None),
+        patch.object(kubernetes_job, "terminate_job") as terminate,
+    ):
+        kubernetes_job.cleanup_steps()
+
+    assert terminate.called == deleted
+
+
+def test_cleanup_keeps_a_just_finished_job_when_the_step_lookup_fails(kubernetes_job):
+    kubernetes_job._execution_profile_config.cleanup_completed_jobs_immediately = True
+    job = _finished_job(finished_seconds_ago=2)
+    with (
+        patch.object(kubernetes_job, "get_kubernetes_job_list_by_labels", return_value=[job]),
+        patch.object(kubernetes_job, "cancelled_step_workloads", return_value=[]),
+        patch.object(kubernetes_job, "check_step_is_terminal", return_value=True),
+        patch.object(kubernetes_job, "get_step_safe", side_effect=RuntimeError("API down")),
+        patch.object(kubernetes_job, "terminate_job") as terminate,
+    ):
+        kubernetes_job.cleanup_steps()
+
+    terminate.assert_not_called()
 
 
 def test_cleanup_pending_by_ttl(kubernetes_job, test_step_pending):
