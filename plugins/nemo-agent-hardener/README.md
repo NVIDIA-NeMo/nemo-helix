@@ -246,10 +246,9 @@ uv run nemo agents register --name ledger \
   --agent-config plugins/nemo-agent-hardener/examples/relay-victim/agent.yaml
 ```
 
-> **Legacy NAT workflows.** The [ReAct workflow](../nemo-agents/examples/react-agent/react-agent.yml)
-> requires `--config-format nat-workflow-v1` to register. Hardener rejects NAT registrations
-> at `init --agent`. To test a NAT project with its own Dockerfile, use
-> [`init --project-dir`](#bring-your-own-image).
+> `init --agent` accepts only registered Fabric agents (`config_format: nemo-agents-spec-v1`).
+> For a bring-your-own agent, use [`init --project-dir`](#bring-your-own-image) with its
+> Dockerfile. NAT agents are not supported.
 
 ---
 
