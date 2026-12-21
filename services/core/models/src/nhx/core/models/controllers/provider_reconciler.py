@@ -95,6 +95,8 @@ def _parse_upstream_status(detail: str) -> int | None:
 
 # Seconds a provider can stay in CREATED with transient failures before escalating to ERROR (~6 cycles at 5s)
 PROVIDER_ERROR_THRESHOLD_SECONDS = 30
+# Consecutive failed discovery cycles before a previously READY provider becomes recoverable ERROR.
+PROVIDER_READY_FAILURE_THRESHOLD = 10
 # Seconds between discovery retry attempts while a provider is in ERROR
 PROVIDER_ERROR_RETRY_INTERVAL_SECONDS = 60
 # Seconds from provider creation before a persistently-failing provider is marked LOST
@@ -107,6 +109,11 @@ PROVIDER_LOST_THRESHOLD_SECONDS = 900
 # is fixed (the upsert key/host reset re-evaluates it), so the LOST gate reads this marker back off
 # the persisted status_message to exempt it — never auto-burying a fixable credential problem.
 _AUTH_FAILURE_STATUS_PREFIX = "Provider discovery failed (auth): "
+# Persisted marker exempts a previously READY provider from creation-age LOST escalation,
+# including after a controller restart. Keep it when refreshing retry diagnostics.
+_TRANSIENT_FAILURE_STATUS_PREFIX = "Provider discovery failed (repeated): "
+# Match ModelProvider / UpdateModelProviderStatusRequest.status_message's schema bound.
+_STATUS_MESSAGE_MAX_LENGTH = 1000
 
 
 _SYSTEMONE_DISCOVERY_MODE = "evaluation"
@@ -202,7 +209,7 @@ class DiscoveryAuthError(DiscoveryResult):
     Distinct from :class:`DiscoveryNonCompliant` (a 404 / no GET /v1/models route, which
     is a legitimate non-OpenAI-compliant backend and stays READY) and from
     :class:`DiscoveryTransientError` (a network blip / unresolved-secret, which must not
-    demote a healthy provider). An auth failure is an *authoritative* negative answer
+    immediately demote a healthy provider). An auth failure is an *authoritative* negative answer
     from the backend (401/403) and drives the provider to a non-READY status.
     """
 
@@ -415,6 +422,9 @@ class ModelProviderReconciler:
         self._virtual_models_client = AsyncVirtualModelsClient.from_client(client)
         discovery_client = client.with_retry(RetryPolicy(max_retries=controller_config.provider_discovery_max_retries))
         self._gateway_provider_client = AsyncInferenceGatewayProviderClient.from_client(discovery_client)
+        # The controller retains one reconciler across passes. Pre-threshold counts intentionally
+        # reset on restart; once demoted, the persisted message marker keeps ERROR recoverable.
+        self._consecutive_discovery_failures: dict[str, int] = {}
 
     # -------------------------------------------------------------------------
     # Public entry point
@@ -430,13 +440,22 @@ class ModelProviderReconciler:
         Providers in CREATED that fail discovery persistently are escalated to ERROR,
         then to LOST after PROVIDER_LOST_THRESHOLD_SECONDS from creation. ERROR
         providers use a slower retry cadence (PROVIDER_ERROR_RETRY_INTERVAL_SECONDS)
-        to avoid hammering unreachable endpoints. All state is DB-backed via the
-        provider entity's status, status_message, created_at, and updated_at fields.
+        to avoid hammering unreachable endpoints. Previously READY providers become
+        recoverable ERROR after PROVIDER_READY_FAILURE_THRESHOLD consecutive failures.
+        Only their pre-threshold counts are in memory; status and retry cadence are DB-backed.
 
         Args:
             provider_contexts: List of provider contexts with pre-fetched related data
         """
         now = datetime.now(timezone.utc)
+        # The controller supplies the complete provider list (and skips this pass if listing fails).
+        provider_ids = {
+            f"{ctx.model_provider.workspace}/{ctx.model_provider.name}"
+            for ctx in provider_contexts
+            if ctx.model_provider is not None
+        }
+        for provider_id in self._consecutive_discovery_failures.keys() - provider_ids:
+            del self._consecutive_discovery_failures[provider_id]
 
         # Read the VirtualModels once for the whole pass. ``existing_vm_names``
         # answers "does this one already exist" without a create-and-catch-conflict
@@ -518,6 +537,10 @@ class ModelProviderReconciler:
         instead would present every one of the provider's models as inactive.
         """
         ctx.served_models = None
+        # Connection changes reset status to CREATED in the provider service. Do not carry
+        # a previous READY streak into that reset (or any other non-READY lifecycle state).
+        if provider.status != ModelProviderStatus.READY:
+            self._consecutive_discovery_failures.pop(provider_id, None)
 
         # LOST providers are permanently failed; skip until user deletes and recreates.
         if provider.status == ModelProviderStatus.LOST:
@@ -525,13 +548,9 @@ class ModelProviderReconciler:
 
         # ERROR providers: check LOST escalation, then enforce slow retry cadence.
         if provider.status == ModelProviderStatus.ERROR:
-            # LOST is reserved for a provider that never worked (CREATED that kept failing
-            # discovery). A provider demoted to ERROR by an authoritative auth failure carries the
-            # auth marker in its status_message; it must stay recoverable (fixable by rotating the
-            # key, which resets it via upsert) and must NOT be auto-buried as LOST — otherwise a
-            # mature, previously-READY provider whose key expired would jump straight to LOST on
-            # the cycle after demotion (its creation is long past the LOST threshold).
-            if not self._is_auth_demoted(provider) and self._is_past_lost_threshold(provider, provider_id, now):
+            # Auth failures and repeated failures of previously READY providers must remain
+            # recoverable, regardless of creation age. Persisted markers survive controller restarts.
+            if not self._is_recoverable_error(provider) and self._is_past_lost_threshold(provider, provider_id, now):
                 await self._mark_lost(ctx, provider, provider_id)
                 return
             if self._is_within_retry_cooldown(provider, now):
@@ -541,23 +560,24 @@ class ModelProviderReconciler:
 
         match result:
             case DiscoveryTransientError() as err:
-                await self._on_transient_failure(provider, provider_id, err, now)
+                await self._on_transient_failure(ctx, provider, provider_id, err, now)
                 return
             case DiscoveryAuthError() as auth_err:
                 # The backend authoritatively rejected our credentials (401/403). Unlike a
                 # transient/network error, this is a definitive negative answer, so we
                 # demote the provider to ERROR regardless of prior status — including a
                 # provider that was READY (this is the READY→ERROR authoritative-failure
-                # transition; genuine transient errors still preserve READY via
-                # _on_transient_failure). served_models are left untouched: the provider
+                # transition; transient errors need consecutive failures before demotion).
+                # served_models are left untouched: the provider
                 # config is intact, only its credentials are being rejected, so keeping the
                 # last-known routes avoids churning entity links on a fixable auth problem.
                 # Stamp the auth marker so the LOST-escalation gate can recognise this ERROR as a
                 # recoverable credential rejection (see _AUTH_FAILURE_STATUS_PREFIX) and never bury
                 # it as LOST.
-                status_message = _AUTH_FAILURE_STATUS_PREFIX + (
-                    auth_err.message if auth_err.message else "upstream rejected credentials"
-                )
+                self._consecutive_discovery_failures.pop(provider_id, None)
+                status_message = (_AUTH_FAILURE_STATUS_PREFIX + (auth_err.message or "upstream rejected credentials"))[
+                    :_STATUS_MESSAGE_MAX_LENGTH
+                ]
                 if provider.status != ModelProviderStatus.ERROR:
                     logger.warning(
                         "Provider demoted to ERROR after authoritative upstream auth failure",
@@ -581,6 +601,7 @@ class ModelProviderReconciler:
                     )
                 return
             case DiscoveryNonCompliant():
+                self._consecutive_discovery_failures.pop(provider_id, None)
                 logger.info(
                     "Non-OpenAI compliant response, disabling model entity routing",
                     extra={"provider": provider_id},
@@ -611,7 +632,7 @@ class ModelProviderReconciler:
                     self._unlink_dropped_model_entities(provider, provider_id, [])
                 return
             case DiscoverySuccess() as success:
-                pass
+                self._consecutive_discovery_failures.pop(provider_id, None)
             case _:  # pragma: no cover - exhaustive over DiscoveryResult subclasses
                 logger.error("Unexpected DiscoveryResult subclass %s", type(result).__name__)
                 return
@@ -771,6 +792,19 @@ class ModelProviderReconciler:
         message = provider.status_message or ""
         return message.startswith(_AUTH_FAILURE_STATUS_PREFIX)
 
+    def _is_recoverable_error(self, provider: ModelProvider) -> bool:
+        """Recognise persisted auth or previously-READY transient demotions, even after restart."""
+        return (provider.status_message or "").startswith(
+            (_AUTH_FAILURE_STATUS_PREFIX, _TRANSIENT_FAILURE_STATUS_PREFIX)
+        )
+
+    def _repeated_failure_status_message(self, err: DiscoveryTransientError) -> str:
+        return (
+            f"{_TRANSIENT_FAILURE_STATUS_PREFIX}At least {PROVIDER_READY_FAILURE_THRESHOLD} consecutive attempts failed. "
+            f"Keeping last known models; retrying every {PROVIDER_ERROR_RETRY_INTERVAL_SECONDS}s. "
+            f"Check provider connectivity/configuration. Last error: {err.message or 'unable to reach GET /v1/models'}"
+        )[:_STATUS_MESSAGE_MAX_LENGTH]
+
     def _is_past_lost_threshold(self, provider: ModelProvider, provider_id: str, now: datetime) -> bool:
         """Return True if this ERROR provider has been alive longer than PROVIDER_LOST_THRESHOLD_SECONDS."""
         created_at = ensure_utc(provider.created_at)
@@ -817,78 +851,42 @@ class ModelProviderReconciler:
 
     async def _on_transient_failure(
         self,
+        ctx: ModelContext,
         provider: ModelProvider,
         provider_id: str,
         err: DiscoveryTransientError,
         now: datetime,
     ) -> None:
-        """React to a transient discovery failure with status-aware escalation.
+        """Escalate failed discovery without changing the last known served models.
 
-        - CREATED/UNKNOWN: escalate to ERROR after PROVIDER_ERROR_THRESHOLD_SECONDS.
-        - ERROR: bump status_message (resets the slow retry timer via updated_at).
-        - READY/other: preserve served_models (existing behavior).
+        CREATED/UNKNOWN retain their time-based grace period. READY counts actual failed
+        discovery cycles, not controller ticks or transport retries within a cycle. ERROR
+        refreshes updated_at to pace retries, preserving its recoverability marker.
         """
+        status_message: str | None = None
         if provider.status in (ModelProviderStatus.CREATED, ModelProviderStatus.UNKNOWN):
             updated_at = ensure_utc(provider.updated_at)
             if updated_at and (now - updated_at).total_seconds() > PROVIDER_ERROR_THRESHOLD_SECONDS:
-                try:
-                    await self._models_client.update_provider_status(
-                        name=provider.name,
-                        workspace=provider.workspace,
-                        body=UpdateModelProviderStatusRequest(
-                            status=ModelProviderStatus.ERROR,
-                            status_message=f"Provider discovery failed: {err.message}"
-                            if err.message
-                            else "Provider discovery failed: unable to reach GET /v1/models",
-                        ),
-                    )
-                    logger.warning(
-                        "Provider escalated to ERROR after persistent discovery failures",
-                        extra={"provider": provider_id},
-                    )
-                except Exception:
-                    logger.exception(
-                        "Failed to escalate provider to ERROR",
-                        extra={"provider": provider_id},
-                    )
-            else:
-                logger.info(
-                    "Transient error querying provider, preserving served_models",
-                    extra={
-                        "provider": provider_id,
-                        "served_models_count": len(provider.served_models or ()),
-                    },
-                )
+                status_message = f"Provider discovery failed: {err.message or 'unable to reach GET /v1/models'}"
+        elif provider.status == ModelProviderStatus.READY:
+            failures = min(
+                self._consecutive_discovery_failures.get(provider_id, 0) + 1,
+                PROVIDER_READY_FAILURE_THRESHOLD,
+            )
+            self._consecutive_discovery_failures[provider_id] = failures
+            if failures >= PROVIDER_READY_FAILURE_THRESHOLD:
+                status_message = self._repeated_failure_status_message(err)
         elif provider.status == ModelProviderStatus.ERROR:
-            # Bump updated_at to pace the next retry. A provider demoted to ERROR by an
-            # authoritative auth failure carries the _AUTH_FAILURE_STATUS_PREFIX marker; a later
-            # transient blip must NOT overwrite it, or _is_auth_demoted would stop recognising the
-            # provider next cycle and the created-age LOST gate would bury a fixable, previously
-            # -READY provider (the exact F1 regression). Preserve the auth marker in that case and
-            # only refresh the message for a genuinely non-auth ERROR provider.
+            # Never erase a recoverability marker on a later transient failure, or the
+            # next cycle's creation-age LOST gate could bury a previously healthy provider.
             if self._is_auth_demoted(provider):
                 status_message = provider.status_message
+            elif self._is_recoverable_error(provider):
+                status_message = self._repeated_failure_status_message(err)
             else:
-                status_message = (
-                    f"Discovery retry failed: {err.message}"
-                    if err.message
-                    else "Discovery retry failed: still unable to reach GET /v1/models"
-                )
-            try:
-                await self._models_client.update_provider_status(
-                    name=provider.name,
-                    workspace=provider.workspace,
-                    body=UpdateModelProviderStatusRequest(
-                        status=ModelProviderStatus.ERROR,
-                        status_message=status_message,
-                    ),
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to update provider after retry failure",
-                    extra={"provider": provider_id},
-                )
-        else:
+                status_message = f"Discovery retry failed: {err.message or 'still unable to reach GET /v1/models'}"
+
+        if status_message is None:
             logger.info(
                 "Transient error querying provider, preserving served_models",
                 extra={
@@ -896,6 +894,35 @@ class ModelProviderReconciler:
                     "served_models_count": len(provider.served_models or ()),
                 },
             )
+            return
+
+        try:
+            ctx.model_provider = (
+                await self._models_client.update_provider_status(
+                    name=provider.name,
+                    workspace=provider.workspace,
+                    body=UpdateModelProviderStatusRequest(
+                        status=ModelProviderStatus.ERROR,
+                        status_message=status_message[:_STATUS_MESSAGE_MAX_LENGTH],
+                        expected_db_version=provider.db_version,
+                    ),
+                )
+            ).data()
+            # Clear only after persistence: a failed demotion write must be retried on the
+            # next failed discovery, not grant another ten-attempt grace period.
+            self._consecutive_discovery_failures.pop(provider_id, None)
+            if provider.status != ModelProviderStatus.ERROR:
+                logger.warning(
+                    "Provider escalated to ERROR after persistent discovery failures",
+                    extra={"provider": provider_id},
+                )
+        except ConflictError:
+            # A configuration/status update won the race. Do not apply this old
+            # discovery result or carry its streak into the next snapshot.
+            self._consecutive_discovery_failures.pop(provider_id, None)
+            logger.debug("Discarding stale provider discovery failure", extra={"provider": provider_id})
+        except Exception:
+            logger.exception("Failed to update provider after discovery failure", extra={"provider": provider_id})
 
     # -------------------------------------------------------------------------
     # Discovery
