@@ -19,6 +19,7 @@ from nemo_helix_plugin.models.backends import (
     update_connection_schema,
 )
 from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelModality
+from nemo_helix_plugin.models.types import PatchModelProviderRequest as PatchModelProviderRequest
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.auth import AuthContext
 from nhx.common.entities import Filter, constants
@@ -702,8 +703,7 @@ class CreateModelProviderRequest(ModelProviderConnection):
 class UpsertModelProviderRequest(ModelProviderConnection):
     """Request model for upserting a ModelProvider (PUT /apis/models/v2/workspaces/{workspace}/providers/{name}).
 
-    All fields must be provided - partial updates are not supported for security reasons.
-    Use PUT /status endpoint to update status-related fields only.
+    Omitted configuration fields are replaced with defaults. Use PATCH for partial updates.
     """
 
     model_config = ConfigDict(regex_engine="python-re", json_schema_extra=update_connection_schema)

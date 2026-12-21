@@ -28,6 +28,8 @@ from .conftest import (
     seed_entity_cache,
 )
 
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
+
 
 def _entity(workspace, name, model_providers):
     """Model Entity stand-in addressable by the cache."""
@@ -447,7 +449,7 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     mock_provider.enabled_models = None
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
     reconciler._models_client.create_provider = AsyncMock()
-    reconciler._models_client.upsert_provider = AsyncMock()
+    reconciler._models_client.patch_provider = AsyncMock()
 
     deployment = make_deployment(
         workspace="test-ns", project="test-project", model_provider_id="test-ns/existing-provider"
@@ -469,11 +471,11 @@ async def test_ensure_model_provider_reuses_existing_when_already_set(reconciler
     reconciler._models_client.create_provider.assert_not_called()
 
     # Verify update was NOT called since host_url matches
-    reconciler._models_client.upsert_provider.assert_not_called()
+    reconciler._models_client.patch_provider.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_nested_provider_repoint_does_not_forward_old_credentials(reconciler, make_deployment):
+async def test_nested_provider_repoint_patches_only_host(reconciler, make_deployment):
     provider = ModelProvider(
         name="existing-provider",
         workspace="test-ns",
@@ -483,14 +485,12 @@ async def test_nested_provider_repoint_does_not_forward_old_credentials(reconcil
             host_url="https://old.example", api_key_secret_name="old-key", auth_header_format="X-Key: <auth_secret>"
         ),
     )
-    reconciler._models_client.upsert_provider = AsyncMock()
+    reconciler._models_client.patch_provider = AsyncMock()
     deployment = make_deployment(workspace="test-ns", model_provider_id="test-ns/existing-provider")
     await reconciler._ensure_model_provider(deployment, "https://new.example", provider)
-    body = reconciler._models_client.upsert_provider.call_args.kwargs["body"]
-    assert body.host_url is None
-    assert body.backend_config.host_url == "https://new.example"
-    assert body.http_config.api_key_secret_name is None
-    assert body.http_config.auth_header_format is None
+    body = reconciler._models_client.patch_provider.call_args.kwargs["body"]
+    # Server retains and reauthorizes stored credentials; the controller does not replay them.
+    assert body.model_dump(exclude_unset=True) == {"host_url": "https://new.example"}
 
 
 @pytest.mark.asyncio
@@ -505,7 +505,7 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
     mock_provider.enabled_models = ["model1", "model2"]
     reconciler._models_client.get_provider = AsyncMock(return_value=_ModelResponse(mock_provider))
     reconciler._models_client.create_provider = AsyncMock()
-    reconciler._models_client.upsert_provider = AsyncMock()
+    reconciler._models_client.patch_provider = AsyncMock()
 
     deployment = make_deployment(
         workspace="test-ns", project="test-project", model_provider_id="test-ns/existing-provider"
@@ -523,13 +523,10 @@ async def test_ensure_model_provider_updates_when_host_url_changes(reconciler, m
         workspace="test-ns",
     )
 
-    assert _request_body_call(reconciler._models_client.upsert_provider) == {
+    assert _request_body_call(reconciler._models_client.patch_provider) == {
         "name": "existing-provider",
         "workspace": "test-ns",
         "host_url": new_host_url,
-        "description": "Existing provider",
-        "enabled_models": ["model1", "model2"],
-        "status": "READY",
     }
 
     # Verify create was NOT called since we're updating existing provider

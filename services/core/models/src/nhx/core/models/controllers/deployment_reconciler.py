@@ -19,8 +19,8 @@ from nemo_helix_plugin.models.types import (
     ModelDeploymentStatus,
     ModelProvider,
     ModelProviderStatus,
+    PatchModelProviderRequest,
     UpdateModelDeploymentStatusRequest,
-    UpsertModelProviderRequest,
 )
 from nhx.common.entities.utils import parse_entity_ref
 from nhx.core.models.config import ControllerConfig
@@ -734,19 +734,10 @@ class ModelDeploymentReconciler:
                         f"ModelProvider {deployment.model_provider_id} host_url changed from "
                         f"{existing_provider.http_config.host_url} to {host_url}, updating provider"
                     )
-                    await self._models_client.upsert_provider(
+                    await self._models_client.patch_provider(
                         name=provider_name,
                         workspace=provider_workspace,
-                        body=UpsertModelProviderRequest(
-                            **(
-                                {"backend_config": {"host_url": host_url}}
-                                if existing_provider.backend_config is not None
-                                else {"host_url": host_url}
-                            ),
-                            description=existing_provider.description,
-                            enabled_models=existing_provider.enabled_models,
-                            status=ModelProviderStatus.READY,
-                        ),
+                        body=PatchModelProviderRequest(host_url=host_url),
                     )
                 else:
                     logger.debug(
