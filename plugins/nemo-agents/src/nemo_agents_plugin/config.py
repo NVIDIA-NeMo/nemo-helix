@@ -20,6 +20,16 @@ class ControllerConfig(BaseModel):
         default=120, description="Maximum time to wait for agent health check to succeed."
     )
     health_check_interval_seconds: int = Field(default=2, description="Health check poll interval in seconds.")
+    image_cleanup_interval_seconds: int = Field(
+        default=300,
+        ge=0,
+        description="How often to delete platform-built agent images that nothing protects (0 disables).",
+    )
+    image_cleanup_grace_seconds: int = Field(
+        default=3600,
+        ge=0,
+        description="Agent images younger than this are never deleted, covering builds not yet deployed.",
+    )
     port_range_start: int = Field(
         default=49152,
         description="First port in the range available for spawned agent processes (default: start of IANA dynamic/private range).",
