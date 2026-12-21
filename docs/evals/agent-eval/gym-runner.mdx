@@ -535,14 +535,12 @@ A value with no JSON form — a callable in `hydra_params`, say — is refused w
 `UnsubmittableRunnerError` at submit time, rather than failing inside the transport with an error
 that names neither the runner nor the field.
 
-The returned handle is an `AgentEvaluatorJobResource`. Unlike a dataset-driven job it has no
-`get_result()` or `download_artifacts()`. Wait for completion, then read the queryable record through
-`evaluator.agent_eval_results` or download the named `agent-eval-results` job result. See
+After the wait succeeds, `job.get_result()` reads the optional standalone `AgentEvalSummary`.
+Use `job.download_artifacts()` to extract the `agent-eval-results` bundle. See
 [Reading Results](/documentation/evaluate-models/agent-eval/reading-results#results-from-platform-jobs).
 
-The async client takes the same call — `await async_evaluator.submit(tasks=..., target=runner)` on
-an `AsyncEvaluator`, returning an `AsyncAgentEvaluatorJobResource` with the same status and polling
-methods. See [SDK Resources](/documentation/evaluate-models/sdk-resources).
+With `AsyncEvaluator`, await submission, waiting and result retrieval.
+See [SDK Resources](/documentation/evaluate-models/sdk-resources).
 
 Submitting from the live runner is not the only route. The same evaluation can be described as an
 `agent-evaluate` spec with a `GymRunnerTarget` and submitted with the CLI, which is how a job that

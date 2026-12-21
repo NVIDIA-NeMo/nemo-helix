@@ -211,13 +211,13 @@ uv run nemo evals agent-evaluate explain
 ```
 
 The checked spec gives Fabric one task and scores the runner's final response
-with exact match. Copy it, replace `target.model` in the copy with a real
-provider/model identifier, then submit the copy as a durable platform job:
+with exact match. Copy it and set `target.source.model` to your provider/model
+identifier. Choose either the CLI or Python to submit the edited file once.
 
 ```bash
 cp skills/nemo-evals-plugin/assets/specs/fabric_agent_eval.json \
   fabric_agent_eval.local.json
-# Edit target.model in fabric_agent_eval.local.json before submitting.
+# Edit target.source.model in fabric_agent_eval.local.json before submitting.
 uv run nemo evals agent-evaluate \
   --spec-file fabric_agent_eval.local.json
 ```
@@ -229,7 +229,38 @@ For repository setup, follow
 [Prepare Fabric in a repository checkout](../../skills/nemo-evals-plugin/SKILL.md#prepare-fabric-in-a-repository-checkout).
 
 ### SDK Execution
-Plugin SDK execution is not supported for task-driven evaluation. Use the standalone Python SDK instead, which is available for local execution.
+
+#### Durable platform job
+
+Use the same JSON file with the configured workspace, deployment and credentials.
+Save the job name to reconnect later with `evaluator.get_agent_eval_job_resource(name)`.
+
+```python
+from pathlib import Path
+
+from nemo_evals.sdk import AgentEvalInputSpec, Evaluator
+from nemo_helix_plugin.client.client import NemoClient
+
+spec = AgentEvalInputSpec.model_validate_json(Path("fabric_agent_eval.local.json").read_bytes())
+with NemoClient.from_config() as client:
+    evaluator = Evaluator.from_client(client)
+    job = evaluator.submit(spec=spec)
+    print(job.name)
+    job.wait_until_done()
+    bundle = job.download_artifacts("evaluation-artifacts") / "agent-eval-results"
+    print(job.get_result().scores)
+```
+
+Downloads require a fresh `evaluation-artifacts/<job name>` directory.
+`get_result()` reads the optional standalone `AgentEvalSummary`. If that copy
+is missing, [read the bundled summary](../../skills/nemo-evals-plugin/references/agent-evaluation.md#read-results)
+from `bundle / "summary.json"` unless the job excluded it.
+
+For a stored taskset, the shortcut
+`evaluator.submit(tasks=TasksetRef("my-suite"), trials=trials)` rescores saved
+trials. Pass a live Gym or Harbor runner as `target` to generate new trials.
+See the [agent evaluation guide](../../skills/nemo-evals-plugin/references/agent-evaluation.md)
+for target types, inline tasks and task references.
 
 #### Standalone SDK
 

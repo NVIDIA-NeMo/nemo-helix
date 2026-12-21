@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from nemo_evals.api.fields import TasksetRef
 from nemo_evals.jobs.agent_spec import GymPlacement
-from nemo_evals.sdk.resources import AsyncEvaluator
+from nemo_evals.sdk import AgentEvalInputSpec, AsyncEvaluator
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborRuntimeConfig
@@ -110,14 +110,14 @@ async def test_supplying_both_shapes_is_refused_rather_than_silently_preferring_
     assert "not both" in str(excinfo.value)
 
 
-async def test_supplying_neither_shape_says_what_was_expected() -> None:
+async def test_empty_submit_lists_the_supported_inputs() -> None:
     evaluator, _ = _evaluator()
 
     with pytest.raises(TypeError) as excinfo:
         await evaluator.submit()  # ty: ignore[no-matching-overload]
 
     message = str(excinfo.value)
-    assert "tasks" in message and "metric" in message
+    assert all(name in message for name in ("spec", "tasks", "target", "trials", "metric", "dataset"))
 
 
 async def test_a_taskset_submitted_with_a_non_runner_target_is_refused_by_type() -> None:
@@ -181,11 +181,7 @@ def test_the_two_executors_take_the_same_agent_eval_arguments() -> None:
 
 
 def test_the_async_agent_job_resource_mirrors_the_sync_one() -> None:
-    """The async handle mirrors the sync handle's surface, including its deliberate omissions.
-
-    An agent evaluation publishes ``agent-eval-results`` and ``summary`` rather than the row job's
-    ``aggregate-scores`` and ``artifacts``, so ``get_result`` and ``download_artifacts`` are absent.
-    """
+    """Both agent handles support the full lifecycle independently of dataset jobs."""
     from nemo_evals.sdk.job_resources import (
         AgentEvaluatorJobResource,
         AsyncAgentEvaluatorJobResource,
@@ -197,11 +193,17 @@ def test_the_async_agent_job_resource_mirrors_the_sync_one() -> None:
 
     assert async_surface == sync_surface, "the two agent-eval handles must offer the same methods"
     assert {"get_job_status", "check_if_complete", "wait_until_done", "name", "job"} <= async_surface
-    # Absent on purpose — see the class docstring.
-    assert "get_result" not in async_surface
-    assert "download_artifacts" not in async_surface
+    assert {"get_result", "download_artifacts"} <= async_surface
     assert not issubclass(AsyncAgentEvaluatorJobResource, AsyncEvaluatorJobResource)
     assert not issubclass(AsyncEvaluatorJobResource, AsyncAgentEvaluatorJobResource)
+
+
+async def test_async_agent_spec_cannot_be_combined_with_task_options() -> None:
+    evaluator, executor = _evaluator()
+    spec = AgentEvalInputSpec(tasks=TasksetRef("suite"), trials=[])
+    with pytest.raises(TypeError, match="trials"):
+        await evaluator.submit(spec=spec, trials=[])  # ty: ignore[no-matching-overload]
+    executor.create_agent_eval.assert_not_called()
 
 
 @pytest.mark.parametrize("empty", [False, True])
