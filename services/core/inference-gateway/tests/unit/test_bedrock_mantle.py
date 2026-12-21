@@ -103,8 +103,10 @@ async def test_default_endpoint_uses_sdk_partition_and_ignores_ambient_overrides
 
 @pytest.mark.parametrize("region", ["cn-north-1", "us-iso-east-1"])
 async def test_other_partition_requires_explicit_endpoint(aws, region):
-    with pytest.raises(MantleDefaultEndpointUnavailable):
+    with pytest.raises(MantleDefaultEndpointUnavailable) as exc_info:
         await aws.mantle_endpoint(region)
+    assert exc_info.value.region == region
+    assert exc_info.value.partition == {"cn-north-1": "aws-cn", "us-iso-east-1": "aws-iso"}[region]
     assert await aws.mantle_endpoint(region, "https://private.example/prefix") == (
         "https://private.example/prefix",
         region,
@@ -244,26 +246,29 @@ def test_discovery_strips_helix_headers_after_provider_overrides(
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "failed_check"),
     [
-        None,
-        [],
-        {},
-        {"data": []},
-        {"object": "list", "data": None},
-        {"object": "list", "data": [None]},
-        {"object": "list", "data": [{"id": "ok"}, {"id": ""}]},
-        {"object": "list", "data": [{"id": 3}]},
+        (None, "not an object"),
+        ([], "not an object"),
+        ({}, 'the "object" field is not "list"'),
+        ({"data": []}, 'the "object" field is not "list"'),
+        ({"object": "list", "data": None}, 'the "data" field is not a list'),
+        ({"object": "list", "data": [None]}, "data[0] is not an object"),
+        ({"object": "list", "data": [{"id": "ok"}, {"id": ""}]}, "data[1].id is not a non-empty string"),
+        ({"object": "list", "data": [{"id": 3, "secret": "synthetic-value"}]}, "data[0].id is not a non-empty string"),
     ],
 )
 def test_malformed_discovery_rejects_entire_catalog(
-    client, model_cache, mock_proxy_response, aws, payload, upstream_counter
+    client, model_cache, mock_proxy_response, aws, payload, failed_check, upstream_counter
 ):
     url = proxy_route(model_cache, "provider", "v1/models")
     mock_proxy_response._body = [json.dumps(payload).encode()]
     response = client.get(url)
     assert response.status_code == 502
     assert set(response.json()) == {"detail"}
+    # The detail names the failed check and repeats none of the upstream response.
+    assert failed_check in response.json()["detail"]
+    assert "synthetic-value" not in response.text
     assert_discovery_metric(upstream_counter, 200, 502)
     mock_proxy_response.close.assert_called_once()
 
@@ -274,10 +279,12 @@ def test_invalid_json_or_stream_discovery_is_safe_failure(
 ):
     url = proxy_route(model_cache, "provider", "v1/models")
     mock_proxy_response.headers = CIMultiDict({"content-type": content_type})
-    mock_proxy_response._body = [b"Authorization: SYNTHETICKEY synthetic-token"]
+    mock_proxy_response.read = AsyncMock(return_value=b"Authorization: SYNTHETICKEY synthetic-token")
     response = client.get(url)
     assert response.status_code == 502
     assert "SYNTHETICKEY" not in response.text + caplog.text
+    # An event stream may never end, so it is refused without reading its body.
+    assert mock_proxy_response.read.await_count == (0 if content_type == "text/event-stream" else 1)
     assert_discovery_metric(upstream_counter, 200, 502)
     mock_proxy_response.close.assert_called_once()
 
@@ -389,7 +396,8 @@ def test_default_partition_error_is_actionable(client, model_cache, aws, route):
     )
     result = client.get(url) if route == "discovery" else client.post(url, json={})
     assert result.status_code == 502
-    assert "default endpoint resolution is unavailable" in result.text and "backend_config.endpoint_url" in result.text
+    assert "no default endpoint for region cn-north-1 in partition aws-cn" in result.text
+    assert "backend_config.endpoint_url" in result.text
 
 
 def test_static_judge_target_fails_closed(model_cache):

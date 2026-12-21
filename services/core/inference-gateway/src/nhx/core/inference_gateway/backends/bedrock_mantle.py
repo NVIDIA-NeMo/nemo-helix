@@ -46,17 +46,26 @@ async def build_discovery_request(request: Request, provider: ModelProvider, aws
         ) from None
 
 
+def _catalog_problem(response: object) -> str | None:
+    """Which check a catalog fails, described without repeating any of the response."""
+    if not isinstance(response, dict):
+        return "the body is not a JSON object"
+    if response.get("object") != "list":
+        return 'the "object" field is not "list"'
+    if not isinstance(response.get("data"), list):
+        return 'the "data" field is not a list'
+    for index, model in enumerate(response["data"]):
+        if not isinstance(model, dict):
+            return f"data[{index}] is not an object"
+        if not isinstance(model.get("id"), str) or not model["id"]:
+            return f"data[{index}].id is not a non-empty string"
+    return None
+
+
 def validate_catalog(response: object) -> dict[str, Any]:
     """Reject the entire malformed catalog; never publish a partial/empty fallback."""
-    if (
-        not isinstance(response, dict)
-        or response.get("object") != "list"
-        or not isinstance(response.get("data"), list)
-        or any(
-            not isinstance(model, dict) or not isinstance(model.get("id"), str) or not model["id"]
-            for model in response["data"]
-        )
-    ):
-        raise HTTPException(status_code=502, detail="Invalid Bedrock Mantle model discovery response")
+    problem = _catalog_problem(response)
+    if problem is not None or not isinstance(response, dict):
+        raise HTTPException(status_code=502, detail=f"Invalid Bedrock Mantle model discovery response: {problem}")
     # Membership is not a claim that a model supports every inference API/path.
     return {"object": "list", "data": response["data"]}
