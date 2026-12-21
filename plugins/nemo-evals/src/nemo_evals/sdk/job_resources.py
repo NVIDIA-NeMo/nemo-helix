@@ -24,9 +24,10 @@ from nemo_evals.jobs.evaluate import EvaluateSpec
 from nemo_evals.sdk.utils import filter_aggregate_scores
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
+from nemo_helix_plugin.evals.types import AgentEvalJob
 from nemo_helix_plugin.jobs.api_factory import BaseJob
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
-from nemo_helix_plugin.jobs.schemas import HelixJobStatusResponse
+from nemo_helix_plugin.jobs.schemas import HelixJobResultResponse, HelixJobStatusResponse
 from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
 from nhx_evals_sdk.execution.job_poll import async_poll_until_terminal
 from nhx_evals_sdk.values.results import AggregatedMetricResult, AggregateFieldName, EvaluationResult, RowScore
@@ -126,10 +127,31 @@ def _extract_artifacts_tarball(payload: bytes, output_path: Path) -> Path:
     return output_path
 
 
-def _extract_agent_artifacts(payload: bytes, output_path: Path) -> Path:
-    """Stage the bundle, then claim the job directory exclusively before publishing it."""
+def _completed_agent_attempt(job: AgentEvalJob) -> tuple[str, str]:
+    """Read current attempt identity from the full job, since the status endpoint omits it."""
+    if job.status != _TERMINAL_SUCCESS_STATUS:
+        raise RuntimeError(f"Agent evaluation {job.name!r} has not completed successfully (status: {job.status}).")
+    if not job.id or not job.attempt_id:
+        raise RuntimeError(f"Cannot verify the completed attempt for agent evaluation {job.name!r}.")
+    return job.id, job.attempt_id
+
+
+def _check_agent_result(result: HelixJobResultResponse, job_id: str, attempt_id: str) -> None:
+    # A failed attempt can reserve a result name across retries of the same job.
+    if result.job != job_id or result.attempt_id != attempt_id:
+        raise RuntimeError(
+            f"Result {result.name!r} does not belong to completed attempt {attempt_id!r} of job {job_id!r}."
+        )
+
+
+def _check_agent_destination(output_path: Path) -> None:
     if output_path.exists() or output_path.is_symlink():
         raise FileExistsError(f"Artifact directory {output_path} already exists. Choose a different download path.")
+
+
+def _extract_agent_artifacts(payload: bytes, output_path: Path) -> Path:
+    """Stage the bundle, then claim the job directory exclusively before publishing it."""
+    _check_agent_destination(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_path.parent) as scratch:
         unpacked = _extract_artifacts_tarball(payload, Path(scratch) / "unpacked")
@@ -333,11 +355,12 @@ class AgentEvaluatorJobResource:
         _raise_for_terminal_status(status)
 
     def _read_result(self, name: str) -> bytes:
-        if self._job.id is None:
-            self.get_job_status()
-        response = self._client.download_agent_eval_job_result(
-            workspace=self._workspace, job=self._job.id or self.name, name=name
-        )
+        job = self._client.get_agent_eval_job(workspace=self._workspace, name=self._job.id or self.name)
+        job_id, attempt_id = _completed_agent_attempt(job.data())
+        self._job.id = job_id
+        result = self._client.get_agent_eval_job_result(workspace=self._workspace, job=job_id, name=name)
+        _check_agent_result(result.data(), job_id, attempt_id)
+        response = self._client.download_agent_eval_job_result(workspace=self._workspace, job=job_id, name=name)
         return response.read()
 
     def get_result(self) -> AgentEvalSummary:
@@ -346,8 +369,10 @@ class AgentEvaluatorJobResource:
 
     def download_artifacts(self, path: Path | str | None = None) -> Path:
         """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
+        output_path = _artifact_output_path(path, self.name)
+        _check_agent_destination(output_path)
         payload = self._read_result(_AGENT_BUNDLE)
-        return _extract_agent_artifacts(payload, _artifact_output_path(path, self.name))
+        return _extract_agent_artifacts(payload, output_path)
 
 
 class EvaluatorJobResource:
@@ -539,11 +564,12 @@ class AsyncAgentEvaluatorJobResource:
         _raise_for_terminal_status(status)
 
     async def _read_result(self, name: str) -> bytes:
-        if self._job.id is None:
-            await self.get_job_status()
-        response = await self._client.download_agent_eval_job_result(
-            workspace=self._workspace, job=self._job.id or self.name, name=name
-        )
+        job = await self._client.get_agent_eval_job(workspace=self._workspace, name=self._job.id or self.name)
+        job_id, attempt_id = _completed_agent_attempt(job.data())
+        self._job.id = job_id
+        result = await self._client.get_agent_eval_job_result(workspace=self._workspace, job=job_id, name=name)
+        _check_agent_result(result.data(), job_id, attempt_id)
+        response = await self._client.download_agent_eval_job_result(workspace=self._workspace, job=job_id, name=name)
         return await response.read()
 
     async def get_result(self) -> AgentEvalSummary:
@@ -552,8 +578,10 @@ class AsyncAgentEvaluatorJobResource:
 
     async def download_artifacts(self, path: Path | str | None = None) -> Path:
         """Extract the bundle into a new ``path/<job name>`` directory. Raise FileExistsError if it exists."""
+        output_path = _artifact_output_path(path, self.name)
+        await asyncio.to_thread(_check_agent_destination, output_path)
         payload = await self._read_result(_AGENT_BUNDLE)
-        return await asyncio.to_thread(_extract_agent_artifacts, payload, _artifact_output_path(path, self.name))
+        return await asyncio.to_thread(_extract_agent_artifacts, payload, output_path)
 
 
 class AsyncEvaluatorJobResource:

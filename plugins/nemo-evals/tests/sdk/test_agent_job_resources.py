@@ -84,6 +84,43 @@ def _status_response(poll: str) -> httpx.Response:
     )
 
 
+def _agent_metadata(
+    request: httpx.Request,
+    *,
+    workspace: str = "team",
+    job_id: str = "job-id",
+    name: str = "run",
+    stale_result: str | None = None,
+) -> httpx.Response:
+    path = request.url.path
+    job_path = f"/apis/evals/v2/workspaces/{workspace}/agent-evaluate/jobs/{job_id}"
+    if path == job_path:
+        return httpx.Response(
+            200,
+            json={
+                "id": job_id,
+                "name": name,
+                "spec": {"task_count": 1},
+                "status": "completed",
+                "attempt_id": "B",
+            },
+        )
+    result = path.rsplit("/", 1)[-1]
+    assert path == f"{job_path}/results/{result}"
+    assert result in {"summary", "agent-eval-results"}
+    return httpx.Response(
+        200,
+        json={
+            "name": result,
+            "job": job_id,
+            "workspace": workspace,
+            "attempt_id": "A" if result == stale_result else "B",
+            "artifact_url": f"fileset://run/{result}",
+            "artifact_storage_type": "fileset",
+        },
+    )
+
+
 def _submission_transport(spec: AgentEvalInputSpec) -> httpx.MockTransport:
     """Exercise the configured client through submission, a status read and result retrieval."""
 
@@ -97,6 +134,8 @@ def _submission_transport(spec: AgentEvalInputSpec) -> httpx.MockTransport:
         assert request.method == "GET"
         if request.url.path == f"{_AGENT_JOBS}/job-id/status":
             return _status_response("completed")
+        if not request.url.path.endswith("/download"):
+            return _agent_metadata(request, name="job-123")
         if request.url.path == f"{_AGENT_JOBS}/job-id/results/summary/download":
             return httpx.Response(200, json={"task_count": 1, "trial_count": 2})
         assert request.url.path == f"{_AGENT_JOBS}/job-id/results/agent-eval-results/download"
@@ -167,6 +206,8 @@ def test_failed_agent_extraction_can_retry_in_the_same_directory(tmp_path: Path)
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == f"{_AGENT_JOBS}/run":
             return httpx.Response(200, json={"id": "job-id", "name": "run", "spec": {"task_count": 1}})
+        if not request.url.path.endswith("/download"):
+            return _agent_metadata(request)
         assert request.url.path == f"{_AGENT_JOBS}/job-id/results/agent-eval-results/download"
         return httpx.Response(200, content=next(downloads))
 
@@ -180,12 +221,64 @@ def test_failed_agent_extraction_can_retry_in_the_same_directory(tmp_path: Path)
         assert (directory / "agent-eval-results/trials.jsonl").is_file()
 
 
+@pytest.mark.parametrize("stale_result", ["summary", "agent-eval-results"])
+async def test_reconnected_readers_reject_results_from_a_previous_attempt(stale_result: str, tmp_path: Path) -> None:
+    # A registered one result before failing. B finished, but the name still points to A.
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"{_AGENT_JOBS}/run":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "job-id",
+                    "name": "run",
+                    "spec": {"task_count": 1},
+                    "status": "completed",
+                    "attempt_id": "B",
+                },
+            )
+        if not request.url.path.endswith("/download"):
+            return _agent_metadata(request, stale_result=stale_result)
+        assert not request.url.path.endswith(f"/{stale_result}/download")
+        if request.url.path.endswith("/summary/download"):
+            return httpx.Response(200, json={"task_count": 1, "trial_count": 2})
+        return httpx.Response(200, content=_trial_bundle())
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        client = NemoClient(base_url="https://nhx.test", workspace="team", http_client=http_client)
+        job = Evaluator.from_client(client).get_agent_eval_job_resource("run")
+        if stale_result == "summary":
+            with pytest.raises(RuntimeError, match="attempt"):
+                job.get_result()
+            assert job.download_artifacts(tmp_path / "sync").is_dir()
+        else:
+            with pytest.raises(RuntimeError, match="attempt"):
+                job.download_artifacts(tmp_path / "sync")
+            assert job.get_result().trial_count == 2
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as async_http_client:
+        async_client = AsyncNemoClient(base_url="https://nhx.test", workspace="team", http_client=async_http_client)
+        async_job = await AsyncEvaluator.from_client(async_client).get_agent_eval_job_resource("run")
+        if stale_result == "summary":
+            with pytest.raises(RuntimeError, match="attempt"):
+                await async_job.get_result()
+            assert (await async_job.download_artifacts(tmp_path / "async")).is_dir()
+        else:
+            with pytest.raises(RuntimeError, match="attempt"):
+                await async_job.download_artifacts(tmp_path / "async")
+            assert (await async_job.get_result()).trial_count == 2
+
+
 async def test_same_named_jobs_cannot_mix_downloaded_evidence(tmp_path: Path) -> None:
+    downloads: list[str] = []
+
     def handle(request: httpx.Request) -> httpx.Response:
         workspace = request.url.path.split("/workspaces/")[1].split("/")[0]
         if request.url.path.endswith("/jobs/run"):
             return httpx.Response(200, json={"id": f"id-{workspace}", "name": "run", "spec": {"task_count": 1}})
+        if not request.url.path.endswith("/download"):
+            return _agent_metadata(request, workspace=workspace, job_id=f"id-{workspace}")
         assert request.url.path.endswith(f"/id-{workspace}/results/agent-eval-results/download")
+        downloads.append(workspace)
         payload = BytesIO()
         with tarfile.open(fileobj=payload, mode="w:gz") as archive:
             member = tarfile.TarInfo("agent-eval-results/trials.jsonl")
@@ -210,6 +303,7 @@ async def test_same_named_jobs_cannot_mix_downloaded_evidence(tmp_path: Path) ->
         with pytest.raises(FileExistsError):
             first.download_artifacts(tmp_path / "other")
 
+    assert downloads == ["first", "second"]
     assert (directory / "agent-eval-results/trials.jsonl").read_text() == "first"
     assert (other / "agent-eval-results/trials.jsonl").read_text() == "second"
 

@@ -314,6 +314,10 @@ tar -xzf agent-eval-results.tar.gz -C previous-run --strip-components=1
 trials = read_trials("previous-run")
 ```
 
+For remote rescoring, use self-contained trials or make sure the worker can read
+any evidence files your metrics open. `read_trials()` resolves paths on your
+machine, and `submit()` sends those paths without uploading the files.
+
 For a job submitted over a stored taskset, rescore against the same task revisions.
 Replace `my-suite#v1` with the taskset name and revision from the original job.
 
