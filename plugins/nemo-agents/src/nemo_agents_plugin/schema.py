@@ -28,6 +28,7 @@ from nemo_agents_plugin.entities import (
     AgentEnvironmentSpec,
     AgentSession,
     DeploymentStatus,
+    SessionStatus,
     Skill,
 )
 from nemo_helix_plugin.agents.types import (
@@ -136,6 +137,10 @@ class SessionFilter(NemoFilter):
     deployment_id: str | None = Field(
         default=None,
         description="Filter to sessions for this deployment ID.",
+    )
+    status: SessionStatus | None = Field(
+        default=None,
+        description="Filter to sessions in this lifecycle status.",
     )
 
 
