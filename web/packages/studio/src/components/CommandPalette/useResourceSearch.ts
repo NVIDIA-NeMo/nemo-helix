@@ -59,6 +59,10 @@ const nameFilter = (term: string) => (term ? { name: { $like: term } } : undefin
 
 type ModelsFilter = NonNullable<Parameters<typeof modelsListModels>[1]>['filter'];
 
+// Sent as JSON, like the Fine-tuning table's filter: the default deep-object encoding drops the
+// array indices of `$and`/`$or` and turns `null` into an empty string.
+const toModelsFilter = (filter: object) => JSON.stringify(filter) as unknown as ModelsFilter;
+
 const and = (...conditions: (object | undefined)[]) => {
   const present = conditions.filter((condition) => condition !== undefined);
   return present.length === 1 ? present[0] : { $and: present };
@@ -141,7 +145,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = and(nameFilter(term), { 'data.base_model': { $eq: null } });
       const { data } = await modelsListModels(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: filter as ModelsFilter },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: toModelsFilter(filter) },
         signal
       );
       return (data ?? [])
@@ -164,7 +168,7 @@ export const RESOURCE_TYPES: readonly ResourceType[] = [
       const filter = and(nameFilter(term), DEFAULT_CUSTOM_MODELS_FILTER);
       const { data } = await modelsListModels(
         workspace,
-        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: filter as ModelsFilter },
+        { page_size: RESOURCE_SEARCH_LIMIT, sort: SORT, filter: toModelsFilter(filter) },
         signal
       );
       return (data ?? []).flatMap((model) => fineTunedResults(workspace, term, model));

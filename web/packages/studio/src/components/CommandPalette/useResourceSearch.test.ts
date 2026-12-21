@@ -3,6 +3,7 @@
 
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { RESOURCE_TYPES } from '@studio/components/CommandPalette/useResourceSearch';
+import { DEFAULT_CUSTOM_MODELS_FILTER } from '@studio/components/dataViews/CustomModelsDataView/constants';
 
 const env = vi.hoisted(() => ({ detailsEnabled: true }));
 
@@ -36,9 +37,10 @@ describe('model resource search', () => {
     ]);
     const results = await find('models').search('default', 'l', signal);
     expect(results.map((r) => r.path)).toEqual(['/workspaces/default/base-models/llama']);
-    expect(vi.mocked(modelsListModels).mock.calls[0][1]).toMatchObject({
-      page_size: 20,
-      filter: { $and: [{ name: { $like: 'l' } }, { 'data.base_model': { $eq: null } }] },
+    const params = vi.mocked(modelsListModels).mock.calls[0][1]!;
+    expect(params.page_size).toBe(20);
+    expect(JSON.parse(params.filter as unknown as string)).toEqual({
+      $and: [{ name: { $like: 'l' } }, { 'data.base_model': { $eq: null } }],
     });
   });
 
@@ -53,9 +55,10 @@ describe('model resource search', () => {
       '/workspaces/default/fine-tune/models/tuned/adapters/a1',
       '/workspaces/default/fine-tune/models/llama-x/adapters/a2',
     ]);
-    expect(vi.mocked(modelsListModels).mock.calls[0][1]).toMatchObject({
-      page_size: 20,
-      filter: { $and: [{ name: { $like: 'a' } }, { $or: expect.any(Array) }] },
+    const params = vi.mocked(modelsListModels).mock.calls[0][1]!;
+    expect(params.page_size).toBe(20);
+    expect(JSON.parse(params.filter as unknown as string)).toEqual({
+      $and: [{ name: { $like: 'a' } }, DEFAULT_CUSTOM_MODELS_FILTER],
     });
   });
 
