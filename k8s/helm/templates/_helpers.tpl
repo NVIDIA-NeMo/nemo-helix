@@ -896,6 +896,9 @@ Usage:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and .defaultFsGroupFromRunAsGroup (not (hasKey $merged "fsGroup")) (ne $merged.runAsGroup nil) }}
+{{- $_ := set $merged "fsGroup" (get $merged "runAsGroup") }}
+{{- end }}
 {{- if $merged }}
 {{- toYaml $merged }}
 {{- end }}

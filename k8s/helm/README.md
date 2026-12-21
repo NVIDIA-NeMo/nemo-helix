@@ -798,7 +798,7 @@ For the complete default values, see [values.yaml](values.yaml).
 | platformSeedJob.extraVolumes | list | `[]` | Extra volumes for the platform-seed pod. |
 | platformSeedJob.nodeSelector | object | `{}` | Node selector for the platform seeding Job pod. |
 | platformSeedJob.podLabels | object | `{}` | Additional labels for the platform seeding Job pod. |
-| platformSeedJob.podSecurityContext | object | [See values.yaml](values.yaml#L1611) | Pod-level security context for the platform seeding Job pod. |
+| platformSeedJob.podSecurityContext | object | [See values.yaml](values.yaml#L1611) | Pod-level security context for the platform seeding Job pod. Unless explicitly set, fsGroup follows the effective runAsGroup so the seed process can read group-readable Secret volumes. |
 | platformSeedJob.podSecurityContext.runAsGroup | int | `1000` | GID of the `nvs` user. |
 | platformSeedJob.podSecurityContext.runAsUser | int | `1000` | UID of the `nvs` user the image files are owned by. Set to `null` (and `runAsGroup`) where the platform assigns UIDs, such as OpenShift. An explicit global `podSecurityContext.runAsUser` / `runAsGroup` takes precedence over this default. |
 | platformSeedJob.resources | object | `{}` | Resource requests/limits for the platform-seed container. |
