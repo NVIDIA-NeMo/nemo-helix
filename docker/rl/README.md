@@ -245,9 +245,11 @@ latency.
 User environments therefore *do* add startup time, and cannot be prebaked. Two things bound it:
 
 - The packaging format matters, but only via wheelhouse completeness. There are two
-  installs: Gym's per-server venv build reads `wheels/` through `UV_FIND_LINKS` (a
-  candidate pool — **an index is still enabled**, so a missing distribution is fetched
-  from it), and only NeMo-RL's later `install_environment_wheels` uses `--no-index`.
+  installs: Gym's per-server venv build reads the bundle through `UV_FIND_LINKS`, and
+  NeMo-RL's later `install_environment_wheels` uses `--no-index`. When an offline
+  bundle includes `server-wheels/`, the host names a local index so cached remote
+  index entries cannot take precedence over the bundled artifacts. Internet-enabled
+  runs retain their configured index.
   Both **`wheels-v1` and `adapter-wheels-v1` run under deny-default network policy**
   when `wheels/` covers the venv build. For `adapter-wheels-v1`, the converter resolves
   the environment and image-bundled agent harness together, builds source distributions
