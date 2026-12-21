@@ -73,7 +73,7 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   // Sorting, searching, and row computation
   const {
     sortOrder,
-    sortFiles,
+    setSortOrder,
     searchQuery,
     handleSearchQueryChange,
     rowContents,
@@ -171,13 +171,13 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
     selectedItems.length > 0 && selectedFiles.length === selectedItems.length;
 
   // Table columns
-  const columns = useFilesetFileExplorerColumns({
+  const { columns, sort, onSortChange } = useFilesetFileExplorerColumns({
     selectedItems,
     rowContents,
     selectAllItems,
     clearSelectedItems,
-    sortFiles,
     sortOrder,
+    onSortOrderChange: setSortOrder,
     extraColumns,
   });
 
@@ -262,7 +262,13 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
                   />
                 ) : (
                   <Flex className="w-full overflow-hidden border-base border-1 rounded-lg">
-                    <Table className="w-full" columns={columns} rows={rows} />
+                    <Table
+                      className="w-full"
+                      columns={columns}
+                      rows={rows}
+                      sort={sort}
+                      onSortChange={onSortChange}
+                    />
                   </Flex>
                 )}
               </Stack>

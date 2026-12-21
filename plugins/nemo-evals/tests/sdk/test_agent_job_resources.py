@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from nemo_evals.api.schemas import TaskInputs
+from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.sdk import (
     AgentEvalInputSpec,
     AgentEvalTaskInput,
@@ -228,6 +229,22 @@ def _agent_transport(*polls: str | httpx.Response) -> httpx.MockTransport:
         return _status_response(poll)
 
     return httpx.MockTransport(handle)
+
+
+def test_reconnect_harbor_job_with_previously_accepted_telemetry_option() -> None:
+    target = {"kind": "harbor", "source": {"name": "codex"}, "agent_kwargs": {"fabric_telemetry": "relay"}}
+
+    def read_job(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == f"{_AGENT_JOBS}/old-job"
+        return httpx.Response(
+            200, json={"id": "job-id", "name": "old-job", "spec": {"task_count": 2, "target": target}}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(read_job)) as http_client:
+        client = NemoClient(base_url="https://nhx.test", workspace="team", http_client=http_client)
+        stored = Evaluator.from_client(client).get_agent_eval_job_resource("old-job").job.spec
+    assert isinstance(stored.target, HarborRunnerTarget)
+    assert stored.target.agent_kwargs == target["agent_kwargs"]
 
 
 def test_reconnect_agent_job_and_report_progress() -> None:

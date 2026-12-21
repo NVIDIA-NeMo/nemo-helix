@@ -24,6 +24,12 @@ from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentOutput
 REWARDS = {0: (1.0, 1.0), 1: (0.0, 1.0)}  # task index → (reward, format_ok)
 
 
+@pytest.fixture(autouse=True)
+def _no_usage_reads(monkeypatch):
+    """Layout tests don't exercise Intake; model usage has its own tests."""
+    monkeypatch.setattr(bundle_writer, "read_model_usage", AsyncMock(return_value={}))
+
+
 def trial(task_id: str, index: int, n: int = 0) -> AgentEvalTrial:
     reward, format_ok = REWARDS[index]
     return AgentEvalTrial.model_validate(
@@ -146,7 +152,7 @@ async def test_merged_bundle_has_the_docker_layout(
     read = AsyncMock(side_effect=parts)
     monkeypatch.setattr(bundle_writer, "read_task_bundle", read)
     out = tmp_path / "merged"
-    merged = await write_taskset_bundle(spec, out, files=files_client)
+    merged = await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
 
     assert [call.args[1] for call in read.await_args_list] == accepted
     assert [op for op, _, _ in files_service.calls if op == "download"] == ["download"]  # plan only
@@ -191,7 +197,7 @@ async def test_snapshot_preserves_tasks_before_a_field_was_added(
     )
 
     out = tmp_path / "merged"
-    await write_taskset_bundle(spec, out, files=files_client)
+    await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
 
     assert (out / "frozen_tasks.json").read_bytes() == expected
 
@@ -212,7 +218,7 @@ async def test_digest_mismatch_stops_before_reading_children(
     monkeypatch.setattr(bundle_writer, "read_task_bundle", read)
     out = tmp_path / "merged"
     with pytest.raises(PlanDigestMismatchError if bad_plan else ValueError, match="digest mismatch"):
-        await write_taskset_bundle(spec, out, files=files_client)
+        await write_taskset_bundle(spec, out, files=files_client, intake=AsyncMock())
     read.assert_not_awaited()
     assert not out.exists()
 

@@ -27,18 +27,19 @@ def test_provider_proxy_endpoint(client: TestClient, mock_proxy_client, mock_pro
     assert response.content == content
 
 
-def test_provider_proxy_with_headers(client: TestClient, mock_proxy_client):
-    """Test the provider proxy endpoint with custom headers."""
-    headers = {
-        "Authorization": "Bearer test-token",  # should be filtered out
-        "Content-Type": "application/json",
-    }
+@pytest.mark.parametrize("bearer", [None, "Bearer helix-session-bearer"])
+def test_provider_proxy_with_headers(client: TestClient, mock_proxy_client, bearer):
+    """Neither a Studio cookie nor an explicit gateway bearer is a provider credential."""
+    headers = {"Cookie": "preference=compact; nhx_session=opaque-handle", "Content-Type": "application/json"}
+    if bearer is not None:
+        headers["Authorization"] = bearer
 
     response = client.get("/v2/workspaces/default/provider/ollama/-/v1/models", headers=headers)
     assert response.status_code == 200
     mock_proxy_client.request.assert_called_once()
     headers = CIMultiDict(mock_proxy_client.request.call_args.kwargs["headers"])
     assert "authorization" not in headers
+    assert "cookie" not in headers
     assert "content-type" in headers
 
 

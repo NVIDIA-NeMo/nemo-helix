@@ -29,7 +29,7 @@ PYTHON_VERSION ?= 3.13
 UV_VERSION := 0.13.4
 NODE_VERSION := 22.23.4
 PNPM_VERSION := 10.34.5
-GO_VERSION := 1.26.10
+GO_VERSION := 1.26.11
 MISE_MIN_VERSION = $(shell awk -F '"' '/^min_version = / { print $$2; exit }' mise.toml)
 BOOTSTRAP_CREATE_VENV ?= 1
 BOOTSTRAP_SHELL ?= 1

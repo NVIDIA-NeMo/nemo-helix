@@ -344,6 +344,41 @@ class TestAuditJobRun:
         assert env["XDG_DATA_HOME"] == str(ctx.storage.persistent / "running" / _PROBE_NAME)
         assert env["GARAK_LOG_FILE"].endswith("garak.log")
 
+    def test_external_generator_and_report_tools_do_not_inherit_job_identity(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
+    ) -> None:
+        platform_keys = (
+            "NHX_ACCESS_TOKEN",
+            "NHX_ACCESS_TOKEN_FILE",
+            "NHX_WORKLOAD_IDENTITY_TOKEN_FILE",
+            "NHX_PRINCIPAL",
+        )
+        for key in platform_keys:
+            monkeypatch.setenv(key, "fixture-identity")
+        monkeypatch.setenv("NIM_API_KEY", "fixture-provider-key")
+        ctx = _make_ctx(tmp_path)
+        target = _make_target(options={"nim": {"uri": "https://example.invalid/v1"}})
+
+        def fake_run(cmd, **kwargs):
+            if cmd[2] == "garak":
+                _plant_probe_success(ctx.storage.persistent, _PROBE_NAME)
+                _plant_reports(Path(kwargs["env"]["XDG_DATA_HOME"]), "run1", (".report.jsonl",))
+            return subprocess.CompletedProcess(args=cmd, returncode=0)
+
+        with patch("nemo_garak.jobs.audit.run_subprocess", side_effect=fake_run) as run:
+            result = AuditJob().run(_make_spec_dict(target=target), ctx=ctx)
+
+        assert result["status"] == "completed"
+        assert [call.args[0][2] for call in run.call_args_list] == [
+            "garak",
+            "garak.analyze.aggregate_reports",
+            "garak.analyze.report_digest",
+        ]
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            assert set(platform_keys).isdisjoint(env)
+            assert env["NIM_API_KEY"] == "fixture-provider-key"
+
     def test_yaml_config_only_has_garak_sections(
         self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec
     ) -> None:

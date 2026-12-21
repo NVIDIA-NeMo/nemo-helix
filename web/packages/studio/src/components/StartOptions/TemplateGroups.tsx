@@ -1,8 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RadioCard } from '@nemo/common/src/components/RadioCard';
-import { RadioGroupRoot, Skeleton, Spinner, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Flex,
+  RadioGroupInput,
+  RadioGroupItem,
+  RadioGroupRoot,
+  Skeleton,
+  Spinner,
+  Stack,
+  Text,
+} from '@nvidia/foundations-react-core';
 import {
   TILE_DESCRIPTION_KIND,
   TILE_LABEL_KIND,
@@ -37,12 +45,13 @@ export const TemplateGroups: FC<TemplateGroupsProps> = ({
 
   return (
     <RadioGroupRoot
+      kind="tile"
       name="start-template"
       aria-label="Templates"
       value={pendingId ?? ''}
       onValueChange={onSelect}
       disabled={disabled}
-      className="w-full"
+      className="nv-density-compact"
     >
       <Stack gap="density-2xl">
         {shown.map((group) => (
@@ -65,31 +74,28 @@ export const TemplateGroups: FC<TemplateGroupsProps> = ({
                     />
                   ))
                 : group.templates.map((template) => (
-                    <RadioCard
-                      key={template.id}
-                      value={template.id}
-                      label={template.name}
-                      description={
-                        template.id === pendingId ? (
-                          <span role="status">{pendingLabel}</span>
-                        ) : (
-                          template.description
-                        )
-                      }
-                      icon={
-                        template.id === pendingId ? (
-                          <Spinner size="small" aria-label={pendingLabel ?? 'Setting up'} />
-                        ) : (
-                          <template.icon size="16" color={group.accent} aria-hidden />
-                        )
-                      }
-                      compact
-                      labelKind={TILE_LABEL_KIND}
-                      descriptionKind={TILE_DESCRIPTION_KIND}
-                      showIndicator={false}
-                      className={TILE_RADIUS}
-                      disabled={disabled}
-                    />
+                    <RadioGroupItem key={template.id}>
+                      <RadioGroupInput value={template.id} showIndicator={false} />
+                      <Flex gap="density-md" align="start" className="flex-1">
+                        <Flex align="center" aria-hidden className="mt-0.5 shrink-0">
+                          {template.id === pendingId ? (
+                            <Spinner kind="ring" aria-label={pendingLabel ?? 'Setting up'} />
+                          ) : (
+                            <template.icon size="16" color={group.accent} aria-hidden />
+                          )}
+                        </Flex>
+                        <Stack gap="density-xxs" className="flex-1">
+                          <Text kind={TILE_LABEL_KIND}>{template.name}</Text>
+                          <Text kind={TILE_DESCRIPTION_KIND} color="secondary">
+                            {template.id === pendingId ? (
+                              <span role="status">{pendingLabel}</span>
+                            ) : (
+                              template.description
+                            )}
+                          </Text>
+                        </Stack>
+                      </Flex>
+                    </RadioGroupItem>
                   ))}
             </div>
           </Stack>

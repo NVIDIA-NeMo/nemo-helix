@@ -50,7 +50,10 @@ from nhx.core.jobs.app.constants import (
     IMAGE_DIGEST_AT_SAVE,
     IMAGE_DIGEST_STEP,
     JOB_TASK_CLEANUP_PENDING_KEY,
+    PAUSE_REASON,
+    PREEMPTION_COUNT,
     STORAGE_RECLAIMED_AT,
+    USER_PAUSED,
 )
 from nhx.core.jobs.app.lifecycle import (
     attempt_can_transition,
@@ -142,6 +145,61 @@ def reject_inline_job_secrets(job_spec: HelixJobSpec) -> None:
 
 class JobEnvironmentValidationError(JobSecretValidationError):
     """Exception raised when a job step's environment names are reserved or malformed."""
+
+
+async def authorize_job_secrets(
+    job_spec: HelixJobSpec, job_workspace: str, *, secrets: AsyncSecretsClient, files: AsyncFilesClient
+) -> None:
+    """Check, as the caller, every Secret and gateway credential the steps declare, and record each Secret's ID."""
+    validate_job_environment(job_spec, job_workspace)
+    # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
+    for step in job_spec.steps:
+        if step.gateway_providers:
+            try:
+                await authorize_provider_references(
+                    step.gateway_providers, workspace=job_workspace, secrets_client=secrets
+                )
+                for ref in step.gateway_read_filesets:
+                    parsed = parse_entity_ref(ref, default_workspace=job_workspace)
+                    await files.get_fileset(workspace=parsed.workspace, name=parsed.name)
+            except (
+                BadRequestError,
+                ClientNotFoundError,
+                ClientPermissionDeniedError,
+                UnprocessableEntityError,
+            ) as exc:
+                raise JobSecretValidationError(
+                    "A gateway credential or input fileset is not accessible to the caller."
+                ) from exc
+        secret_ids: dict[str, str | None] = {}
+        for ref in step.declared_secrets(job_workspace):
+            workspace, secret_name = ref.split("/", 1)
+            try:
+                secret_ids[ref] = (await secrets.get_secret(name=secret_name, workspace=workspace)).id
+            except ClientNotFoundError as exc:
+                raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
+            except ClientPermissionDeniedError as exc:
+                raise JobSecretValidationError(
+                    f"User does not have access to secret '{workspace}/{secret_name}'."
+                ) from exc
+            except (BadRequestError, UnprocessableEntityError) as exc:
+                raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
+        step.secret_ids = secret_ids
+
+
+def refuse_replaced_secrets(job_spec: HelixJobSpec, recorded: list[dict[str, str | None]]) -> None:
+    """Refuse a Secret whose ID differs from the one recorded when the user submitted the job group.
+
+    ``recorded`` holds each step's ``secret_ids`` from before the latest check. A ref with no recorded ID keeps the
+    one just found: it was stored before IDs were recorded.
+    """
+    for step, ids in zip(job_spec.steps, recorded, strict=True):
+        replaced = sorted(ref for ref, secret_id in step.secret_ids.items() if ids.get(ref, secret_id) != secret_id)
+        if replaced:
+            raise JobSecretValidationError(
+                f"Secret '{replaced[0]}' was replaced after the job group was submitted: it no longer has the ID the "
+                "group was authorized with. Resubmit the job group to use the new Secret."
+            )
 
 
 def validate_job_environment(job_spec: HelixJobSpec, workspace: str) -> None:
@@ -343,40 +401,7 @@ class JobDispatcher:
     # =========================================================================
 
     async def validate_job_secrets(self, job_spec: HelixJobSpec, job_workspace: str) -> None:
-        validate_job_environment(job_spec, job_workspace)
-        # Ensure that any referenced secrets in steps exist and the user has access (user-scoped client).
-        for step in job_spec.steps:
-            if step.gateway_providers:
-                try:
-                    await authorize_provider_references(
-                        step.gateway_providers, workspace=job_workspace, secrets_client=self.secrets
-                    )
-                    for ref in step.gateway_read_filesets:
-                        parsed = parse_entity_ref(ref, default_workspace=job_workspace)
-                        await self.files.get_fileset(workspace=parsed.workspace, name=parsed.name)
-                except (
-                    BadRequestError,
-                    ClientNotFoundError,
-                    ClientPermissionDeniedError,
-                    UnprocessableEntityError,
-                ) as exc:
-                    raise JobSecretValidationError(
-                        "A gateway credential or input fileset is not accessible to the caller."
-                    ) from exc
-            secret_ids: dict[str, str | None] = {}
-            for ref in step.declared_secrets(job_workspace):
-                workspace, secret_name = ref.split("/", 1)
-                try:
-                    secret_ids[ref] = (await self.secrets.get_secret(name=secret_name, workspace=workspace)).id
-                except ClientNotFoundError as exc:
-                    raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
-                except ClientPermissionDeniedError as exc:
-                    raise JobSecretValidationError(
-                        f"User does not have access to secret '{workspace}/{secret_name}'."
-                    ) from exc
-                except (BadRequestError, UnprocessableEntityError) as exc:
-                    raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
-            step.secret_ids = secret_ids
+        await authorize_job_secrets(job_spec, job_workspace, secrets=self.secrets, files=self.files)
 
     async def create_job(
         self,
@@ -430,7 +455,11 @@ class JobDispatcher:
         _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
         reject_inline_job_secrets(platform_spec)
+        # A member keeps the Secret IDs recorded when its group was submitted.
+        recorded = [dict(step.secret_ids) for step in platform_spec.steps]
         await self.validate_job_secrets(platform_spec, workspace)
+        if group_id is not None:
+            refuse_replaced_secrets(platform_spec, recorded)
 
         if not job_name:
             job_name = generate_job_name(job_req.source, get_model_id("job")[-8:])
@@ -1323,7 +1352,16 @@ class JobDispatcher:
 
             # Stamp against the step as it is now, so a retry after a refetch does not carry
             # a clock stamped for a transition that another writer already made.
-            status_details = with_lifecycle_timestamps(step_to_save, status, requested_details)
+            details = requested_details
+            if (
+                status == HelixJobStatus.PAUSING
+                and previous_step_status not in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
+                and details
+            ):
+                # Only a step preempted while pending or active may carry the preemption. A pause the user already
+                # requested must not be resumed automatically by a stale report.
+                details = {k: v for k, v in details.items() if k not in (PAUSE_REASON, PREEMPTION_COUNT)}
+            status_details = with_lifecycle_timestamps(step_to_save, status, details)
             if status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
                 await self._finalize_step_tasks(
                     step_to_save.model_copy(
@@ -1344,6 +1382,8 @@ class JobDispatcher:
                 step_to_save.error_details = error_details
             if status == HelixJobStatus.RESUMING:
                 clear_image_comparison(step_to_save.status_details)
+                step_to_save.status_details.pop(PAUSE_REASON, None)
+                step_to_save.status_details.pop(USER_PAUSED, None)
             if status_details:
                 step_to_save.status_details = self._update_status_details_object(
                     step_to_save.status_details, status_details
@@ -1917,7 +1957,10 @@ class JobDispatcher:
             raise JobOperationConflictError("The Job's current Attempt is no longer eligible for group Retry.")
         if prior is not None and prior.status_details.get(STORAGE_RECLAIMED_AT):
             raise JobOperationConflictError("The previous Attempt's storage was reclaimed.")
+        # A controller retry keeps the member's Secrets; only an explicit rerun or spec update rebinds them.
+        recorded = [dict(step.secret_ids) for step in request.platform_spec.steps]
         await self.validate_job_secrets(request.platform_spec, job.workspace)
+        refuse_replaced_secrets(request.platform_spec, recorded)
         if prior is not None:
             for step in await self._list_all_entities(
                 HelixJobStep, filter_obj={"attempt_id": prior.id}, workspace=job.workspace
@@ -2013,6 +2056,7 @@ class JobDispatcher:
                 job_entity, workspace, [HelixJobStatus.PAUSING, HelixJobStatus.PAUSED]
             )
             if already_pausing is not None:
+                await self._keep_user_pause(job_entity, already_pausing)
                 operations_counter.add(1, attributes={"operation": "pause_job"})
                 return create_platform_job_response(job_entity, attempt)
             raise JobOperationConflictError(f"Cannot pause job '{job_entity.name}': the job is {attempt.status.value}.")
@@ -2027,8 +2071,17 @@ class JobDispatcher:
 
         # The lifecycle stamp writes pause_requested_at, which starts the pause deadline.
         _, updated_attempt = await self.update_job_status_from_step(active_or_pending_step, HelixJobStatus.PAUSING)
+        await self._keep_user_pause(job_entity, active_or_pending_step)  # a preemption report may have landed first
         operations_counter.add(1, attributes={"operation": "pause_job"})
         return create_platform_job_response(job_entity, updated_attempt)
+
+    async def _keep_user_pause(self, job: HelixJob, step: HelixJobStep) -> None:
+        """Mark a user's pause of a preempted step. The reason stays, since it explains a SIGKILL exit."""
+        async with _get_job_mutation_lock(job.name, job.workspace):
+            current = await self.store.get_by_id(HelixJobStep, step.id)
+            if PAUSE_REASON in current.status_details and not current.status_details.get(USER_PAUSED):
+                current.status_details[USER_PAUSED] = True
+                await self.store.update(current)
 
     async def resume_job(self, identifier: str, workspace: str) -> HelixJobResponse | None:
         """Resume a paused job (by name or ID)."""

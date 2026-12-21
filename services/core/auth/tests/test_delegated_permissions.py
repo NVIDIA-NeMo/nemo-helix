@@ -395,6 +395,62 @@ def test_docker_job_logs_require_explicit_actor_workspace_grant(
     assert result[0]["result"]["allowed"] is (grant == "actor")
 
 
+@pytest.mark.parametrize(
+    ("actor", "subject", "verified", "log_workspace", "destination", "scopes", "allowed"),
+    [
+        ("job-actor", "no-role-user", True, "private", "private", ["openid"], True),
+        ("job-actor", "viewer", True, "private", "private", ["jobs:write"], True),
+        ("job-actor", "viewer", True, "private", "private", ["jobs:read"], True),
+        ("job-actor", "administrator", True, "private", "elsewhere", [], False),
+        ("job-actor", "administrator", True, "private", "-", [], False),
+        ("deployment-actor", "administrator", True, None, "private", [], False),
+        ("job-actor", "administrator", False, "private", "private", [], False),
+        ("job-actor", None, True, "private", "private", [], False),
+        ("service:jobs", None, False, None, "private", [], True),
+    ],
+)
+def test_job_log_upload_uses_verified_workspace(
+    policy: OPAPolicy,
+    actor: str,
+    subject: str | None,
+    verified: bool,
+    log_workspace: str | None,
+    destination: str,
+    scopes: list[str],
+    allowed: bool,
+) -> None:
+    result = policy.evaluate(
+        {
+            "principal_id": actor,
+            "on_behalf_of_principal_id": subject,
+            "verified_workload_delegation": verified,
+            "workload_job_workspace": log_workspace,
+            "method": "POST",
+            "path": f"/apis/files/v2/workspaces/{destination}/filesets/job-fileset-test/otlp/v1/logs",
+            "scopes": scopes,
+        },
+        entrypoint=0,
+    )
+    assert result[0]["result"]["allowed"] is allowed
+
+
+@pytest.mark.parametrize(("scope", "allowed"), [("jobs:read", False), ("jobs:write", True)])
+def test_verified_job_still_needs_write_scope_to_create_job(policy: OPAPolicy, scope: str, allowed: bool) -> None:
+    result = policy.evaluate(
+        {
+            "principal_id": "job-actor",
+            "on_behalf_of_principal_id": "administrator",
+            "verified_workload_delegation": True,
+            "workload_job_workspace": "private",
+            "method": "POST",
+            "path": "/apis/jobs/v2/workspaces/private/jobs",
+            "scopes": [scope],
+        },
+        entrypoint=0,
+    )
+    assert result[0]["result"]["allowed"] is allowed
+
+
 def test_missing_actor_requirement_is_rejected_before_evaluation(
     policy: OPAPolicy, policy_data: dict[str, Any]
 ) -> None:

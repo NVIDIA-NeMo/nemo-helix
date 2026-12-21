@@ -391,7 +391,9 @@ def test_signed_workload_reads_persisted_secret(
             assert missing.status_code == 404, missing.text
         if allowed and runs_launcher:
             assert launcher_binary is not None
-            _run_launcher_against_service(ctx, launcher_binary, proof, workspace, tmp_path, creator)
+            _run_launcher_against_service(
+                ctx, launcher_binary, proof, workspace, secret_ids[workspace], tmp_path, creator
+            )
 
 
 def _exchange(ctx: ClientContext, proof: str, proof_kind: str, outcome: str) -> str:
@@ -414,7 +416,13 @@ def _exchange(ctx: ClientContext, proof: str, proof_kind: str, outcome: str) -> 
 
 
 def _run_launcher_against_service(
-    ctx: ClientContext, binary: Path, proof: str | None, workspace: str, tmp_path: Path, creator: Principal
+    ctx: ClientContext,
+    binary: Path,
+    proof: str | None,
+    workspace: str,
+    secret_id: str | None,
+    tmp_path: Path,
+    creator: Principal,
 ) -> None:
     # Bridge real Go HTTP to the in-process services; only discovery's advertised
     # address changes to the temporary listener. Exchange and authorization are real.
@@ -458,7 +466,8 @@ def _run_launcher_against_service(
                 "NHX_BASE_URL": f"http://127.0.0.1:{server.server_port}",
                 "NHX_WORKLOAD_IDENTITY_TOKEN_FILE": str(proof_file),
                 "NHX_ACCESS_TOKEN_FILE": "/missing/ignored-when-workload-selected",
-                "NEMO_JOB_SECRETS": f"TEST_SECRET={workspace}/credential",
+                # The Jobs controller's reference: the Secret's name and the ID recorded when the Job was authorized.
+                "NEMO_JOB_SECRETS": f"TEST_SECRET={workspace}/credential#{secret_id or ''}",
             }
         )
         if proof is None:
@@ -529,8 +538,13 @@ def test_trusted_launcher_reads_granted_secret(launcher_binary: Path, tmp_path: 
             body=CreateWorkspaceMemberRequest(principal=granted_principal, roles=["Viewer"]),
             query_params={"wait_role_propagation": True},
         ).data()
-        SecretsClient.from_client(admin).create_secret(
-            workspace=workspace,
-            body=HelixSecretCreateRequest(name="credential", value=SecretStr("persisted-value")),
-        ).data()
-        _run_launcher_against_service(ctx, launcher_binary, None, workspace, tmp_path, creator)
+        secret_id = (
+            SecretsClient.from_client(admin)
+            .create_secret(
+                workspace=workspace,
+                body=HelixSecretCreateRequest(name="credential", value=SecretStr("persisted-value")),
+            )
+            .data()
+            .id
+        )
+        _run_launcher_against_service(ctx, launcher_binary, None, workspace, secret_id, tmp_path, creator)

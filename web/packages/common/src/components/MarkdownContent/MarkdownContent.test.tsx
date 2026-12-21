@@ -24,6 +24,34 @@ describe('MarkdownContent', () => {
       expect(screen.getByRole('columnheader', { name: 'Col A' })).toBeInTheDocument();
       expect(screen.getByRole('cell', { name: 'a1' })).toBeInTheDocument();
     });
+
+    it('wraps the markdown in KUI TextContent', () => {
+      render(<MarkdownContent content="Hello world" className="extra" />);
+      // eslint-disable-next-line testing-library/no-node-access -- the TextContent wrapper has no role or text of its own
+      expect(screen.getByText('Hello world').parentElement).toHaveClass('nv-text-content', 'extra');
+    });
+
+    it('renders prose elements without per-element typography classes', () => {
+      render(<MarkdownContent content={'# Title\n\nSome text.\n\n- one\n- two\n\n1. first'} />);
+      const prose = [
+        screen.getByRole('heading', { level: 1, name: 'Title' }),
+        screen.getByText('Some text.'),
+        ...screen.getAllByRole('list'),
+        ...screen.getAllByRole('listitem'),
+      ];
+      expect(prose).toHaveLength(7);
+      prose.forEach((element) => expect(element).not.toHaveAttribute('class'));
+    });
+
+    it('renders GFM tables as KUI table primitives with column alignment', () => {
+      const content = '| Left | Right |\n| :--- | ---: |\n| a1 | b1 |';
+      render(<MarkdownContent content={content} />);
+      expect(screen.getByRole('table')).toHaveClass('nv-table-root');
+      expect(screen.getByRole('columnheader', { name: 'Right' })).toHaveClass(
+        'nv-table--align-right'
+      );
+      expect(screen.getByRole('cell', { name: 'b1' })).toHaveClass('nv-table-data-cell');
+    });
   });
 
   describe('links', () => {
@@ -67,6 +95,14 @@ describe('MarkdownContent', () => {
         'getting-started'
       );
       expect(screen.getByRole('heading', { name: 'API & SDK' })).toHaveAttribute('id', 'api--sdk');
+    });
+
+    it('keeps anchor targets clear of the top edge via the TextContent wrapper', () => {
+      render(<MarkdownContent content="## Usage" />);
+      const heading = screen.getByRole('heading', { name: 'Usage' });
+      expect(heading).toHaveAttribute('id', 'usage');
+      // eslint-disable-next-line testing-library/no-node-access -- the TextContent wrapper has no role or text of its own
+      expect(heading.parentElement).toHaveClass('nv-text-content', '[&_[id]]:scroll-mt-6');
     });
 
     it('scrolls to the target and updates the hash without navigating', () => {
@@ -186,6 +222,8 @@ describe('MarkdownContent', () => {
     it('renders a plain blockquote when no callout marker is present', () => {
       render(<MarkdownContent content="> A regular quote." />);
       expect(screen.getByRole('blockquote')).toHaveTextContent('A regular quote.');
+      // Plain blockquotes take their styles from TextContent.
+      expect(screen.getByRole('blockquote')).not.toHaveAttribute('class');
       // No callout label rendered.
       expect(screen.queryByText(/^(Note|Tip|Important|Warning|Caution)$/)).not.toBeInTheDocument();
     });

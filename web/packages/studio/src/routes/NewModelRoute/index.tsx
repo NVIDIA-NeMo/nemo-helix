@@ -14,7 +14,6 @@ import { FilesetPicker } from '@nemo/common/src/components/FilesetPicker';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
@@ -175,9 +174,14 @@ export const NewModelRoute: FC = () => {
                       >
                         Cancel
                       </Button>
-                      <LoadingButton type="submit" loading={isSubmitting} disabled={isSubmitting}>
+                      <Button
+                        color="brand"
+                        type="submit"
+                        loading={isSubmitting}
+                        disabled={isSubmitting}
+                      >
                         Create Model
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Stack>
                 }

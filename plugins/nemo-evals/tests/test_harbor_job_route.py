@@ -29,7 +29,16 @@ from nhx_evals_sdk.agent_eval.tasks import SemanticView
 
 @pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize(
-    "invalid", [None, "missing-member", "missing-revision", "duplicate-metric", "invalid-view", "reserved-name"]
+    "invalid",
+    [
+        None,
+        "missing-member",
+        "missing-revision",
+        "duplicate-metric",
+        "invalid-view",
+        "reserved-name",
+        "fabric-telemetry",
+    ],
 )
 async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatch, direct, invalid):
     """Exercise the HTTP submission route, ensuring invalid selections fail and valid jobs embed snapshots
@@ -141,6 +150,12 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
         "profile": "harbor-test",
         "spec": {"tasks": public_tasks, "target": {"kind": "harbor", "source": {"name": "oracle"}}},
     }
+    if invalid == "fabric-telemetry":
+        request["spec"]["target"] = {
+            "kind": "harbor",
+            "source": {"agent": "registered-agent"},
+            "agent_kwargs": {"fabric_telemetry": "relay"},
+        }
     if invalid == "reserved-name":
         # A taskset run's name: the Job's record would be refused after it ran, so the dry run refuses it too.
         request["name"] = "run-0123456789abcdef"
@@ -151,6 +166,9 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
     response = TestClient(app).post("/apis/evals/v2/workspaces/default/agent-evaluate/jobs", json=request)
     if invalid:
         assert response.status_code == 422, response.text
+        if invalid == "fabric-telemetry":
+            message = response.json()["detail"][0]["msg"]
+            assert "agent_kwargs.fabric_telemetry" in message and "telemetry.enabled" in message
         assert captured == written == []
         return
     assert response.status_code == 201, response.text

@@ -358,6 +358,19 @@ def test_handle_unexpected_error(capsys):
     assert "verbose" in captured.err
 
 
+def test_handle_missing_dependency(capsys):
+    error = ModuleNotFoundError("No module named 'deepagents'", name="deepagents")
+
+    with pytest.raises(typer.Exit) as exc_info:
+        handle_exception(error)
+
+    assert exc_info.value.exit_code == 1
+    captured = capsys.readouterr()
+    assert "Missing dependency:" in captured.err
+    assert "deepagents" in captured.err
+    assert "Unexpected error" not in captured.err
+
+
 @pytest.mark.parametrize(
     "debug_enabled,should_show_traceback",
     [

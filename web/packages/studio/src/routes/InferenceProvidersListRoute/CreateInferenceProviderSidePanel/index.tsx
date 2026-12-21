@@ -13,7 +13,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
 import {
@@ -152,6 +151,7 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
     mode: 'onTouched',
   });
 
+  const apiKeySecretName = watch('api_key_secret_name');
   const rawProviderName = watch('name');
   const providerPreview = toValidEntityName(rawProviderName ?? '', '');
   const nameConflict =
@@ -260,13 +260,14 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
           >
             Cancel
           </Button>
-          <LoadingButton
+          <Button
+            color="brand"
             type="submit"
             loading={isPending}
             disabled={isPending || isProvidersLoading || !!nameConflict}
           >
             Add Provider
-          </LoadingButton>
+          </Button>
         </Flex>
       }
     >
@@ -320,6 +321,7 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
         <SecretSearchableSelect
           workspace={workspace}
           queryEnabled={open && !!workspace}
+          ensureOptionValue={apiKeySecretName}
           useControllerProps={{ control, name: 'api_key_secret_name' }}
           onRequestNewSecret={() => setCreateSecretModalOpen(true)}
           triggerPlaceholder=""
@@ -336,11 +338,21 @@ export const CreateInferenceProviderSidePanel: FC<CreateInferenceProviderSidePan
   return (
     <>
       {panel}
-      <CreateSecretModal
-        workspace={workspace}
-        open={createSecretModalOpen}
-        onClose={() => setCreateSecretModalOpen(false)}
-      />
+      {/* Mounted only while open so initialValues are re-read from the current provider each time. */}
+      {createSecretModalOpen ? (
+        <CreateSecretModal
+          workspace={workspace}
+          open
+          onClose={() => setCreateSecretModalOpen(false)}
+          initialValues={{
+            name: providerPreview ? `${providerPreview}-api-key` : '',
+            description: `Created on ${new Date().toLocaleDateString(undefined, { dateStyle: 'medium' })}`,
+          }}
+          onSecretCreated={(secretName) =>
+            setValue('api_key_secret_name', secretName, { shouldValidate: true })
+          }
+        />
+      ) : null}
     </>
   );
 };

@@ -98,7 +98,13 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
       routeContext?.kind === 'evaluation'
         ? routeContext.parentBreadcrumbs
         : agentName
-          ? [{ slotLabel: 'Trace runs', href: getIntakeTracesRoute(workspace, { agentName }) }]
+          ? [
+              {
+                slotLabel: 'Trace runs',
+                href: getIntakeTracesRoute(workspace, { agentName }),
+                preserveQuery: true,
+              },
+            ]
           : [{ slotLabel: 'Agents', href: getAgentsListRoute(workspace) }],
     [agentName, routeContext, workspace]
   );

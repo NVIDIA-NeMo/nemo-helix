@@ -264,6 +264,9 @@ export const VirtualModelsDataView: FC<VirtualModelsDataViewProps> = ({
         onRowClick={(row: VirtualModelWithId, _index, event) =>
           openVirtualModel(row, 'details', event)
         }
+        getRowHref={(row: VirtualModelWithId) =>
+          row.name ? getVirtualModelDetailsRoute(workspace, row.name) : undefined
+        }
         attributes={{
           DataViewSearchBar: {
             placeholder: 'Search by name...',

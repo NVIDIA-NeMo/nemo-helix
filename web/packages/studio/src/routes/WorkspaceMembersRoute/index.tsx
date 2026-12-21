@@ -19,7 +19,7 @@ import { MembersDataView } from '@studio/components/dataViews/MembersDataView';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { getWorkspaceMembersRoute, getWorkspaceSettingsRoute } from '@studio/routes/utils';
+import { getWorkspaceSettingsRoute } from '@studio/routes/utils';
 import { MEMBERS_ROUTE_HEADER_DESCRIPTION } from '@studio/routes/WorkspaceMembersRoute/constants';
 import {
   WorkspaceMemberModal,
@@ -40,7 +40,7 @@ export const WorkspaceMembersRoute: FC = () => {
   useBreadcrumbs({
     items: [
       { href: getWorkspaceSettingsRoute(workspace), slotLabel: 'Settings' },
-      { href: getWorkspaceMembersRoute(workspace), slotLabel: 'Members' },
+      { slotLabel: 'Members' },
     ],
   });
 

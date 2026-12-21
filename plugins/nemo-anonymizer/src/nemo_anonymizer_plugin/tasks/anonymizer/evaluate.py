@@ -12,6 +12,7 @@ import tarfile
 from pathlib import Path
 
 import pandas as pd
+from anonymizer.config.anonymizer_config import resolve_effective_detection_labels
 from anonymizer.engine.ndd.adapter import FailedRecord
 from anonymizer.interface.anonymizer import Anonymizer
 from anonymizer.interface.results import AnonymizerResult
@@ -143,6 +144,11 @@ def _load_run_result(saved: AnonymizerJobResults, source_request: AnonymizerRequ
         rewrite_config=config.rewrite.privacy_goal if config.rewrite is not None else None,
         entity_labels=config.detect.entity_labels,
         excluded_entity_labels=config.detect.excluded_entity_labels,
+        effective_entity_labels=resolve_effective_detection_labels(
+            config.detect.entity_labels,
+            regex_rules=config.detect.regex_rules,
+            excluded_entity_labels=config.detect.excluded_entity_labels,
+        ),
         data_summary=source_request.data.data_summary,
     )
 

@@ -21,6 +21,14 @@ envFromSecret: ""
 
 # -- Platform secret material configuration.
 secrets:
+  sessionEncryptionKey:
+    # -- Generate a persistent OIDC session encryption key on first install. Upgrades verify rather than rotate it. Mutually exclusive with existingSecret.name.
+    generate: false
+    existingSecret:
+      # -- Existing Secret containing the session encryption key. Only the API container receives the selected key.
+      name: ""
+      # -- Key containing the high-entropy text value read by the OIDC session broker.
+      key: session-encryption-key
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
     value: ""
@@ -177,8 +185,13 @@ scheduling:
     # -- Leaf queue the jobs of this deployment run in. The chart does not create it. Give each deployment in a
     # cluster its own queue.
     queue: default-queue
-    # -- Scheduler name set on job pods.
+    # -- Scheduler name set on job pods. NVIDIA Run:ai uses `runai-scheduler`.
     schedulerName: kai-scheduler
+    # -- Label key that carries the queue on the Job and its pods. NVIDIA Run:ai reads `runai/queue`.
+    queueLabelKey: kai.scheduler/queue
+    # -- Priority class set as the `priorityClassName` label on the Job and its pods. KAI uses it only if a
+    # PriorityClass of that name exists. Empty adds no label.
+    priorityClassName: ""
     # -- Seconds a job step may stay pending once its pods exist, so a node autoscaler has time to add nodes (the
     # profile's `ttl_seconds_waiting_for_capacity`). It only extends `ttl_seconds_before_active` (30 minutes by default),
     # so a smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
@@ -1042,6 +1055,10 @@ baseHelixConfig: |
         {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
         scheduler_name: {{ .Values.scheduling.kai.schedulerName | quote }}
         queue: {{ .Values.scheduling.kai.queue | quote }}
+        queue_label_key: {{ .Values.scheduling.kai.queueLabelKey | quote }}
+        {{- if .Values.scheduling.kai.priorityClassName }}
+        priority_class_name: {{ .Values.scheduling.kai.priorityClassName | quote }}
+        {{- end }}
         {{- if .Values.scheduling.kai.waitForCapacitySeconds }}
         ttl_seconds_waiting_for_capacity: {{ .Values.scheduling.kai.waitForCapacitySeconds | int }}
         {{- end }}

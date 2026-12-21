@@ -24,7 +24,9 @@ from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.errors.classifier import classify_output
 from nhx.customization_common.training.lora import merge_lora_adapter
 from nhx.customization_common.training.nccl import get_nccl_ib_env
+from nhx.customization_common.training.pause import SigtermPauseGuard
 from nhx.customization_common.training.progress import JobsServiceProgressReporter
+from nhx.rl.app.constants import SERVICE_NAME
 from nhx.rl.app.jobs.training.schemas import (
     CheckpointFormat,
     CheckpointInfo,
@@ -224,6 +226,7 @@ class NemoRLBackend(TrainingBackend):
             os.environ.update(env_overrides)
             signal.signal(signal.SIGINT, cleanup)
             signal.signal(signal.SIGTERM, cleanup)
+            SigtermPauseGuard(self._job_ctx, SERVICE_NAME).install()
 
             exit_code = bootstrap.run_with_driver(str(driver_path), driver_args)
         finally:

@@ -135,7 +135,7 @@ export const FileHeader: FC<FileHeaderProps> = ({
               onClick={saveDisabledReason ? undefined : onSaveFile}
               disabled={isSaving || (saveDisabledReason ? 'focusable' : saveDisabled)}
             >
-              {isSaving ? <Spinner size="small" aria-label="Saving" /> : <Floppy size="16" />}
+              {isSaving ? <Spinner kind="ring" aria-label="Saving" /> : <Floppy size="16" />}
               Save File
             </Button>
           </DisabledReasonTooltip>

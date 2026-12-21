@@ -20,7 +20,6 @@ import {
   getSecretsRoute,
   getWorkspaceInferenceProvidersRoute,
   getWorkspaceMembersRoute,
-  getWorkspaceSettingsRoute,
 } from '@studio/routes/utils';
 import { MEMBERS_ROUTE_HEADER_DESCRIPTION } from '@studio/routes/WorkspaceMembersRoute/constants';
 import { DeleteWorkspaceModal } from '@studio/routes/WorkspaceSettingsRoute/DeleteWorkspaceModal';
@@ -54,7 +53,7 @@ export const WorkspaceSettingsRoute: FC = () => {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
   useBreadcrumbs({
-    items: [{ href: getWorkspaceSettingsRoute(workspace), slotLabel: 'Settings' }],
+    items: [{ slotLabel: 'Settings' }],
   });
 
   return (

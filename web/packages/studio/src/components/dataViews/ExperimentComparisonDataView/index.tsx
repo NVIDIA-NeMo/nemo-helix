@@ -5,7 +5,7 @@ import * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { EM_DASH } from '@nemo/common/src/constants';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { formatEvaluatorScore } from '@nemo/common/src/utils/formatters';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
@@ -102,7 +102,9 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
   preloadedEvaluations,
   preloadPending = false,
 }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: EvaluationRow) =>
+    getEvaluationDetailRoute(workspace, group.name, row.name)
+  );
   const hasPreloaded = preloadedEvaluations !== undefined;
   const {
     rows: fetchedRows,
@@ -220,9 +222,7 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
       <StudioDataView
         dataViewState={dataViewState}
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          openRow(event, getEvaluationDetailRoute(workspace, group.name, row.name))
-        }
+        {...rowLinks}
         toolbarSlotStart={
           <MetricSelect
             label="Baseline"
