@@ -198,6 +198,29 @@ describe('GetInsightsModal', () => {
     );
   });
 
+  it('retries a first run that failed to start with the saved config when the refetch fails', async () => {
+    const user = userEvent.setup();
+    const saved = analysisConfig({ enabled: false, ...PICKED_MODELS });
+    save.mockResolvedValue(saved);
+    mockTriggerRun({
+      agent: 'email-security-triage',
+      status: 'error',
+      message: 'Could not reach the Jobs service.',
+    });
+
+    renderModal();
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
+    await waitFor(() => expect(mutateRun).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('button', { name: 'Get Insights' }));
+
+    await waitFor(() => expect(mutateRun).toHaveBeenCalledTimes(2));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(mutateRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ options: { storedConfig: saved } }),
+      expect.anything()
+    );
+  });
+
   it('does not start the first run when saving its models fails', async () => {
     const user = userEvent.setup();
     save.mockRejectedValue(new Error('Model not found.'));

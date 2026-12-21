@@ -31,6 +31,8 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
   const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [setupPending, setSetupPending] = useState(!config);
+  const [savedConfig, setSavedConfig] = useState<AnalysisConfig>();
+  const currentConfig = config ?? savedConfig;
   const triggerRun = useTriggerInsightsRun(workspace);
 
   const saveFirstRunModels = async ({ overrides }: TriggerInsightsRunVariables) => {
@@ -60,10 +62,11 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
   };
 
   const handleRun = async (variables: TriggerInsightsRunVariables) => {
-    const storedConfig = setupPending ? await saveFirstRunModels(variables) : config;
+    const storedConfig = setupPending ? await saveFirstRunModels(variables) : currentConfig;
     if (!storedConfig) {
       return;
     }
+    setSavedConfig(storedConfig);
     setSetupPending(false);
     const runVariables = { ...variables, options: { ...variables.options, storedConfig } };
     triggerRun.mutate(runVariables, {
@@ -83,7 +86,7 @@ export const GetInsightsModal: FC<GetInsightsModalProps> = ({
     <RunAnalysisModal
       workspace={workspace}
       agent={agent}
-      config={setupPending ? undefined : config}
+      config={setupPending ? undefined : currentConfig}
       running={saving || triggerRun.isPending}
       onClose={onClose}
       onRun={(variables) => void handleRun(variables)}
