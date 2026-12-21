@@ -9,7 +9,8 @@ apply to a backend is skipped based on its ``Capabilities``, never on which back
 
 Cases share one sandbox where they can, because creating sandboxes is what makes the suite slow on a
 real cluster. Each case works in its own scratch directory inside the sandbox's default working
-directory, which every backend must make writable.
+directory, which every backend must make writable. The cases that run helper containers share one
+more sandbox, made from the suite's spec with helpers added, and need an image to run them from.
 """
 
 from __future__ import annotations
@@ -30,13 +31,17 @@ from nhx_sandbox.core.backend import (
     EgressControl,
     ExecRequest,
     ExecResult,
+    HelperService,
     PlatformEgress,
     PortConnection,
     PortConnector,
     SandboxBackend,
     SandboxPhase,
     SandboxRef,
+    SandboxServices,
     SandboxSpec,
+    ServiceAccess,
+    ServiceVolumeMount,
     WorkloadNeeds,
     WorkloadUser,
 )
@@ -117,7 +122,11 @@ class _Context:
     spec: SandboxSpec
     scratch: str
     egress: EgressProbe | None
+    service_image: str | None = None
     extra_refs: list[SandboxRef] = field(default_factory=list)
+    # The sandbox with helpers that the services cases share, or why it couldn't be created, once one asked.
+    services_ref: SandboxRef | None = None
+    services_error: Exception | None = None
 
     async def sh(
         self,
@@ -454,6 +463,224 @@ async def _connect_when_listening(connector: PortConnector, ref: SandboxRef, por
             await asyncio.sleep(0.5)
 
 
+#: The helpers of the sandbox the services cases share: a volume main and both helpers mount, a ``run_once``
+#: helper that leaves a marker in it and in a second volume main mounts read-only, and a sidecar serving the shared
+#: volume over HTTP, with a folder of its own to write and ``/tmp`` to pack it in. Main also gets a variable.
+_SHARED_VOLUME, _SHARED_PATH = "conf-shared", "/conf-shared"
+_READ_ONLY_VOLUME, _READ_ONLY_PATH = "conf-ro", "/conf-ro"
+_INIT, _WEB, _WEB_PORT, _WEB_OUT = "conf-init", "conf-web", 18080, "/conf-out"
+_MAIN_ENV = {"CONFORMANCE_MAIN_ENV": "from-main-env"}
+
+
+def _services(image: str) -> SandboxServices:
+    """The helpers described above, all run from ``image``."""
+    mount = ServiceVolumeMount(volume=_SHARED_VOLUME, path=_SHARED_PATH)
+    read_only = ServiceVolumeMount(volume=_READ_ONLY_VOLUME, path=_READ_ONLY_PATH)
+    return SandboxServices(
+        volumes=[_SHARED_VOLUME, _READ_ONLY_VOLUME],
+        services=[
+            HelperService(
+                name=_INIT,
+                image=image,
+                role="run_once",
+                command=[
+                    "sh",
+                    "-c",
+                    f"echo ready > {_SHARED_PATH}/run-once && echo ready > {_READ_ONLY_PATH}/marker",
+                ],
+                volume_mounts=[mount, read_only],
+            ),
+            HelperService(
+                name=_WEB,
+                image=image,
+                command=["python3", "-m", "http.server", str(_WEB_PORT), "--directory", _SHARED_PATH],
+                ports=[_WEB_PORT],
+                readiness=[
+                    "python3",
+                    "-c",
+                    f"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{_WEB_PORT}/')",
+                ],
+                volume_mounts=[mount],
+                writable_paths=(_WEB_OUT, "/tmp"),
+            ),
+        ],
+        main_env=_MAIN_ENV,
+        main_volume_mounts=[mount, read_only.model_copy(update={"read_only": True})],
+    )
+
+
+#: Prints what a URL serves, failing on anything but a 2xx answer.
+_GET = 'python3 -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).read().decode())"'
+
+
+async def _services_sandbox(ctx: _Context) -> SandboxRef:
+    """The sandbox with helpers, created by the first services case that asks and shared by the rest.
+
+    One sandbox for all of them, since creating sandboxes is what makes the suite slow; a creation that failed
+    fails every case that needs it, with the same reason, rather than being tried again.
+    """
+    if not ctx.backend.capabilities.multi_container:
+        raise _Skip("the backend runs one container per sandbox")
+    if ctx.service_image is None:
+        raise _Skip("no service_image was given to run helper containers from")
+    if ctx.services_error is not None:
+        raise AssertionError(f"the sandbox with helpers couldn't be created: {ctx.services_error}")
+    if ctx.services_ref is None:
+        spec = ctx.spec.model_copy(
+            update={
+                "name_hint": "conf-svc",
+                "labels": {**ctx.spec.labels, "nhx-conformance-case": "services"},
+                "services": _services(ctx.service_image),
+            }
+        )
+        try:
+            ctx.services_ref = await ctx.backend.create(spec)
+        except Exception as exc:
+            ctx.services_error = exc
+            raise
+        ctx.extra_refs.append(ctx.services_ref)
+    return ctx.services_ref
+
+
+def _service_access(ctx: _Context) -> ServiceAccess:
+    """The backend as ``ServiceAccess``, or skip the case on a backend that can't reach helpers."""
+    if not isinstance(ctx.backend, ServiceAccess) or not ctx.backend.capabilities.service_access:
+        raise _Skip("the backend can't reach into helper containers")
+    return ctx.backend
+
+
+async def _main_exec(ctx: _Context, ref: SandboxRef, command: str) -> ExecResult:
+    """Run ``command`` in the main container of ``ref``, which may be another sandbox than the suite's."""
+    return await ctx.backend.exec(ref, ExecRequest(command=command, timeout_s=60))
+
+
+async def _service_reachable_by_name(ctx: _Context) -> None:
+    """A sidecar with a readiness check is reachable from main by its name as soon as ``create`` returns."""
+    ref = await _services_sandbox(ctx)
+    url = f"http://{_WEB}:{_WEB_PORT}/"
+    first = await _main_exec(ctx, ref, f"{_GET} {url}")
+    if first.exit_code == 0:
+        return
+    # Tell a helper that's unreachable from one that wasn't ready when main started.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        await asyncio.sleep(2)
+        if (await _main_exec(ctx, ref, f"{_GET} {url}")).exit_code == 0:
+            raise AssertionError(f"{url} answered only after main started, though the helper has a readiness check")
+    raise AssertionError(f"main couldn't reach {url}: {first.stderr.strip()[-300:]}")
+
+
+async def _service_run_once_before_main(ctx: _Context) -> None:
+    """A ``run_once`` helper has finished before main starts: what it wrote is there on main's first command."""
+    ref = await _services_sandbox(ctx)
+    marker = await _main_exec(ctx, ref, f"cat {_SHARED_PATH}/run-once")
+    _expect(marker.stdout.strip() == "ready", f"main didn't see the run_once helper's marker: {marker.stderr.strip()}")
+
+
+async def _service_shared_volume(ctx: _Context) -> None:
+    """A file main writes into a shared volume is what the helper sees there."""
+    ref = await _services_sandbox(ctx)
+    name, content = f"from-main-{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    wrote = await _main_exec(ctx, ref, f"printf %s {content} > {_SHARED_PATH}/{name}")
+    _expect(wrote.exit_code == 0, f"main couldn't write the shared volume: {wrote.stderr.strip()}")
+    if isinstance(ctx.backend, ServiceAccess) and ctx.backend.capabilities.service_access:
+        seen = await ctx.backend.service_exec(ref, _WEB, ExecRequest(command=f"cat {_SHARED_PATH}/{name}"))
+        _expect(seen.stdout == content, f"the helper read {seen.stdout!r} ({seen.stderr.strip()}), wanted {content!r}")
+        return
+    # Without access to the helper, ask its server, which serves the volume.
+    seen = await _main_exec(ctx, ref, f"{_GET} http://{_WEB}:{_WEB_PORT}/{name}")
+    _expect(seen.stdout.strip() == content, f"the helper served {seen.stdout!r} ({seen.stderr.strip()[-300:]})")
+
+
+async def _service_exec(ctx: _Context) -> None:
+    """A command in a helper returns its exit code and output, as one in the main container does."""
+    access = _service_access(ctx)
+    ref = await _services_sandbox(ctx)
+    result = await access.service_exec(ref, _WEB, ExecRequest(command="echo out; exit 3"))
+    _expect(result.exit_code == 3, f"exit code {result.exit_code}, wanted 3")
+    _expect(result.stdout.strip() == "out", f"stdout {result.stdout!r}")
+
+
+async def _service_read_file(ctx: _Context) -> None:
+    """A file the helper wrote into one of its ``writable_paths`` reads back unchanged."""
+    access = _service_access(ctx)
+    ref = await _services_sandbox(ctx)
+    path, content = f"{_WEB_OUT}/artifact.txt", uuid.uuid4().hex
+    wrote = await access.service_exec(ref, _WEB, ExecRequest(command=f"printf %s {content} > {path}"))
+    _expect(wrote.exit_code == 0, f"the helper couldn't write {_WEB_OUT}: {wrote.stderr.strip()}")
+    data = await access.service_read_file(ref, _WEB, path)
+    _expect(data == content.encode(), f"read {data!r}, wanted {content!r}")
+
+
+async def _service_read_folder(ctx: _Context) -> None:
+    """A folder the helper wrote comes back whole when the helper's ``tar`` packs it into ``/tmp`` and that one file
+    is read, which is how a caller collects a folder (see ``ServiceAccess``)."""
+    access = _service_access(ctx)
+    ref = await _services_sandbox(ctx)
+    run = uuid.uuid4().hex[:8]
+    folder, packed = f"{_WEB_OUT}/folder-{run}", f"/tmp/conf-folder-{run}.tar"
+    wrote = await access.service_exec(
+        ref,
+        _WEB,
+        ExecRequest(
+            command=f"mkdir -p {folder}/nested && printf a > {folder}/nested/a.txt && printf b > {folder}/b.txt"
+        ),
+    )
+    _expect(wrote.exit_code == 0, f"the helper couldn't write {folder}: {wrote.stderr.strip()}")
+
+    pack = await access.service_exec(ref, _WEB, ExecRequest(command=f"tar cf {packed} -C {folder} ."))
+    _expect(pack.exit_code == 0, f"the helper couldn't pack {folder} into /tmp: {pack.stderr.strip()}")
+    try:
+        data = await access.service_read_file(ref, _WEB, packed)
+    finally:
+        await access.service_exec(ref, _WEB, ExecRequest(command=f"rm -f {packed}"))
+
+    files = _tar_files(data)
+    _expect(files == {"nested/a.txt": b"a", "b.txt": b"b"}, f"the packed folder held {sorted(files)}")
+
+
+def _tar_files(data: bytes) -> dict[str, bytes]:
+    """The regular files of a tar, by name relative to where it was packed from."""
+    files: dict[str, bytes] = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive.getmembers():
+            if member.isfile() and (content := archive.extractfile(member)) is not None:
+                files[member.name.removeprefix("./")] = content.read()
+    return files
+
+
+async def _service_main_env(ctx: _Context) -> None:
+    """``main_env`` reaches every command in the main container."""
+    ref = await _services_sandbox(ctx)
+    [(name, value)] = _MAIN_ENV.items()
+    result = await _main_exec(ctx, ref, f'printf %s "${name}"')
+    _expect(result.stdout == value, f"main saw {name}={result.stdout!r}, wanted {value!r}")
+
+
+async def _service_read_only_volume(ctx: _Context) -> None:
+    """A volume main mounts ``read_only`` shows what a helper wrote into it, and refuses main's writes."""
+    ref = await _services_sandbox(ctx)
+    marker = await _main_exec(ctx, ref, f"cat {_READ_ONLY_PATH}/marker")
+    _expect(marker.stdout.strip() == "ready", f"main didn't see the helper's marker: {marker.stderr.strip()}")
+    wrote = await _main_exec(ctx, ref, f"touch {_READ_ONLY_PATH}/from-main-{uuid.uuid4().hex[:8]}")
+    _expect(wrote.exit_code != 0, f"main wrote into {_READ_ONLY_PATH}, which it mounts read-only")
+
+
+async def _check_refuses_services(ctx: _Context) -> None:
+    """A backend that runs one container per sandbox refuses helpers in ``check`` and ``create``, never drops them."""
+    if ctx.backend.capabilities.multi_container:
+        raise _Skip("the backend runs helper containers")
+    helper = HelperService(name="conf-helper", image=ctx.service_image or ctx.spec.image)
+    spec = ctx.spec.model_copy(update={"name_hint": "conf-svc-refuse", "services": SandboxServices(services=[helper])})
+    _expect(bool(await ctx.backend.check(spec)), "check accepted a spec with helper containers")
+    try:
+        ref = await ctx.backend.create(spec)
+    except UnsupportedOperation:
+        return
+    ctx.extra_refs.append(ref)
+    raise AssertionError("create accepted a spec with helper containers that check refused")
+
+
 async def _delete_is_idempotent(ctx: _Context) -> None:
     spec = ctx.spec.model_copy(
         update={"name_hint": "conf-del", "labels": {**ctx.spec.labels, "nhx-conformance-case": "delete"}}
@@ -486,6 +713,15 @@ CASES: tuple[tuple[str, Case], ...] = (
     ("egress_denied_by_default", _egress_denied_by_default),
     ("egress_live_update", _egress_live_update),
     ("port_connections", _port_connections),
+    ("service_reachable_by_name", _service_reachable_by_name),
+    ("service_run_once_before_main", _service_run_once_before_main),
+    ("service_shared_volume", _service_shared_volume),
+    ("service_exec", _service_exec),
+    ("service_read_file", _service_read_file),
+    ("service_read_folder", _service_read_folder),
+    ("service_main_env", _service_main_env),
+    ("service_read_only_volume", _service_read_only_volume),
+    ("check_refuses_services", _check_refuses_services),
     ("exec_cancel_stops_command", _exec_cancel_stops_command),
     ("delete_is_idempotent", _delete_is_idempotent),
 )
@@ -497,6 +733,7 @@ async def run_suite(
     *,
     egress: EgressProbe | None = None,
     only: frozenset[str] | None = None,
+    service_image: str | None = None,
 ) -> list[CaseResult]:
     """Run every case against ``backend`` and return the outcomes. A failed case is a result, not an exception.
 
@@ -507,6 +744,10 @@ async def run_suite(
         egress: How to check that egress is enforced. With ``None``, the suite only checks that egress
             can be changed and read back.
         only: Run just these cases.
+        service_image: The image for helper containers, on a backend with ``multi_container``. It needs
+            ``sh``, ``tar`` and ``python3``, which runs the helpers' server and readiness check; the spec's own
+            image needs ``python3`` too, to reach that server. With ``None``, the cases that run helpers
+            are skipped.
     """
     spec = spec.model_copy(update={"env": {**spec.env, "CONFORMANCE_SPEC": "spec"}})
     ref = await backend.create(spec)
@@ -516,7 +757,7 @@ async def run_suite(
         home = await backend.exec(ref, ExecRequest(command="pwd"))
         scratch = f"{home.stdout.strip().rstrip('/')}/conformance-{uuid.uuid4().hex[:8]}"
         await backend.exec(ref, ExecRequest(command=f"mkdir -p {shlex.quote(scratch)}"))
-        ctx = _Context(backend=backend, ref=ref, spec=spec, scratch=scratch, egress=egress)
+        ctx = _Context(backend=backend, ref=ref, spec=spec, scratch=scratch, egress=egress, service_image=service_image)
         for name, case in CASES:
             if only is not None and name not in only:
                 continue

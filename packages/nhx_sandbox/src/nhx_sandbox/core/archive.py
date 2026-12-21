@@ -62,6 +62,42 @@ def unpack_into(archive: bytes, target: Path) -> None:
         tar.extractall(target, filter=_safe_keeping_modes)
 
 
+# What the ``data`` filter refuses about a member's kind or link target rather than its name. For a member
+# that's skipped anyway these don't matter, but a name outside the target is refused whatever the member is.
+_KIND_REFUSALS = (tarfile.SpecialFileError, tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError)
+
+
+def unpack_regular_into(archive: bytes, target: Path) -> list[str]:
+    """Extract only the directories and regular files of a tar into ``target``, and return the names skipped.
+
+    For archives packed by a tool the caller doesn't control, such as ``tar`` in a helper container of
+    unknown make: a link, device or pipe left in a collected folder carries no content worth losing the
+    whole transfer over, so it's skipped rather than refused. A member whose name would land outside
+    ``target`` is still refused.
+
+    Raises:
+        tarfile.TarError: The archive is malformed, or a member's name leads out of ``target``.
+    """
+    skipped: list[str] = []
+
+    def regular_only(member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo | None:
+        """Keep directories and regular files; skip the rest, unless the ``data`` filter refuses its name."""
+        if member.isfile() or member.isdir():
+            return _safe_keeping_modes(member, dest_path)
+        # Run the filter only for what it says about the name: a refusal of the member's kind doesn't matter here.
+        try:
+            tarfile.data_filter(member, dest_path)
+        except _KIND_REFUSALS:
+            pass
+        skipped.append(member.name)
+        return None
+
+    target.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as tar:
+        tar.extractall(target, filter=regular_only)
+    return skipped
+
+
 async def archive_bytes(archive: bytes | AsyncIterator[bytes]) -> bytes:
     """Return an archive passed to ``upload_archive`` as one buffer, for backends whose API takes one body."""
     if isinstance(archive, bytes):
