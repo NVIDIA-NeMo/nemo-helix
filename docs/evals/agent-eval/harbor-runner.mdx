@@ -598,9 +598,13 @@ completed
   `{"import_path": "my_agent_module:MyAgent", "model_name": ...}` for your own. A built-in agent can
   also take a gateway model, `{"ref": ...}`; see [Run a closed-book evaluation](#run-a-closed-book-evaluation).
 
+  Before resubmitting a saved target, move `agent_name` to `source.name` or `agent_import_path` to
+  `source.import_path`. If both were set, keep the import path to run the same agent. Move
+  `agent_model_name` to `source.model.name` for a built-in agent or `source.model_name` for an imported agent.
+
   <Note>
   Starting in 0.10, a built-in agent names its model as `model: {"name": ...}` (or a gateway model,
-  `{"ref": ...}`) instead of the flat `model_name`. The 0.9 spelling `{"name": "oracle", "model_name": ...}`
+  `{"ref": ...}`) instead of `source.model_name`. The 0.9 spelling `{"name": "oracle", "model_name": ...}`
   is still accepted in 0.10 with a deprecation warning and will be removed in 0.11; giving both
   `model_name` and `model` is an error. An imported agent keeps `model_name`, which is not deprecated.
   </Note>

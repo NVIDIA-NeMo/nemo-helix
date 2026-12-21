@@ -31,6 +31,12 @@ def test_a_harbor_source_is_exactly_one_agent() -> None:
         HarborRunnerTarget.model_validate({"source": {"name": "oracle"}, "agent_name": "codex"})
 
 
+@pytest.mark.parametrize("field", ["agent_name", "agent_import_path", "agent_model_name", "model_name"])
+def test_flat_fields_do_not_fall_back_to_the_default_oracle(field: str) -> None:
+    with pytest.raises(ValidationError, match="source"):
+        HarborRunnerTarget.model_validate({field: "x"})
+
+
 def test_the_harbor_source_implies_what_harbor_is_handed() -> None:
     """The runtime translation reads three agent settings; each source shape fills them its own way."""
     builtin = HarborRunnerTarget(source=HarborBuiltinAgentSource(name="codex", model=HarborModelName(name="m")))
@@ -39,25 +45,3 @@ def test_the_harbor_source_implies_what_harbor_is_handed() -> None:
     assert (imported.agent_name, imported.agent_import_path, imported.agent_model_name) == (None, "x:Y", "m")
     assert target_agent_identity(builtin) == ("codex", "m")
     assert target_agent_identity(imported) == ("x:Y", "m")
-
-
-def test_the_legacy_flat_harbor_agent_fields_are_lifted_into_source_with_a_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """One release of tolerance, with the precedence the flat fields had: an import path over a built-in name."""
-    cases = [
-        (
-            {"agent_name": "codex", "agent_model_name": "m"},
-            HarborBuiltinAgentSource(name="codex", model=HarborModelName(name="m")),
-        ),
-        ({"agent_name": "codex", "agent_import_path": "x:Y"}, HarborImportedAgentSource(import_path="x:Y")),
-        ({"agent_model_name": "m"}, HarborBuiltinAgentSource(name="oracle", model=HarborModelName(name="m"))),
-        ({"agent_name": None}, HarborBuiltinAgentSource(name="oracle")),
-    ]
-    for legacy, source in cases:
-        with caplog.at_level("WARNING", logger="nemo_evals.jobs.agent_spec"):
-            target = HarborRunnerTarget.model_validate({"kind": "harbor", "reward_key": "r", **legacy})
-        assert target.source == source, legacy
-        assert target.reward_key == "r"
-    assert caplog.text.count("deprecated") == len(cases)
-    assert "source" in HarborRunnerTarget.model_fields and "agent_name" not in HarborRunnerTarget.model_fields

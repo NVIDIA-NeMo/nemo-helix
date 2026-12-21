@@ -55,24 +55,6 @@ def test_the_source_implies_what_gym_is_handed() -> None:
         GymRunnerTarget(source=GymAgentSource(component="simple_agent"), resources_server="mcqa")
 
 
-def test_the_legacy_flat_gym_agent_fields_are_lifted_into_source_with_a_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """One release of tolerance for specs and persisted jobs written before `source` existed."""
-    legacy = {
-        "kind": "gym",
-        "agent": "simple_agent",
-        "agent_config": _CONFIG,
-        "agent_ref_name": "x",
-        "resources_server": "mcqa",
-    }
-    with caplog.at_level("WARNING", logger="nemo_evals.jobs.agent_spec"):
-        target = GymRunnerTarget.model_validate(legacy)
-    assert target.source == GymAgentSource(component="simple_agent", config=_CONFIG, instance="x")
-    assert "deprecated" in caplog.text
-    assert "agent" not in GymRunnerTarget.model_fields and "source" in GymRunnerTarget.model_fields
-
-
 def test_a_live_runner_and_its_placement_become_one_source(tmp_path) -> None:
     runner = GymAgentTaskRunner(
         config=GymRuntimeConfig(agent="langgraph_agent", agent_config=_CONFIG, resources_server="mcqa")
