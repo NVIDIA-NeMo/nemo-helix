@@ -220,9 +220,24 @@ paths:
       tags:
       - Workload Identity
       summary: Platform token signing keys
-      description: Return public verification keys for configured platform tokens,
-        including managed plugin requests and workload identity access tokens.
+      description: Return public signing keys for platform credentials, or only the
+        platform verifier key in explicitly enabled auth-disabled plugin demos.
       operationId: jwks_apis_auth_jwks_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonWebKeySetResponse'
+  /apis/auth/plugin-jwks:
+    get:
+      tags:
+      - Workload Identity
+      summary: Managed plugin request verification key
+      description: Separate public trust set; never expose workload/user credential
+        keys to plugin verifiers.
+      operationId: plugin_jwks_apis_auth_plugin_jwks_get
       responses:
         '200':
           description: Successful Response

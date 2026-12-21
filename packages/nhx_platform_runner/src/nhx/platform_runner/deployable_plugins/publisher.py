@@ -4,12 +4,13 @@
 """Bounded manifest download from an operator-approved publisher origin."""
 
 import asyncio
+import ssl
 from typing import ClassVar
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
-from nemo_helix_plugin.client.tls import client_verify_from_env
+from nemo_helix_plugin.client.tls import client_certificate_authority_from_env
 from nemo_helix_plugin.config import NemoConfig
 from nemo_helix_plugin.deployable_plugins.declarations import validate_remote_url
 from nemo_helix_plugin.deployable_plugins.management import ManifestSource
@@ -51,7 +52,11 @@ async def fetch_manifest(source: ManifestSource) -> bytes:
     try:
         async with (
             asyncio.timeout(15),
-            httpx.AsyncClient(trust_env=False, follow_redirects=False, verify=client_verify_from_env()) as client,
+            httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                verify=ssl.create_default_context(cafile=client_certificate_authority_from_env()),
+            ) as client,
         ):
             async with client.stream("GET", url, headers={"accept-encoding": "identity"}) as response:
                 if (

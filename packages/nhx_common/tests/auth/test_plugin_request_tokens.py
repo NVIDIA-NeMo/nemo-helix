@@ -11,7 +11,7 @@ from nemo_helix_plugin.deployable_plugins.token_contract import PLUGIN_TOKEN_TYP
 from nhx.common.auth.plugin_tokens import mint_plugin_token
 from nhx.common.auth.token_resolver import resolve_bearer_token
 from nhx.common.config import AuthConfig
-from nhx.common.config.base import TokenSigningConfig
+from nhx.common.config.base import PluginRequestSigningConfig, TokenSigningConfig
 
 
 async def test_minted_assertion_is_plugin_specific_not_platform_auth(tmp_path: Path) -> None:
@@ -21,7 +21,9 @@ async def test_minted_assertion_is_plugin_specific_not_platform_auth(tmp_path: P
         key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     config = AuthConfig(
-        token_signing=TokenSigningConfig(private_key_file=str(pem), issuer="https://helix.test/auth", key_id="platform")
+        enabled=True,
+        token_signing=TokenSigningConfig(issuer="https://helix.test/auth", key_id="platform"),
+        plugin_request_signing=PluginRequestSigningConfig(private_key_file=str(pem)),
     )
 
     async def mint() -> str:

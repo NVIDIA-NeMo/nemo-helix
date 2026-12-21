@@ -31,6 +31,7 @@ from nemo_helix_plugin.deployable_plugins.workload import API_WORKLOAD_KIND
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
 from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.plugin_tokens import public_plugin_jwks
 from nhx.common.auth.principal_identifier import is_service_principal
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
@@ -595,7 +596,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled or config.token_signing.private_key_file:
+    if config.access_keys.enabled or (config.oidc.user_token_signing_enabled and config.token_signing.private_key_file):
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -962,7 +963,7 @@ def _build_delegated_claims(
 @router.get(
     "/jwks",
     summary="Platform token signing keys",
-    description="Return public verification keys for configured platform tokens, including managed plugin requests and workload identity access tokens.",
+    description="Return public signing keys for platform credentials, or only the platform verifier key in explicitly enabled auth-disabled plugin demos.",
     response_model=JsonWebKeySetResponse,
 )
 async def jwks(
@@ -970,6 +971,12 @@ async def jwks(
 ) -> JsonWebKeySetResponse:
     """Return public verification keys, not signing credentials."""
     return await auth_jwks_response(get_auth_config(), workload_token_exchange_service)
+
+
+@router.get("/plugin-jwks", response_model=JsonWebKeySetResponse, summary="Managed plugin request verification key")
+async def plugin_jwks() -> JsonWebKeySetResponse:
+    """Separate public trust set; never expose workload/user credential keys to plugin verifiers."""
+    return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in await public_plugin_jwks(get_auth_config())])
 
 
 async def _exchange_oidc_token(

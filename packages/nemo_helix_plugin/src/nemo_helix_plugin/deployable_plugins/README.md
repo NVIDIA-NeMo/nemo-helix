@@ -36,7 +36,7 @@ Version 3 is intentionally distinct from the prototype's external-URL v1 and nar
 
 ## Verify managed API requests
 
-Protect managed FastAPI routes with `Depends(PluginTokenVerifier.from_environment())` from `nemo_helix_plugin.deployable_plugins.verifier`. The operator supplies `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` (`nhx-plugin:<name>`) and `NHX_PLUGIN_JWKS_URL`. Use a trusted HTTPS origin and `NHX_CLIENT_SSL_CERT_FILE` for a private CA. The gateway signs a fresh 60-second RS256 assertion for the effective subject, plugin, route workspace and read/write access. A workspace route must bind `{workspace}` in the plugin handler too. These assertions do **not** authorize calls back to Helix. Only the gateway holds the signing key; the workload gets its public verification keys.
+Protect managed FastAPI routes with `Depends(PluginTokenVerifier.from_environment())` from `nemo_helix_plugin.deployable_plugins.verifier`. The operator supplies `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` (`nhx-plugin:<name>`) and `NHX_PLUGIN_JWKS_URL` plus the expected `NHX_PLUGIN_KEY_ID`. Use a trusted HTTPS origin and `NHX_CLIENT_SSL_CERT_FILE` for a private CA. The gateway signs a fresh 60-second RS256 assertion for the effective subject, plugin, route workspace and read/write access. A workspace route must bind `{workspace}` in the plugin handler too. These assertions do **not** authorize calls back to Helix. For authenticated installs, generate a **dedicated** RSA key pair and a distinct key ID. Configure `auth.plugin_request_signing.private_key_file` on the Plugins gateway only and mount only the corresponding public PEM at `auth.plugin_request_signing.public_key_file` on Auth. Do not reuse or distribute this private key with workload, controller or seed secrets. `/apis/auth/plugin-jwks` publishes only that optional public key; an absent or invalid plugin public key does not affect `/apis/auth/jwks`. For rotation, coordinate the configured key ID, signer, and public key with workload redeployment.
 
 With platform auth disabled the JWKS stays empty unless the local operator explicitly sets `NEMO_PLUGINS_LOCAL_ADMIN=true` and configures a signer. This publishes only the platform public key, not a workload grant or an exception to registry authorization.
 
@@ -56,11 +56,13 @@ nemo plugins enable example
 nemo plugins uninstall example
 ```
 
+Registry writes are single-attempt in the typed SDK and CLI. If a response is lost, the server may already have committed the operation. Inspect the registration and coordinate with other operators before taking a new decision; do not blindly retry an install, enable/disable or uninstall by name. Custom HTTP clients and proxies must likewise not replay these mutations.
+
 Install re-fetches the manifest and rejects changed consent; repeat preview rather than silently accepting a new digest. Enable/disable records intent only, not readiness. A registration made without `--deploy` never starts a workload. None of these commands builds an image, grants callback permissions or serves a UI. Manifests requiring UI deployment can be previewed but not installed. `plugins list` still discovers local Python entry points; `plugins get` reads a server registration.
 
 ## Explicit local Docker API rollout
 
-Start the Deployments service and its Docker controller alongside Plugins. Set `plugins.docker_executor` (`NEMO_PLUGINS_DOCKER_EXECUTOR`) to the operator's named, host-local Docker executor, with host endpoint mode, no executor volume mounts and a port range reserved for deployments. The gateway must run on the same host. Configure a signer in Auth and Plugins, and a workload-reachable HTTPS `platform.advertised_base_url`; the image must trust that CA and verify the gateway assertions. Keep the executor configured until workloads have been uninstalled.
+Start the Deployments service and its Docker controller alongside Plugins. Set `plugins.docker_executor` (`NEMO_PLUGINS_DOCKER_EXECUTOR`) to the operator's named, host-local Docker executor, with host endpoint mode, no executor volume mounts and a port range reserved for deployments. The gateway must run on the same host. Configure the dedicated signer only in Plugins and its matching **public** PEM in Auth as described above, and a workload-reachable HTTPS `platform.advertised_base_url`; the image must trust that CA and verify the gateway assertions. Keep the executor configured until workloads have been uninstalled.
 
 ```bash
 nemo plugins preview "$MANIFEST_URL" -f json

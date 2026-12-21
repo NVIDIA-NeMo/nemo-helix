@@ -4,7 +4,7 @@
 from abc import abstractmethod
 
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
-from nemo_helix_plugin.client.endpoint import delete, get, patch, post
+from nemo_helix_plugin.client.endpoint import delete, get, patch, post, single_attempt
 from nemo_helix_plugin.client.method import method
 from nemo_helix_plugin.deployable_plugins.management import (
     EnableRequest,
@@ -24,6 +24,7 @@ _INSTALLATIONS = "/apis/plugins/v2/installations"
 def preview_manifest(*, body: ManifestSource) -> ManifestReview: ...
 
 
+@single_attempt
 @post(_INSTALLATIONS)
 @abstractmethod
 def install_plugin(*, body: InstallRequest) -> InstallationView: ...
@@ -34,11 +35,13 @@ def install_plugin(*, body: InstallRequest) -> InstallationView: ...
 def get_installation(*, name: str) -> InstallationView: ...
 
 
+@single_attempt
 @patch(_INSTALLATIONS + "/{name}")
 @abstractmethod
 def set_plugin_enabled(*, name: str, body: EnableRequest) -> InstallationView: ...
 
 
+@single_attempt
 @delete(_INSTALLATIONS + "/{name}")
 @abstractmethod
 def uninstall_plugin(*, name: str) -> None: ...

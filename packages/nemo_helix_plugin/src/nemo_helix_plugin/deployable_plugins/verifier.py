@@ -15,15 +15,17 @@ from nemo_helix_plugin.deployable_plugins.token_contract import (
     PLUGIN_AUDIENCE_ENV,
     PLUGIN_ISSUER_ENV,
     PLUGIN_JWKS_ENV,
+    PLUGIN_KEY_ID_ENV,
     PLUGIN_TOKEN_TTL,
     PLUGIN_TOKEN_TYPE,
 )
 
 
 class PluginTokenVerifier:
-    def __init__(self, *, issuer: str, audience: str, jwks_url: str) -> None:
+    def __init__(self, *, issuer: str, audience: str, jwks_url: str, key_id: str) -> None:
         if (
             not issuer
+            or not key_id
             or not audience.startswith("nhx-plugin:")
             or not audience.removeprefix("nhx-plugin:")
             or not jwks_url
@@ -45,6 +47,7 @@ class PluginTokenVerifier:
             )
         ):
             raise ValueError("Plugin JWKS must use HTTPS or the local development host")
+        self.key_id = key_id
         self.issuer = issuer
         self.audience = audience
         self.keys = jwt.PyJWKClient(
@@ -58,6 +61,7 @@ class PluginTokenVerifier:
     def from_environment(cls) -> Self:
         return cls(
             issuer=os.environ[PLUGIN_ISSUER_ENV],
+            key_id=os.environ[PLUGIN_KEY_ID_ENV],
             audience=os.environ[PLUGIN_AUDIENCE_ENV],
             jwks_url=os.environ[PLUGIN_JWKS_ENV],
         )
@@ -73,8 +77,7 @@ class PluginTokenVerifier:
             if (
                 header.get("typ") != PLUGIN_TOKEN_TYPE
                 or header.get("alg") != "RS256"
-                or not isinstance(header.get("kid"), str)
-                or not header["kid"]
+                or header.get("kid") != self.key_id
             ):
                 raise jwt.InvalidTokenError()
             key = self.keys.get_signing_key_from_jwt(token)
