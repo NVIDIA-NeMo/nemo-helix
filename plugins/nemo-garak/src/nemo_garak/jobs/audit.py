@@ -30,7 +30,7 @@ from signal import SIGTERM, signal
 from subprocess import run as run_subprocess
 from sys import exit as sys_exit
 from typing import Annotated, ClassVar, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import garakapi
@@ -281,11 +281,15 @@ def _is_platform_gateway_uri(uri: object) -> bool:
     if not isinstance(uri, str) or not base_url:
         return False
     uri_origin = _origin(uri)
-    return (
-        uri_origin is not None
-        and uri_origin == _origin(base_url)
-        and urlsplit(uri).path.startswith(_PLATFORM_IGW_PATH_MARKER)
-    )
+    if uri_origin is None or uri_origin != _origin(base_url):
+        return False
+    path = urlsplit(uri).path
+    if not path.startswith(_PLATFORM_IGW_PATH_MARKER):
+        return False
+    # Check before the child or proxy normalizes the URL. Reject ambiguous paths
+    # rather than rewriting them; a remaining escape could be decoded again upstream.
+    decoded = unquote(path)
+    return "%" not in decoded and "\\" not in decoded and not any(part in {".", ".."} for part in decoded.split("/"))
 
 
 def _platform_gateway_uri_nodes(options: dict) -> list[dict]:

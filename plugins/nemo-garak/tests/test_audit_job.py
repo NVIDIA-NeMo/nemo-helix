@@ -1500,6 +1500,16 @@ class TestGatewayJobIdentity:
         assert opts == ctx.storage.persistent / "target_options.json"
         assert json.loads(opts.read_text()) == {"nim": {"uri": lookalike}}
 
+    @pytest.mark.parametrize("segment", [".", "..", "%2e", "%252e", "a\\b", "a%5Cb"])
+    def test_ambiguous_gateway_path_is_not_routed(
+        self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch, segment: str
+    ) -> None:
+        proxy = _FakeProxy(_PROXY)
+        uri = f"{_IGW_URI}/{segment}/test"
+        argv, ctx = _run_with_target_uri(tmp_path, monkeypatch, uri, proxy)
+        assert proxy.entered == 0
+        assert Path(argv[argv.index("--generator_option_file") + 1]) == ctx.storage.persistent / "target_options.json"
+
     def test_platform_origin_outside_gateway_path_is_not_routed(
         self, tmp_path: Path, fake_garak_python: Path, fake_parse_plugin_spec, monkeypatch
     ) -> None:
