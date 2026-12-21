@@ -2130,8 +2130,9 @@ class TestProviderIdempotency:
         assert upsert_call.kwargs["name"] == "nvidia-build"
         assert upsert_call.kwargs["workspace"] == "default"
         body = _upsert_body(client)
-        assert body.api_key_secret_name == "nvidia-build-api-key"
-        assert body.host_url == "https://integrate.api.nvidia.com"
+        assert body.backend_config.api_key_secret_name == "nvidia-build-api-key"
+        assert body.backend_config.host_url == "https://integrate.api.nvidia.com"
+        assert body.host_url is None and body.api_key_secret_name is None
         client.models.create_provider.assert_not_called()
 
     def test_fresh_install_creates_both(self):
@@ -2163,8 +2164,9 @@ class TestProviderIdempotency:
             default_extra_headers={"anthropic-version": "2023-06-01"},
         )
         body = _upsert_body(client)
-        assert body.api_key_secret_name == "anthropic-api-key"
-        assert body.auth_header_format == "X-Api-Key: {{ auth_secret }}"
+        assert body.backend_config.api_key_secret_name == "anthropic-api-key"
+        assert body.backend_config.auth_header_format == "X-Api-Key: {{ auth_secret }}"
+        assert body.auth_header_format is None
         # The legacy required_extra_headers auth path is explicitly cleared on the wire.
         assert body.model_dump(exclude_unset=True)["required_extra_headers"] is None
         assert api_key not in str(client.models.upsert_provider.call_args)
@@ -2178,8 +2180,9 @@ class TestProviderIdempotency:
             result = _auto_setup(client, "default")
         assert result == "anthropic"
         body = _upsert_body(client)
-        assert body.api_key_secret_name == "anthropic-api-key"
-        assert body.auth_header_format == "X-Api-Key: <auth_secret>"
+        assert body.backend_config.api_key_secret_name == "anthropic-api-key"
+        assert body.backend_config.auth_header_format == "X-Api-Key: <auth_secret>"
+        assert body.api_key_secret_name is None
         assert body.model_dump(exclude_unset=True)["required_extra_headers"] is None
         assert api_key not in str(client.models.upsert_provider.call_args)
 
@@ -2193,7 +2196,7 @@ class TestProviderIdempotency:
         assert result == "openai"
         client.secrets.create_secret.assert_called_once()
         client.models.upsert_provider.assert_called_once()
-        assert _upsert_body(client).api_key_secret_name == "openai-api-key"
+        assert _upsert_body(client).backend_config.api_key_secret_name == "openai-api-key"
 
     def test_auto_setup_updates_existing_secret_value(self):
         """In auto mode, existing secret should be updated with the new key value."""

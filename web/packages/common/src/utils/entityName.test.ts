@@ -15,15 +15,39 @@ import {
   filesCreateFilesetBodyNameMax,
   filesCreateFilesetBodyNameRegExp,
 } from '@nemo/sdk/generated/platform/zod/files';
-import { modelsCreateProviderBodyNameRegExp } from '@nemo/sdk/generated/platform/zod/model-providers';
+import { ModelsCreateProviderBody } from '@nemo/sdk/generated/platform/zod/model-providers';
+import { z } from 'zod';
+
+// Connection constraints add intersection layers and renumber Orval's field constants.
+// Inspect the exported request schema instead, without depending on those generated names.
+function getProviderNamePatterns(schema: z.ZodType): RegExp[] {
+  if (schema instanceof z.ZodIntersection) {
+    return [
+      ...getProviderNamePatterns(schema._def.left),
+      ...getProviderNamePatterns(schema._def.right),
+    ];
+  }
+  if (schema instanceof z.ZodObject) {
+    const name: unknown = schema.shape.name;
+    if (name instanceof z.ZodString) {
+      return name._def.checks.flatMap((check) => (check.kind === 'regex' ? [check.regex] : []));
+    }
+  }
+  return [];
+}
 
 describe('generated schema agreement', () => {
   it.each([
     ['entity', entitiesCreateEntityBodyNameRegExp],
     ['fileset', filesCreateFilesetBodyNameRegExp],
-    ['model provider', modelsCreateProviderBodyNameRegExp],
   ])('%s create schema uses the same name pattern', (_name, pattern) => {
     expect(pattern.source).toBe(ENTITY_NAME_REGEXP.source);
+  });
+
+  it('model provider create schema uses the same name pattern', () => {
+    expect(
+      getProviderNamePatterns(ModelsCreateProviderBody).map((pattern) => pattern.source)
+    ).toEqual([ENTITY_NAME_REGEXP.source]);
   });
 
   it('fileset create schema agrees on the max length', () => {
