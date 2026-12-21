@@ -193,7 +193,7 @@ UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --package nhx-rl --extra convers
   --validation-fraction 0.1
 ```
 
-`--nemo-rl-root` is a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`. The converter reads the training image's `nemo-gym`, `ray` and `openai` versions from it; without it, the package needs sandbox egress to start.
+`--nemo-rl-root` is a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`; the converter builds `nemo-gym` from its Gym submodule, the Gym the sandbox runs. Without it (or `--gym-root`), the package needs sandbox egress to start. The other versions come from the Gym host image's lock, which the converter ships; pass `--host-lock-root docker/locks/nhx-gym-host` from a checkout at your deployment's release instead.
 
 <Note>
   Pin `--hub-version`. Left unset, the converter takes whatever the index offers

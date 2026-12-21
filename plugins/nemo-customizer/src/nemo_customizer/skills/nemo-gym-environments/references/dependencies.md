@@ -70,11 +70,14 @@ Three versions must match what the **Gym host process** reports, because that is
 
 ```bash
 RL=<nemo-rl checkout at NEMO_RL_REF>   # git clone --recurse-submodules
+HELIX=<nemo-helix checkout at the deployment's release>
 # nemo_gym.__version__ is assembled in package_info.py; exec it rather than importing the
 # package, which would pull the whole dependency set.
 GYM_VERSION=$(cd "$RL/3rdparty/Gym-workspace/Gym" && python -c \
   "ns={}; exec(open('nemo_gym/package_info.py').read(), ns); print(ns['__version__'])")
-read RAY_VERSION OPENAI_VERSION < <(python - "$RL/uv.lock" <<'EOF'
+# The Gym host image's lock (nhx-gym-host, shared with evaluations), from a nemo-helix checkout at the
+# deployment's release: the sandbox pins every server venv to its ray and openai.
+read RAY_VERSION OPENAI_VERSION < <(python - "$HELIX/docker/locks/nhx-gym-host/uv.lock" <<'EOF'
 import sys, tomllib
 pkgs = tomllib.load(open(sys.argv[1], "rb"))["package"]
 pin = lambda n: next(p["version"] for p in pkgs if p.get("name") == n and "version" in p)

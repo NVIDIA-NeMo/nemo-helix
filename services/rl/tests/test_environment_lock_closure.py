@@ -11,7 +11,7 @@ import pytest
 from nhx.rl.tasks.environment import convert
 
 
-def _rl_checkout(root: Path) -> Path:
+def _host_lock(root: Path) -> Path:
     root.mkdir()
     (root / "pyproject.toml").write_text(
         '[tool.uv]\noverride-dependencies = ["setuptools<81"]\nconstraint-dependencies = ["urllib3>=2"]\n'
@@ -57,7 +57,7 @@ version = "0.12.1"
 
 
 def test_environment_lock_keeps_required_transitives_and_requested_extras(tmp_path: Path) -> None:
-    root = _rl_checkout(tmp_path / "RL")
+    root = _host_lock(tmp_path / "host")
 
     pins = convert.environment_lock_versions(root, ["nemo-gym[dev]"])
 
@@ -71,7 +71,7 @@ def test_environment_lock_keeps_required_transitives_and_requested_extras(tmp_pa
 
 
 def test_environment_lock_retains_sandbox_pins_when_requested(tmp_path: Path) -> None:
-    root = _rl_checkout(tmp_path / "RL")
+    root = _host_lock(tmp_path / "host")
 
     pins = convert.environment_lock_versions(root, ["nemo-gym[sandbox]"])
 
@@ -95,7 +95,7 @@ def test_adapter_closure_resolves_connectrpc_without_unrelated_sandbox_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Run the real uv solver, offline, with the same conflicting dependency bounds."""
-    root = _rl_checkout(tmp_path / "RL")
+    root = _host_lock(tmp_path / "host")
     wheels = tmp_path / "wheels"
     wheels.mkdir()
     _wheel(wheels, "nemo-gym", "0.5.0", ("openai", "ray", 'build-tool; extra == "dev"'))
@@ -113,7 +113,7 @@ def test_adapter_closure_resolves_connectrpc_without_unrelated_sandbox_pin(
     monkeypatch.setattr(convert, "_run_build_step", compile_offline)
 
     resolved = convert._compile_pinned_requirements(
-        tmp_path / "work", ["nemo-gym[dev]==0.5.0", "prime-sandboxes==0.2.39"], nemo_rl_root=root
+        tmp_path / "work", ["nemo-gym[dev]==0.5.0", "prime-sandboxes==0.2.39"], lock_root=root
     ).read_text()
 
     assert "connectrpc==0.11.1" in resolved

@@ -99,8 +99,8 @@ def main() -> int:
         env_dirs = [_fresh_dir(output_root / name) for name in (ENV_FORMAT, NATIVE_ENV_FORMAT, NATIVE_REF_ENV_FORMAT)]
         package = [str(tools / "python"), "scripts/grpo-examples/gym_to_env_package.py", "--gym-root", str(gym_root),
                    "--server", GYM_SERVER]  # fmt: skip
-        # The packager reads the image's nemo-gym, ray, and openai pins from this checkout.
-        _run([*package, "--format", "wheels-v1", "--arch", args.arch, "--nemo-rl-root", str(rl_dir),
+        # The packager reads the Gym host image's pins from this checkout's docker/locks/nhx-gym-host.
+        _run([*package, "--format", "wheels-v1", "--arch", args.arch,
               "--out-dir", str(env_dirs[0])], cwd=platform_dir)  # fmt: skip
         _run([*package, "--format", "native-v1", "--out-dir", str(env_dirs[1])], cwd=platform_dir)
         _run([*package, "--format", "native-v1", "--reference-only", "--out-dir", str(env_dirs[2])], cwd=platform_dir)
@@ -118,8 +118,8 @@ def main() -> int:
                 "--dataset-dir", str(adapter_data_dir),
                 "--dataset-size", str(args.adapter_dataset_size),
                 "--validation-fraction", "0.1",
-                "--nemo-rl-root", str(rl_dir),
                 "--gym-root", str(gym_root),
+                "--host-lock-root", str(platform_dir / "docker/locks/nhx-gym-host"),
             ],
             cwd=platform_dir,
         )  # fmt: skip

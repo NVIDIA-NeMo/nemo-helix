@@ -367,6 +367,12 @@ def test_gym_images_share_the_pinned_revision_and_ray_support() -> None:
         assert "mlflow" not in packages
         ray_versions.add(packages["ray"]["version"])
     assert len(ray_versions) == 1
+    # pi-to-gym-conversion builds packages for this host outside a checkout, so it ships the lock project.
+    bundled = ROOT / "services/rl/src/nhx/rl/tasks/environment/gym_host_lock"
+    for name in ("pyproject.toml", "uv.lock"):
+        assert (bundled / name).read_bytes() == (ROOT / "docker/locks/nhx-gym-host" / name).read_bytes(), (
+            f"copy docker/locks/nhx-gym-host/{name} to {bundled.relative_to(ROOT)}/"
+        )
 
 
 def test_gym_host_uses_an_immutable_qualified_source_without_runtime_rewrites() -> None:

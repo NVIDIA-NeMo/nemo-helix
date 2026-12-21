@@ -671,8 +671,7 @@ def test_download_hub_wheels_requirements_in_lists_env_and_verifiers(tmp_path: P
             hub_id="primeintellect/ascii-tree",
             out_dir=tmp_path / "env",
             extra_wheels=("some-extra",),
-            ray_version="2.56.1",
-            openai_version="2.6.1",
+            host_lock_root=_fake_host_lock(tmp_path / "host"),
         ),
         work_dir=tmp_path / "work",
     )
@@ -731,8 +730,8 @@ def test_validate_package_layout_warns_on_duplicate_wheels(tmp_path: Path, caplo
     assert "2 versions of xxhash" in caplog.text
 
 
-def _fake_nemo_rl_checkout(root: Path, *, ray: str = "2.56.1", openai: str = "2.6.1") -> Path:
-    """Minimal stand-in for a NeMo-RL checkout with submodules."""
+def _fake_nemo_rl_checkout(root: Path) -> Path:
+    """Minimal stand-in for a NeMo-RL checkout with submodules. Only its Gym tree is read."""
     gym = root / "3rdparty/Gym-workspace/Gym"
     gym.mkdir(parents=True)
     (gym / "pyproject.toml").write_text('[project]\nname = "nemo-gym"\n', encoding="utf-8")
@@ -741,35 +740,55 @@ def _fake_nemo_rl_checkout(root: Path, *, ray: str = "2.56.1", openai: str = "2.
         'MAJOR = "0"\nMINOR = "5"\nPATCH = "0"\nPRE_RELEASE = "rc0"\n',
         encoding="utf-8",
     )
-    (root / "uv.lock").write_text(
-        f'[[package]]\nname = "ray"\nversion = "{ray}"\n\n'
-        f'[[package]]\nname = "openai"\nversion = "{openai}"\n\n'
-        '[[package]]\nname = "nemo-gym"\nsource = {{ editable = "." }}\n'.replace("{{", "{").replace("}}", "}"),
-        encoding="utf-8",
-    )
     return root
 
 
-def test_nemo_rl_root_derives_gym_root_and_image_pins(tmp_path: Path) -> None:
-    """The checkout the image is built from carries all three; nothing is looked up by hand."""
+def _fake_host_lock(
+    root: Path,
+    *,
+    ray: str | None = "2.56.1",
+    openai: str | None = "2.6.1",
+    uv_tables: str = 'constraint-dependencies = ["urllib3>=2.7.0"]\n',
+) -> Path:
+    """Minimal stand-in for the Gym host's lock project (docker/locks/nhx-gym-host)."""
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(f"[tool.uv]\n{uv_tables}", encoding="utf-8")
+    packages = [
+        f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+        for name, version in (("ray", ray), ("openai", openai))
+        if version
+    ]
+    packages.append('[[package]]\nname = "nemo-gym"\nsource = { editable = "." }\n')
+    (root / "uv.lock").write_text("\n".join(packages), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(("with_nemo_rl_root", "with_host_lock"), [(True, True), (False, True), (False, False)])
+def test_nemo_rl_root_derives_gym_root_and_host_lock_derives_image_pins(
+    tmp_path: Path, with_nemo_rl_root: bool, with_host_lock: bool
+) -> None:
+    """The checkout locates the Gym tree. The pins come from the host lock, bundled copy by default."""
     from nhx.rl.tasks.environment import convert as convert_mod
 
-    rl = _fake_nemo_rl_checkout(tmp_path / "RL")
+    rl = _fake_nemo_rl_checkout(tmp_path / "RL") if with_nemo_rl_root else None
+    host = _fake_host_lock(tmp_path / "host") if with_host_lock else None
     gym_root, ray_version, openai_version = convert_mod._resolve_image_pins(
         convert_mod.ConvertEnvironmentSpec(
-            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", nemo_rl_root=rl
+            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", nemo_rl_root=rl, host_lock_root=host
         )
     )
-    assert gym_root == rl / "3rdparty/Gym-workspace/Gym"
-    assert (ray_version, openai_version) == ("2.56.1", "2.6.1")
+    assert gym_root == (rl / "3rdparty/Gym-workspace/Gym" if rl else None)
+    bundled = convert_mod.locked_package_versions(convert_mod.GYM_HOST_LOCK_ROOT)
+    expected = ("2.56.1", "2.6.1") if host else (bundled["ray"], bundled["openai"])
+    assert (ray_version, openai_version) == expected
 
 
 def test_nemo_gym_dependency_wins_when_the_lock_has_two_openai_versions(tmp_path: Path) -> None:
     """sglang pins a second openai. Gym's per-server venvs use the nemo-gym edge."""
     from nhx.rl.tasks.environment import convert as convert_mod
 
-    rl = _fake_nemo_rl_checkout(tmp_path / "RL", openai="2.6.1")
-    (rl / "uv.lock").write_text(
+    host = _fake_host_lock(tmp_path / "host")
+    (host / "uv.lock").write_text(
         '[[package]]\nname = "ray"\nversion = "2.56.1"\n\n'
         '[[package]]\nname = "openai"\nversion = "2.6.1"\n\n'
         '[[package]]\nname = "openai"\nversion = "2.44.0"\n\n'
@@ -779,25 +798,35 @@ def test_nemo_gym_dependency_wins_when_the_lock_has_two_openai_versions(tmp_path
     )
     _, _, openai_version = convert_mod._resolve_image_pins(
         convert_mod.ConvertEnvironmentSpec(
-            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", nemo_rl_root=rl
+            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", host_lock_root=host
         )
     )
     assert openai_version == "2.44.0"
 
 
-def test_explicit_versions_win_over_the_lock(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("locked_ray", "explicit_ray", "expected"),
+    [(None, "9.9.9", "9.9.9"), ("2.56.1", "2.56.1", "2.56.1"), ("2.56.1", "9.9.9", None)],
+    ids=["the-lock-pins-none", "it-matches-the-lock", "it-differs-from-the-lock"],
+)
+def test_an_explicit_version_applies_only_where_the_host_runs_it(
+    tmp_path: Path, locked_ray: str | None, explicit_ray: str, expected: str | None
+) -> None:
+    """The sandbox installs every server venv with the host's ray, so a package built for another cannot start."""
     from nhx.rl.tasks.environment import convert as convert_mod
 
-    rl = _fake_nemo_rl_checkout(tmp_path / "RL")
-    _, ray_version, openai_version = convert_mod._resolve_image_pins(
-        convert_mod.ConvertEnvironmentSpec(
-            hub_id="primeintellect/ascii-tree",
-            out_dir=tmp_path / "env",
-            nemo_rl_root=rl,
-            ray_version="9.9.9",
-        )
+    spec = convert_mod.ConvertEnvironmentSpec(
+        hub_id="primeintellect/ascii-tree",
+        out_dir=tmp_path / "env",
+        host_lock_root=_fake_host_lock(tmp_path / "host", ray=locked_ray),
+        ray_version=explicit_ray,
     )
-    assert (ray_version, openai_version) == ("9.9.9", "2.6.1")
+    if expected is None:
+        with pytest.raises(ValueError, match="--ray-version 9.9.9 differs from the Gym host's 2.56.1"):
+            convert_mod._resolve_image_pins(spec)
+        return
+    _, ray_version, openai_version = convert_mod._resolve_image_pins(spec)
+    assert (ray_version, openai_version) == (expected, "2.6.1")
 
 
 def test_nemo_rl_root_without_submodules_is_rejected(tmp_path: Path) -> None:
@@ -806,7 +835,6 @@ def test_nemo_rl_root_without_submodules_is_rejected(tmp_path: Path) -> None:
 
     rl = tmp_path / "RL"
     rl.mkdir()
-    (rl / "uv.lock").write_text("", encoding="utf-8")
 
     with pytest.raises(ValueError, match="recurse-submodules"):
         convert_mod._resolve_image_pins(
@@ -816,17 +844,17 @@ def test_nemo_rl_root_without_submodules_is_rejected(tmp_path: Path) -> None:
         )
 
 
-def test_nemo_rl_root_must_be_a_checkout(tmp_path: Path) -> None:
+def test_host_lock_root_must_be_a_lock_project(tmp_path: Path) -> None:
     from nhx.rl.tasks.environment import convert as convert_mod
 
-    rl = tmp_path / "RL"
-    (rl / "3rdparty/Gym-workspace/Gym").mkdir(parents=True)
-    (rl / "3rdparty/Gym-workspace/Gym/pyproject.toml").write_text("", encoding="utf-8")
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "pyproject.toml").write_text("", encoding="utf-8")
 
     with pytest.raises(ValueError, match="no uv.lock"):
         convert_mod._resolve_image_pins(
             convert_mod.ConvertEnvironmentSpec(
-                hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", nemo_rl_root=rl
+                hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", host_lock_root=host
             )
         )
 
@@ -873,8 +901,7 @@ def test_gym_root_puts_fork_wheel_and_pins_in_the_closure(tmp_path: Path, monkey
             out_dir=tmp_path / "env",
             gym_root=tmp_path / "Gym",
             nemo_gym_version="0.5.0rc0",
-            ray_version="2.56.1",
-            openai_version="2.6.1",
+            host_lock_root=_fake_host_lock(tmp_path / "host"),
         ),
         work_dir=tmp_path / "work",
     )
@@ -917,14 +944,20 @@ def test_missing_image_pins_warns_that_package_needs_egress(tmp_path: Path, capl
 
     from nhx.rl.tasks.environment import convert as convert_mod
 
+    # A host lock without ray and openai leaves nothing to pin them to.
+    host = _fake_host_lock(tmp_path / "host", ray=None, openai=None)
     with caplog.at_level(logging.WARNING):
         reqs = convert_mod._agent_closure_requirements(
-            convert_mod.ConvertEnvironmentSpec(hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env"),
+            convert_mod.ConvertEnvironmentSpec(
+                hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", host_lock_root=host
+            ),
             work_dir=tmp_path / "work",
         )
 
     assert list(convert_mod.GYM_VENV_REQUIREMENTS) == reqs
     assert "--gym-root" in caplog.text
+    assert "--ray-version" in caplog.text
+    assert "--openai-version" in caplog.text
     assert "egress" in caplog.text
 
 
@@ -944,7 +977,7 @@ def test_download_hub_wheels_vendors_venv_seed_packages(tmp_path: Path, monkeypa
 
     compiled: list[list[str]] = []
 
-    def fake_compile(work_dir, packages, *, extra_index_url=None, nemo_rl_root=None):
+    def fake_compile(work_dir, packages, *, extra_index_url=None, lock_root=None):
         compiled.append(list(packages))
         pinned = Path(work_dir) / "requirements.txt"
         pinned.parent.mkdir(parents=True, exist_ok=True)
@@ -986,9 +1019,12 @@ def test_wheels_dir_gets_seed_packages_vendored(tmp_path: Path, monkeypatch) -> 
     (src / "ascii_tree-0.1.5-py3-none-any.whl").write_bytes(b"PK\x03\x04")
 
     requested: list[list[str]] = []
+    lock_roots: list[Path | None] = []
+    host = _fake_host_lock(tmp_path / "host")
 
-    def fake_compile(work_dir, packages, *, extra_index_url=None, nemo_rl_root=None):
+    def fake_compile(work_dir, packages, *, extra_index_url=None, lock_root=None):
         requested.append(list(packages))
+        lock_roots.append(lock_root)
         pinned = Path(work_dir) / "requirements.txt"
         pinned.parent.mkdir(parents=True, exist_ok=True)
         pinned.write_text("pip==25.2\n", encoding="utf-8")
@@ -1005,13 +1041,16 @@ def test_wheels_dir_gets_seed_packages_vendored(tmp_path: Path, monkeypatch) -> 
             hub_id="primeintellect/ascii-tree",
             out_dir=tmp_path / "env",
             wheels_dir=src,
+            host_lock_root=host,
         ),
         work_dir=tmp_path / "work",
     )
 
     # The pinned agent closure, not bare names: unpinned, setuptools resolves past the
     # pkg_resources ceiling and ray/openai miss the image's versions.
-    assert requested == [list(convert_mod.GYM_VENV_REQUIREMENTS)]
+    assert requested == [[*convert_mod.GYM_VENV_REQUIREMENTS, "ray[default]==2.56.1", "openai==2.6.1"]]
+    # Resolved under the host lock's limits, the ones the sandbox installs under.
+    assert lock_roots == [host]
     assert (wheels / "pip-25.2-py3-none-any.whl").is_file()
     assert (wheels / "ascii_tree-0.1.5-py3-none-any.whl").is_file()
 
@@ -1026,7 +1065,7 @@ def test_wheels_dir_top_up_carries_the_image_pins(tmp_path: Path, monkeypatch) -
 
     requested: list[list[str]] = []
 
-    def fake_compile(work_dir, packages, *, extra_index_url=None, nemo_rl_root=None):
+    def fake_compile(work_dir, packages, *, extra_index_url=None, lock_root=None):
         requested.append(list(packages))
         pinned = Path(work_dir) / "requirements.txt"
         pinned.parent.mkdir(parents=True, exist_ok=True)
@@ -1043,8 +1082,7 @@ def test_wheels_dir_top_up_carries_the_image_pins(tmp_path: Path, monkeypatch) -
             hub_id="primeintellect/ascii-tree",
             out_dir=tmp_path / "env",
             wheels_dir=src,
-            ray_version="2.56.1",
-            openai_version="2.6.1",
+            host_lock_root=_fake_host_lock(tmp_path / "host"),
         ),
         work_dir=tmp_path / "work",
     )
@@ -1322,8 +1360,7 @@ def test_compile_ignores_this_repo_dependency_policy(tmp_path: Path, monkeypatch
     override-dependencies exist for its own CVE posture, and an override REPLACES a
     declared requirement rather than narrowing it — `openai>=2.26.0` strips the `<3` upper
     bound that openai-agents declares. ``--no-config`` keeps that policy out of the resolve.
-    The Gym host applies the NeMo-RL checkout's tables instead, and those are passed only
-    when ``--nemo-rl-root`` is set.
+    The Gym host lock project's tables are passed instead, and only those.
     """
     from nhx.rl.tasks.environment import convert as convert_mod
 
@@ -1342,39 +1379,35 @@ def test_compile_ignores_this_repo_dependency_policy(tmp_path: Path, monkeypatch
     monkeypatch.setattr(convert_mod, "run", _fake_run)
 
     convert_mod.download_hub_wheels(
-        convert_mod.ConvertEnvironmentSpec(hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env"),
+        convert_mod.ConvertEnvironmentSpec(
+            hub_id="primeintellect/ascii-tree",
+            out_dir=tmp_path / "env",
+            host_lock_root=_fake_host_lock(tmp_path / "host"),
+        ),
         work_dir=tmp_path / "work",
     )
 
-    assert "--no-config" in commands[0]
-    assert "--override" not in commands[0]
+    compile_cmd = commands[0]
+    assert "--no-config" in compile_cmd
+    # The host lock has no overrides, so none of this repo's may appear.
+    override = Path(compile_cmd[compile_cmd.index("--override") + 1])
+    assert override.read_text(encoding="utf-8").strip() == ""
 
 
-def test_compile_applies_nemo_rl_dependency_policy(tmp_path: Path, monkeypatch) -> None:
-    """The Gym host installs under the NeMo-RL checkout's uv limits, so the resolve must too."""
+def test_compile_applies_host_lock_dependency_policy(tmp_path: Path, monkeypatch) -> None:
+    """The Gym host's venv is resolved under its lock project's uv limits, so the resolve must be too."""
     from nhx.rl.tasks.environment import convert as convert_mod
 
-    rl = _fake_nemo_rl_checkout(tmp_path / "RL")
-    (rl / "pyproject.toml").write_text(
-        "\n".join(
-            [
-                "[tool.uv]",
-                'override-dependencies = ["fastapi[standard]>=0.133.0,<0.137.0"]',
-                'constraint-dependencies = ["urllib3>=2.7.0"]',
-                "",
-            ]
-        ),
-        encoding="utf-8",
+    host = _fake_host_lock(
+        tmp_path / "host",
+        uv_tables='override-dependencies = ["fastapi[standard]>=0.133.0,<0.137.0"]\n'
+        'constraint-dependencies = ["urllib3>=2.7.0"]\n',
     )
     commands: list[list[str]] = []
 
     def _fake_run(cmd, **kwargs):
         commands.append(cmd)
-        if cmd[:3] == ["uv", "build", "--wheel"]:
-            out = Path(cmd[cmd.index("--out-dir") + 1])
-            out.mkdir(parents=True, exist_ok=True)
-            (out / "nemo_gym-0.5.0rc0-py3-none-any.whl").write_bytes(b"PK\x03\x04")
-        elif "compile" in cmd:
+        if "compile" in cmd:
             Path(cmd[cmd.index("--output-file") + 1]).write_text("fastapi==0.136.3\n", encoding="utf-8")
         else:
             dest = Path(cmd[cmd.index("--dest") + 1])
@@ -1386,7 +1419,7 @@ def test_compile_applies_nemo_rl_dependency_policy(tmp_path: Path, monkeypatch) 
 
     convert_mod.download_hub_wheels(
         convert_mod.ConvertEnvironmentSpec(
-            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", nemo_rl_root=rl
+            hub_id="primeintellect/ascii-tree", out_dir=tmp_path / "env", host_lock_root=host
         ),
         work_dir=tmp_path / "work",
     )
@@ -1400,8 +1433,8 @@ def test_compile_applies_nemo_rl_dependency_policy(tmp_path: Path, monkeypatch) 
 
 
 def test_setuptools_override_keeps_the_pkg_resources_ceiling(tmp_path: Path) -> None:
-    """NeMo-RL's setuptools floor must not resolve past the cap Gym installs."""
-    from nhx.rl.tasks.environment.convert import rl_dependency_policy
+    """A host lock's setuptools floor must not resolve past the cap Gym installs."""
+    from nhx.rl.tasks.environment.convert import host_dependency_policy
 
     rl = tmp_path / "RL"
     rl.mkdir()
@@ -1417,43 +1450,65 @@ def test_setuptools_override_keeps_the_pkg_resources_ceiling(tmp_path: Path) -> 
         encoding="utf-8",
     )
 
-    overrides, _constraints = rl_dependency_policy(rl)
+    overrides, _constraints = host_dependency_policy(rl)
 
     assert overrides == ["setuptools<81,>=80.10.2", "fastapi[standard]>=0.133.0,<0.137.0"]
 
 
-def test_rl_dependency_policy_skips_package_scoped_overrides(tmp_path: Path) -> None:
-    from nhx.rl.tasks.environment.convert import rl_dependency_policy
+@pytest.mark.parametrize(
+    ("uv_tables", "expected_overrides"),
+    [
+        (
+            'override-dependencies = ["fastapi[standard]>=0.133.0,<0.137.0"]\n',
+            ["fastapi[standard]>=0.133.0,<0.137.0"],
+        ),
+        (
+            "override-dependencies = [\n"
+            '  "setuptools>=80.10.2",\n'
+            '  { package = { name = "vllm", version = "0.29.0" }, dependencies = ["flashinfer-python==0.6.18.post1"] },\n'
+            "]\n",
+            ["setuptools<81,>=80.10.2"],
+        ),
+        # The Gym host's lock project has no overrides; constraints alone are a complete policy.
+        ("", []),
+    ],
+    ids=["reads-overrides", "skips-package-scoped-overrides", "no-overrides"],
+)
+def test_host_dependency_policy_reads_uv_tables(tmp_path: Path, uv_tables: str, expected_overrides: list[str]) -> None:
+    from nhx.rl.tasks.environment.convert import host_dependency_policy
 
-    rl = tmp_path / "RL"
-    rl.mkdir()
-    (rl / "pyproject.toml").write_text(
-        """
-[tool.uv]
-override-dependencies = [
-  "setuptools>=80.10.2",
-  { package = { name = "vllm", version = "0.29.0" }, dependencies = ["flashinfer-python==0.6.18.post1"] },
-]
-constraint-dependencies = ["urllib3>=2.7.0"]
-""",
-        encoding="utf-8",
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "pyproject.toml").write_text(
+        f'[tool.uv]\n{uv_tables}constraint-dependencies = ["urllib3>=2.7.0"]\n', encoding="utf-8"
     )
 
-    overrides, constraints = rl_dependency_policy(rl)
+    overrides, constraints = host_dependency_policy(host)
 
-    assert overrides == ["setuptools<81,>=80.10.2"]
+    assert overrides == expected_overrides
     assert constraints == ["urllib3>=2.7.0"]
 
 
-def test_rl_dependency_policy_rejects_a_checkout_without_uv_limits(tmp_path: Path) -> None:
-    from nhx.rl.tasks.environment.convert import rl_dependency_policy
+@pytest.mark.parametrize(
+    ("pyproject", "match"),
+    [
+        ('[tool.uv]\noverride-dependencies = ["setuptools<81"]\n', "constraint-dependencies"),
+        (None, "no pyproject.toml"),
+    ],
+    ids=["no-constraints", "no-pyproject"],
+)
+def test_host_dependency_policy_rejects_a_lock_project_without_constraints(
+    tmp_path: Path, pyproject: str | None, match: str
+) -> None:
+    from nhx.rl.tasks.environment.convert import host_dependency_policy
 
-    rl = tmp_path / "RL"
-    rl.mkdir()
-    (rl / "pyproject.toml").write_text("[project]\nname = 'nemo-rl'\n", encoding="utf-8")
+    host = tmp_path / "host"
+    host.mkdir()
+    if pyproject is not None:
+        (host / "pyproject.toml").write_text(pyproject, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="override-dependencies"):
-        rl_dependency_policy(rl)
+    with pytest.raises(ValueError, match=match):
+        host_dependency_policy(host)
 
 
 def test_build_step_keeps_subprocess_output_off_stdout(capfd) -> None:

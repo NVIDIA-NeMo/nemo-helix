@@ -12,7 +12,7 @@ UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl --extr
 
 # Any Gym server -> an environment package
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
-  --gym-root ~/workspace/Gym --nemo-rl-root ~/workspace/RL \
+  --gym-root ~/workspace/Gym \
   --server resources_servers/math_with_judge \
   --format wheels-v1 --arch x86_64 --out-dir /tmp/mwj-env
 
@@ -23,7 +23,7 @@ uv run --no-project --with datasets scripts/grpo-examples/prepare_math_with_judg
 
 # CLEVR-CoGenT: the vlm server lives in this repo, not in the Gym checkout.
 .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \
-  --gym-root ~/workspace/Gym --nemo-rl-root ~/workspace/RL \
+  --gym-root ~/workspace/Gym \
   --server-dir scripts/grpo-examples/servers/vlm \
   --config clevr_cogent.yaml \
   --format wheels-v1 --arch x86_64 --out-dir /tmp/clevr-env

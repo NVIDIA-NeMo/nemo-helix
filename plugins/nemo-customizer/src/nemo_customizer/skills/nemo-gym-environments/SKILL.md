@@ -87,7 +87,7 @@ pi-to-gym-conversion \
   --validation-fraction 0.1
 ```
 
-**Pass `--nemo-rl-root`**: a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`. The converter reads the training image's `nemo-gym`, `ray` and `openai` versions from it; without it the package needs sandbox egress to start.
+**Pass `--nemo-rl-root`**: a NeMo-RL checkout, submodules included, at the commit `NEMO_RL_REF` pins in `docker-bake.hcl`. The converter builds `nemo-gym` from its Gym submodule, the Gym the sandbox runs; without it the package needs sandbox egress to start. Every other version comes from the Gym host image's lock (`nhx-gym-host`, shared with evaluations), which the converter ships; `--host-lock-root docker/locks/nhx-gym-host` points it at a checkout at the deployment's release instead.
 
 **Pin `--hub-version`.** Unset, the converter takes whatever the index offers now, and a later release can narrow `Requires-Python` or ship code the training image's Python cannot run.
 

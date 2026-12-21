@@ -223,9 +223,9 @@ Qwen3-0.6B, Qwen3-0.6B-Base, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning sna
 ~66 GB and is synced only by the `h100` test.
 
 The GRPO environment packages are not published. They vendor the `nemo-gym`, `ray`, and `openai`
-versions of the NeMo-RL commit the training image is built from, so CI builds them from the
+versions of the Gym sandbox image (`docker/locks/nhx-gym-host`), so CI builds them from the
 checkout under test (`generate_grpo_assets.py --env-only`) and a pin bump cannot leave
-them stale. That build is the one place CI pulls from outside S3: it clones NeMo-RL,
+them stale. That build is the one place CI pulls from outside S3: it clones NeMo-RL for its Gym,
 downloads wheels from PyPI, and the `deepscaler-math` conversion fetches the environment
 from the Prime Intellect hub and its dataset (`agentica-org/DeepScaleR-Preview-Dataset`)
 from Hugging Face.
