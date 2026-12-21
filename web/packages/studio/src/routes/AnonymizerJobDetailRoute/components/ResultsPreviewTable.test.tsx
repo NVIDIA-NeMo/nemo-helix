@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ResultsPreviewTable } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPreviewTable';
-import { fireEvent, render, renderRoute, screen } from '@studio/tests/util/render';
+import { fireEvent, render, renderRoute, screen, within } from '@studio/tests/util/render';
 
 const rows = [
   {
@@ -34,6 +34,8 @@ const rows = [
   },
 ];
 
+const filterChip = (name: string) => screen.getByRole('button', { name, pressed: false });
+
 const recordTexts = () =>
   screen.getAllByText(/^(Alice|Bob|Carol) record$/).map((el) => el.textContent);
 
@@ -58,10 +60,10 @@ describe('ResultsPreviewTable', () => {
   it('filters to records needing review and with a high leak', () => {
     render(<ResultsPreviewTable rows={rows} textColumn="text" isRewrite onRowClick={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Needs review' }));
+    fireEvent.click(filterChip('Needs review'));
     expect(recordTexts()).toEqual(['Bob record', 'Carol record']);
 
-    fireEvent.click(screen.getByRole('button', { name: 'High leak' }));
+    fireEvent.click(filterChip('High leak'));
     expect(recordTexts()).toEqual(['Bob record']);
   });
 
@@ -74,11 +76,23 @@ describe('ResultsPreviewTable', () => {
     expect(recordTexts()).toEqual(['Alice record', 'Bob record', 'Carol record']);
   });
 
+  it('sorts by a metric when its header is clicked', () => {
+    renderRoute(
+      <ResultsPreviewTable rows={rows} textColumn="text" isRewrite onRowClick={vi.fn()} />,
+      { history: '/anonymizer/jobs/job' }
+    );
+
+    const leakageHeader = screen.getByRole('columnheader', { name: 'Leakage mass' });
+    fireEvent.click(within(leakageHeader).getByRole('button'));
+
+    expect(recordTexts()).toEqual(['Bob record', 'Alice record', 'Carol record']);
+  });
+
   it('reports the visible rows and position when a filtered row is selected', () => {
     const onRowClick = vi.fn();
     render(<ResultsPreviewTable rows={rows} textColumn="text" isRewrite onRowClick={onRowClick} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'High leak' }));
+    fireEvent.click(filterChip('High leak'));
     fireEvent.click(screen.getByText('Bob record'));
 
     expect(onRowClick).toHaveBeenCalledWith([rows[1]], 0);

@@ -159,6 +159,7 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
                   id: key,
                   header: REWRITE_METRIC_LABELS[key],
                   size: 130,
+                  enableSorting: true,
                   cell: ({ getValue }) => (
                     <Text kind="body/regular/sm">{formatScore(getValue())}</Text>
                   ),
@@ -169,6 +170,7 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
                   id: key,
                   header: REWRITE_METRIC_LABELS[key],
                   size: 130,
+                  enableSorting: true,
                   cell: ({ getValue }) => <RewriteFlagBadge value={getValue()} />,
                 })
               ),

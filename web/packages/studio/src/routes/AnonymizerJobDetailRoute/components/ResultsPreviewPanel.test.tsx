@@ -83,7 +83,7 @@ describe('ResultsPreviewPanel', () => {
   it('steps through only the filtered records', async () => {
     render(<ResultsPreviewPanel workspace="default" artifactUrl="default/job#results" isRewrite />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Needs review' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Needs review', pressed: false }));
     fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
 
     const modal = within(await screen.findByRole('dialog'));
