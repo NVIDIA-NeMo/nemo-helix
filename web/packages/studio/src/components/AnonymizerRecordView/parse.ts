@@ -19,7 +19,7 @@ export const REPLACED_SUFFIX = '_replaced';
 export const OUTPUT_SUFFIXES = [REWRITTEN_SUFFIX, REPLACED_SUFFIX] as const;
 
 /** Trace cells arrive either already decoded or as a JSON string, depending on the writer. */
-const decodeCell = (value: unknown): unknown => {
+export const decodeCell = (value: unknown): unknown => {
   if (typeof value !== 'string') {
     return value;
   }
@@ -31,7 +31,7 @@ const decodeCell = (value: unknown): unknown => {
 };
 
 /** The job artifact persists these columns as a bare array; the live preview wraps them. */
-const wrappedList = (cell: unknown, key: string): unknown[] => {
+export const wrappedList = (cell: unknown, key: string): unknown[] => {
   const decoded = decodeCell(cell);
   if (Array.isArray(decoded)) {
     return decoded;

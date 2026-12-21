@@ -3,6 +3,7 @@
 
 import { Block, Button, Flex, Modal, Text } from '@nvidia/foundations-react-core';
 import { AnonymizerRecordView } from '@studio/components/AnonymizerRecordView/AnonymizerRecordView';
+import { readRecordEvaluation } from '@studio/components/AnonymizerRecordView/evaluation';
 import {
   buildAnonymizerRecord,
   outputColumn,
@@ -45,6 +46,7 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
     () => (row && isRewritten ? readRewriteMetrics(row) : undefined),
     [row, isRewritten]
   );
+  const evaluation = useMemo(() => (row ? readRecordEvaluation(row) : undefined), [row]);
 
   return (
     <Modal
@@ -75,6 +77,7 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
         {record ? (
           <AnonymizerRecordView
             outputHeading={outputHeading}
+            evaluation={evaluation}
             record={record}
             rewriteMetrics={rewriteMetrics}
           />

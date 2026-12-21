@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AnonymizerRecordView } from '@studio/components/AnonymizerRecordView/AnonymizerRecordView';
+import { readRecordEvaluation } from '@studio/components/AnonymizerRecordView/evaluation';
 import { buildAnonymizerRecord } from '@studio/components/AnonymizerRecordView/parse';
-import { traceRow } from '@studio/components/AnonymizerRecordView/testFixtures';
-import { render, screen, waitFor } from '@testing-library/react';
+import {
+  rewriteEvaluationRow,
+  substituteEvaluationRow,
+  traceRow,
+} from '@studio/components/AnonymizerRecordView/testFixtures';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { FC } from 'react';
 import { MemoryRouter, useLocation } from 'react-router';
 
@@ -47,6 +53,52 @@ describe('AnonymizerRecordView', () => {
     expect(screen.getByText('0.75')).toBeInTheDocument();
     expect(screen.getByText('No')).toBeInTheDocument();
     expect(screen.getAllByText('Unavailable')).toHaveLength(2);
+  });
+
+  it('shows each evaluation check with its verdict and judge agreement', async () => {
+    render(
+      <MemoryRouter>
+        <AnonymizerRecordView
+          evaluation={readRecordEvaluation(substituteEvaluationRow)}
+          outputHeading="Replaced"
+          record={buildAnonymizerRecord(substituteEvaluationRow, 'biography')}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Evaluation')).toBeInTheDocument();
+    expect(screen.getByText('1/2 covered')).toBeInTheDocument();
+    expect(screen.getByText('Partially Satisfied')).toBeInTheDocument();
+    expect(screen.getByText('Judge agreement 1/2')).toBeInTheDocument();
+    expect(screen.getAllByText('Not Satisfied')).toHaveLength(2);
+
+    await userEvent.click(screen.getByText('Relation checks (1)'));
+    const relationRow = screen.getByRole('row', { name: /first_name <-> age/ });
+    expect(within(relationRow).getByText('Fail')).toBeInTheDocument();
+    expect(within(relationRow).getByText('Ages drift.')).toBeInTheDocument();
+  });
+
+  it('shows Rewrite judge scores', () => {
+    render(
+      <MemoryRouter>
+        <AnonymizerRecordView
+          evaluation={readRecordEvaluation(rewriteEvaluationRow)}
+          outputHeading="Rewritten"
+          record={buildAnonymizerRecord(rewriteEvaluationRow, 'biography')}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText('Judge reasoning')).toBeInTheDocument();
+    for (const text of ['Privacy', 'High', 'Medium', 'Low', 'No identifiers remain.']) {
+      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('omits the evaluation section on a run record', () => {
+    renderRecord(traceRow);
+
+    expect(screen.queryByText('Evaluation')).not.toBeInTheDocument();
   });
 
   it('omits rewrite metrics when none are given', () => {

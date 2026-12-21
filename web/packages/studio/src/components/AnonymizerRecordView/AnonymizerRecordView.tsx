@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import type { RecordEvaluation } from '@studio/components/AnonymizerRecordView/evaluation';
+import { EvaluationSection } from '@studio/components/AnonymizerRecordView/EvaluationSection';
 import { HighlightedText } from '@studio/components/AnonymizerRecordView/HighlightedText';
 import { RecordSection } from '@studio/components/AnonymizerRecordView/RecordSection';
 import { ReplacementMapTable } from '@studio/components/AnonymizerRecordView/ReplacementMapTable';
@@ -14,10 +16,11 @@ interface AnonymizerRecordViewProps {
   readonly record: AnonymizerRecord;
   readonly outputHeading: string;
   readonly rewriteMetrics?: RewriteMetrics;
+  readonly evaluation?: RecordEvaluation;
 }
 
 export const AnonymizerRecordView: FC<AnonymizerRecordViewProps> = memo(
-  ({ record, outputHeading, rewriteMetrics }) => (
+  ({ record, outputHeading, rewriteMetrics, evaluation }) => (
     <Stack gap="density-2xl">
       {rewriteMetrics ? (
         <RecordSection heading="Rewrite Metrics">
@@ -38,6 +41,12 @@ export const AnonymizerRecordView: FC<AnonymizerRecordViewProps> = memo(
           />
         </RecordSection>
       </Flex>
+
+      {evaluation ? (
+        <RecordSection heading="Evaluation">
+          <EvaluationSection evaluation={evaluation} />
+        </RecordSection>
+      ) : null}
 
       <RecordSection heading="Replacement Map">
         {record.replacements.length ? (
