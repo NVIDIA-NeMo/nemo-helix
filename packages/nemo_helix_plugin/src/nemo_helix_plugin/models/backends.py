@@ -113,8 +113,7 @@ class ModelProviderConnection(BaseModel):
         default=ModelProviderBackendType.GENERIC_HTTP, description="Upstream backend integration."
     )
     backend_config: GenericHTTPBackendConfig | None = Field(
-        default=None,
-        description="Canonical backend connection settings. Reads also expose legacy HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.",
+        default=None, description="Connection settings for the provider's backend."
     )
     host_url: str | None = Field(default=None, description="Legacy upstream endpoint URL.", max_length=2048)
     api_key_secret_name: str | None = Field(default=None, max_length=255)
