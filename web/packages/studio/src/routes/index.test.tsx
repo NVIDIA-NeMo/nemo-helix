@@ -115,6 +115,7 @@ describe('Routes', () => {
       const alwaysOnWorkspaceRoutes = new Set<string>([
         ROUTES.workspace.virtualModels,
         ROUTES.workspace.index,
+        `${ROUTES.workspace.index}/*`,
         ROUTES.workspace.agentDetail,
         ROUTES.workspace.agentEvaluationDetail,
         ROUTES.workspace.agentEvaluationNew,
