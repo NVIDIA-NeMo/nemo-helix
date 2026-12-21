@@ -15356,8 +15356,7 @@ components:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
-          description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+          description: Connection settings for the provider's backend.
         host_url:
           oneOf:
           - type: string
@@ -23160,8 +23159,7 @@ components:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
-          description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+          description: Connection settings for the provider's backend.
         host_url:
           oneOf:
           - type: string
@@ -27263,8 +27261,7 @@ components:
           oneOf:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
-          description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
+          description: Connection settings for the provider's backend.
         host_url:
           oneOf:
           - type: string
