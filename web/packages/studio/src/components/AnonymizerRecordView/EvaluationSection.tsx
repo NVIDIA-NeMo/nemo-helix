@@ -9,6 +9,7 @@ import {
   type AgreementCheck,
   type AttributeCheck,
   type CoverageCheck,
+  type DetectionCheck,
   type EntityFinding,
   type JudgeScore,
   type RecordEvaluation,
@@ -70,14 +71,55 @@ const VerdictValue: FC<{ readonly verdict: Verdict; readonly detail?: string }> 
   </Flex>
 );
 
+const ScoreValue: FC<{ readonly score: number; readonly detail?: string }> = ({
+  score,
+  detail,
+}) => (
+  <Flex align="center" gap="density-sm" wrap="wrap">
+    <Text kind="body/bold/sm">{score.toFixed(2)}</Text>
+    {detail ? (
+      <Text className="text-secondary" kind="body/regular/sm">
+        {detail}
+      </Text>
+    ) : null}
+  </Flex>
+);
+
 const agreementDetail = ({ agreed, total }: AgreementCheck<unknown>): string | undefined =>
   total > 0 ? `Judge agreement ${agreed}/${total}` : undefined;
 
-const coverageDetail = ({ candidates, missed }: CoverageCheck): string | undefined => {
-  if (!candidates) {
+const coverageDetail = ({ score, candidates, missed }: CoverageCheck): string | undefined => {
+  if (candidates === 0) {
+    return 'No candidates found';
+  }
+  if (candidates === null || score === null) {
     return undefined;
   }
-  return `${Math.max(candidates - missed.length, 0)}/${candidates} covered`;
+  const covered = Math.max(candidates - missed.length, 0);
+  return `${covered}/${candidates} (${Math.round(score * 100)}%)`;
+};
+
+/** Rewrite reports coverage as a score, as the library's own report does; Replace as a verdict. */
+const CoverageValue: FC<{ readonly coverage: CoverageCheck; readonly isRewrite: boolean }> = ({
+  coverage,
+  isRewrite,
+}) => {
+  const detail = coverageDetail(coverage);
+  if (isRewrite && coverage.score !== null && coverage.candidates !== 0) {
+    return <ScoreValue score={coverage.score} detail={detail} />;
+  }
+  return <VerdictValue verdict={coverage.verdict} detail={detail} />;
+};
+
+const DetectionValue: FC<{ readonly detection: DetectionCheck; readonly isRewrite: boolean }> = ({
+  detection,
+  isRewrite,
+}) => {
+  const detail = agreementDetail(detection);
+  if (isRewrite && detection.score !== null) {
+    return <ScoreValue score={detection.score} detail={detail} />;
+  }
+  return <VerdictValue verdict={detection.verdict} detail={detail} />;
 };
 
 const EntityFindingsTable: FC<{ readonly rows: readonly EntityFinding[] }> = ({ rows }) => {
@@ -170,7 +212,7 @@ const RelationChecksTable: FC<{ readonly rows: readonly RelationCheck[] }> = ({ 
       }),
       col.accessor('entities', {
         header: 'Entities',
-        cell: ({ getValue }) => <CellText>{getValue().join('; ')}</CellText>,
+        cell: ({ getValue }) => <CellText>{getValue().join(', ')}</CellText>,
       }),
       col.accessor('passes', {
         header: 'Status',
@@ -219,6 +261,7 @@ interface EvaluationSectionProps {
 
 export const EvaluationSection: FC<EvaluationSectionProps> = memo(({ evaluation }) => {
   const {
+    isRewrite,
     coverage,
     detection,
     typeFidelity,
@@ -286,14 +329,14 @@ export const EvaluationSection: FC<EvaluationSectionProps> = memo(({ evaluation 
           <KVPair
             orientation="vertical"
             label="Entity Coverage"
-            value={<VerdictValue verdict={coverage.verdict} detail={coverageDetail(coverage)} />}
+            value={<CoverageValue coverage={coverage} isRewrite={isRewrite} />}
           />
         ) : null}
         {detection ? (
           <KVPair
             orientation="vertical"
             label="Detection Validity"
-            value={<VerdictValue verdict={detection.verdict} detail={agreementDetail(detection)} />}
+            value={<DetectionValue detection={detection} isRewrite={isRewrite} />}
           />
         ) : null}
         {typeFidelity ? (

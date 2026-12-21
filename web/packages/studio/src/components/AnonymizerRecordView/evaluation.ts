@@ -82,9 +82,15 @@ export interface CoverageCheck {
   readonly missed: readonly EntityFinding[];
 }
 
+/** Rewrite scores detection as the fraction of detections the judge accepted. */
+export interface DetectionCheck extends AgreementCheck<EntityFinding> {
+  readonly score: number | null;
+}
+
 export interface RecordEvaluation {
+  readonly isRewrite: boolean;
   readonly coverage?: CoverageCheck;
-  readonly detection?: AgreementCheck<EntityFinding>;
+  readonly detection?: DetectionCheck;
   readonly typeFidelity?: AgreementCheck<ReplacementFinding>;
   readonly attributeFidelity?: AgreementCheck<AttributeCheck>;
   readonly relationalConsistency?: AgreementCheck<RelationCheck>;
@@ -93,8 +99,18 @@ export interface RecordEvaluation {
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
 
-const asNumber = (value: unknown): number | null =>
-  typeof value === 'number' && Number.isFinite(value) ? value : null;
+/** INT64 columns reach us as BigInt, or as a string once the preview serializes rows to JSONL. */
+const asNumber = (value: unknown): number | null => {
+  let number: number | null = null;
+  if (typeof value === 'number') {
+    number = value;
+  } else if (typeof value === 'bigint') {
+    number = Number(value);
+  } else if (typeof value === 'string' && value.trim() !== '') {
+    number = Number(value);
+  }
+  return number !== null && Number.isFinite(number) ? number : null;
+};
 
 const asTextList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
@@ -187,12 +203,13 @@ const readCoverage = (row: Record<string, unknown>): CoverageCheck => {
   return { verdict, score, candidates, missed };
 };
 
-const readDetection = (row: Record<string, unknown>): AgreementCheck<EntityFinding> => {
+const readDetection = (row: Record<string, unknown>): DetectionCheck => {
   const items = listOf(row[EVALUATION_COLUMNS.detectionInvalidEntities], toEntityFinding);
   const total = countDetectedPairs(row[EVALUATION_COLUMNS.entitiesByValue]);
   const agreed = Math.max(total - items.length, 0);
   const valid = asValidity(row[EVALUATION_COLUMNS.detectionValid]);
-  return { verdict: verdictFor(valid, agreed, total), agreed, total, items };
+  const score = asNumber(row[EVALUATION_COLUMNS.detectionValid]);
+  return { verdict: verdictFor(valid, agreed, total), agreed, total, items, score };
 };
 
 const readTypeFidelity = (row: Record<string, unknown>): AgreementCheck<ReplacementFinding> => {
@@ -240,10 +257,11 @@ const readJudgeScores = (cell: unknown): JudgeScore[] => {
 
 /** Undefined when the row has no evaluation columns, as on a run's own results. */
 export const readRecordEvaluation = (
-  row: Record<string, unknown>
+  row: Record<string, unknown>,
+  isRewrite: boolean
 ): RecordEvaluation | undefined => {
   const has = (column: string): boolean => column in row;
-  const evaluation: RecordEvaluation = {
+  const checks: Omit<RecordEvaluation, 'isRewrite'> = {
     coverage: has(EVALUATION_COLUMNS.entityCoverage) ? readCoverage(row) : undefined,
     detection: has(EVALUATION_COLUMNS.detectionValid) ? readDetection(row) : undefined,
     typeFidelity: has(EVALUATION_COLUMNS.typeFidelityValid) ? readTypeFidelity(row) : undefined,
@@ -269,5 +287,8 @@ export const readRecordEvaluation = (
       ? readJudgeScores(row[EVALUATION_COLUMNS.judgeEvaluation])
       : undefined,
   };
-  return Object.values(evaluation).some((check) => check !== undefined) ? evaluation : undefined;
+  if (Object.values(checks).every((check) => check === undefined)) {
+    return undefined;
+  }
+  return { ...checks, isRewrite };
 };

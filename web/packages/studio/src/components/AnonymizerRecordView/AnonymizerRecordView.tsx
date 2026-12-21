@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
+import { EntityDispositionTable } from '@studio/components/AnonymizerRecordView/EntityDispositionTable';
 import type { RecordEvaluation } from '@studio/components/AnonymizerRecordView/evaluation';
 import { EvaluationSection } from '@studio/components/AnonymizerRecordView/EvaluationSection';
 import { HighlightedText } from '@studio/components/AnonymizerRecordView/HighlightedText';
@@ -45,6 +46,12 @@ export const AnonymizerRecordView: FC<AnonymizerRecordViewProps> = memo(
       {evaluation ? (
         <RecordSection heading="Evaluation">
           <EvaluationSection evaluation={evaluation} />
+        </RecordSection>
+      ) : null}
+
+      {record.dispositions.length ? (
+        <RecordSection heading="Entity Disposition">
+          <EntityDispositionTable dispositions={record.dispositions} />
         </RecordSection>
       ) : null}
 

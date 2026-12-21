@@ -4,6 +4,7 @@
 import type {
   AnonymizerEntity,
   AnonymizerRecord,
+  EntityDisposition,
   EntityReplacement,
   TextSegment,
 } from '@studio/components/AnonymizerRecordView/types';
@@ -12,6 +13,7 @@ import { asRecord } from '@studio/util/guards';
 export const DETECTED_ENTITIES_COLUMN = '_detected_entities';
 export const FINAL_ENTITIES_COLUMN = 'final_entities';
 export const REPLACEMENT_MAP_COLUMN = '_replacement_map';
+export const SENSITIVITY_DISPOSITION_COLUMN = '_sensitivity_disposition';
 
 /** Rewrite writes `<column>_rewritten`; the replace strategies write `<column>_replaced`. */
 export const REWRITTEN_SUFFIX = '_rewritten';
@@ -40,6 +42,8 @@ export const wrappedList = (cell: unknown, key: string): unknown[] => {
   return Array.isArray(entries) ? entries : [];
 };
 
+const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
+
 const toEntity = (entry: unknown): AnonymizerEntity | undefined => {
   const row = asRecord(entry);
   if (!row) {
@@ -67,6 +71,23 @@ export const parseReplacements = (cell: unknown): EntityReplacement[] =>
       typeof synthetic === 'string'
       ? [{ original, label, synthetic }]
       : [];
+  });
+
+export const parseDispositions = (cell: unknown): EntityDisposition[] =>
+  wrappedList(cell, 'sensitivity_disposition').flatMap((entry) => {
+    const row = asRecord(entry);
+    if (!row || typeof row.entity_value !== 'string') {
+      return [];
+    }
+    return [
+      {
+        value: row.entity_value,
+        label: asText(row.entity_label),
+        sensitivity: asText(row.sensitivity),
+        protection: asText(row.protection_method_suggestion),
+        reason: asText(row.low_sensitivity_reason) || asText(row.protection_reason),
+      },
+    ];
   });
 
 const byPosition = (a: AnonymizerEntity, b: AnonymizerEntity): number =>
@@ -257,8 +278,6 @@ const entitiesBySyntheticSearch = (
     })
     .sort(byPosition);
 
-const asText = (value: unknown): string => (typeof value === 'string' ? value : '');
-
 export const outputColumn = (
   row: Record<string, unknown>,
   textColumn: string
@@ -294,5 +313,6 @@ export const buildAnonymizerRecord = (
     originalSegments: toSegments(original, originalEntities),
     replacedSegments: toSegments(replaced, replacedEntities),
     replacements,
+    dispositions: parseDispositions(row[SENSITIVITY_DISPOSITION_COLUMN]),
   };
 };

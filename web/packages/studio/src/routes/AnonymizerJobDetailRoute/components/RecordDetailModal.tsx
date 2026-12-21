@@ -46,7 +46,10 @@ export const RecordDetailModal: FC<RecordDetailModalProps> = ({
     () => (row && isRewritten ? readRewriteMetrics(row) : undefined),
     [row, isRewritten]
   );
-  const evaluation = useMemo(() => (row ? readRecordEvaluation(row) : undefined), [row]);
+  const evaluation = useMemo(
+    () => (row ? readRecordEvaluation(row, isRewritten) : undefined),
+    [row, isRewritten]
+  );
 
   return (
     <Modal

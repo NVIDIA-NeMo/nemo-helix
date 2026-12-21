@@ -94,7 +94,33 @@ export const rewriteEvaluationRow = {
     quality: { score: 'medium', reasoning: 'Lost the name.' },
     style: { score: 'low', reasoning: 'Stiff.' },
   },
-  entity_coverage: 1,
+  entity_coverage: 0.5,
   _entity_coverage_n_candidates: 2,
-  missed_entities: [],
+  missed_entities: [{ value: 'veterinarian', label: 'occupation', reasoning: 'Job title.' }],
+  _entities_by_value: {
+    entities_by_value: [
+      { value: 'Bobby', labels: ['first_name'] },
+      { value: '40', labels: ['age'] },
+    ],
+  },
+  detection_valid: 0.5,
+  detection_invalid_entities: [{ value: '40', label: 'age', reasoning: 'Not an age here.' }],
+  _sensitivity_disposition: {
+    sensitivity_disposition: [
+      {
+        entity_value: 'Bobby',
+        entity_label: 'first_name',
+        sensitivity: 'high',
+        protection_method_suggestion: 'replace',
+        protection_reason: 'Names the person.',
+      },
+      {
+        entity_value: '40',
+        entity_label: 'age',
+        sensitivity: 'medium',
+        protection_method_suggestion: 'leave_as_is',
+        low_sensitivity_reason: 'Common age.',
+      },
+    ],
+  },
 };

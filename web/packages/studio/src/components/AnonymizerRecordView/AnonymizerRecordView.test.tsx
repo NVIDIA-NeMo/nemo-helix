@@ -59,7 +59,7 @@ describe('AnonymizerRecordView', () => {
     render(
       <MemoryRouter>
         <AnonymizerRecordView
-          evaluation={readRecordEvaluation(substituteEvaluationRow)}
+          evaluation={readRecordEvaluation(substituteEvaluationRow, false)}
           outputHeading="Replaced"
           record={buildAnonymizerRecord(substituteEvaluationRow, 'biography')}
         />
@@ -67,7 +67,7 @@ describe('AnonymizerRecordView', () => {
     );
 
     expect(screen.getByText('Evaluation')).toBeInTheDocument();
-    expect(screen.getByText('1/2 covered')).toBeInTheDocument();
+    expect(screen.getByText('1/2 (50%)')).toBeInTheDocument();
     expect(screen.getByText('Partially Satisfied')).toBeInTheDocument();
     expect(screen.getByText('Judge agreement 1/2')).toBeInTheDocument();
     expect(screen.getAllByText('Not Satisfied')).toHaveLength(2);
@@ -76,13 +76,46 @@ describe('AnonymizerRecordView', () => {
     const relationRow = screen.getByRole('row', { name: /first_name <-> age/ });
     expect(within(relationRow).getByText('Fail')).toBeInTheDocument();
     expect(within(relationRow).getByText('Ages drift.')).toBeInTheDocument();
+    expect(within(relationRow).getByText('Bobby -> Teddy, 40 -> 45')).toBeInTheDocument();
+  });
+
+  it('shows Rewrite coverage and detection as scores, not verdicts', () => {
+    render(
+      <MemoryRouter>
+        <AnonymizerRecordView
+          evaluation={readRecordEvaluation(rewriteEvaluationRow, true)}
+          outputHeading="Rewritten"
+          record={buildAnonymizerRecord(rewriteEvaluationRow, 'biography')}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getAllByText('0.50')).toHaveLength(2);
+    expect(screen.getByText('1/2 (50%)')).toBeInTheDocument();
+    expect(screen.queryByText('Not Satisfied')).not.toBeInTheDocument();
+  });
+
+  it('shows how each entity was protected on a Rewrite record', () => {
+    renderRecord(rewriteEvaluationRow);
+
+    const nameRow = screen.getByRole('row', { name: /Names the person/ });
+    expect(within(nameRow).getByText('High')).toBeInTheDocument();
+    expect(within(nameRow).getByText('Replace')).toBeInTheDocument();
+    const ageRow = screen.getByRole('row', { name: /Common age/ });
+    expect(within(ageRow).getByText('Leave As Is')).toBeInTheDocument();
+  });
+
+  it('omits entity disposition when the record has none', () => {
+    renderRecord(traceRow);
+
+    expect(screen.queryByText('Entity Disposition')).not.toBeInTheDocument();
   });
 
   it('shows Rewrite judge scores', () => {
     render(
       <MemoryRouter>
         <AnonymizerRecordView
-          evaluation={readRecordEvaluation(rewriteEvaluationRow)}
+          evaluation={readRecordEvaluation(rewriteEvaluationRow, true)}
           outputHeading="Rewritten"
           record={buildAnonymizerRecord(rewriteEvaluationRow, 'biography')}
         />
