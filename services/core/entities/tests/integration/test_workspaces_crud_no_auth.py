@@ -53,6 +53,11 @@ class TestWorkspaceCRUD:
         assert system_ws.name == "system"
         assert system_ws.description == "Platform-provided resources (read-only for users)"
 
+    def test_system_workspace_cannot_be_marked_for_deletion(self, client: WorkspacesClient):
+        with pytest.raises(PermissionDeniedError, match="system workspace cannot be deleted"):
+            client.delete_workspace(name="system").data()
+        assert client.get_workspace(name="system").data().name == "system"
+
     def test_create_workspace(self, client: WorkspacesClient):
         """Test creating a new workspace."""
         workspace_name = short_unique_name("test-ws")

@@ -51,12 +51,12 @@ nemo plugins preview https://publisher.example/plugin.yaml -f json
 # Inspect the redacted manifest, permissions and workspace scope before consenting.
 nemo plugins install https://publisher.example/plugin.yaml --manifest-sha256 "$REVIEWED_DIGEST" --yes
 nemo plugins get example -f json
-nemo plugins disable example
-nemo plugins enable example
-nemo plugins uninstall example
+nemo plugins disable example --if-revision <revision-from-get>
+nemo plugins enable example --if-revision <revision-from-disable>
+nemo plugins uninstall example --if-revision <revision-from-enable>
 ```
 
-Registry writes are single-attempt in the typed SDK and CLI. If a response is lost, the server may already have committed the operation. Inspect the registration and coordinate with other operators before taking a new decision; do not blindly retry an install, enable/disable or uninstall by name. Custom HTTP clients and proxies must likewise not replay these mutations.
+Enable, disable and uninstall require the revision of the record the admin inspected. A replacement with the same name and even the same manifest has a different revision. If a mutation conflicts, get the current record and review it again. Registry writes are single-attempt in the typed SDK and CLI. If a response is lost, the server may already have committed the operation. Inspect the registration and coordinate with other operators before taking a new decision; do not blindly retry an install, enable/disable or uninstall by name. Custom HTTP clients and proxies must likewise not replay these mutations.
 
 Install re-fetches the manifest and rejects changed consent; repeat preview rather than silently accepting a new digest. Enable/disable records intent only, not readiness. A registration made without `--deploy` never starts a workload. None of these commands builds an image, grants callback permissions or serves a UI. Manifests requiring UI deployment can be previewed but not installed. `plugins list` still discovers local Python entry points; `plugins get` reads a server registration.
 

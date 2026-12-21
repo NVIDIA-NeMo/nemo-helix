@@ -33,6 +33,7 @@ from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOp
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.auth.target import workspace_scoped_access
+from nhx.common.entities.constants import SYSTEM_WORKSPACE
 from nhx.core.entities.api.dependencies import AuthClientDep, EntityRepository, WorkspaceRepository
 from nhx.core.entities.api.v2.utils import (
     ROLE_BINDING_ENTITY_TYPE,
@@ -509,6 +510,9 @@ async def delete_workspace(
     entity_repository: EntityRepository,
 ) -> DeleteResponse:
     """Mark workspace for deletion."""
+    # This reserved container holds platform state with separate per-type deletion authority.
+    if name == SYSTEM_WORKSPACE:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "The system workspace cannot be deleted")
     # Check if workspace exists first
     workspace = await repository.get_workspace_by_name(name=name)
     if workspace is None:

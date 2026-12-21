@@ -15,6 +15,7 @@ from nemo_helix_plugin.cli_state import cli_state, resolve_cli_workspace, resolv
 from nemo_helix_plugin.deployable_plugins.client import DeployablePluginsClient
 from nemo_helix_plugin.deployable_plugins.management import (
     EnableRequest,
+    InstallationPrecondition,
     InstallRequest,
     ManifestSource,
     PluginJSONBody,
@@ -169,10 +170,15 @@ def get_installation(ctx: typer.Context, name: str, output_format: EntityOutputF
     format_output(state.typed_client(DeployablePluginsClient).get_installation(name=name), output_format=fmt)
 
 
-def _set_enabled(ctx: typer.Context, name: str, enabled: bool, output_format: EntityOutputFormatOption) -> None:
+RevisionOption = Annotated[str, typer.Option(help="Revision from the inspected installation (plugins get).")]
+
+
+def _set_enabled(
+    ctx: typer.Context, name: str, enabled: bool, if_revision: str, output_format: EntityOutputFormatOption
+) -> None:
     fmt = resolve_output_format(ctx, output_format)
     state = cli_state(ctx)
-    body = EnableRequest(enabled=enabled)
+    body = EnableRequest(enabled=enabled, if_revision=if_revision)
     if handle_code_generation(DeployablePluginsClient, "set_plugin_enabled", {"name": name, "body": body}, fmt, state):
         return
     format_output(
@@ -227,26 +233,35 @@ def call(
 @app.command("enable")
 @collect_warnings
 @handle_errors
-def enable(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+def enable(
+    ctx: typer.Context, name: str, if_revision: RevisionOption, output_format: EntityOutputFormatOption = None
+) -> None:
     """Mark a registered plugin enabled (intent, not readiness)."""
-    _set_enabled(ctx, name, True, output_format)
+    _set_enabled(ctx, name, True, if_revision, output_format)
 
 
 @app.command("disable")
 @collect_warnings
 @handle_errors
-def disable(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+def disable(
+    ctx: typer.Context, name: str, if_revision: RevisionOption, output_format: EntityOutputFormatOption = None
+) -> None:
     """Mark a registered plugin disabled."""
-    _set_enabled(ctx, name, False, output_format)
+    _set_enabled(ctx, name, False, if_revision, output_format)
 
 
 @app.command("uninstall")
 @collect_warnings
 @handle_errors
-def uninstall(ctx: typer.Context, name: str, output_format: EntityOutputFormatOption = None) -> None:
+def uninstall(
+    ctx: typer.Context, name: str, if_revision: RevisionOption, output_format: EntityOutputFormatOption = None
+) -> None:
     """Remove a registry record by name."""
     fmt = resolve_output_format(ctx, output_format)
     state = cli_state(ctx)
-    if handle_code_generation(DeployablePluginsClient, "uninstall_plugin", {"name": name}, fmt, state, result="none"):
+    query = InstallationPrecondition(if_revision=if_revision)
+    if handle_code_generation(
+        DeployablePluginsClient, "uninstall_plugin", {"name": name, "query_params": query}, fmt, state, result="none"
+    ):
         return
-    state.typed_client(DeployablePluginsClient).uninstall_plugin(name=name)
+    state.typed_client(DeployablePluginsClient).uninstall_plugin(name=name, query_params=query)

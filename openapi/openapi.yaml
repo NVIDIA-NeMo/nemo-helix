@@ -12186,6 +12186,12 @@ paths:
           maxLength: 80
           pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
           title: Name
+      - name: if_revision
+        in: query
+        required: true
+        schema:
+          type: string
+          title: If Revision
       responses:
         '204':
           description: Successful Response
@@ -16512,10 +16518,16 @@ components:
         enabled:
           type: boolean
           title: Enabled
+        if_revision:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: If Revision
       additionalProperties: false
       type: object
       required:
       - enabled
+      - if_revision
       title: EnableRequest
     Engine:
       type: string
@@ -21226,6 +21238,10 @@ components:
         enabled:
           type: boolean
           title: Enabled
+        revision:
+          type: string
+          title: Revision
+          description: Opaque precondition for mutating this exact installation revision.
         workload_status:
           type: string
           enum:
@@ -21242,6 +21258,7 @@ components:
       - manifest
       - manifest_sha256
       - enabled
+      - revision
       title: InstallationView
       description: Display only. Enabled describes operator intent, not workload readiness.
     Instruction:

@@ -33,6 +33,7 @@ class InstallationView(ManifestReview):
     """Display only. Enabled describes operator intent, not workload readiness."""
 
     enabled: bool
+    revision: str = Field(description="Opaque precondition for mutating this exact installation revision.")
     workload_status: Literal["registered", "pending", "stopping", "disabled", "ready", "failed"] = "registered"
 
 
@@ -43,3 +44,8 @@ class PluginJSONBody(RootModel[dict[str, JsonValue]]):
 class EnableRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = Field(strict=True)
+    if_revision: str = Field(min_length=1, max_length=128)
+
+
+class InstallationPrecondition(BaseModel):
+    if_revision: str = Field(min_length=1, max_length=128)

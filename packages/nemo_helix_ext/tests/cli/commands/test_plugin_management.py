@@ -41,9 +41,19 @@ REVIEW = {
             {"url": URL, "manifest_sha256": DIGEST, "consent": True},
         ),
         (["get", "phoenix"], "GET", "/installations/phoenix", None),
-        (["enable", "phoenix"], "PATCH", "/installations/phoenix", {"enabled": True}),
-        (["disable", "phoenix"], "PATCH", "/installations/phoenix", {"enabled": False}),
-        (["uninstall", "phoenix"], "DELETE", "/installations/phoenix", None),
+        (
+            ["enable", "phoenix", "--if-revision", "reviewed"],
+            "PATCH",
+            "/installations/phoenix",
+            {"enabled": True, "if_revision": "reviewed"},
+        ),
+        (
+            ["disable", "phoenix", "--if-revision", "reviewed"],
+            "PATCH",
+            "/installations/phoenix",
+            {"enabled": False, "if_revision": "reviewed"},
+        ),
+        (["uninstall", "phoenix", "--if-revision", "reviewed"], "DELETE", "/installations/phoenix", None),
     ],
 )
 def test_registry_commands(args: list[str], method: str, path: str, payload: dict | None) -> None:
@@ -54,8 +64,11 @@ def test_registry_commands(args: list[str], method: str, path: str, payload: dic
         assert (request.method, request.url.path) == (method, PREFIX + path)
         assert (json.loads(request.content) if request.content else None) == payload
         if method == "DELETE":
+            assert request.url.params["if_revision"] == "reviewed"
             return httpx.Response(204)
-        return httpx.Response(200, json=REVIEW if path == "/preview" else REVIEW | {"enabled": args[0] != "disable"})
+        return httpx.Response(
+            200, json=REVIEW if path == "/preview" else REVIEW | {"enabled": args[0] != "disable", "revision": "next"}
+        )
 
     with (
         httpx.Client(transport=httpx.MockTransport(handle)) as http_client,
