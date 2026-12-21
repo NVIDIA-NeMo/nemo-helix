@@ -26,7 +26,11 @@ from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError, probe_docker
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
-from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+from nemo_helix_plugin.jobs.constants import (
+    E2E_DOCKER_JOB_PARENT_ENV,
+    E2E_DOCKER_JOB_PARENT_LABEL,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+)
 from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile as PluginDockerJobExecutionProfile,
 )
@@ -271,6 +275,12 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
 
     def init(self) -> None:
         self._jobs_controller_instance_id = _resolve_jobs_controller_instance_id()
+        self._e2e_parent = os.getenv(E2E_DOCKER_JOB_PARENT_ENV)
+        storage = self._execution_profile_config.storage
+        if self._e2e_parent and storage and storage.volume_name == DockerJobStorageConfig().volume_name:
+            # A disposable platform owns its own scratch volume, shared across its CPU/GPU profiles.
+            storage = storage.model_copy(update={"volume_name": f"{self._e2e_parent}-jobs"})
+            self._execution_profile_config = self._execution_profile_config.model_copy(update={"storage": storage})
         self._container_start_admission = threading.BoundedSemaphore(DOCKER_CONTAINER_START_WORKERS)
         self._container_run_threadpool = ThreadPoolExecutor(max_workers=DOCKER_CONTAINER_START_WORKERS)
         # The jobs-launcher copied out of each launcher image, so each image is read once.
@@ -299,6 +309,11 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
 
     def _create_container_once(self, container_args: dict, *, image_source: str) -> DockerContainerCreateResult:
         create_started_at = time.monotonic()
+        if self._e2e_parent:
+            container_args = {
+                **container_args,
+                "labels": {**container_args.get("labels", {}), E2E_DOCKER_JOB_PARENT_LABEL: self._e2e_parent},
+            }
         container = self._client.containers.create(**container_args)
         return DockerContainerCreateResult(
             container=container,
@@ -750,6 +765,15 @@ fi
 
         return mounts
 
+    def _create_job_volume(self, name: str, *, persistent: bool = False) -> None:
+        parent = self._e2e_parent
+        # Mark only task-private volumes and the harness's dedicated persistent volume.
+        # Never transfer ownership of a shared or explicitly configured external volume.
+        if parent and (not persistent or name == f"{parent}-jobs"):
+            self._client.volumes.create(name, labels={E2E_DOCKER_JOB_PARENT_LABEL: parent})
+        else:
+            self._client.volumes.create(name)
+
     def ensure_job_storage(
         self,
         job_storage_volume_name: str,
@@ -773,7 +797,7 @@ fi
         task_vol = "/task-vol"
         task_volume_name = self.task_storage_volume_name(workspace, job, task)
         try:
-            self._client.volumes.create(task_volume_name)
+            self._create_job_volume(task_volume_name)
             logger.debug("Created task storage volume", extra={"volume_name": task_volume_name})
         except DockerException as exc:
             raise JobStorageError(f"Error creating task storage volume {task_volume_name}") from exc
@@ -782,14 +806,14 @@ fi
         config_vol = "/config-vol"
         config_volume_name = self.task_config_volume_name(workspace, job, task)
         try:
-            self._client.volumes.create(config_volume_name)
+            self._create_job_volume(config_volume_name)
             logger.debug("Created task config volume", extra={"volume_name": config_volume_name})
         except DockerException as exc:
             raise JobStorageError(f"Error creating task config volume {config_volume_name}") from exc
 
         if workload_identity_volume_name is not None:
             try:
-                self._client.volumes.create(workload_identity_volume_name)
+                self._create_job_volume(workload_identity_volume_name)
                 logger.debug("Created workload identity volume", extra={"volume_name": workload_identity_volume_name})
             except DockerException as exc:
                 raise JobStorageError(
@@ -833,7 +857,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 logger.info(
                     "Could not find storage volume, creating one now", extra={"volume_name": job_storage_volume_name}
                 )
-                self._client.volumes.create(job_storage_volume_name)
+                self._create_job_volume(job_storage_volume_name, persistent=True)
             volumes[job_storage_volume_name] = {"bind": job_vol, "mode": "rw"}
 
         if additional_volumes_mounts:
