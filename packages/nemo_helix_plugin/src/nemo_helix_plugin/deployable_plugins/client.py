@@ -8,6 +8,7 @@ from nemo_helix_plugin.client.endpoint import delete, get, patch, post, single_a
 from nemo_helix_plugin.client.method import method
 from nemo_helix_plugin.deployable_plugins.management import (
     EnableRequest,
+    InstallationPrecondition,
     InstallationView,
     InstallRequest,
     ManifestReview,
@@ -42,7 +43,7 @@ def set_plugin_enabled(*, name: str, body: EnableRequest) -> InstallationView: .
 @single_attempt
 @delete(_INSTALLATIONS + "/{name}")
 @abstractmethod
-def uninstall_plugin(*, name: str) -> None: ...
+def uninstall_plugin(*, name: str, query_params: InstallationPrecondition) -> None: ...
 
 
 class _PluginMethods:
