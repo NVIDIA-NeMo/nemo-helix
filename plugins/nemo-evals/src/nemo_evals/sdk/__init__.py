@@ -15,7 +15,13 @@ from nemo_evals.sdk.types import (
 )
 
 if TYPE_CHECKING:
-    from nemo_evals.sdk.job_resources import AsyncEvaluatorJobResource, EvaluatorJobResource
+    from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, AgentEvalTaskInput
+    from nemo_evals.sdk.job_resources import (
+        AgentEvaluatorJobResource,
+        AsyncAgentEvaluatorJobResource,
+        AsyncEvaluatorJobResource,
+        EvaluatorJobResource,
+    )
     from nemo_evals.sdk.resources import AsyncEvaluator, Evaluator
     from nemo_evals.sdk.taskset_run_resources import (
         NamedTask,
@@ -25,6 +31,10 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "AgentEvalInputSpec",
+    "AgentEvalTaskInput",
+    "AgentEvaluatorJobResource",
+    "AsyncAgentEvaluatorJobResource",
     "AsyncEvaluator",
     "AsyncEvaluatorJobResource",
     "Evaluator",
@@ -62,14 +72,19 @@ def __getattr__(name: str) -> object:
         from nemo_evals.sdk.resources import Evaluator
 
         return Evaluator
-    if name == "AsyncEvaluatorJobResource":
-        from nemo_evals.sdk.job_resources import AsyncEvaluatorJobResource
+    if name in {"AgentEvalInputSpec", "AgentEvalTaskInput"}:
+        from nemo_evals.jobs import agent_spec
 
-        return AsyncEvaluatorJobResource
-    if name == "EvaluatorJobResource":
-        from nemo_evals.sdk.job_resources import EvaluatorJobResource
+        return getattr(agent_spec, name)
+    if name in {
+        "AgentEvaluatorJobResource",
+        "AsyncAgentEvaluatorJobResource",
+        "AsyncEvaluatorJobResource",
+        "EvaluatorJobResource",
+    }:
+        from nemo_evals.sdk import job_resources
 
-        return EvaluatorJobResource
+        return getattr(job_resources, name)
     if name in _TASKSET_RUN_EXPORTS:
         from nemo_evals.sdk import taskset_run_resources
 

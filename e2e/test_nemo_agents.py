@@ -63,23 +63,23 @@ def _mock_backed_agent_config(model_name: str) -> dict[str, Any]:
 
 
 def _agent_config(label: str) -> dict[str, Any]:
-    """Return a minimal config payload for API persistence tests.
+    """Return a minimal legacy NAT config payload for API persistence tests.
 
     The create/list/get/delete API stores the config but does not execute it.
     Runtime-valid NAT configs are covered by the deployment tests.
     """
     return {
+        "config_format": "nat-workflow-v1",
         "workflow": {
             "_type": "e2e-placeholder-agent",
             "label": label,
-        }
+        },
     }
 
 
 def _platform_agent_config(label: str) -> dict[str, Any]:
-    """Return a minimal Platform-managed agent config for API persistence tests."""
+    """Leave the Fabric format implicit to exercise the registration default."""
     return {
-        "config_format": _NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         "name": label,
         "default_harness": "hermes",
         "harnesses": {
@@ -297,12 +297,12 @@ def test_agent_list_pagination_sorting_and_filtering(client: NemoClient, workspa
         for name in agent_names:
             agents_resource(client).register(workspace=workspace, name=name, config=_agent_config(name))
 
-        agents_resource(client).register(
+        fabric = agents_resource(client).register(
             workspace=workspace,
             name=alternate_name,
             config=_platform_agent_config(alternate_name),
-            config_format=_NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         )
+        assert fabric["config_format"] == fabric["config"]["config_format"] == _NEMO_AGENTS_SPEC_CONFIG_FORMAT
 
         first_page = _get_agents_page(client, workspace, params={"page": 1, "page_size": 2, "sort": "name"})
         assert len(_page_data(first_page)) == 2
@@ -499,6 +499,7 @@ def test_agent_deployment_reaches_running(client: NemoClient, workspace: str) ->
         workspace=workspace,
         name=agent_name,
         config=_mock_backed_agent_config(f"{workspace}/{model_name}"),
+        config_format="nat-workflow-v1",
     )
 
     try:

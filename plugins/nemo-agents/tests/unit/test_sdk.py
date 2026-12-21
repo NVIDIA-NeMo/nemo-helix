@@ -64,10 +64,11 @@ def test_register_resolves_default_model_placeholder_before_post() -> None:
     config = {"llms": {"llm": {"_type": "openai", "model_name": "${NEMO_DEFAULT_MODEL}"}}}
 
     with patch("nemo_agents_plugin.utils.get_default_model", return_value="team-a/nemotron"):
-        result = client.register(name="calc", config=config)
+        result = client.register(name="calc", config=config, config_format="nat-workflow-v1")
 
     assert result == {"name": "calc"}
     assert captured["path"] == "/apis/agents/v2/workspaces/team-a/agents"
+    assert captured["body"]["config_format"] == "nat-workflow-v1"
     assert captured["body"]["config"]["llms"]["llm"]["model_name"] == "team-a/nemotron"
     assert config["llms"]["llm"]["model_name"] == "${NEMO_DEFAULT_MODEL}"
 

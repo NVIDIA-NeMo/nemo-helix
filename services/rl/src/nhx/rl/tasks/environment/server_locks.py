@@ -18,6 +18,8 @@ import logging
 import re
 import shutil
 import sys
+import tempfile
+import tomllib
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -150,6 +152,31 @@ def _download(requirements: list[str], dest: Path, arch: str) -> None:
         requirements.remove(match.group(1))
 
 
+def _locked_source_archives(server: Path, selected: Mapping[str, str]) -> dict[tuple[str, Version], str]:
+    """Source-only registry pins must be supplied as the archive whose hash Gym exports."""
+    with (server / "uv.lock").open("rb") as lock:
+        packages = tomllib.load(lock).get("package", [])
+    result = {}
+    for package in packages:
+        name = canonicalize_name(package["name"])
+        if selected.get(name) != package.get("version") or package.get("wheels") or not package.get("sdist"):
+            continue
+        digest = package["sdist"]["hash"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ServerLockError(f"{name} has an invalid locked sdist hash in {server}")
+        result[name, Version(selected[name])] = digest
+    return result
+
+
+def _download_source(name: str, version: Version, digest: str, dest: Path) -> None:
+    # Let pip verify the original bytes, before using them even to prepare package metadata.
+    with tempfile.TemporaryDirectory() as tmp:
+        requirements = Path(tmp) / "requirements.txt"
+        requirements.write_text(f"{name}=={version} --hash={digest}\n", encoding="utf-8")
+        pip = [sys.executable, "-m", "pip", "download", "--no-deps", "--no-binary=:all:", "--require-hashes"]
+        run([*pip, "--dest", str(dest), "-r", str(requirements)], check=True)
+
+
 def vendor_server_wheels(out_dir: Path, wheels_dir: Path, server_dirs: Iterable[Path], arch: str) -> Path | None:
     """Fill ``out_dir/server-wheels`` with what the servers' locks pin and ``wheels_dir`` lacks.
 
@@ -162,17 +189,33 @@ def vendor_server_wheels(out_dir: Path, wheels_dir: Path, server_dirs: Iterable[
     if not locked:
         return None
     pins: dict[str, set[str]] = defaultdict(set)
+    sources: dict[tuple[str, Version], str] = {}
     for server in locked:
-        for name, version in export_locked_pins(server, arch).items():
+        selected = export_locked_pins(server, arch)
+        for pin, digest in _locked_source_archives(server, selected).items():
+            if sources.setdefault(pin, digest) != digest:
+                raise ServerLockError(f"Conflicting source hashes for {pin[0]}=={pin[1]}")
+        for name, version in selected.items():
             pins[name].add(version)
 
     destination.mkdir(parents=True)
+    for (name, version), digest in sources.items():
+        _download_source(name, version, digest, destination)
+    # wheels/ is installed into the host as-is. Gym's separate hash-checked installs
+    # must not prefer a locally built wheel over the locked archive of the same version.
+    exclusions = [
+        f"exclude-wheel {p.name}"
+        for p in sorted(wheels_dir.glob("*.whl"))
+        if parse_wheel_filename(p.name)[:2] in sources
+    ]
     names = [server.name for server in locked]
     (destination / SERVER_LOCKS_MARKER).write_text(
-        "\n".join(["Locked servers install from wheels/ and this directory, not the uv cache:", *names, ""]),
+        "\n".join(
+            ["Locked servers install from wheels/ and this directory, not the uv cache:", *names, *exclusions, ""]
+        ),
         encoding="utf-8",
     )
-    missing = unvendored_pins(pins, wheels_dir)
+    missing = unvendored_pins(pins, wheels_dir, destination)
     # One version per distribution per pip call; a distribution pinned twice takes a second call.
     for depth in range(max(map(len, missing.values()), default=0)):
         _download(

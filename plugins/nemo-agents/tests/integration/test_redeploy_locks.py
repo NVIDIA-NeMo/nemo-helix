@@ -55,7 +55,7 @@ def test_delayed_redeploy_cannot_delete_replacement() -> None:
         first, second = str(uuid4()), str(uuid4())
         stale = {"redeploy_lock_id": first}
         owner = {"redeploy_lock_id": second}
-        body = {"name": "calc", "config": {"workflow": {"_type": "react_agent"}}}
+        body = {"name": "calc", "config_format": "nat-workflow-v1", "config": {"workflow": {"_type": "react_agent"}}}
 
         assert client.post(f"{base}/agents", json=body).status_code == 201
         assert client.put(f"{agent}/redeploy-locks/{first}").status_code == 204

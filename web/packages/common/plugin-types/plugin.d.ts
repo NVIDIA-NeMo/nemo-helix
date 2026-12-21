@@ -3,7 +3,7 @@
 import * as React$2 from "react";
 import React$1, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelReasoning, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
+import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData, ReasoningBudget } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
 import { VariantProps } from "class-variance-authority";
 import { ModelCapability } from "@nemo/sdk/generated/platform/schema/ModelCapability";
@@ -435,6 +435,29 @@ interface MessageContentProps {
   markdownTableOptions?: MarkdownTableOptions;
   renderAsMarkdown?: boolean;
 }
+//#endregion
+//#region src/components/ReasoningSelect/types.d.ts
+/** The inference gateway's unified `reasoning` request field. */
+interface ReasoningSetting {
+  enabled?: boolean;
+  effort?: string;
+  max_tokens?: number;
+}
+/** The reasoning settings a chat can offer; efforts exclude `none`, which Off covers. */
+interface ReasoningChoices {
+  efforts: string[];
+  canTurnOff: boolean;
+  canTurnOn: boolean;
+  budget?: ReasoningBudget;
+}
+interface ReasoningSelectProps {
+  /** Absent when the model's reasoning controls are unknown. */
+  choices?: ReasoningChoices;
+  loading?: boolean;
+  value?: ReasoningSetting;
+  onChange: (value: ReasoningSetting | undefined) => void;
+  disabled?: boolean;
+}
 declare namespace shared_d_exports {
   export { AllModels, ChatModel, ComparisonFilter, CompoundFilter, ErrorObject, FunctionDefinition, FunctionParameters, Metadata, Reasoning, ReasoningEffort, ResponseFormatJSONObject, ResponseFormatJSONSchema, ResponseFormatText, ResponsesModel };
 }
@@ -679,6 +702,8 @@ interface AssistantChatProps {
    * Optional prompt data used for system prompt and inference parameter defaults.
    */
   promptData?: PromptData;
+  /** The inference gateway's reasoning setting, sent with every request when set. */
+  reasoning?: ReasoningSetting;
   /**
    * Optional OpenAI-compatible tools for the request.
    */
@@ -10501,6 +10526,8 @@ declare namespace index_d_exports {
 //#endregion
 //#region src/components/DataView/useRowClick.d.ts
 type RowClickHandler<DataType> = (row: DataType, index: number, event: React.MouseEvent) => void;
+/** The in-app path a row opens, or `undefined` when the row opens no page. */
+type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 //#endregion
 //#region src/components/DataView/StudioDataViewToolbar.d.ts
 interface StudioDataViewToolbarProps<DataType = unknown> {
@@ -10549,8 +10576,18 @@ interface Props$4<DataType> {
    * When provided, rows become clickable with cursor-pointer styling and keyboard-navigable.
    * Clicks on interactive child elements (buttons, links, inputs, etc.) are excluded automatically.
    * Add `data-no-row-click` to any element to opt it out of row-click delegation.
+   *
+   * For a row that opens a page, use `useRowLinks` from
+   * `@nemo/common/src/hooks/useRowNavigation` instead: it returns this handler and `getRowHref`, so
+   * hovering the row prefetches the page.
    */
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   /**
    * Maximum number of text lines to show in each data cell before truncating
    * with an ellipsis. Prebuilt columns (row-selection, row-actions) are not affected.
@@ -10596,7 +10633,7 @@ interface Props$4<DataType> {
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };
 }
-export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
+export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, getRowHref, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
@@ -10852,22 +10889,6 @@ interface InferenceParametersProps {
   fieldMetadata?: Partial<Record<InferenceParameterField, Partial<FieldMetadata>>>;
   /** The fields to show, for callers whose request only carries some of them. Defaults to all. */
   fields?: readonly InferenceParameterField[];
-}
-//#endregion
-//#region src/components/ReasoningSelect/types.d.ts
-/** The inference gateway's unified `reasoning` request field. */
-interface ReasoningSetting {
-  enabled?: boolean;
-  effort?: string;
-  max_tokens?: number;
-}
-interface ReasoningSelectProps {
-  /** The selected model's reasoning controls; absent when the model has none known. */
-  controls?: ModelReasoning;
-  loading?: boolean;
-  value?: ReasoningSetting;
-  onChange: (value: ReasoningSetting | undefined) => void;
-  disabled?: boolean;
 }
 //#endregion
 //#region src/components/ModelSelectV2/types.d.ts

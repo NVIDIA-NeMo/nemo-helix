@@ -24,16 +24,14 @@ from subprocess import SubprocessError, run
 from typing import Any
 
 import yaml
+from nemo_agents_plugin.agent_config_formats import resolve_agent_config_format
 from nemo_agents_plugin.container.errors import (
     AgentConfigValidationError,
     ContainerToolingUnavailableError,
     ImageBuildError,
     ManagedFileConflictError,
 )
-from nemo_agents_plugin.entities import (
-    NAT_WORKFLOW_CONFIG_FORMAT,
-    NEMO_AGENTS_SPEC_CONFIG_FORMAT,
-)
+from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
 
 logger = logging.getLogger(__name__)
 
@@ -592,6 +590,7 @@ def build_fabric_agent_image(
             agent_version=agent_version,
             agent_author=agent_author,
             build_env=build_env_for_id,
+            config_format=NEMO_AGENTS_SPEC_CONFIG_FORMAT,
         )
         if tag is None:
             tag = _default_tag_from_meta(meta)
@@ -706,7 +705,7 @@ def build_fabric_agent_image(
             ignore_file.unlink(missing_ok=True)
 
 
-def detect_agent_config_format(agent_config: Path) -> str:
+def detect_agent_config_format(agent_config: Path, *, config_format: str | None = None) -> str:
     try:
         raw = agent_config.read_text(encoding="utf-8")
     except OSError as exc:
@@ -722,10 +721,7 @@ def detect_agent_config_format(agent_config: Path) -> str:
     if not isinstance(data, dict):
         raise ValueError("Agent config root must be a YAML mapping.")
 
-    config_format = data.get("config_format", NAT_WORKFLOW_CONFIG_FORMAT)
-    if config_format not in {NAT_WORKFLOW_CONFIG_FORMAT, NEMO_AGENTS_SPEC_CONFIG_FORMAT}:
-        raise ValueError(f"Unsupported agent config format: {config_format!r}")
-    return config_format
+    return resolve_agent_config_format(data, config_format)
 
 
 _TAG_NAME_INVALID = re.compile(r"[^a-z0-9._-]")

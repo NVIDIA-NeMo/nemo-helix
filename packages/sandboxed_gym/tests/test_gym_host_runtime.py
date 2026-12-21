@@ -770,7 +770,7 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     assert kwargs == {"capture_output": True, "text": True, "check": False}
     assert install_dir.is_dir()
     assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == f"{wheels_dir},{tmp_path / 'server-wheels'}"
-    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == runtime.DEFAULT_PACKAGE_INDEX_URL
+    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == (tmp_path / "server-wheels").as_uri()
     # Child processes and the already-running host both prefer staged packages over image packages.
     assert runtime.os.environ["PYTHONPATH"] == f"{install_dir}{runtime.os.pathsep}/image/packages"
     assert runtime._import_path()[0] == str(install_dir)
@@ -779,10 +779,28 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
 
 
+def test_server_find_links_omits_rebuilt_wheel_only_from_locked_installs(tmp_path, monkeypatch):
+    pool = tmp_path / "server-wheels"
+    pool.mkdir()
+    built = "antlr4_python3_runtime-4.9.3-py3-none-any.whl"
+    (pool / runtime.SERVER_LOCKS_MARKER).write_text(f"exclude-wheel {built}\n")
+    (pool / "antlr4-python3-runtime-4.9.3.tar.gz").touch()
+    _stage_wheelhouse(tmp_path, monkeypatch)
+    (tmp_path / "wheels" / built).touch()
+    package = runtime._load_runtime_environment_package(str(tmp_path), required=True)
+    assert isinstance(package, WheelsV1Package)
+
+    view, source_pool = runtime._server_find_links(package)
+
+    assert source_pool == pool
+    assert not (view / built).exists()
+    assert (view / "a_dep-1.0-py3-none-any.whl").samefile(tmp_path / "wheels/a_dep-1.0-py3-none-any.whl")
+    assert (tmp_path / "wheels" / built) in package.wheel_files
+
+
 @pytest.mark.parametrize(("pool", "index_url"), [(False, None), (True, "https://mirror.example/simple")])
-def test_the_default_index_is_only_set_for_a_pool_without_an_operator_index(
-    tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url
-):
+def test_online_wheels_keep_the_operator_index(tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url):
+    monkeypatch.setenv(runtime.UV_OFFLINE_ENV_KEY, "0")
     for key in runtime.UV_INDEX_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
     if index_url:
@@ -1171,6 +1189,8 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda: {"head_server": {"port": 5000}})
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1187,7 +1207,7 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
         },
     )
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     monkeypatch.setattr(runtime, "_install_wheels_v1_dependencies", lambda loaded_package, work_path: None)
     monkeypatch.setenv("NHX_ENVIRONMENT_PATH", str(tmp_path))
@@ -1209,12 +1229,20 @@ def test_bootstrap_composes_a_wheels_package_like_native_v1(tmp_path, monkeypatc
     assert runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY] == f"{tmp_path.resolve()}:/operator/root"
 
 
-def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
+@pytest.mark.parametrize("bound_port", [5000, 16658])
+def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch, bound_port, tmp_path):
     # Record bootstrap milestones so the assertion verifies ordering rather than only invocation.
     events = []
+    overrides = tmp_path / "overrides.txt"
+    overrides.write_text("datasets==5.0.1\nfsspec==2026.6.0\n")
+    monkeypatch.setenv("NHX_GYM_HOST_OVERRIDES", str(overrides))
+    resolved: dict[str, Any] = {"head_server_constraints": ["ray==2.59.2"]}
 
     class FakeRunHelper:
         def start(self, config):
+            assert config["initial_global_config_dict"]["head_server"]["port"] == 5000
+            assert resolved["head_server_constraints"] == ["ray==2.59.2", "datasets==5.0.1", "fsspec==2026.6.0"]
+            resolved["head_server"] = {"port": bound_port}
             events.append("gym-started")
 
     class FakeBaseServerConfig:
@@ -1234,6 +1262,10 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
     }
     setattr(fake_modules["nemo_gym.cli.env"], "RunHelper", FakeRunHelper)
     setattr(fake_modules["nemo_gym.global_config"], "GlobalConfigDictParserConfig", lambda **kwargs: kwargs)
+    fake_modules["nemo_gym.config.global_config"] = fake_modules["nemo_gym.global_config"]
+    setattr(fake_modules["nemo_gym.global_config"], "HEAD_SERVER_CONSTRAINTS_KEY_NAME", "head_server_constraints")
+    setattr(fake_modules["nemo_gym.global_config"], "get_global_config_dict", lambda config=None: resolved)
+    setattr(fake_modules["nemo_gym.server_utils"], "HEAD_SERVER_KEY_NAME", "head_server")
     setattr(fake_modules["nemo_gym.server_utils"], "BaseServerConfig", FakeBaseServerConfig)
     setattr(fake_modules["omegaconf"], "DictConfig", lambda value: value)
     for name, module in fake_modules.items():
@@ -1241,7 +1273,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
 
     monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
     monkeypatch.setattr(runtime, "_apply_uv_dirs", lambda config: None)
-    monkeypatch.setattr(runtime, "_allocate_head_server_port", lambda config: 5000)
+    monkeypatch.setattr(runtime, "_free_port_in_range", lambda low, high: 5000)
     monkeypatch.setattr(runtime, "_create_rollout_helper", lambda: "rollout-helper")
     package = MagicMock(root="/job/environment")
     monkeypatch.setattr(
@@ -1304,7 +1336,7 @@ def test_bootstrap_installs_wheels_before_starting_gym(monkeypatch):
         "gym-started",
     ]
     assert head_server_config.host == "127.0.0.1"
-    assert head_server_config.port == 5000
+    assert head_server_config.port == bound_port
     assert rollout_helper == "rollout-helper"
 
 
@@ -2338,6 +2370,16 @@ def test_a_bootstrap_failure_starts_the_server_instead_of_exiting(monkeypatch):
     assert "rejected the configured credential" in runtime._BOOTSTRAP_ERROR["error"]["message"]
 
 
+class _NoServer:
+    """Stands in for the HTTP server so main() returns instead of serving."""
+
+    def __init__(self, *args: object) -> None:
+        pass
+
+    def serve_forever(self) -> None:
+        return None
+
+
 def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
     """Whatever the host starts -- the container engine, then the Gym servers -- inherits its environment.
 
@@ -2355,13 +2397,6 @@ def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
         seen_by_setup.append(os.environ.get("EXECD_ACCESS_TOKEN"))
         raise RuntimeError("stop after setup")
 
-    class _NoServer:
-        def __init__(self, *args: object) -> None:
-            pass
-
-        def serve_forever(self) -> None:
-            return None
-
     monkeypatch.setattr(runtime, "prepare_container_engine", _record_setup)
     monkeypatch.setattr(runtime, "_Server", _NoServer)
 
@@ -2371,8 +2406,11 @@ def test_the_execd_token_is_gone_before_the_host_starts_anything(monkeypatch):
     assert "EXECD_ACCESS_TOKEN" not in os.environ
 
 
-def _run_main_recording(monkeypatch, *, setup) -> list[tuple[str, str | None]]:
-    """Run main() with the setup and Gym bootstrap replaced by recorders; no server is started."""
+def _run_main_recording(monkeypatch, *, setup, bootstrap=None) -> list[tuple[str, str | None]]:
+    """Run main() with the setup and Gym bootstrap replaced by recorders; no server is started.
+
+    ``bootstrap``, when given, runs after it is recorded; otherwise the bootstrap stops before Gym.
+    """
     seen: list[tuple[str, str | None]] = []
 
     def _setup() -> bool:
@@ -2381,14 +2419,9 @@ def _run_main_recording(monkeypatch, *, setup) -> list[tuple[str, str | None]]:
 
     def _bootstrap():
         seen.append(("bootstrap", os.environ.get("PATH")))
+        if bootstrap is not None:
+            return bootstrap()
         raise RuntimeError("stop before Gym")
-
-    class _NoServer:
-        def __init__(self, *args: object) -> None:
-            pass
-
-        def serve_forever(self) -> None:
-            return None
 
     monkeypatch.setattr(runtime, "_READY", False)
     monkeypatch.setattr(runtime, "_BOOTSTRAP_ERROR", None)
@@ -2689,6 +2722,7 @@ def _fake_container_venv(tmp_path, monkeypatch):
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text("", encoding="utf-8")
     (venv / "bin" / "activate").write_text("", encoding="utf-8")
+    (venv / ".nemo-gym-setup-complete").touch()
     monkeypatch.setenv("VIRTUAL_ENV", str(venv))
     # The caller's opt-in; Evaluator sets it, GRPO does not.
     monkeypatch.setenv(runtime.REUSE_IMAGE_GYM_INSTALL_ENV_KEY, "true")
@@ -2714,8 +2748,7 @@ def test_without_the_callers_opt_in_wheels_v1_servers_build_their_own_venvs(tmp_
 def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path, monkeypatch):
     """The wheelhouse carries only the servers' extras; Gym itself comes from the image.
 
-    Gym skips a component's venv build when the venv path already holds bin/python and
-    bin/activate, so each package server's venv path is pointed at the container venv.
+    Each package server must see the image venv's interpreter, activation script and marker.
     """
     servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
     package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
@@ -2731,8 +2764,22 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.
         assert (venv_path / "bin" / "python").exists() and (venv_path / "bin" / "activate").exists()
+        assert (venv_path / ".nemo-gym-setup-complete").is_file()
     # The root was writable, so Gym keeps reading it from the same config key.
     assert config[runtime.UV_VENV_DIR_KEY] == str(venv_root)
+
+
+def test_wheels_v1_rejects_image_venv_without_setup_marker(tmp_path, monkeypatch):
+    package = _wheels_package_with_servers(tmp_path, monkeypatch)
+    container_venv = _fake_container_venv(tmp_path, monkeypatch)
+    (container_venv / ".nemo-gym-setup-complete").unlink()
+    venv_root = tmp_path / "gym_venvs"
+    config = {runtime.SKIP_VENV_IF_PRESENT_KEY: True, runtime.UV_VENV_DIR_KEY: str(venv_root)}
+
+    with pytest.raises(RuntimeError, match=r"\.nemo-gym-setup-complete.*Rebuild"):
+        runtime._link_wheels_v1_component_venvs(package, config, str(tmp_path / "work"))
+
+    assert not (venv_root / "resources_servers/custom" / runtime.COMPONENT_VENV_DIRNAME).is_symlink()
 
 
 def test_an_existing_component_venv_is_kept(tmp_path, monkeypatch):
@@ -2973,7 +3020,8 @@ class _FailureRoutingHelper:
         return [_one(row) for row in examples]
 
 
-def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_others():
+def test_a_routing_host_returns_a_failed_rollout_as_a_failure_row_beside_the_others(monkeypatch):
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
     helper = _FailureRoutingHelper()
 
     results = asyncio.run(
@@ -3021,6 +3069,7 @@ def test_the_rollout_endpoint_routes_failures_only_on_a_host_started_with_it(
         monkeypatch.delenv(runtime.ROUTE_FAILURES_TO_SIDECAR_ENV_KEY, raising=False)
     else:
         monkeypatch.setenv(runtime.ROUTE_FAILURES_TO_SIDECAR_ENV_KEY, value)
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
     helper = _FailureRoutingHelper()
     runtime._ROLLOUT_HELPER = helper
 
@@ -3030,3 +3079,281 @@ def test_the_rollout_endpoint_routes_failures_only_on_a_host_started_with_it(
     assert helper.options == expected
     # The row reaches the job as the host got it; whether Gym raises instead is the option's business.
     assert len(body["results"]) == 2
+
+
+def test_health_reports_installed_gym_revision(ready_server, monkeypatch):
+    import urllib.request
+
+    monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", "a" * 40)
+    with urllib.request.urlopen(f"{ready_server}/health", timeout=5) as response:
+        assert json.load(response)["gym_revision"] == "a" * 40
+
+
+class _RawReplies:
+    def __init__(self, replies):
+        self.replies = replies
+
+    def run_examples(self, examples, **kwargs):
+        async def pair(row, reply):
+            return row, reply
+
+        return [pair(row, reply) for row, reply in zip(examples, self.replies, strict=True)]
+
+
+async def test_only_a_successful_http_reply_with_a_decode_error_becomes_a_protocol_failure(monkeypatch):
+    monkeypatch.setattr(runtime, "_sidecar_class", lambda row, reply: reply["_ng_failure_class"])
+    failure = {
+        "_ng_failure_class": "agent_run_error",
+        "_ng_failure_type": "JSONDecodeError",
+        "_ng_failure_message": "unexpected end of data",
+        "_ng_failure_http_status": 200,
+        "_ng_failure_counts_as_zero": True,
+    }
+    replies = [failure, {**failure, "_ng_failure_http_status": 500}, {**failure, "_ng_failure_type": "ValueError"}]
+    rows = _rollout_examples(len(replies))
+    invalid, server_error, agent_error = await runtime._collect_rollout_results(
+        rows, None, _RawReplies(replies), route_failures_to_sidecar=True
+    )
+    assert invalid["_ng_failure_class"] == "environment_protocol_violation"
+    assert invalid["_ng_failure_terminal"] is True and "_ng_failure_counts_as_zero" not in invalid
+    assert invalid["_ng_failure_message"] == failure["_ng_failure_message"]
+    for result, reply in zip((server_error, agent_error), replies[1:], strict=True):
+        assert reply.items() <= result.items()
+    (plain,) = await runtime._collect_rollout_results(rows[:1], None, _RawReplies([failure]))
+    assert failure.items() <= plain.items()
+
+
+@pytest.mark.parametrize("task_id", [{}, {"taskset": ""}, {"taskset": None}])
+async def test_flat_protocol_errors_keep_valid_siblings_and_never_count_as_zero(task_id, tmp_path):
+    bad = {"response": "Paris", "reward": 0.8, "_ng_failure_counts_as_zero": True}
+    good = {"response": {}, "reward": 0, "_ng_omitted": True, "_ng_dispatch_drained": True}
+    for replies in ([None, [], bad], [None, [], bad, good]):
+        rows = [dict(row, task_id=task_id, task_input={}) for row in _rollout_examples(len(replies))]
+        results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), str(tmp_path), 1024, True)
+        assert len(results) == len(rows)
+        for i, failure in enumerate(results[:3]):
+            assert failure == {
+                **_rollout_examples(3)[i],
+                "_ng_attempt_index": 0,
+                "_ng_failure_class": "environment_protocol_violation",
+                "_ng_failure_type": "InvalidRolloutResult",
+                "_ng_failure_terminal": True,
+                "_ng_failure_message": (
+                    "Agent /run must return a JSON object."
+                    if i < 2
+                    else "Completed results require a response object and a finite reward, unless execute_only is true."
+                ),
+            }
+        if len(results) == 4:
+            assert results[3] == {**_rollout_examples(4)[3], "_ng_attempt_index": 0, "response": {}, "reward": 0}
+
+
+async def test_capture_lookup_uses_dispatched_attempt_and_strips_producer_calls(tmp_path):
+    rows = _rollout_examples(3)
+    rows[1]["_ng_attempt_index"] = 2
+    replies: list[dict[str, Any]] = [
+        {
+            "response": {"output": str(i)},
+            "reward": i,
+            "_ng_task_index": 1 - i,
+            "_ng_rollout_index": 8,
+            "_ng_attempt_index": 9,
+            "_nhx_model_calls": [{"fake": True}],
+        }
+        for i in range(2)
+    ]
+    replies.append(
+        {
+            "_ng_no_persist": True,
+            "response": {"output": "ignored"},
+            "reward": 0.8,
+            "_ng_failure_counts_as_zero": True,
+            "error": "x" * 2100,
+        }
+    )
+    for i, name in enumerate(["0-0", "1-0-a2", "2-0"]):
+        (tmp_path / f"{name}.capture.jsonl").write_text(json.dumps({"id": i}))
+    for budget in (0, 1024):
+        results = await runtime._collect_rollout_results(rows, None, _RawReplies(replies), str(tmp_path), budget, True)
+        for i, result in enumerate(results[:2]):
+            assert result == {
+                **rows[i],
+                "_ng_attempt_index": 2 * i,
+                "response": {"output": str(i)},
+                "reward": i,
+                **({"_nhx_model_calls": [{"id": i}]} if budget else {}),
+            }
+        assert results[2] == {
+            **rows[2],
+            "_ng_attempt_index": 0,
+            "_ng_omitted": True,
+            "_ng_failure_class": "skipped",
+            "_ng_failure_terminal": True,
+            "_ng_failure_message": "x" * 2000,
+        }
+    assert replies[0]["_nhx_model_calls"] == [{"fake": True}]
+
+
+async def test_native_and_non_eval_results_retain_their_own_identity(monkeypatch, tmp_path):
+    row = {**_rollout_examples(1)[0], "task_id": {"taskset": "native", "task_id": "one"}, "task_input": {}}
+    reply = {
+        "episode_id": {"rollout_id": "0-0"},
+        "task_id": row["task_id"],
+        "result": {"native": 1},
+        "_ng_no_persist": True,
+        "_ng_task_index": 3,
+        "_ng_rollout_index": 2,
+        "_ng_attempt_index": 1,
+    }
+    monkeypatch.setattr(runtime, "_native_task", lambda example: example == row)
+    for route in (True, False):
+        results = await runtime._collect_rollout_results(
+            [row, row], None, _RawReplies([{**reply, "_nhx_model_calls": [{}]}, None]), str(tmp_path), 0, route
+        )
+        assert results == [reply, None]
+
+
+def _gym_install(root: Path, init_source: str = "VERSION = 'pinned'\n", env_source: str = "WHO = 'pinned'\n") -> Path:
+    """A minimal Gym library under ``root``; returns the directory to put on the import path."""
+    library = root / "nemo_gym"
+    (library / "cli").mkdir(parents=True)
+    (library / "__init__.py").write_text(init_source)
+    (library / "cli" / "env.py").write_text(env_source)
+    return root
+
+
+def _bootstrap_until_gym_import(monkeypatch: pytest.MonkeyPatch, import_path: list[str]) -> None:
+    """Replace every bootstrap step before the first Gym import; the import path is ``import_path``."""
+    for name in (
+        "_apply_uv_dirs",
+        "_apply_model_call_capture",
+        "_apply_huggingface_offline_policy",
+        "_install_huggingface_cache_fallback",
+        "_load_runtime_environment_package",
+        "_ensure_writable_uv_dirs",
+        "_install_wheels_v1_dependencies",
+        "_link_wheels_v1_component_venvs",
+        "_preflight_policy_credential",
+    ):
+        monkeypatch.setattr(runtime, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "_load_global_config_dict", lambda: {})
+    monkeypatch.setattr(runtime, "_import_path", lambda: import_path)
+
+
+# Runs in a fresh `python -I`: the import path is the interpreter's own, and a shadow Gym never enters this process.
+_IMPORT_PROBE = """
+import json, sys
+startup, job = sys.argv[1], sys.argv[2]
+from sandboxed_gym.runtime import gym_host_runtime as runtime
+startup_dir = runtime._gym_package_dir([startup])
+sys.path[0:0] = [job, startup]
+try:
+    runtime._require_gym_import_matches_startup(startup_dir, pinned_revision="a" * 40, import_path=sys.path)
+    rejected = False
+except RuntimeError:
+    rejected = True
+import nemo_gym
+who = getattr(nemo_gym, "WHO", None)
+if who is None:
+    import nemo_gym.cli.env
+    who = nemo_gym.cli.env.WHO
+print(json.dumps({"rejected": rejected, "imported": who}))
+"""
+
+
+def _symlinked_init(job: Path, pinned: Path) -> None:
+    _gym_install(job, env_source="WHO = 'job'\n")
+    (job / "nemo_gym" / "__init__.py").unlink()
+    (job / "nemo_gym" / "__init__.py").symlink_to(pinned / "nemo_gym" / "__init__.py")
+
+
+def _symlinked_package(job: Path, pinned: Path) -> None:
+    job.mkdir()
+    (job / "nemo_gym").symlink_to(pinned / "nemo_gym", target_is_directory=True)
+
+
+def _standalone_module(job: Path, pinned: Path) -> None:
+    job.mkdir()
+    (job / "nemo_gym.py").write_text("WHO = 'job'\n")
+
+
+@pytest.mark.parametrize(
+    ("layout", "rejected", "imported"),
+    [
+        pytest.param(_symlinked_init, True, "job", id="symlinked-init-other-submodules"),
+        pytest.param(_symlinked_package, False, "pinned", id="symlinked-package"),
+        pytest.param(_standalone_module, True, "job", id="standalone-module"),
+    ],
+)
+def test_gym_check_follows_what_python_imports(tmp_path, layout, rejected, imported):
+    """Rejected exactly when the interpreter would import a Gym other than the startup installation."""
+    pinned = _gym_install(tmp_path / "venv")
+    job = tmp_path / "job"
+    layout(job, pinned)
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _IMPORT_PROBE, str(pinned), str(job)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert json.loads(result.stdout) == {"rejected": rejected, "imported": imported}
+
+
+def test_a_namespace_gym_is_not_an_installation(tmp_path):
+    pinned = _gym_install(tmp_path / "venv")
+    (tmp_path / "job" / "nemo_gym" / "cli").mkdir(parents=True)
+
+    assert runtime._gym_package_dir([str(tmp_path / "job")]) is None
+    with pytest.raises(RuntimeError, match="resolves to no package directory"):
+        runtime._require_gym_import_matches_startup(
+            runtime._gym_package_dir([str(pinned)]), pinned_revision=None, import_path=[str(tmp_path / "job")]
+        )
+
+
+@pytest.mark.parametrize(("init_source", "accepted"), [("VERSION = 'pinned'\n", True), ("VERSION = 'other'\n", False)])
+def test_a_gym_copy_is_accepted_only_when_byte_identical(tmp_path, init_source, accepted):
+    # The OpenSandbox image has no /tmp/gym-src checkout to compare a wheel with; the startup install stands in.
+    pinned = _gym_install(tmp_path / "venv")
+    vendored = _gym_install(tmp_path / "wheels", init_source)
+    check = runtime._require_gym_import_matches_startup
+    startup_dir = runtime._gym_package_dir([str(pinned)])
+    if accepted:
+        check(startup_dir, pinned_revision="a" * 40, import_path=[str(vendored), str(pinned)])
+    else:
+        with pytest.raises(RuntimeError, match="Gym version incompatible"):
+            check(startup_dir, pinned_revision="a" * 40, import_path=[str(vendored), str(pinned)])
+
+
+@pytest.mark.parametrize(("pinned_revision", "rejected"), [("a" * 40, True), (None, False)])
+def test_a_missing_startup_gym_fails_only_when_a_revision_is_pinned(tmp_path, pinned_revision, rejected):
+    supplied_by_job = _gym_install(tmp_path / "job")
+    check = runtime._require_gym_import_matches_startup
+    if rejected:
+        with pytest.raises(RuntimeError, match="could not locate its nemo_gym installation"):
+            check(None, pinned_revision=pinned_revision, import_path=[str(supplied_by_job)])
+    else:
+        check(None, pinned_revision=pinned_revision, import_path=[str(supplied_by_job)])
+
+
+@pytest.mark.usefixtures("isolated_gym_host_process_state")
+@pytest.mark.parametrize("installed_at_startup", [True, False])
+def test_bootstrap_fails_when_the_jobs_pythonpath_supplies_gym(monkeypatch, tmp_path, installed_at_startup):
+    """A job's PYTHONPATH can neither shadow the pinned Gym nor supply one missing at startup."""
+    shadow = _gym_install(tmp_path / "job", "VERSION = 'job'\n")
+    import_path = [str(_gym_install(tmp_path / "venv"))] if installed_at_startup else []
+    _bootstrap_until_gym_import(monkeypatch, import_path)
+    monkeypatch.setattr(runtime, "image_gym_revision", lambda: "a" * 40)
+    monkeypatch.setattr(runtime, "_STARTUP_GYM_DIR", None)
+    monkeypatch.setattr(runtime, "_IMAGE_GYM_REVISION", None)
+    monkeypatch.setenv(runtime.JOB_ENV_ENV_KEY, runtime.encode_job_env({"PYTHONPATH": str(shadow)}))
+
+    _run_main_recording(monkeypatch, setup=lambda: False, bootstrap=runtime.bootstrap_gym_host)
+
+    assert import_path[0] == str(shadow)
+    assert runtime._READY is False
+    assert runtime._BOOTSTRAP_ERROR is not None
+    error = runtime._BOOTSTRAP_ERROR["error"]
+    assert error["code"] == "bootstrap_failed"
+    assert "Gym version incompatible" in error["message"]

@@ -15,10 +15,10 @@ import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from nhx_evals_sdk.values.common import SecretRef
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +26,24 @@ logger = logging.getLogger(__name__)
 DEFAULT_REWARD_KEY = "reward"
 GymScoring = Literal["gym", "external"]
 SCORING_DESCRIPTION = (
-    "Who grades the run. `gym` scores the verifier's reward. `external` captures rollouts for grading outside "
-    "Helix: no reward is reported, a rollout that answered without failing counts as captured, and the run "
-    "fails only if none did."
+    "Both modes keep Gym's configured verification. 'gym' reports eligible scores. "
+    "'external' captures nonblank answers without a reported failure for outside grading "
+    "and suppresses Gym rewards, components and aggregates. "
+    "It does not set execute_only."
+)
+REWARD_KEY_DESCRIPTION = (
+    "Finite numeric field to read from a scored rollout. Flat replies require an object response and a "
+    "finite numeric reward even for a custom selector. Only execute_only=true permits an absent reward, "
+    "which suppresses all scores. Missing or invalid selected values are unscored."
+)
+BIND_DESCRIPTION = (
+    "Bind the selected resources server to the agent. Set the environment verifier separately. "
+    "Disable for agents that supply their own binding."
+)
+HYDRA_DESCRIPTION = (
+    "Gym overrides applied after agent binding. Use nested mappings for portability. Dots denote paths "
+    "on the CLI and are literal in sandbox keys. For direct Codex set model_server to null and supply "
+    "the model and endpoint explicitly. Credentials alone do not change routing."
 )
 #: Gym's CLI, expected on PATH. Not configurable: these runner configs become serialized job specs,
 #: and a path into somebody's venv is meaningless on the other side of that boundary. Note this name
@@ -134,12 +149,24 @@ def _flatten_overrides(overrides: Mapping[str, Any], _prefix: str = "") -> list[
     return arguments
 
 
+def _validate_aggregation(params: dict[str, Any]) -> dict[str, Any]:
+    # These options only change Gym's aggregate. Evals computes its own from the individual rows.
+    for key, disabled in (("count_failure_classes_as_zero", []), ("count_missing_rollouts_as_zero", False)):
+        if key in params and params[key] != disabled:
+            raise ValueError(
+                f"Gym's {key} is unsupported in Evals. Remove it from hydra_params. "
+                "Evals counts a failed rollout as zero only when Gym marks the failure itself."
+            )
+    return params
+
+
+GymHydraParams = Annotated[dict[str, Any], AfterValidator(_validate_aggregation)]
+
+
 def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     """The environment/agent/model selection passed to Gym.
 
-    Built once and handed verbatim to ``gym env validate``, ``gym env start`` and
-    ``gym eval run --no-serve``, so what is validated is exactly what runs — a pre-flight against
-    a different config would be worse than none.
+    Validation and startup use the same selection. Collection also gets the bound head port.
     """
     selection = [
         "--config",
@@ -150,15 +177,20 @@ def selection_args(config: GymRuntimeConfig, work_dir: Path) -> list[str]:
     if config.resources_server is not None:
         selection.extend(["--resources-server", config.resources_server])
     if config.resources_server is not None and config.bind_resources_server:
-        # Composable (Pattern-A) agents leave resources_server.name unbound ('???'); bind it to the
-        # env we're running. Assumes the agent config's top-level key equals the agent name (the
+        # Codex starts with a null reference, so bind both fields. A single '+' also works
+        # for simple_agent's existing type because Gym parses CLI overrides before merging YAML.
+        # Assumes the agent config's top-level key equals the agent name (the
         # simple_agent convention) *and* that the resources-server is registered under the
         # environment's own name — not universally true, so self-contained or differently-named
         # servers set bind_resources_server=False and bind themselves via hydra_params.
-        selection.append(
-            f"+{config.agent}.responses_api_agents.{config.agent}.resources_server.name={config.resources_server}"
-        )
+        ref = f"+{config.agent}.responses_api_agents.{config.agent}.resources_server"
+        selection.extend([f"{ref}.type=resources_servers", f"{ref}.name={config.resources_server}"])
     selection.extend(_flatten_overrides(config.hydra_params))
+    # Helix can kill Gym before Gym finishes cleaning up its own servers
+    # Cap Gym's default 1s wait at half our grace period so the supervisor
+    # can kill stalled servers before we stop it.
+    if config.shutdown_grace_s < 2 and "server_shutdown_timeout_seconds" not in config.hydra_params:
+        selection.append(f"++server_shutdown_timeout_seconds={config.shutdown_grace_s / 2}")
     # Gym is a Hydra app, so each invocation writes a timestamped run directory — by default
     # `outputs/<date>/<time>/` under the *current* directory. Since the subprocesses inherit this
     # process's cwd (so Gym can find env.yaml), the default would litter whatever directory the
@@ -213,18 +245,11 @@ class GymRuntimeConfig(BaseModel):
     )
     bind_resources_server: bool = Field(
         default=True,
-        description="Auto-bind the agent's `resources_server.name` to `resources_server` via a Hydra override "
-        "(the composable/Pattern-A agent case, e.g. simple_agent whose config leaves it '???'). Set False for "
-        "self-contained agents that already bind their own resources-server.",
+        description=BIND_DESCRIPTION,
     )
-    hydra_params: dict[str, Any] = Field(
+    hydra_params: GymHydraParams = Field(
         default_factory=dict,
-        description="Parameters merged into Gym's Hydra config, applied after the auto-derived "
-        "resources-server binding. Structured rather than pre-serialized Hydra strings so the config "
-        "travels as JSON — `{'a': {'b': 1}}` becomes `++a.b=1` at invocation. This is the escape "
-        "hatch for what Gym does not standardize: an environment whose resources-server is registered "
-        "under a different name, or which references a model server no shipped config defines. "
-        "Distinct from `env_vars`: these configure the Gym *environment*, not the OS environment.",
+        description=HYDRA_DESCRIPTION,
     )
     env_vars: dict[str, str] = Field(
         default_factory=dict,
@@ -260,10 +285,9 @@ class GymRuntimeConfig(BaseModel):
     shutdown_grace_s: float = Field(
         default=30.0,
         gt=0,
-        description="Grace period for a Gym subprocess *group* to exit on SIGTERM (letting Ray shut down cleanly) "
-        "before escalating to SIGKILL.",
+        description="Time for Gym to shut down its servers after SIGINT before escalating to SIGKILL.",
     )
-    reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+    reward_key: str = Field(default=DEFAULT_REWARD_KEY, description=REWARD_KEY_DESCRIPTION)
     scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("resources_server", mode="before")

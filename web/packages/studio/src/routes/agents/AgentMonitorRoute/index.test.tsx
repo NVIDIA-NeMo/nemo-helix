@@ -42,7 +42,22 @@ describe('AgentMonitorRoute', () => {
     const listbox = await openAgentFilter();
 
     expect(listbox).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+    expect(screen.getAllByText('Loading agents…')).not.toHaveLength(0);
+  });
+
+  it('keeps the loading row while telemetry agents are still loading', async () => {
+    server.use(
+      http.get(FILES_URL, async () => {
+        await delay('infinite');
+        return HttpResponse.json({});
+      })
+    );
+    renderMonitor();
+
+    const listbox = await openAgentFilter();
+
+    expect(await screen.findByRole('option', { name: 'react-agent' })).toBeInTheDocument();
+    expect(listbox).toHaveAttribute('aria-busy', 'true');
   });
 
   it('lists the agents once they load', async () => {

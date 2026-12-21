@@ -9,7 +9,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { getDataViewEmptyStateVariant } from '@nemo/common/src/components/EntityEmptyState/getDataViewEmptyStateVariant';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { Trash } from '@nemo/icons/icons';
 import { deleteExperiment } from '@nemo/sdk/generated/platform/experiments';
@@ -29,7 +29,9 @@ interface ExperimentsTableProps {
 /** The agent's evaluations rolled up by the experiment they belong to. Selecting one opens the
  *  experiment's own route, which already lists the evaluations under it. */
 export const ExperimentsTable: FC<ExperimentsTableProps> = ({ workspace, experiments }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: AgentExperimentRow) =>
+    row.name ? getExperimentDetailRoute(workspace, row.name) : undefined
+  );
   const queryClient = useQueryClient();
   const dataViewState = useStudioDataViewState();
   // StudioDataView renders exactly the rows it is given and never slices, so apply the page here.
@@ -103,9 +105,7 @@ export const ExperimentsTable: FC<ExperimentsTableProps> = ({ workspace, experim
       <StudioDataView<AgentExperimentRow>
         dataViewState={dataViewState}
         makeColumns={makeColumns}
-        onRowClick={(row, _index, event) =>
-          row.name && openRow(event, getExperimentDetailRoute(workspace, row.name))
-        }
+        {...rowLinks}
         renderBulkActions={({ selectedRows }) => (
           <Button
             kind="tertiary"

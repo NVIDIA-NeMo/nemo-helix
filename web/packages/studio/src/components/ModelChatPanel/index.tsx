@@ -12,11 +12,14 @@ import { Collapse, Trash } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import {
+  capMaxTokens,
   CHAT_INFERENCE_PARAM_FIELDS,
-  CHAT_INFERENCE_PARAM_METADATA,
+  chatMaxTokensLimit,
+  chatParamMetadataForModel,
   DEFAULT_CHAT_INFERENCE_PARAMS,
   mergeChatParams,
 } from '@studio/components/chat/params';
+import { useChatReasoning } from '@studio/components/chat/useChatReasoning';
 import { ModelChat } from '@studio/components/ModelChat';
 import { useModelChatAvailability } from '@studio/hooks/useModelChatAvailability';
 import {
@@ -66,6 +69,8 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
     });
   });
 
+  const modelKey = `${panel.modelURN ?? 'none'}:${panel.adapter ?? ''}`;
+
   const handleModelChange = useCallback(
     (selection: ModelSelection) => {
       onModelChange(panel.id, selection.model, selection.adapter ?? null);
@@ -80,6 +85,17 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
   const modelWorkspace = parts?.workspace || fallbackWorkspace;
 
   const modelEntity = useModelEntity(panel.modelURN);
+  const maxTokensLimit = chatMaxTokensLimit(modelEntity?.metadata);
+  const paramMetadata = useMemo(() => chatParamMetadataForModel(maxTokensLimit), [maxTokensLimit]);
+  const cappedParams = useMemo(
+    () => capMaxTokens(inferenceParams, maxTokensLimit),
+    [inferenceParams, maxTokensLimit]
+  );
+  const { selectProps: reasoningSelectProps, reasoning } = useChatReasoning({
+    modelUrns: panel.modelURN ? [panel.modelURN] : [],
+    resetKey: modelKey,
+    maxTokens: cappedParams.max_tokens ?? paramMetadata.max_tokens.default,
+  });
   const adapter = useMemo(
     () =>
       panel.adapter ? modelEntity?.adapters?.find((a) => a.name === panel.adapter) : undefined,
@@ -166,11 +182,12 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           // A locked panel pins the model, not its sampling settings.
           paramsDisabled={false}
           paramsFields={CHAT_INFERENCE_PARAM_FIELDS}
-          paramsFieldMetadata={CHAT_INFERENCE_PARAM_METADATA}
-          inferenceParams={inferenceParams}
+          paramsFieldMetadata={paramMetadata}
+          inferenceParams={cappedParams}
           onInferenceParamsChange={(next) =>
             setInferenceParams((prev) => mergeChatParams(prev, next))
           }
+          paramsReasoning={reasoningSelectProps}
         />
       </Flex>
 
@@ -178,7 +195,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
       <Stack className="min-h-0 flex-1 px-3 pb-1">
         <ModelChat
           // Remount (clears messages + metrics) when the selected model changes.
-          key={`${panel.modelURN ?? 'none'}:${panel.adapter ?? ''}`}
+          key={modelKey}
           model={chatModelName ?? ''}
           workspace={modelWorkspace}
           disabled={!modelName || isLoadingChat || adapterUnresolved || undefined}
@@ -197,7 +214,8 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
                   }
                 : undefined
           }
-          promptData={{ ...panel.promptData, inference_params: inferenceParams }}
+          promptData={{ ...panel.promptData, inference_params: cappedParams }}
+          reasoning={reasoning}
           composerMode={composerMode}
           slotComposerEnd={slotComposerEnd}
           composerSeed={composerSeed}

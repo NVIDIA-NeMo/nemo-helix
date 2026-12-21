@@ -438,7 +438,12 @@ def _validate_agent_config_for_register(body: RegisterAgentRequest) -> dict[str,
     try:
         return validate_agent_config(body.config_format, body.config)
     except AgentConfigFormatError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        if "config_format" not in body.model_fields_set and "config_format" not in body.config:
+            detail += (
+                " Registration defaults to Fabric. For a legacy NAT workflow, set config_format to nat-workflow-v1."
+            )
+        raise HTTPException(status_code=400, detail=detail) from exc
 
 
 def _validate_run_declarations(body: RegisterAgentRequest, config: dict[str, Any]) -> None:

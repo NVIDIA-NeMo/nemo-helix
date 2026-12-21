@@ -14,7 +14,7 @@ from nemo_evals.jobs.agent_spec import (
     GymPlacement,
     HarborBuiltinAgentSource,
 )
-from nemo_evals.sdk.resources import Evaluator
+from nemo_evals.sdk import AgentEvalInputSpec, Evaluator
 from nemo_helix_plugin.evals.client import EvaluatorClient
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymAgentTaskRunner, GymRuntimeConfig
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborRuntimeConfig
@@ -190,16 +190,14 @@ def test_supplying_both_shapes_is_refused_rather_than_silently_preferring_one() 
     assert "not both" in str(excinfo.value)
 
 
-def test_supplying_neither_shape_says_what_was_expected() -> None:
-    # The failure mode of an overloaded entry point is a confusing error deep inside spec
-    # construction. This one names both shapes at the boundary.
+def test_empty_submit_lists_the_supported_inputs() -> None:
     evaluator, _ = _evaluator()
 
     with pytest.raises(TypeError) as excinfo:
         evaluator.submit()  # ty: ignore[no-matching-overload]
 
     message = str(excinfo.value)
-    assert "tasks" in message and "metric" in message
+    assert all(name in message for name in ("spec", "tasks", "target", "trials", "metric", "dataset"))
 
 
 def test_a_taskset_submitted_with_a_non_runner_target_is_refused_by_type() -> None:
@@ -216,27 +214,14 @@ def test_a_taskset_submitted_with_a_non_runner_target_is_refused_by_type() -> No
     assert "GymAgentTaskRunner" in message, "and point at a concrete runner to use"
 
 
-def test_the_agent_job_resource_does_not_offer_row_evaluation_readers() -> None:
-    """The reason this resource is separate rather than shared.
-
-    A row evaluation publishes ``aggregate-scores``, ``row-scores`` and ``artifacts`` results; an
-    agent evaluation publishes ``agent-eval-results`` and ``summary``. Inheriting the row job's
-    readers would put methods here whose type says "results" and whose behaviour is a 404 against
-    routes this job never writes. Status and polling are shared because the platform serves those
-    per job, regardless of what produced it.
-    """
-    from nemo_evals.sdk.job_resources import AgentEvaluatorJobResource, EvaluatorJobResource
-
-    agent_surface = {name for name in vars(AgentEvaluatorJobResource) if not name.startswith("_")}
-
-    assert {"get_job_status", "check_if_complete", "wait_until_done", "name", "job"} <= agent_surface
-    # Absent on purpose — see the class docstring. If either is added, it must target this job's own
-    # artifacts rather than the row job's.
-    assert "get_result" not in agent_surface
-    assert "download_artifacts" not in agent_surface
-    # And it is not related to the row resource by inheritance in either direction.
-    assert not issubclass(AgentEvaluatorJobResource, EvaluatorJobResource)
-    assert not issubclass(EvaluatorJobResource, AgentEvaluatorJobResource)
+def test_agent_spec_cannot_be_combined_with_other_submit_arguments() -> None:
+    evaluator, executor = _evaluator()
+    spec = AgentEvalInputSpec(tasks=TasksetRef("suite"), trials=[])
+    with pytest.raises(TypeError, match="dataset"):
+        evaluator.submit(spec=spec, dataset=[])  # ty: ignore[no-matching-overload]
+    with pytest.raises(TypeError, match="AgentEvalInputSpec"):
+        evaluator.submit(spec=spec.model_dump())
+    executor.create_agent_eval.assert_not_called()
 
 
 def test_a_placement_for_a_runner_it_does_not_fit_is_refused() -> None:

@@ -1631,11 +1631,21 @@ class TestValidateAgentConfig:
 
 
 class TestDetectAgentConfigFormat:
-    def test_missing_config_format_defaults_to_nat(self, agent_config: Path) -> None:
+    def test_missing_config_format_defaults_to_fabric(self, tmp_path: Path) -> None:
+        from nemo_agents_plugin.container.builder import detect_agent_config_format
+        from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
+
+        config = tmp_path / "agent.yaml"
+        config.write_text("name: fabric-agent\n")
+        assert detect_agent_config_format(config) == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+
+    def test_tagged_nat_config(self, tmp_path: Path) -> None:
         from nemo_agents_plugin.container.builder import detect_agent_config_format
         from nemo_agents_plugin.entities import NAT_WORKFLOW_CONFIG_FORMAT
 
-        assert detect_agent_config_format(agent_config) == NAT_WORKFLOW_CONFIG_FORMAT
+        config = tmp_path / "workflow.yaml"
+        config.write_text("config_format: nat-workflow-v1\nworkflow: {}\n")
+        assert detect_agent_config_format(config) == NAT_WORKFLOW_CONFIG_FORMAT
 
     def test_detects_platform_agent_config(self, tmp_path: Path) -> None:
         from nemo_agents_plugin.container.builder import detect_agent_config_format
@@ -1649,7 +1659,7 @@ class TestDetectAgentConfigFormat:
     @pytest.mark.parametrize(
         ("content", "error"),
         [
-            ("config_format: future-format-v99\n", "Unsupported agent config format"),
+            ("config_format: future-format-v99\n", "unsupported config_format"),
             ("config_format: [unterminated\n", "YAML parse error"),
         ],
     )
@@ -2192,6 +2202,8 @@ class TestPackageCommand:
                     "package",
                     "--agent",
                     str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
                     "--nat-version",
                     "1.5.0",
                     "--output",
@@ -2207,11 +2219,16 @@ class TestPackageCommand:
         mock_build.assert_not_called()
         mock_push.assert_not_called()
 
+    @pytest.mark.parametrize("tagged", [False, True])
     def test_fabric_no_build_renders_fabric_dockerfile_and_ignore(
-        self, package_cli, fabric_agent_config: Path, tmp_path: Path
+        self, package_cli, fabric_agent_config: Path, tmp_path: Path, tagged: bool
     ) -> None:
         """Fabric ``--no-build`` renders without invoking either image builder."""
         app, runner = package_cli
+        if not tagged:
+            fabric_agent_config.write_text(
+                fabric_agent_config.read_text().removeprefix("config_format: nemo-agents-spec-v1\n")
+            )
         output = tmp_path / "Dockerfile.fabric"
 
         with (
@@ -2234,6 +2251,8 @@ class TestPackageCommand:
         assert result.exit_code == 0, result.stdout
         rendered = output.read_text()
         assert "nemo_agents_plugin.fabric.server" in rendered
+        assert 'com.nemo.agent.framework="nemo_helix_agent"' in rendered
+        assert 'org.opencontainers.image.title="fabric-agent"' in rendered
         assert "ENV AGENT_CONFIG_PATH=/workspace/agent.yaml" in rendered
         assert "NAT_VERSION" not in rendered
         assert (tmp_path / ".dockerignore").exists()
@@ -2335,6 +2354,8 @@ class TestPackageCommand:
                 "package",
                 "--agent",
                 str(config),
+                "--config-format",
+                "nat-workflow-v1",
                 "--pyproject",
                 str(pyproject),
                 "--nat-version",
@@ -2360,6 +2381,8 @@ class TestPackageCommand:
                 "package",
                 "--agent",
                 str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
                 "--nat-version",
                 "1.4.0",
                 "--no-build",
@@ -2387,7 +2410,7 @@ class TestPackageCommand:
         # Branch 1: no --nat-version flag, no env var → warning with the default version.
         unpinned = runner.invoke(
             app,
-            ["package", "--agent", str(agent_config), "--no-build"],
+            ["package", "--agent", str(agent_config), "--config-format", "nat-workflow-v1", "--no-build"],
         )
         assert unpinned.exit_code == 0, unpinned.stdout
         warn_stream = unpinned.stderr or unpinned.stdout
@@ -2398,7 +2421,16 @@ class TestPackageCommand:
         # Branch 2: explicit --nat-version → no warning on the version at all.
         pinned = runner.invoke(
             app,
-            ["package", "--agent", str(agent_config), "--nat-version", "1.4.0", "--no-build"],
+            [
+                "package",
+                "--agent",
+                str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
+                "--nat-version",
+                "1.4.0",
+                "--no-build",
+            ],
         )
         assert pinned.exit_code == 0, pinned.stdout
         combined = (pinned.stderr or "") + pinned.stdout
@@ -2419,6 +2451,8 @@ class TestPackageCommand:
                     "package",
                     "--agent",
                     str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
                     "--nat-version",
                     "1.5.0",
                     "--tag",
@@ -2449,7 +2483,15 @@ class TestPackageCommand:
             mock_build.return_value = "my-agent:dev"
             result = runner.invoke(
                 app,
-                ["package", "--agent", str(agent_config), "--nat-version", "1.8.0"],
+                [
+                    "package",
+                    "--agent",
+                    str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
+                    "--nat-version",
+                    "1.8.0",
+                ],
             )
 
         assert result.exit_code == 0, result.stdout
@@ -2480,6 +2522,8 @@ class TestPackageCommand:
                     "package",
                     "--agent",
                     str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
                     "--nat-version",
                     "1.8.0",
                     "--base-image-url",
@@ -2613,6 +2657,8 @@ class TestPackageCommand:
                 "package",
                 "--agent",
                 str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
                 "--output",
                 str(output),
                 "--no-build",
@@ -2641,6 +2687,8 @@ class TestPackageCommand:
                     "package",
                     "--agent",
                     str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
                     "--nat-version",
                     "1.5.0",
                     "--tag",
@@ -2830,7 +2878,18 @@ class TestPackageCommand:
 
         with patch("nemo_agents_plugin.container.builder.build_nat_agent_image") as mock_build:
             result = runner.invoke(
-                app, ["package", "--agent", str(agent_config), "--nat-version", "1.5.0", "--nemo-version", "0.10.0"]
+                app,
+                [
+                    "package",
+                    "--agent",
+                    str(agent_config),
+                    "--config-format",
+                    "nat-workflow-v1",
+                    "--nat-version",
+                    "1.5.0",
+                    "--nemo-version",
+                    "0.10.0",
+                ],
             )
 
         assert result.exit_code == 1
@@ -3039,7 +3098,16 @@ class TestPackagingSafetyRegressions:
         # Default output → refuse, preserve.
         default_result = runner.invoke(
             app,
-            ["package", "--agent", str(agent_config), "--nat-version", "1.4.0", "--no-build"],
+            [
+                "package",
+                "--agent",
+                str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
+                "--nat-version",
+                "1.4.0",
+                "--no-build",
+            ],
         )
         assert default_result.exit_code != 0
         assert "refusing to overwrite" in (default_result.stderr or default_result.stdout)
@@ -3052,6 +3120,8 @@ class TestPackagingSafetyRegressions:
                 "package",
                 "--agent",
                 str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
                 "--nat-version",
                 "1.4.0",
                 "--no-build",
@@ -3085,6 +3155,8 @@ class TestPackagingSafetyRegressions:
                 "package",
                 "--agent",
                 str(agent_config),
+                "--config-format",
+                "nat-workflow-v1",
                 "--nat-version",
                 "1.4.0",
                 "--no-build",

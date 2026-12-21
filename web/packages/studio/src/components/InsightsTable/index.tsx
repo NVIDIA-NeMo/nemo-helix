@@ -6,7 +6,7 @@ import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataV
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
-import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useCompassListInsights } from '@nemo/sdk/generated/compass/compass-insights';
 import type { InsightListItem } from '@nemo/sdk/generated/compass/schema';
@@ -107,7 +107,9 @@ interface InsightsTableProps {
 }
 
 export const InsightsTable: FC<InsightsTableProps> = ({ workspace, agent }) => {
-  const openRow = useRowNavigation();
+  const rowLinks = useRowLinks((row: InsightListItem) =>
+    getOptimizerInsightRoute(workspace, row.id)
+  );
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
@@ -131,9 +133,7 @@ export const InsightsTable: FC<InsightsTableProps> = ({ workspace, agent }) => {
     <StudioDataView
       dataViewState={dataViewState}
       makeColumns={agent ? makeColumnsWithoutAgent : makeColumns}
-      onRowClick={(row, _index, event) =>
-        openRow(event, getOptimizerInsightRoute(workspace, row.id))
-      }
+      {...rowLinks}
       attributes={{
         DataViewRoot: {
           data: data?.data ?? [],

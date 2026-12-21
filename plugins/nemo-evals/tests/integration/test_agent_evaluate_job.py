@@ -43,7 +43,7 @@ from nemo_evals.api.schemas import (
     TasksetInput,
     TasksetRef,
 )
-from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, AgentEvalJob
+from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalInputSpec,
     AgentEvalTaskInput,
@@ -54,7 +54,7 @@ from nemo_evals.jobs.agent_spec import (
 )
 from nemo_evals.jobs.evaluate import EvaluateInputSpec, EvaluateJob
 from nemo_evals.metric_refs import MetricRef
-from nemo_evals.sdk.resources import Evaluator
+from nemo_evals.sdk import AsyncEvaluator, Evaluator
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
 from nemo_evals.shared.metric_bundles.inline import InlineMetricBundlePackager
@@ -336,6 +336,20 @@ def _offline_trials_input_spec() -> dict:
     ).model_dump(mode="json")
 
 
+@pytest.mark.timeout(420)
+async def test_async_submit_inline_trials_and_download_results(subprocess_platform: str, tmp_path: Path) -> None:
+    spec = AgentEvalInputSpec.model_validate(_offline_trials_input_spec())
+    async with AsyncNemoClient(base_url=subprocess_platform, workspace=WORKSPACE) as async_client:
+        evaluator = AsyncEvaluator.from_client(async_client)
+        job = await evaluator.submit(spec=spec)
+        await job.wait_until_done(poll_interval_seconds=1, job_timeout_seconds=360)
+        summary = await job.get_result()
+        assert summary.task_count == summary.trial_count == summary.score_count == 1
+        bundle = await job.download_artifacts(tmp_path) / "agent-eval-results"
+        assert json.loads((bundle / "summary.json").read_text()) == summary.model_dump(mode="json")
+        assert _read_jsonl(bundle / "trials.jsonl")[0]["output"]["output_text"] == "DONE"
+
+
 def _offline_row_eval_spec() -> dict:
     """An offline row (``EvaluateJob``) spec built with a JSON-native (inline-bundled) built-in metric.
 
@@ -459,7 +473,9 @@ def _harbor_eval_input_spec() -> dict:
 @pytest.mark.parametrize(
     "target_kind,source", [("model", "taskset"), ("model", "refs"), ("agent", "refs"), ("offline", "refs")]
 )
-def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, target_kind: str, source: str) -> None:
+def test_submit_over_taskset_ref_resolves_and_scores(
+    subprocess_platform: str, target_kind: str, source: str, tmp_path: Path
+) -> None:
     # dim 2 (stored taskset ref) x dim 3 (submit): store a metric + two tasks + a taskset, then submit
     # an agent eval whose `tasks` is a TasksetRef (no inline tasks). Server-side to_spec must load the
     # taskset, expand BOTH member tasks, and resolve each task's stored MetricRef — all against the
@@ -504,50 +520,52 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
         taskset=TasksetInput(tasks=[TaskRef(f"{WORKSPACE}/{name}") for name in task_names]),
     )
 
-    # The point of the test: reference the stored taskset instead of inlining the tasks.
-    spec = AgentEvalInputSpec(
-        tasks=TasksetRef(f"{WORKSPACE}/{taskset_name}")
+    tasks = (
+        TasksetRef(f"{WORKSPACE}/{taskset_name}")
         if source == "taskset"
-        else [TaskRef(f"{WORKSPACE}/{name}") for name in task_names],
-        target=ModelTarget(
-            model=Model(
-                url=_igw_chat_url(subprocess_platform, model_name), name=model_name, format=ModelFormat.OPEN_AI
-            ),
-            prompt_template={"messages": [{"role": "user", "content": "{{item.instruction}}"}]},
-            params=RunConfigOnlineModel(),
-        ),
-    ).model_dump(mode="json")
-
-    if target_kind == "agent":
-        spec["target"] = AgentTarget(
-            agent=GenericAgent(
-                url=_igw_chat_url(subprocess_platform, model_name),
-                name=model_name,
-                format=AgentFormat.GENERIC,
-                body={"model": model_name, "messages": [{"role": "user", "content": "Reply DONE."}]},
-                response_path="$.choices[0].message.content",
-            ),
-            params=RunConfigOnline(),
-        ).model_dump(mode="json")
-    elif target_kind == "offline":
-        spec["target"] = None
-        spec["trials"] = [
-            AgentEvalTrial(
-                id=f"trial-{name}",
-                task_id=name,
-                status=AgentEvalTrialStatus.COMPLETED,
-                output=AgentOutput(output_text="DONE"),
-            ).model_dump(mode="json")
-            for name in task_names
-        ]
-
-    response = NemoJobScheduler().submit_remote(
-        AgentEvalJob, spec, base_url=subprocess_platform, workspace=WORKSPACE, profile="default"
+        else [TaskRef(f"{WORKSPACE}/{name}") for name in task_names]
     )
-    job_name = response.get("name") or response.get("id")
-    assert job_name, f"submit response carried no job name/id: {response}"
+    if target_kind == "offline":
+        spec = AgentEvalInputSpec(
+            tasks=tasks,
+            trials=[
+                AgentEvalTrial(
+                    id=f"trial-{name}",
+                    task_id=name,
+                    status=AgentEvalTrialStatus.COMPLETED,
+                    output=AgentOutput(output_text="DONE"),
+                )
+                for name in task_names
+            ],
+        )
+    elif target_kind == "agent":
+        spec = AgentEvalInputSpec(
+            tasks=tasks,
+            target=AgentTarget(
+                agent=GenericAgent(
+                    url=_igw_chat_url(subprocess_platform, model_name),
+                    name=model_name,
+                    format=AgentFormat.GENERIC,
+                    body={"model": model_name, "messages": [{"role": "user", "content": "Reply DONE."}]},
+                    response_path="$.choices[0].message.content",
+                ),
+                params=RunConfigOnline(),
+            ),
+        )
+    else:
+        spec = AgentEvalInputSpec(
+            tasks=tasks,
+            target=ModelTarget(
+                model=Model(url=_igw_chat_url(subprocess_platform, model_name), name=model_name),
+                prompt_template={"messages": [{"role": "user", "content": "{{item.instruction}}"}]},
+                params=RunConfigOnlineModel(),
+            ),
+        )
 
+    submitted = evaluator.submit(spec=spec)
+    job_name = submitted.name
     job = evaluator.get_agent_eval_job_resource(job_name)
+    assert job.job.id == submitted.job.id
     progress: list[HelixJobStatusResponse] = []
     job.wait_until_done(poll_interval_seconds=1, job_timeout_seconds=360, on_progress=progress.append)
     assert progress[-1].status == "completed"
@@ -563,27 +581,11 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
     assert persisted["spec"].get("tasks") is None and persisted["spec"]["task_count"] == len(task_names)
     assert not _fileset_exists(subprocess_platform, persisted["spec"]["frozen_tasks"]["ref"])
 
-    import io
-    import tarfile
-
-    from nemo_helix_plugin.jobs.client import JobsClient
-
-    payload = (
-        JobsClient(base_url=subprocess_platform, workspace=WORKSPACE)
-        .download_job_result(job=job_name, name=DEFAULT_RESULT_NAME)
-        .read()
-    )
-
-    def bundle_rows(archive: tarfile.TarFile, file_name: str) -> list[dict]:
-        member = next(member for member in archive.getmembers() if member.name.rsplit("/", 1)[-1] == file_name)
-        stream = archive.extractfile(member)
-        assert stream is not None
-        return [json.loads(line) for line in stream if line.strip()]
-
-    with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
-        tasks = bundle_rows(archive, "tasks.jsonl")
-        trials = bundle_rows(archive, "trials.jsonl")
-    persisted_ids = [task["id"] for task in tasks]
+    summary = job.get_result()
+    assert summary.task_count == summary.trial_count == len(task_names)
+    bundle = job.download_artifacts(tmp_path) / "agent-eval-results"
+    persisted_ids = [task["id"] for task in _read_jsonl(bundle / "tasks.jsonl")]
+    trials = _read_jsonl(bundle / "trials.jsonl")
     assert set(persisted_ids) == set(task_names)
     if source == "refs":
         assert persisted_ids == task_names
@@ -593,6 +595,7 @@ def test_submit_over_taskset_ref_resolves_and_scores(subprocess_platform: str, t
     # count == number of members (one sample per task, one trial each), with no NaNs, and mean == 1.0
     # because the mock model returns "DONE" for every task (so every task's output contains "DONE").
     result = evaluator.agent_eval_results.retrieve(job_name, workspace=WORKSPACE)
+    assert result.scores == summary.scores
     if target_kind != "offline":
         assert (result.target_kind, result.target_name) == (target_kind, model_name)
     assert result.scores.scores, "run produced no aggregated scores"

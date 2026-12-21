@@ -57,6 +57,10 @@ class DeploymentBackend(abc.ABC):
     """Abstract substrate backend for deployment and volume lifecycle."""
 
     supports_gateway_providers = False
+    # Whether a PENDING volume that requests backend initialization (Docker initChmod) must be
+    # BOUND before a deployment mounts it. False keeps PENDING mountable for k8s
+    # WaitForFirstConsumer binding.
+    requires_initialized_volumes = False
 
     def __init__(self, client: AsyncNemoClient, config: dict[str, Any]) -> None:
         self._nemo_client = client

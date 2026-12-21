@@ -6,6 +6,7 @@ import { requestStatus } from '@nemo/common/src/components/DataView/requestStatu
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
+import { useRowLinks } from '@nemo/common/src/hooks/useRowNavigation';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import type { Task } from '@nemo/sdk/generated/evals/schema';
 import { Text } from '@nvidia/foundations-react-core';
@@ -14,11 +15,12 @@ import { useTaskUsage } from '@studio/routes/evaluation/tasks/TaskDetailRoute/us
 import type { TaskUsageRow } from '@studio/routes/evaluation/tasks/types';
 import { getTasksetDetailRoute } from '@studio/routes/utils';
 import type { ComponentProps, FC } from 'react';
-import { useNavigate } from 'react-router';
 
 /** Tasksets in the task's workspace that have it as a member, with the revision each pins. */
 export const UsedByTable: FC<{ task: Task }> = ({ task }) => {
-  const navigate = useNavigate();
+  const rowLinks = useRowLinks((taskset: TaskUsageRow) =>
+    getTasksetDetailRoute(taskset.workspace, taskset.name, { task: taskset.memberRef })
+  );
   const dataViewState = useStudioDataViewState({ defaultSort: [] });
   const { rows, totalCount, isFetching, error } = useTaskUsage(task, {
     page: dataViewState.pagination.state.pageIndex + 1,
@@ -53,11 +55,7 @@ export const UsedByTable: FC<{ task: Task }> = ({ task }) => {
     <StudioDataView
       dataViewState={dataViewState}
       makeColumns={makeColumns}
-      onRowClick={(taskset) =>
-        navigate(
-          getTasksetDetailRoute(taskset.workspace, taskset.name, { task: taskset.memberRef })
-        )
-      }
+      {...rowLinks}
       attributes={{
         DataViewRoot: {
           data: rows,

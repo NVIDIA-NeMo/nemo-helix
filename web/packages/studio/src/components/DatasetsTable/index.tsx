@@ -95,6 +95,7 @@ export const DatasetsTable: FC<DatasetsTableProps> = ({ getDatasetRoute, renderR
         searchField="name"
         makeColumns={makeColumns}
         onRowClick={handleRowClick}
+        getRowHref={getDatasetRoute}
         renderBulkActions={({ selectedRows }) => (
           <DatasetBulkDeleteModal
             selectedDatasets={selectedRows}

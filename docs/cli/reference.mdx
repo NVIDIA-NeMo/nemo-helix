@@ -6451,7 +6451,7 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 *Jobs:*
 
 * `list-jobs`: List agent jobs (evaluations, executions, packaging),...
-* `evaluate`: Evaluate an agent workflow against a dataset as a...
+* `evaluate`: Evaluate a NAT workflow (deprecated).
 * `execute`: Execute an agent to completion as a scheduled platform job.
 * `package-agent`: Build a container image for an agent stored on the platform.
 
@@ -6655,6 +6655,7 @@ nemo agents register [OPTIONS]
 
 * `--name, -n`: Agent name.
 * `--agent-config, -c <FILE>`: Optional path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--description`: [default: ]
 * `--label, -l`: Agent label as KEY=VALUE, e.g. team=search. Repeatable. [default: ]
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
@@ -6805,6 +6806,7 @@ nemo agents redeploy [OPTIONS]
 
 * `--agent, -a`: Name of the deployed agent to rebuild.
 * `--agent-config, -c <FILE>`: Path to the new agent YAML config file to redeploy from.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--description`: Agent description (as on register). [default: ]
 * `--label, -l`: Agent label as KEY=VALUE. Repeatable. Replaces the agent's labels; omit to keep them. [default: ]
 * `--clear-labels`: Recreate the agent with no labels. Cannot be combined with `--label`.
@@ -7774,7 +7776,7 @@ nemo agents list-jobs [OPTIONS]
 
 #### nemo agents evaluate
 
-Evaluate an agent workflow against a dataset as a scheduled platform job.
+Evaluate a NAT workflow (deprecated). For registered Fabric agents, use nemo evals agent-evaluate.
 
 **Usage:**
 
@@ -7979,6 +7981,7 @@ nemo agents invoke [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--input, -i`: Input query string for local invocation.
 * `--input-file <PATH>`: JSON file containing a list of input queries for batch invocation.
 * `--agent, -a`: Name of a platform-deployed agent to invoke (platform required).
@@ -8004,6 +8007,7 @@ nemo agents run [OPTIONS]
 **Options:**
 
 * `--agent-config, -c <FILE>`: Path to an agent YAML config file.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--host`: [default: 0.0.0.0]
 * `--port, -p <INTEGER>`: [default: 8080]
 
@@ -8037,7 +8041,8 @@ nemo agents package [OPTIONS]
 
 **Options:**
 
-* `--agent, -c <FILE>`: Path to an agent YAML config file: a Fabric agent spec ('config_format: nemo-agents-spec-v1') or a NAT workflow ('config_format: nat-workflow-v1', the default when omitted).
+* `--agent, -c <FILE>`: Path to an agent YAML file. Defaults to Fabric. For a raw NAT workflow, pass `--config-format` nat-workflow-v1.
+* `--config-format`: Defaults to the YAML config_format or nemo-agents-spec-v1 (Fabric). Use nat-workflow-v1 for a raw NAT workflow.
 * `--pyproject <FILE>`: Path to pyproject.toml (enables project mode).
 * `--no-build`: Stop after render — emit Dockerfile + .dockerignore only (no image built).
 * `--publish`: After building, tag and push to `--registry`.

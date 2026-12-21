@@ -6,12 +6,14 @@ import type { DataFileRow } from '@studio/components/FileRowEditor/types';
 
 export const ANONYMIZER_POLLING_INTERVAL_MS = 5000;
 
+export const isRewriteJob = (job: RunJob): boolean => !!job.spec?.request?.config?.rewrite;
+
 export const jobStrategy = (job: RunJob): string | undefined => {
   const config = job.spec?.request?.config;
   if (!config) {
     return undefined;
   }
-  if (config.rewrite) {
+  if (isRewriteJob(job)) {
     return 'rewrite';
   }
   return (config.replace as { kind?: string } | undefined)?.kind;
