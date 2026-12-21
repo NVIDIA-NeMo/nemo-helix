@@ -10,6 +10,7 @@ settings with Harbor 0.24's own rules.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -121,40 +122,31 @@ async def test_an_accepted_verifier_is_checked_with_the_spec_its_own_start_would
     assert (checked[1].image, checked[1].workdir, checked[1].resources.cpu) == (GRADER, "/grade", 1.0)
 
 
-async def test_a_verifier_that_shares_the_agents_sandbox_isnt_checked_separately(
+@pytest.mark.parametrize(
+    ("task_toml", "make"),
+    [
+        pytest.param(f'[environment]\ndocker_image = "{IMAGE}"\n', _agent, id="verifier-shares-the-agents-sandbox"),
+        pytest.param(
+            SEPARATE_VERIFIER,
+            lambda tmp_path: _agent(tmp_path, verifier={"disable": True}),
+            id="run-turns-verification-off",
+        ),
+        # An environment Harbor didn't make for a trial has no config to build the verifier's from.
+        pytest.param(SEPARATE_VERIFIER, lambda tmp_path: _environment(tmp_path, **SETTINGS), id="no-trial-config"),
+    ],
+)
+async def test_the_verifier_isnt_checked_when_no_separate_sandbox_will_run_it(
     tmp_path: Path,
     backend: FakeBackend,  # noqa: F811 - the imported fixture
+    task_toml: str,
+    make: Callable[[Path], SandboxBackendEnvironment],
 ) -> None:
-    _task(tmp_path, f'[environment]\ndocker_image = "{IMAGE}"\n')
+    _task(tmp_path, task_toml)
     _refuse_verifier(backend, "never asked")
 
-    await _agent(tmp_path).start(force_build=False)
+    await make(tmp_path).start(force_build=False)
 
     assert [spec.name_hint for spec, _ in backend.checked] == ["harbor-agent"]
-
-
-async def test_a_run_that_turns_verification_off_doesnt_check_the_verifier(
-    tmp_path: Path,
-    backend: FakeBackend,  # noqa: F811 - the imported fixture
-) -> None:
-    _task(tmp_path, SEPARATE_VERIFIER)
-    _refuse_verifier(backend, "never asked")
-
-    await _agent(tmp_path, verifier={"disable": True}).start(force_build=False)
-
-    assert len(backend.specs) == 1
-
-
-async def test_without_the_trial_config_nothing_is_checked(
-    tmp_path: Path,
-    backend: FakeBackend,  # noqa: F811 - the imported fixture
-) -> None:
-    """An environment Harbor didn't make for a trial has no config to build the verifier's from."""
-    _task(tmp_path, SEPARATE_VERIFIER)
-    _refuse_verifier(backend, "never asked")
-
-    await _environment(tmp_path, **SETTINGS).start(force_build=False)
-
     assert len(backend.specs) == 1
 
 
@@ -171,44 +163,49 @@ async def test_a_separate_verifiers_own_environment_doesnt_check_again(
     assert [spec.name_hint for spec, _ in backend.checked] == ["harbor-verifier"]
 
 
-def _network_plan_call(resolve: Any) -> None:
-    """Call ``_verifier_network_plan`` with stand-ins, so only how it binds its arguments is under test."""
+def _harbor_0_24(
+    task_cfg: Any,
+    trial_agent_cfg: Any,
+    trial_env_cfg: Any,
+    step_cfg: Any,
+    *,
+    verifier_mode: Any,
+    env_config: Any = None,
+) -> tuple[Any, ...]:
+    return (task_cfg, trial_agent_cfg, trial_env_cfg, step_cfg, verifier_mode, env_config)
+
+
+def _harbor_0_28(
+    task_cfg: Any,
+    trial_agent_cfg: Any,
+    trial_env_cfg: Any,
+    trial_verifier_cfg: Any,
+    step_cfg: Any,
+    *,
+    verifier_mode: Any,
+    env_config: Any = None,
+) -> tuple[Any, ...]:
+    """0.28 inserts the trial's verifier config before the step, which a positional call would misbind."""
+    return (task_cfg, trial_agent_cfg, trial_env_cfg, trial_verifier_cfg, step_cfg, verifier_mode, env_config)
+
+
+@pytest.mark.parametrize(
+    ("resolve", "bound"),
+    [
+        pytest.param(_harbor_0_24, ("task", "agent", "environment", "step", "separate", "env"), id="harbor-0.24"),
+        pytest.param(
+            _harbor_0_28, ("task", "agent", "environment", "verifier", "step", "separate", "env"), id="harbor-0.28"
+        ),
+    ],
+)
+def test_the_network_plan_is_resolved_with_the_installed_harbors_signature(
+    resolve: Callable[..., tuple[Any, ...]], bound: tuple[Any, ...]
+) -> None:
     trial = SimpleNamespace(agent="agent", environment="environment", verifier="verifier")
-    _verifier_network_plan(resolve, task="task", trial=trial, step="step", mode="separate", env_config="env")  # ty: ignore[invalid-argument-type]
 
+    plan = _verifier_network_plan(resolve, task="task", trial=trial, step="step", mode="separate", env_config="env")  # ty: ignore[invalid-argument-type]
 
-def test_the_network_plan_is_resolved_with_harbor_0_24s_signature() -> None:
-    calls: list[tuple[Any, ...]] = []
-
-    def resolve(task_cfg, trial_agent_cfg, trial_env_cfg, step_cfg, *, verifier_mode, env_config=None):  # noqa: ANN001, ANN202
-        calls.append((task_cfg, trial_agent_cfg, trial_env_cfg, step_cfg, verifier_mode, env_config))
-
-    _network_plan_call(resolve)
-
-    assert calls == [("task", "agent", "environment", "step", "separate", "env")]
-
-
-def test_the_network_plan_is_resolved_with_the_later_signature_that_adds_the_trials_verifier() -> None:
-    """Harbor 0.28 inserts the trial's verifier config before the step, which a positional call would misbind."""
-    calls: list[tuple[Any, ...]] = []
-
-    def resolve(  # noqa: ANN202
-        task_cfg,  # noqa: ANN001
-        trial_agent_cfg,  # noqa: ANN001
-        trial_env_cfg,  # noqa: ANN001
-        trial_verifier_cfg,  # noqa: ANN001
-        step_cfg,  # noqa: ANN001
-        *,
-        verifier_mode,  # noqa: ANN001
-        env_config=None,  # noqa: ANN001
-    ):
-        calls.append(
-            (task_cfg, trial_agent_cfg, trial_env_cfg, trial_verifier_cfg, step_cfg, verifier_mode, env_config)
-        )
-
-    _network_plan_call(resolve)
-
-    assert calls == [("task", "agent", "environment", "verifier", "step", "separate", "env")]
+    assert plan == bound
 
 
 async def test_an_unexpected_failure_building_the_verifier_skips_the_check_with_a_warning(
