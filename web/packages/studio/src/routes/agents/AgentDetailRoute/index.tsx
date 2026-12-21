@@ -196,9 +196,23 @@ export const AgentDetailRoute: FC = () => {
     { agent: string; build: PendingImageBuild } | undefined
   >();
   const pendingBuildForAgent = pendingBuild?.agent === agentName ? pendingBuild?.build : undefined;
+  const [buildError, setBuildError] = useState<{ agent: string; message: string } | undefined>();
+  const buildErrorForAgent = buildError?.agent === agentName ? buildError?.message : undefined;
   const reportPendingBuild = useCallback(
-    (build: PendingImageBuild | null) =>
-      setPendingBuild(build && agentName ? { agent: agentName, build } : undefined),
+    (build: PendingImageBuild | null) => {
+      setPendingBuild(build && agentName ? { agent: agentName, build } : undefined);
+      if (build) {
+        setBuildError(undefined);
+      }
+    },
+    [agentName]
+  );
+  const reportBuildError = useCallback(
+    (message: string) => {
+      if (agentName) {
+        setBuildError({ agent: agentName, message });
+      }
+    },
     [agentName]
   );
 
@@ -469,6 +483,8 @@ export const AgentDetailRoute: FC = () => {
               specSource={specSource}
               workspace={workspace}
               pendingBuild={pendingBuildForAgent}
+              buildError={buildErrorForAgent}
+              onDismissBuildError={() => setBuildError(undefined)}
             />
           </RequiresAgentSource>
         </TabsContent>
@@ -558,6 +574,7 @@ export const AgentDetailRoute: FC = () => {
           workspace={workspace}
           agentName={agentName}
           onPendingChange={reportPendingBuild}
+          onSubmitError={reportBuildError}
         />
       ) : null}
       {createDeploymentOpen && (

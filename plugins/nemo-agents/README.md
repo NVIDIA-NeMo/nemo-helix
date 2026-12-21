@@ -278,24 +278,35 @@ both a developmental release and a local build identifier — neither of which a
 public index serves — so the command fails immediately:
 
 ```text
-Error: The installed nemo-helix version '0.3.0.post402.dev0+062f0ac6e8' carries
-a local build identifier and is a developmental release, so no package index serves
-it. Fabric packaging pins this exact version inside the image, so the build would
-fail while resolving it. Install a released nemo-helix to package an agent, or
-set NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION=1 if your index serves this
-version.
+Error: The installed nemo-helix version '0.3.0.post402.dev0+062f0ac6e8' carries a local
+build identifier and is a developmental release, so no package index serves it. Fabric
+packaging pins this exact version inside the image, so the build would fail while
+resolving it.
+
+To package from a source checkout, build a wheel from the checkout root and point packaging at it:
+  mise exec -- uv build --package nemo-helix --wheel --out-dir dist
+  export NEMO_AGENTS_WHEEL=LATEST
+...
 ```
+
+If you are writing an agent rather than changing nemo-helix, skip all of this
+and install a released CLI (`uv tool install "nemo-helix[all]"`); see the
+[setup guide](../../docs/get-started/setup.mdx).
 
 To package from a checkout, build a wheel and point `NEMO_AGENTS_WHEEL` at it.
 The image installs that wheel instead of resolving the pin, so the version never
 has to be one an index can serve:
 
 ```bash
-uv build --package nemo-helix --wheel --out-dir dist && \
+mise exec -- uv build --package nemo-helix --wheel --out-dir dist && \
 NEMO_AGENTS_WHEEL=LATEST nemo agents package \
   --agent plugins/nemo-agents/examples/nemo-agent-config/calculator-agent/agent.yaml \
   --tag calculator-agent:local
 ```
+
+`mise exec` runs the uv version the checkout pins. A plain `uv` older than the
+root `pyproject.toml`'s `[tool.uv] required-version` refuses to build; without
+Mise, use a uv that satisfies it.
 
 `LATEST` resolves to the newest wheel in the checkout's `dist`, so the variable
 survives the rebuild each commit forces — the version carries the commit, so a
@@ -314,6 +325,10 @@ builds too:
 export NEMO_AGENTS_WHEEL=LATEST
 uv run nemo services run --service-group all --controllers jobs --port 8080
 ```
+
+Without it, a platform running from a checkout rejects the `package-agent`
+submission with the same error, so Studio shows the reason instead of a failed
+image build.
 
 Packaging copies the wheel into the build context for the duration of the build
 and removes it afterward. It does not overwrite an existing file with that name.
