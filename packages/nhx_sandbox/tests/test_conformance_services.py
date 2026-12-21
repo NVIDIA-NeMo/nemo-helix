@@ -170,6 +170,10 @@ class MultiContainerFake(LocalProcessBackend):
         await super().delete(ref)
 
 
+#: The sandbox every test here runs the suite with.
+_SPEC = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": "services"})
+
+
 def test_the_fake_rewrites_only_whole_container_paths(tmp_path: Path) -> None:
     paths = {"/conf-out": tmp_path / "out", "/tmp": tmp_path / "tmp"}
 
@@ -181,9 +185,8 @@ def test_the_fake_rewrites_only_whole_container_paths(tmp_path: Path) -> None:
 async def test_the_helper_cases_pass_on_a_backend_that_runs_helpers(tmp_path: Path) -> None:
     """Root ignores file permissions, so the fake's read-only copy can't refuse its writes there."""
     cases = SERVICE_CASES - ({"service_read_only_volume"} if os.geteuid() == 0 else set())
-    spec = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": "services"})
 
-    results = await run_suite(MultiContainerFake(tmp_path), spec, only=cases, service_image="local")
+    results = await run_suite(MultiContainerFake(tmp_path), _SPEC, only=cases, service_image="local")
 
     assert {result.name for result in results} == cases
     failed = [f"{result.name}: {result.outcome} {result.detail}" for result in results if result.outcome != "passed"]
@@ -192,9 +195,7 @@ async def test_the_helper_cases_pass_on_a_backend_that_runs_helpers(tmp_path: Pa
 
 
 async def test_the_helper_cases_skip_without_a_service_image(tmp_path: Path) -> None:
-    spec = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": "services"})
-
-    results = await run_suite(MultiContainerFake(tmp_path), spec, only=SERVICE_CASES)
+    results = await run_suite(MultiContainerFake(tmp_path), _SPEC, only=SERVICE_CASES)
 
     assert {result.outcome for result in results} == {"skipped"}
 
@@ -213,10 +214,9 @@ async def test_the_after_main_case_fails_a_backend_that_never_starts_the_helper(
 
     # The case waits a minute for the helper; let it give up at once.
     monkeypatch.setattr("nhx_sandbox.conformance._AFTER_MAIN_WAIT_S", 0)
-    spec = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": "services"})
 
     (result,) = await run_suite(
-        NoAfterMain(tmp_path), spec, only=frozenset({"service_after_main_starts"}), service_image="local"
+        NoAfterMain(tmp_path), _SPEC, only=frozenset({"service_after_main_starts"}), service_image="local"
     )
 
     assert result.outcome == "failed" and "after_main" in result.detail
@@ -234,10 +234,8 @@ async def test_the_read_only_case_fails_a_backend_that_lets_main_write(tmp_path:
                 spec = spec.model_copy(update={"services": services})
             return await super().create(spec)
 
-    spec = SandboxSpec(image="local", name_hint="conf", labels={"nhx-conformance-run": "services"})
-
     (result,) = await run_suite(
-        WritableMounts(tmp_path), spec, only=frozenset({"service_read_only_volume"}), service_image="local"
+        WritableMounts(tmp_path), _SPEC, only=frozenset({"service_read_only_volume"}), service_image="local"
     )
 
     assert result.outcome == "failed" and "read-only" in result.detail
