@@ -419,8 +419,19 @@ class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
 
     queue: str | None = Field(
         default=None,
-        description="Name of the KAI Scheduler queue the job runs in. It is set as the `kai.scheduler/queue` label on "
-        "the Job and its pods. Unset adds no label. The Helm chart sets it from `scheduling.kai.queue`.",
+        description="KAI Scheduler queue the job runs in, set as a label (key `queue_label_key`) on the Job and its "
+        "pods. Unset adds no label. The Helm chart sets it from `scheduling.kai.queue`.",
+    )
+
+    queue_label_key: str = Field(
+        default="kai.scheduler/queue",
+        description="Label key that carries `queue`. NVIDIA Run:ai reads `runai/queue`.",
+    )
+
+    priority_class_name: str | None = Field(
+        default=None,
+        description="Priority class, set as the `priorityClassName` label on the Job and its pods. KAI ignores it "
+        "unless a PriorityClass of that name exists. Unset adds no label.",
     )
 
     ttl_seconds_waiting_for_capacity: int | None = Field(
@@ -428,6 +439,12 @@ class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
         ge=1,
         description="Seconds a step may stay pending once its pods exist, for example while a node autoscaler adds "
         "nodes. Replaces `ttl_seconds_before_active` when longer. Unset keeps `ttl_seconds_before_active`.",
+    )
+
+    max_preemptions: int = Field(
+        default=5,
+        ge=0,
+        description="How many times a preempted step resumes automatically before it fails. 0 turns it off.",
     )
 
     enable_multi_node_networking: bool = Field(

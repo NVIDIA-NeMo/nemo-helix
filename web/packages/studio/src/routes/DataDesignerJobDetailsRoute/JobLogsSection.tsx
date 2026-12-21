@@ -32,7 +32,7 @@ export const JobLogsSection: FC = () => {
           <Text kind="body/bold/md">Job logs</Text>
           {isRunning && (
             <Flex gap="density-sm" align="center">
-              <Spinner size="small" aria-label="Job running" />
+              <Spinner kind="ring" aria-label="Job running" />
             </Flex>
           )}
         </Flex>

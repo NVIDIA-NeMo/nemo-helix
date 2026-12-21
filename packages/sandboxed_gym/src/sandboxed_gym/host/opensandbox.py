@@ -128,6 +128,7 @@ class OpenSandboxGymHostProvider:
         probe: Mapping[str, Any] | None = None,
         operations: Mapping[str, Any] | None = None,
         agent_bundle: Mapping[str, str] | None = None,
+        required_gym_revision: str | None = None,
     ) -> None:
         """``agent_bundle`` is a validated ``SandboxAgentBundle`` dict: an agent CLI installed into the host.
 
@@ -136,6 +137,7 @@ class OpenSandboxGymHostProvider:
         from sandboxed_gym.backends._opensandbox_driver import OpenSandboxDriver
         from sandboxed_gym.sandbox_types import SandboxHandle
 
+        self._required_gym_revision = required_gym_revision
         self._agent_bundle = dict(agent_bundle) if agent_bundle else None
         self.provider_class = OpenSandboxDriver
         self._connection = dict(connection) if connection else {}
@@ -314,6 +316,14 @@ class OpenSandboxGymHostProvider:
             try:
                 body = await asyncio.to_thread(self._get_json, handle)
                 if body.get("status") == "ready":
+                    if (
+                        self._required_gym_revision is not None
+                        and body.get("gym_revision") != self._required_gym_revision
+                    ):
+                        raise GymHostBootstrapFailed(
+                            f"job host {handle.host_id} does not report the required Gym revision "
+                            f"{self._required_gym_revision}. Upgrade the tasks and Gym host images together."
+                        )
                     self._check_agent_bundle_support(handle, body)
                     return
                 if body.get("status") == "failed":

@@ -5203,16 +5203,6 @@ declare module "react" {
   }
 }
 //#endregion
-//#region src/components/LoadingButton/index.d.ts
-interface Props$6 extends ComponentProps<typeof Button> {
-  loading?: boolean;
-  height?: number;
-}
-/**
- * Button for displaying a spinner to convey an in-progress button state
- */
-export declare const LoadingButton: FC<PropsWithChildren<Props$6>>;
-//#endregion
 //#region src/components/FormModal/index.d.ts
 interface FormModalProps {
   open: boolean;
@@ -5243,7 +5233,7 @@ interface FormModalProps {
   cancelableWhileDisabled?: boolean;
   attributes?: {
     CancelButton?: ComponentProps<typeof Button>;
-    SubmitButton?: ComponentProps<typeof LoadingButton>;
+    SubmitButton?: ComponentProps<typeof Button>;
     Form?: ComponentPropsWithoutRef<'form'>;
   };
 }
@@ -5275,7 +5265,7 @@ export declare const CancelConfirmationModal: FC<CancelConfirmationModalProps>;
 export declare const CANCEL_JOB_DESCRIPTION = "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops.";
 //#endregion
 //#region src/components/ConfirmationModal/index.d.ts
-type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
+type SubmitButtonColor = NonNullable<ComponentProps<typeof Button>['color']>;
 interface ConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose' | 'cancelButtonText' | 'initialFocus'> {
   /** Return true when the action succeeded (shows success toast); false shows error toast. */
   onConfirm: () => boolean | Promise<boolean>;
@@ -10511,6 +10501,8 @@ declare namespace index_d_exports {
 //#endregion
 //#region src/components/DataView/useRowClick.d.ts
 type RowClickHandler<DataType> = (row: DataType, index: number, event: React.MouseEvent) => void;
+/** The in-app path a row opens, or `undefined` when the row opens no page. */
+type RowHrefGetter<DataType> = (row: DataType) => string | undefined;
 //#endregion
 //#region src/components/DataView/StudioDataViewToolbar.d.ts
 interface StudioDataViewToolbarProps<DataType = unknown> {
@@ -10559,8 +10551,18 @@ interface Props$4<DataType> {
    * When provided, rows become clickable with cursor-pointer styling and keyboard-navigable.
    * Clicks on interactive child elements (buttons, links, inputs, etc.) are excluded automatically.
    * Add `data-no-row-click` to any element to opt it out of row-click delegation.
+   *
+   * For a row that opens a page, use `useRowLinks` from
+   * `@nemo/common/src/hooks/useRowNavigation` instead: it returns this handler and `getRowHref`, so
+   * hovering the row prefetches the page.
    */
   onRowClick?: RowClickHandler<DataType>;
+  /**
+   * The in-app path each row opens. Hovering a row, or focusing it with the keyboard, starts loading
+   * that page's code. It doesn't open the page, and it needs `onRowClick`, which makes rows
+   * clickable. `useRowLinks` returns both.
+   */
+  getRowHref?: RowHrefGetter<DataType>;
   /**
    * Maximum number of text lines to show in each data cell before truncating
    * with an ellipsis. Prebuilt columns (row-selection, row-actions) are not affected.
@@ -10606,7 +10608,7 @@ interface Props$4<DataType> {
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };
 }
-export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
+export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, getRowHref, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
@@ -10743,6 +10745,14 @@ interface UseFilesetSearchResult {
   error: Error | null;
 }
 declare const useFilesetSearchCore: ({ workspace, listFilesets, purpose, description, enabled, pageSize }: UseFilesetSearchCoreOptions) => UseFilesetSearchResult;
+//#endregion
+//#region src/components/LoadingButton/index.d.ts
+/**
+ * Button for displaying a spinner to convey an in-progress button state
+ *
+ * @deprecated Use KUI `Button` directly with the `loading` prop instead. `LoadingButton` only forwards to `Button` with `color="brand"`.
+ */
+export declare const LoadingButton: FC<ComponentProps<typeof Button>>;
 //#endregion
 //#region src/utils/logs.d.ts
 /** Whether more lines may still arrive (`live`) or the log has ended (`ended`). */

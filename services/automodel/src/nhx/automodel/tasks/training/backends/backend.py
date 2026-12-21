@@ -12,6 +12,7 @@ from subprocess import Popen
 from threading import Thread
 from typing import Any
 
+from nhx.automodel.app.constants import SERVICE_NAME
 from nhx.automodel.tasks.training.progress import JobsServiceProgressReporter
 from nhx.automodel.tasks.training.protocol import LibraryConfig
 from nhx.automodel.tasks.training.schemas import (
@@ -27,6 +28,7 @@ from nhx.customization_common.service.context import NHXJobContext
 from nhx.customization_common.training.errors.classifier import classify_output
 from nhx.customization_common.training.errors.parser import MAX_OUTPUT_LINES, read_subprocess_output
 from nhx.customization_common.training.nccl import get_nccl_ib_env
+from nhx.customization_common.training.pause import SigtermPauseGuard
 
 from .checkpoints import (
     ModelType,
@@ -117,6 +119,7 @@ class AutomodelBackend:
 
         signal.signal(signal.SIGINT, cleanup)
         signal.signal(signal.SIGTERM, cleanup)
+        SigtermPauseGuard(self.job_ctx, SERVICE_NAME).install()
 
         try:
             with progress.training_wall_clock():

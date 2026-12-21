@@ -3,66 +3,36 @@
 
 import { Blockquote } from '@nemo/common/src/components/MarkdownContent/components/Blockquote';
 import { CodeBlock } from '@nemo/common/src/components/MarkdownContent/components/CodeBlock';
-import { Anchor, Divider, Text } from '@nvidia/foundations-react-core';
-import cn from 'classnames';
+import {
+  Anchor,
+  Divider,
+  TableBody,
+  TableDataCell,
+  TableHead,
+  TableHeaderCell,
+  TableRoot,
+  TableRow,
+} from '@nvidia/foundations-react-core';
+import type { CSSProperties } from 'react';
 import type { Components } from 'react-markdown';
 
-// Map of HTML tag → React renderer used by react-markdown. Trivial markup
-// wrappers stay inline; non-trivial handlers (`code`, `blockquote`) are
-// extracted into their own component files.
+type CellAlign = 'left' | 'center' | 'right';
+
+// react-markdown passes GFM column alignment (`| :---: |`) as an inline
+// `text-align` style; KUI table cells take it as the `align` prop instead.
+const toCellAlign = (style: CSSProperties | undefined): CellAlign | undefined => {
+  const textAlign = style?.textAlign;
+  return textAlign === 'left' || textAlign === 'center' || textAlign === 'right'
+    ? textAlign
+    : undefined;
+};
+
+// Map of HTML tag → React renderer used by react-markdown. Headings, paragraphs
+// and lists are not mapped: they render as plain semantic HTML and take their
+// typography and spacing from the surrounding KUI `TextContent`. Only elements
+// that render as KUI components (which keep their own styles inside
+// `TextContent`) or need behaviour are listed here.
 export const markdownComponents: Components = {
-  // Headings render Foundations typography on a semantic heading element via
-  // radix's `asChild` pattern. `id` (from rehypeHeadingIds) and `className` (e.g. the
-  // `sr-only` GFM footnotes label) are passed through so in-page anchors resolve.
-  h1: ({ children, id, className }) => (
-    <Text asChild kind="title/2xl">
-      <h1 id={id} className={cn('mb-density-lg scroll-mt-6', className)}>
-        {children}
-      </h1>
-    </Text>
-  ),
-  h2: ({ children, id, className }) => (
-    <Text asChild kind="title/xl">
-      <h2 id={id} className={cn('mb-density-md mt-density-xl scroll-mt-6', className)}>
-        {children}
-      </h2>
-    </Text>
-  ),
-  h3: ({ children, id, className }) => (
-    <Text asChild kind="title/lg">
-      <h3 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
-        {children}
-      </h3>
-    </Text>
-  ),
-  h4: ({ children, id, className }) => (
-    <Text asChild kind="title/md">
-      <h4 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
-        {children}
-      </h4>
-    </Text>
-  ),
-  h5: ({ children, id, className }) => (
-    <Text asChild kind="title/sm">
-      <h5 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
-        {children}
-      </h5>
-    </Text>
-  ),
-  h6: ({ children, id, className }) => (
-    <Text asChild kind="title/xs">
-      <h6 id={id} className={cn('mb-density-sm mt-density-lg scroll-mt-6', className)}>
-        {children}
-      </h6>
-    </Text>
-  ),
-
-  p: ({ children }) => (
-    <Text asChild kind="body/regular/md">
-      <p className="mb-density-lg">{children}</p>
-    </Text>
-  ),
-
   // Same-page links (`#usage`, footnotes) stay in the current tab; MarkdownContent
   // intercepts the click and scrolls within its own container. Everything else
   // opens in a new tab.
@@ -80,31 +50,20 @@ export const markdownComponents: Components = {
   code: CodeBlock,
   pre: ({ children }) => <>{children}</>,
 
-  ul: ({ children, className }) => (
-    <ul className={cn('mb-density-lg list-disc pl-density-lg', className)}>{children}</ul>
-  ),
-  ol: ({ children, className }) => (
-    <ol className={cn('mb-density-lg list-decimal pl-density-lg', className)}>{children}</ol>
-  ),
-  li: ({ children, className, id }) => (
-    <li id={id} className={cn('mb-density-xs', className)}>
-      {children}
-    </li>
-  ),
-
+  // `TextContent` does not style tables, so GFM tables render as KUI Table
+  // primitives.
   table: ({ children }) => (
-    <table className="mb-density-md min-w-full table-auto rounded-lg border border-base">
+    <TableRoot layout="auto" density="compact" cellHeight="dense" className="mb-density-md">
       {children}
-    </table>
+    </TableRoot>
   ),
-  thead: ({ children }) => <thead className="bg-surface-sunken">{children}</thead>,
-  tr: ({ children }) => <tr className="border-t border-base">{children}</tr>,
-  th: ({ children }) => (
-    <th className="px-density-md py-density-sm text-left font-semibold">{children}</th>
+  thead: ({ children }) => <TableHead>{children}</TableHead>,
+  tbody: ({ children }) => <TableBody>{children}</TableBody>,
+  tr: ({ children }) => <TableRow>{children}</TableRow>,
+  th: ({ children, style }) => (
+    <TableHeaderCell align={toCellAlign(style)}>{children}</TableHeaderCell>
   ),
-  td: ({ children }) => (
-    <td className="px-density-md py-density-sm text-left align-top">{children}</td>
-  ),
+  td: ({ children, style }) => <TableDataCell align={toCellAlign(style)}>{children}</TableDataCell>,
 
   hr: () => <Divider className="my-density-lg" />,
   img: ({ src, alt }) => <img src={src} alt={alt ?? ''} className="max-w-full" />,

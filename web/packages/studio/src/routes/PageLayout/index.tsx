@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { HelixAssistant } from '@studio/components/HelixAssistant';
+import { AssistantAvailabilityGate } from '@studio/components/HelixAssistant/AssistantAvailabilityGate';
 import { ConnectionBanner } from '@studio/components/Layouts/ConnectionBanner';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
@@ -81,14 +81,15 @@ const AuthErrorView = ({
               </Button>
             )}
             {canSignOut && (
-              <LoadingButton
+              <Button
                 color="neutral"
                 kind="secondary"
                 loading={isSigningOut}
+                disabled={isSigningOut}
                 onClick={handleSignOut}
               >
                 {isSigningOut ? 'Signing out…' : 'Sign out'}
-              </LoadingButton>
+              </Button>
             )}
           </Flex>
         }
@@ -152,12 +153,15 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
       </div>
     </>
   );
-  // Keyed by workspace, so each workspace gets a fresh chat runtime.
+  // Keyed by workspace, so each workspace gets a fresh chat runtime. The launcher only shows
+  // while the assistant agent has a running deployment (see AssistantAvailabilityGate).
   const withAssistant =
     ASSISTANT_STUDIO_ENABLED && workspace ? (
       <AssistantChatProvider key={workspace} workspace={workspace}>
         {content}
-        <HelixAssistant />
+        <AssistantAvailabilityGate workspace={workspace}>
+          <HelixAssistant />
+        </AssistantAvailabilityGate>
       </AssistantChatProvider>
     ) : (
       content

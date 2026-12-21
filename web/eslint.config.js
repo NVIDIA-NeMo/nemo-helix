@@ -90,6 +90,17 @@ const deleteActionRestrictedSyntax = [
   },
 ];
 
+// A row that opens a page should name the page, so hovering the row can prefetch its code. Tables
+// that also pass a `get…Href` prop (getRowHref, getModelHref) already name it.
+const rowLinkRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement:not(:has(> JSXAttribute[name.name=/^get\\w*Href$/])) > JSXAttribute[name.name='onRowClick'] CallExpression[callee.name=/^(navigate|openRow)$/]",
+    message:
+      'A row that opens a page should use `useRowLinks((row) => href)` from @nemo/common/src/hooks/useRowNavigation and spread the result onto the data view, so hovering the row prefetches the page and Cmd-click opens a new tab. If the click does more than open the page, keep onRowClick and also pass `getRowHref`.',
+  },
+];
+
 const deleteModalRestrictedSyntax = [
   {
     selector:
@@ -168,6 +179,7 @@ const baseRules = {
     ...deleteActionRestrictedSyntax,
     ...deleteModalRestrictedSyntax,
     ...cancelModalRestrictedSyntax,
+    ...rowLinkRestrictedSyntax,
   ],
 };
 

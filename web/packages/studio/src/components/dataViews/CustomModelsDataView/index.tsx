@@ -118,6 +118,8 @@ export interface CustomModelsDataViewProps {
   workspace: string;
   placeholderComponent?: React.ReactNode;
   onRowClick?: (model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => void;
+  /** The page a model's row opens; hovering or focusing the row starts loading its code. */
+  getModelHref?: (model: ModelEntity, tab: ModelPanelTab, adapter?: Adapter) => string;
 }
 
 type ModelTableRow = ModelEntity & {
@@ -129,6 +131,7 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
   workspace,
   placeholderComponent,
   onRowClick,
+  getModelHref,
 }) => {
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'model'; name: string }
@@ -493,6 +496,17 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
             onRowClick?.(row, ModelDetailTab.Details);
           }
         }}
+        getRowHref={
+          getModelHref &&
+          ((row: ModelTableRow) =>
+            row._parentModel
+              ? getModelHref(
+                  row._parentModel,
+                  ModelDetailTab.Details,
+                  adapterMap.get(row._parentModel.id)?.get(row.name)
+                )
+              : getModelHref(row, ModelDetailTab.Details))
+        }
         attributes={{
           DataViewSearchBar: {
             placeholder: 'Search Custom Models...',

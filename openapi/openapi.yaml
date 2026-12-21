@@ -21308,9 +21308,20 @@ components:
           description: Kubernetes workload identity configuration.
         queue:
           title: Queue
-          description: Name of the KAI Scheduler queue the job runs in. It is set
-            as the `kai.scheduler/queue` label on the Job and its pods. Unset adds
-            no label. The Helm chart sets it from `scheduling.kai.queue`.
+          description: KAI Scheduler queue the job runs in, set as a label (key `queue_label_key`)
+            on the Job and its pods. Unset adds no label. The Helm chart sets it from
+            `scheduling.kai.queue`.
+          type: string
+        queue_label_key:
+          type: string
+          title: Queue Label Key
+          description: Label key that carries `queue`. NVIDIA Run:ai reads `runai/queue`.
+          default: kai.scheduler/queue
+        priority_class_name:
+          title: Priority Class Name
+          description: Priority class, set as the `priorityClassName` label on the
+            Job and its pods. KAI ignores it unless a PriorityClass of that name exists.
+            Unset adds no label.
           type: string
         ttl_seconds_waiting_for_capacity:
           title: Ttl Seconds Waiting For Capacity
@@ -21319,6 +21330,13 @@ components:
             when longer. Unset keeps `ttl_seconds_before_active`.
           type: integer
           minimum: 1.0
+        max_preemptions:
+          type: integer
+          minimum: 0.0
+          title: Max Preemptions
+          description: How many times a preempted step resumes automatically before
+            it fails. 0 turns it off.
+          default: 5
         enable_multi_node_networking:
           type: boolean
           title: Enable Multi Node Networking

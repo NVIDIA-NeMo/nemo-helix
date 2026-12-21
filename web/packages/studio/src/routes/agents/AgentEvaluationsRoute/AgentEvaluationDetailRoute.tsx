@@ -362,7 +362,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
             )}
             {isJobTerminal && isLoadingResult && (
               <Flex justify="center" align="center" className="min-h-[120px] w-full">
-                <Spinner size="small" aria-label="Loading scores..." />
+                <Spinner kind="ring" aria-label="Loading scores..." />
               </Flex>
             )}
             {isJobTerminal && !isLoadingResult && (
@@ -392,7 +392,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
 
         {isJobTerminal && isLoadingBundle && (
           <Flex justify="center" align="center" className="min-h-[120px] w-full">
-            <Spinner size="small" aria-label="Loading task results..." />
+            <Spinner kind="ring" aria-label="Loading task results..." />
           </Flex>
         )}
 

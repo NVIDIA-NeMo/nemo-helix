@@ -119,7 +119,7 @@ export function VirtualizedCardGrid<T>({
 
       {hasMore && (
         <Block className="flex justify-center py-4">
-          <Spinner aria-label="Loading more items" size="small" />
+          <Spinner aria-label="Loading more items" kind="ring" />
         </Block>
       )}
     </Block>

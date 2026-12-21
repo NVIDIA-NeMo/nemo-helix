@@ -167,7 +167,7 @@ export const CustomFilesetForm: FC<CustomFilesetFormProps> = ({
                 </Upload>
                 {purpose === FilesetPurpose.dataset && (
                   <Stack gap="density-sm" ref={qualityReportRef}>
-                    {isValidating && <Spinner size="small" description="Validating dataset…" />}
+                    {isValidating && <Spinner kind="ring" description="Validating dataset…" />}
                     {qualityReports.map((report) => (
                       <DatasetQualityReportView key={report.fileName} report={report} />
                     ))}

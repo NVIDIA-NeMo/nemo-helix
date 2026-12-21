@@ -18,7 +18,8 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from harbor.models.trial.config import TrialConfig
+from harbor.agents.factory import AgentFactory
+from harbor.models.trial.config import AgentConfig, TrialConfig
 from nemo_evals.api.schemas import AgentRef, MetadataItem, MetricInline, TaskInputs, TasksetRef
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.cli import EvaluatorPluginCLI
@@ -1245,6 +1246,101 @@ def test_gym_target_validation_error_does_not_echo_rejected_secret() -> None:
     assert "LEAKME" not in str(excinfo.value)
 
 
+async def test_harbor_fabric_telemetry_rejected_before_worker_preflight(
+    tmp_path: Path, harbor_spec: AgentEvalSpec
+) -> None:
+    target = HarborRunnerTarget(
+        source=HarborImportedAgentSource(
+            import_path="nhx_evals_sdk.agent_eval.runtimes.harbor.fabric_agent:NemoFabricAgent"
+        ),
+        agent_kwargs={"fabric_config": {"harness": {"adapter_id": "nvidia.fabric.codex"}}, "fabric_telemetry": "relay"},
+    )
+    # A previously accepted job still reads back and reaches Harbor with the original options.
+    stored = AgentEvalSpec(tasks=harbor_spec.tasks, target=target)
+    restored = AgentEvalSpec.model_validate_json(stored.model_dump_json())
+    runner, _, _ = AgentEvalJob._resolve_target(restored.target, _job_context(tmp_path))
+    assert isinstance(runner, HarborAgentTaskRunner)
+    # Harbor checks the agent before resolving the dataset or starting a container.
+    task = AgentEvalTask(
+        id=stored.tasks[0].id, intent="Answer.", inputs={}, metadata={"harbor_dataset_path": str(tmp_path)}
+    )
+    with pytest.raises(ValueError, match="fabric_telemetry"):
+        await runner.run_tasks([task])
+
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.fabric_telemetry.*fabric_config"):
+        AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target)
+
+    del target.agent_kwargs["fabric_telemetry"]
+    target.agent_kwargs["fabric_workspace"] = "/app"
+    assert AgentEvalInputSpec(tasks=TasksetRef("default/suite"), target=target).target == target
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        HarborBuiltinAgentSource(name="codex"),
+        HarborBuiltinAgentSource(name="claude-code"),
+        HarborBuiltinAgentSource(name="acp:example"),
+        HarborBuiltinAgentSource(name="harbor.agents.installed.codex:Codex"),
+        HarborImportedAgentSource(import_path="harbor.agents.installed.codex:Codex"),
+    ],
+)
+def test_harbor_builtin_rejects_undeclared_telemetry_option(
+    source: HarborBuiltinAgentSource | HarborImportedAgentSource,
+) -> None:
+    target = HarborRunnerTarget(source=source, agent_kwargs={"fabric_telemetry": "relay"})
+    config = AgentConfig(name=target.agent_name, import_path=target.agent_import_path, kwargs=target.agent_kwargs)
+    with pytest.raises(ValueError, match="fabric_telemetry"):
+        AgentFactory.run_preflight(config)
+    with pytest.raises(ValidationError, match=r"agent_kwargs\.fabric_telemetry.*Remove"):
+        AgentEvalInputSpec(tasks=TasksetRef("suite"), target=target)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        HarborImportedAgentSource(import_path="nemo_fabric.integrations.harbor:FabricAgent"),
+        HarborBuiltinAgentSource(name="nemo_fabric.integrations.harbor.fabric_agent:FabricAgent"),
+    ],
+)
+@pytest.mark.parametrize("value", ["none", "relay", "invalid-value", {"enabled": True}])
+def test_upstream_harbor_fabric_telemetry_matches_preflight(
+    source: HarborImportedAgentSource | HarborBuiltinAgentSource, value: JsonValue
+) -> None:
+    target = HarborRunnerTarget(
+        source=source,
+        agent_kwargs={"fabric_adapter_id": "nvidia.fabric.codex", "fabric_telemetry": value},
+    )
+    config = AgentConfig(name=target.agent_name, import_path=target.agent_import_path, kwargs=target.agent_kwargs)
+    if value in ("none", "relay"):
+        AgentFactory.run_preflight(config)
+        assert AgentEvalInputSpec(tasks=TasksetRef("suite"), target=target).target == target
+    else:
+        with pytest.raises(ValueError, match="fabric_telemetry"):
+            AgentFactory.run_preflight(config)
+        with pytest.raises(ValidationError, match=r"agent_kwargs\.fabric_telemetry.*none.*relay") as error:
+            AgentEvalInputSpec(tasks=TasksetRef("suite"), target=target)
+        assert "invalid-value" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"import_path": "custom:NemoFabricAgent"},
+        {"name": "custom:FabricAgent"},
+        {"import_path": "custom:Codex"},
+        {"import_path": "acp:CustomAgent"},
+        {"name": "oracle"},
+    ],
+)
+def test_harbor_telemetry_is_not_reserved_for_other_agents(source: dict[str, str]) -> None:
+    kwargs = {"fabric_telemetry": {"enabled": True}, "fabric_config": {}, "fabric_max_turns": 3}
+    target = {"kind": "harbor", "source": source, "agent_kwargs": kwargs}
+    spec = AgentEvalInputSpec.model_validate({"tasks": "suite", "target": target})
+    assert isinstance(spec.target, HarborRunnerTarget)
+    assert spec.target.agent_kwargs == kwargs
+
+
 def test_harbor_agent_kwargs_round_trip_the_wire_unchanged() -> None:
     """Nested kwargs survive JSON serialization, so what the submitter wrote is what the agent's ``__init__`` gets."""
     agent_kwargs: dict[str, JsonValue] = {
@@ -1941,6 +2037,8 @@ async def test_compile_sandboxed_gym_uses_cpu_tasks_and_ignores_colocated_image_
 
 
 async def test_compile_gym_environment_propagates_platform_sandbox_protocol(mocker: MockerFixture) -> None:
+    # The service wheel can compile for a newer worker even with nemo-sandboxed-gym 0.2.0.
+    mocker.patch("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
     _patch_execution_profiles(mocker, [_kubernetes_profile_with_job_storage()])
     mocker.patch(
         "nemo_evals.jobs.agent_compiler.get_qualified_image",

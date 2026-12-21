@@ -545,7 +545,9 @@ def test_a_fileset_source_needs_a_gym_target() -> None:
 # --- Stored shape and definition updates ---------------------------------------------------------------
 
 
-def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(ctx: ClientContext) -> None:
+def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(
+    ctx: ClientContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _upload(ctx, _row("q1"))
     created = ctx.test_client.post(
         "/apis/evals/v2/workspaces/default/agent-evaluate/jobs",
@@ -554,6 +556,9 @@ def test_a_jobs_spec_cannot_be_replaced_but_its_description_can(ctx: ClientConte
     assert created.status_code < 300, created.text
     route = f"/apis/evals/v2/workspaces/default/agent-evaluate/jobs/{created.json()['name']}"
 
+    # The ownership lookup opens a service client outside the request's dependency overrides.
+    # Route it to the same in-process Jobs service that holds the submitted job.
+    monkeypatch.setattr("nemo_helix_plugin.jobs.api_factory.get_async_nemo_client", lambda **_: ctx.async_client)
     refused = ctx.test_client.patch(route, json={"spec": _spec(_tasks(snapshot=None))})
     described = ctx.test_client.patch(route, json={"description": "golden run"})
 

@@ -9,6 +9,7 @@ from kubernetes import client
 from kubernetes.client import BatchV1Api, CoreV1Api, NetworkingV1Api
 from kubernetes.client.models import V1Job, V1JobCondition, V1JobStatus
 from kubernetes.client.rest import ApiException
+from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE, SIGTERM_MODE_ENVVAR, SIGTERM_MODE_PAUSE
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.common.auth import get_workload_delegation_audience
 from nhx.common.jobs.schemas import HelixJobStatus
@@ -30,11 +31,16 @@ from nhx.core.jobs.app.constants import (
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
     KAI_BATCH_MIN_MEMBER_ANNOTATION,
+    KAI_NON_PREEMPTIBLE,
     KAI_POD_GROUP_API_VERSION,
-    KAI_QUEUE_LABEL,
+    KAI_PREEMPTIBILITY_LABEL,
+    KAI_PRIORITY_CLASS_LABEL,
     KUBE_JOB_SELECTOR_LABELS,
     MULTI_NODE_MASTER_PORT,
     NEMO_JOB_TASK_CONTAINER_NAME,
+    PAUSE_REASON,
+    PAUSE_REASON_PREEMPTED,
+    PREEMPTION_COUNT,
 )
 from nhx.core.jobs.app.lifecycle import (
     configured_pause_deadline_seconds,
@@ -281,7 +287,12 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         if step.job_id:
             common_labels[JOB_UID_LABEL] = step.job_id
         if self._execution_profile_config.queue:
-            common_labels[KAI_QUEUE_LABEL] = self._execution_profile_config.queue
+            common_labels[self._execution_profile_config.queue_label_key] = self._execution_profile_config.queue
+        if self._execution_profile_config.priority_class_name:
+            common_labels[KAI_PRIORITY_CLASS_LABEL] = self._execution_profile_config.priority_class_name
+        # A preemption fails a step that cannot pause, so keep it non-preemptible. Profile labels override.
+        if self._execution_profile_config.scheduler_name and configured_pause_deadline_seconds(step) <= 0:
+            common_labels[KAI_PREEMPTIBILITY_LABEL] = KAI_NON_PREEMPTIBLE
         pod_template = create_pod_template_spec(
             step,
             self.namespace,
@@ -347,10 +358,22 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             for container in pod_spec.containers:
                 if container.name == NEMO_JOB_TASK_CONTAINER_NAME:
                     container.env = [*(container.env or []), *rendezvous_env]
-            # A rank that exits 75 to pause makes the Job controller stop its siblings. Give them the pause
-            # deadline plus a margin to finish saving before SIGKILL.
-            if (pause_deadline := configured_pause_deadline_seconds(step)) > 0:
-                pod_spec.termination_grace_period_seconds = pause_deadline + 15
+        # Time to finish saving before SIGKILL when a rank pauses or the scheduler preempts. A single-node Job only
+        # needs it when a scheduler can preempt it. NVIDIA Run:ai can whatever the priority class.
+        pause_deadline = configured_pause_deadline_seconds(step)
+        preemptible_scheduler = bool(self._execution_profile_config.scheduler_name)
+        if pause_deadline > 0 and (
+            multi_node or self._execution_profile_config.priority_class_name or preemptible_scheduler
+        ):
+            pod_template.spec.termination_grace_period_seconds = pause_deadline + 15
+        # Hold the scheduler's SIGTERM for a pause (see SIGTERM_MODE_ENVVAR).
+        if pause_deadline > 0 and preemptible_scheduler:
+            for container in pod_template.spec.containers:
+                if container.name == NEMO_JOB_TASK_CONTAINER_NAME:
+                    container.env = [
+                        *(container.env or []),
+                        client.V1EnvVar(name=SIGTERM_MODE_ENVVAR, value=SIGTERM_MODE_PAUSE),
+                    ]
 
         # Create job object
         k8s_job = client.V1Job(
@@ -426,7 +449,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         )
 
     def get_kai_pod_group_events(self, job: V1Job) -> list[KubernetesEventDetails]:
-        """Get events of the KAI PodGroup that gangs the Job's pods (named ``pg-<job>-<uid>``)."""
+        """Get events of the KAI PodGroup of the Job's pods, ``pg-<job>-<uid>`` (a resumed step reuses the name only)."""
         try:
             events = self._core_v1.list_namespaced_event(
                 namespace=self.namespace,
@@ -445,7 +468,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 "count": event.count,
             }
             for event in events.items
-            if event.involved_object.name.startswith(f"pg-{job.metadata.name}-")
+            if event.involved_object.name.startswith(f"pg-{job.metadata.name}-{job.metadata.uid or ''}")
         ]
 
     def _sync(self, step: HelixJobStepWithContext) -> JobUpdate:
@@ -533,15 +556,64 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             )
             return []
 
+    def preemption_reason(self, step: HelixJobStepWithContext, job: V1Job) -> str | None:
+        """Why the scheduler took an active step's pods away, or None (it records an ``Evict`` PodGroup event)."""
+        if step.status not in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE):
+            return None
+        if not self._execution_profile_config.scheduler_name:
+            return None
+        if job.metadata is None or job.status is None:
+            return None
+        single_node_done = _job_num_nodes(job) <= 1 and _positive_count(job.status.succeeded)
+        if job.status.completion_time is not None or single_node_done or _leader_completed(job):
+            return None
+        pods = list_pod_status(self._core_v1, job.metadata.namespace, common_labels_for_step(step))
+        # Pods also stop when a rank crashes (the Job fails and its siblings are deleted), so only an Evict event
+        # from the scheduler marks a preemption.
+        if (
+            any(pod.terminating for pod in pods)
+            or _positive_count(job.status.failed)
+            or _failed_condition(job.status) is not None
+            or any(p.errors for p in pods)
+        ):
+            evictions = [event for event in self.get_kai_pod_group_events(job) if event.get("reason") == "Evict"]
+            if evictions:
+                return str(evictions[-1].get("message") or "evicted by the scheduler")
+        return None
+
+    def preempted_update(self, step: HelixJobStepWithContext, job: V1Job) -> JobUpdate | None:
+        """Pause a preempted step so the reconciler resumes it, or fail it with a message naming the cause."""
+        reason = self.preemption_reason(step, job)
+        if reason is None:
+            return None
+        count = int((step.status_details or {}).get(PREEMPTION_COUNT) or 0) + 1
+        limit = self._execution_profile_config.max_preemptions
+        message = f"Job was preempted by the scheduler ({reason})"
+        can_pause = configured_pause_deadline_seconds(step) > 0
+        if can_pause and count <= limit:
+            details = {"message": f"{message}; pausing to resume when capacity returns"}
+            details.update({PAUSE_REASON: PAUSE_REASON_PREEMPTED, PREEMPTION_COUNT: count})
+            return JobUpdate(status=HelixJobStatus.PAUSING, status_details=details)
+        message += " and " + (f"max_preemptions ({limit}) is used up" if can_pause else "cannot be paused to resume")
+        return JobUpdate(
+            status=HelixJobStatus.ERROR,
+            status_details={"message": message, PREEMPTION_COUNT: count, "events": self.get_kube_job_events(job)},
+            error_details={"message": message},
+        )
+
     def create_step_update(self, step: HelixJobStepWithContext, job: V1Job) -> JobUpdate:
+        if (preempted := self.preempted_update(step, job)) is not None:
+            return preempted
         status, status_details = map_kubernetes_job_status_to_step_status(job, self._core_v1, step)
-        multi_node = _job_num_nodes(job) > 1
         error_message: str | None = None
         if status == HelixJobStatus.ERROR:
             error_message = _status_details_message(status_details, "Job encountered an error")
         status_details["events"] = self.get_kube_job_events(job)
-        if multi_node and status == HelixJobStatus.PENDING and self._execution_profile_config.scheduler_name:
+        if status == HelixJobStatus.PENDING and self._execution_profile_config.scheduler_name:
             status_details["events"].extend(self.get_kai_pod_group_events(job))
+        # Status details merge into the stored ones, so an ended wait has to be cleared explicitly.
+        if (step.status_details or {}).get("waiting_for_capacity") and "waiting_for_capacity" not in status_details:
+            status_details.update(waiting_for_capacity=False, scheduling_message=None)
         status_details.update(image_digest_updates(step.status_details, _task_image_id(self._core_v1, job, step)))
         task_has_error = update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
         teardown_lifecycle_statuses = {
@@ -723,6 +795,12 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         running, exit_code = classify_task_containers(pods)
         if not running and exit_code is None:
             exit_code = _job_object_pause_exit_code(job)
+        if (
+            exit_code not in (None, 0, PAUSE_EXIT_CODE)
+            and (step.status_details or {}).get(PAUSE_REASON) == PAUSE_REASON_PREEMPTED
+        ):
+            # Killed before it could write a pause checkpoint: resume continues from the last one.
+            exit_code = PAUSE_EXIT_CODE
         live_pods = job.status is not None and _positive_count(job.status.active)
         if exit_code is None and task_never_started(pods, workload_has_live_pods=live_pods):
             update_tasks_with_pause_outcome(

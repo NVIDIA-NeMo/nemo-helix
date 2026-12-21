@@ -8,9 +8,13 @@ entry-point mechanism that third-party plugins use, so these tests exercise the
 public ``load_skills()`` API rather than any "built-in" branch.
 """
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from nemo_helix_ext.cli.commands.skills.base import Skill
 from nemo_helix_ext.cli.commands.skills.registry import _load_skills_cached, load_skills
 
@@ -46,6 +50,18 @@ def setup_function() -> None:
 
     _load_skills_cached.cache_clear()
     _discover_eps.cache_clear()
+
+
+def _run_try_agent_verification(resp: str, rc: int, path: str | None = None) -> str:
+    content = load_skills()["nemo-try-agent"].content
+    script = content.split("## Verification", maxsplit=1)[1].split("```bash\n", maxsplit=1)[1].split("```")[0]
+    env = {**os.environ, "RESP": resp, "RC": str(rc)}
+    if path is not None:
+        env["PATH"] = path
+    result = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script], env=env, capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
 
 
 class TestSkillDataclass:
@@ -218,6 +234,46 @@ class TestLoadHelixSkills:
         skill = load_skills()["nemo-model-selection"]
         assert skill.source_dir is not None
         assert (skill.source_dir / "references" / "benchmark_cache.json").is_file()
+
+    @pytest.mark.skipif(shutil.which("jq") is None, reason="try-agent verification requires jq")
+    @pytest.mark.parametrize(
+        ("resp", "rc", "verdict"),
+        [
+            ('{"choices": [{"message": {"content": "Reset it in the portal."}}]}', 0, "OK"),
+            ('{"status": "succeeded", "response": "Hello", "error": null}', 0, "OK"),
+            ("The answer is 42.", 0, "OK"),
+            ("[2026-12-18 07:57:00] INFO Workflow result: 42", 0, "OK"),
+            (r"\boxed{42}", 0, "OK"),
+            ('"  \\n"', 0, "EMPTY_RESPONSE"),
+            ('{"choices": []}', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": ""}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": "  \\n"}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": null}}]}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "succeeded", "response": ""}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "succeeded", "output": {}}', 0, "EMPTY_RESPONSE"),
+            ('{"status": "failed", "response": "partial", "error": null}', 0, "INVOKE_ERROR"),
+            ('{"status": false, "response": "ok"}', 0, "INVOKE_ERROR"),
+            ('{"error": false, "response": "ok"}', 0, "INVOKE_ERROR"),
+            ('{"status": "succeeded", "response": "ok", "error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
+            ('{"error": {"message": "boom"}}', 0, "INVOKE_ERROR"),
+            ("[]", 0, "INVOKE_ERROR"),
+            ('[{"error": "boom"}]', 0, "INVOKE_ERROR"),
+            ("false", 0, "INVOKE_ERROR"),
+            ('{"choices": "invalid"}', 0, "INVOKE_ERROR"),
+            ('{"choices": [{"message": {"content": "hi"', 0, "INVOKE_ERROR"),
+            ('[{"error": "boom"}', 0, "INVOKE_ERROR"),
+            ('{"status": "succeeded", "response": "ok"}\n{"status": "failed", "response": "x"}', 0, "INVOKE_ERROR"),
+            ("", 0, "EMPTY_RESPONSE"),
+            (" \n", 0, "EMPTY_RESPONSE"),
+            ('{"choices": [{"message": {"content": "answer"}}]}', 1, "INVOKE_FAILED (exit 1)"),
+        ],
+    )
+    def test_try_agent_verification_rejects_empty_answers_and_errors(self, resp: str, rc: int, verdict: str):
+        assert _run_try_agent_verification(resp, rc) == verdict
+
+    def test_try_agent_verification_fails_closed_without_jq(self):
+        resp = '{"choices": [{"message": {"content": ""}}]}'
+        assert _run_try_agent_verification(resp, 0, path="") == "VERIFY_UNAVAILABLE (install jq)"
 
     def test_returns_new_dict_each_call(self):
         """Verify callers can't corrupt the cached data."""

@@ -42,7 +42,7 @@ from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal, current_auth_c
 from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError, NotFoundError
 from nemo_helix_plugin.client.retry import body_was_sent
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
@@ -1166,6 +1166,7 @@ def job_route_factory(
     service_attributes: ServiceAttributesProvider | None = None,
     acting_service: str | None = None,
     get_job_filter: NamedJobFilter | None = None,
+    named_job_filter: NamedJobFilter | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1186,6 +1187,8 @@ def job_route_factory(
         route_options: Which routes to enable (defaults to CORE).
         get_job_filter: Optional collection check before rendering a single job on GET. A false
             result returns 404. List filters and mutation routes are unchanged.
+        named_job_filter: Optional collection check for every route targeting a job by name or ID.
+            Rejects other jobs with 404 before reads or mutations. Lists and creates are unchanged.
         job_result_routes: Custom result download routes.
         job_discriminator: Server-owned collection marker in the stored job/attempt specs.
             Removed from public specs and task configuration. Scopes every route.
@@ -1236,7 +1239,8 @@ def job_route_factory(
             returns none, the job is created by the caller and sends none. Requires ``acting_service``.
         acting_service: The plugin's platform service name, such as ``"evals"``: the service that creates a job
             with ``service_attributes``, and the name the Jobs service stores them under. Not ``service_name``,
-            which is the job's ``source``.
+            which is the job's ``source``. Also used for internal collection checks before mutations,
+            defaulting to ``service_name`` for that lookup.
 
     Example with separate input/output types:
         ```python
@@ -1283,8 +1287,9 @@ def job_route_factory(
     if job_discriminator is not None and (not isinstance(job_discriminator, str) or not job_discriminator.strip()):
         raise ValueError("job_discriminator must be a non-empty string when provided")
 
-    # Name-scoped routes check collection ownership for a router that has a marker or excludes one.
-    scopes_collection = job_discriminator is not None or excluded_job_discriminator is not None
+    scopes_collection = (
+        job_discriminator is not None or excluded_job_discriminator is not None or named_job_filter is not None
+    )
 
     # Handle job_output defaulting and validation
     job_output, input_to_output = _validate_and_resolve_job_output(job_output, job_input, input_to_output)
@@ -1431,6 +1436,12 @@ def job_route_factory(
             )
         return {**spec, _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY: job_discriminator}
 
+    def _collection_not_found(name: str, workspace: str) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",
+        )
+
     async def _require_job_in_collection(
         jobs_client: AsyncJobsClient,
         *,
@@ -1440,10 +1451,16 @@ def job_route_factory(
         """Fail closed before a name-scoped route reads or mutates another job kind."""
         if not scopes_collection:
             return None
-        job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
-        if not _matches_job_collection(job_resp):
-            # Treat a different source/kind exactly like an unknown name.  This avoids
-            # leaking another collection's inventory through a typed plugin surface.
+        try:
+            job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
+        except NotFoundError as exc:
+            if named_job_filter is None:
+                raise
+            raise _collection_not_found(name, workspace) from exc
+        if not _matches_job_collection(job_resp) or (named_job_filter is not None and not named_job_filter(job_resp)):
+            # Match the unknown-job response even when the router also uses a discriminator.
+            if named_job_filter is not None:
+                raise _collection_not_found(name, workspace)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Job '{name}' not found in workspace '{workspace}'.",
@@ -1479,7 +1496,7 @@ def job_route_factory(
         name_path = quote(name, safe="")
         await authorize(method, f"/apis/jobs/v2/workspaces/{workspace_path}/jobs/{name_path}{suffix}")
         async with get_async_nemo_client(
-            as_service=service_name,
+            as_service=acting_service or service_name,
             internal=True,
             workspace=workspace,
         ) as ownership_client:
@@ -1496,9 +1513,7 @@ def job_route_factory(
     def _noop_mutation_authorizer() -> RequestAuthorizer:
         return _noop_mutation_authorize
 
-    # Preserve the standalone/non-authenticated behavior of every existing,
-    # non-discriminated factory route. Only collections that need a privileged
-    # ownership lookup require the platform's request-scoped authorizer.
+    # Only routers that need a privileged ownership lookup require the platform's authorizer.
     mutation_authorizer_dependency = get_request_authorizer if scopes_collection else _noop_mutation_authorizer
 
     def from_response(job_resp: HelixJob) -> TypedJobResponse:
@@ -1857,10 +1872,7 @@ def job_route_factory(
             if job_resp is None:
                 job_resp = (await jobs_client.get_job(name=name, workspace=workspace)).data()
             if get_job_filter is not None and not get_job_filter(job_resp):
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Job '{name}' not found in the {job_type} job collection in workspace '{workspace}'.",
-                )
+                raise _collection_not_found(name, workspace)
             return from_response(job_resp)
 
         @router.patch(
@@ -1876,18 +1888,18 @@ def job_route_factory(
         ) -> TypedJobResponse:
             f"""Update a job for the {service_name} microservice."""
 
-            if store_spec is not None and "spec" in request.model_fields_set:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="This job's spec can't be replaced; submit a new job instead.",
-                )
-            jobs = AsyncJobsClient.from_client(async_client)
             existing_job = await _require_mutation_target_in_collection(
                 name=name,
                 workspace=workspace,
                 authorize=authorize,
                 method="PATCH",
             )
+            if store_spec is not None and "spec" in request.model_fields_set:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="This job's spec can't be replaced; submit a new job instead.",
+                )
+            jobs = AsyncJobsClient.from_client(async_client)
             update_fields: dict[str, Any] = {}
             update_identifier = existing_job.id if existing_job is not None else name
             if "description" in request.model_fields_set:

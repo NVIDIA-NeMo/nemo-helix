@@ -26,7 +26,7 @@ import { getDeleteGuardrailConfigsDescription } from '@studio/constants/guardrai
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { CreateGuardrailModal } from '@studio/routes/guardrails/CreateGuardrailModal';
-import { getGuardrailDetailRoute, getGuardrailsRoute } from '@studio/routes/utils';
+import { getGuardrailDetailRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useCallback, useState } from 'react';
 
@@ -43,7 +43,7 @@ export const GuardrailsRoute: FC = () => {
   const { mutateAsync: deleteConfig } = useGuardrailsDeleteConfig();
 
   useBreadcrumbs({
-    items: [{ href: getGuardrailsRoute(workspace), slotLabel: 'Guardrails' }],
+    items: [{ slotLabel: 'Guardrails' }],
   });
 
   usePageCommands([
@@ -117,6 +117,9 @@ export const GuardrailsRoute: FC = () => {
             );
             openRow(event, getGuardrailDetailRoute(workspace, config.name));
           }}
+          getRowHref={(config) =>
+            config.name ? getGuardrailDetailRoute(workspace, config.name) : undefined
+          }
           onRequestDuplicate={setConfigToDuplicate}
           onRequestDelete={setConfigToDelete}
           onCreate={() => setIsCreateOpen(true)}

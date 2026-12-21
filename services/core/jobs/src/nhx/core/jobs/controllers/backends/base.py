@@ -706,11 +706,10 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         return (anchor + datetime.timedelta(seconds=ttl_seconds)) < datetime.datetime.now(datetime.timezone.utc)
 
     def check_step_is_stale(self, step: HelixJobStepWithContext) -> bool:
-        """Check if all active tasks for a step have gone stale.
+        """Check if every task of a step has gone stale.
 
-        Returns True if staleness_timeout_seconds is configured
-        in the step lifecycle AND all active tasks have updated_at older than
-        the staleness threshold.
+        Returns True if staleness_timeout_seconds is configured in the step lifecycle, a task is still active,
+        AND no task, finished ones included, was updated within the staleness threshold.
         """
         staleness_timeout = configured_staleness_timeout_seconds(step)
         if not staleness_timeout or staleness_timeout <= 0:
@@ -738,8 +737,12 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
         now = datetime.datetime.now(datetime.timezone.utc)
         threshold = datetime.timedelta(seconds=staleness_timeout)
 
-        for task in active_tasks:
+        # Finished tasks count too: only a multi-node leader reports progress, so when it completes the workers
+        # still look idle, and its completion is the newest update.
+        for task in tasks.data:
             if task.updated_at is None:
+                if task.status != "active":
+                    continue
                 logger.error("Task missing updated_at timestamp", extra={"task": task.name, "step": step.name})
                 return False
             updated_at = task.updated_at
