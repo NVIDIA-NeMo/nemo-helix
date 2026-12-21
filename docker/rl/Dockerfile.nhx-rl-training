@@ -61,13 +61,8 @@ RUN UV_CACHE_DIR=/root/.cache/uv \
 # venv gets the in-tree package here. The nemo_gym worker venvs get the same tree
 # in the following step.
 RUN --mount=type=bind,source=uv.lock,target=/tmp/helix-uv.lock,readonly \
-    /opt/nemo_rl_venv/bin/python - > /tmp/driver-constraints.txt <<'PY'
-import tomllib
-
-with open("/tmp/helix-uv.lock", "rb") as lock:
-    (version,) = (p["version"] for p in tomllib.load(lock)["package"] if p["name"] == "fastapi")
-print(f"fastapi=={version}")
-PY
+    --mount=type=bind,source=docker/rl/scripts/get_fastapi_version.py,target=/tmp/get_fastapi_version.py,readonly \
+    /opt/nemo_rl_venv/bin/python /tmp/get_fastapi_version.py /tmp/helix-uv.lock > /tmp/driver-constraints.txt
 
 # UV_CACHE_DIR is overridden to the build-only mount here: the base sets it to /opt/uv_cache, which
 # this step must not write into (that cache is shipped read-only, see below).
