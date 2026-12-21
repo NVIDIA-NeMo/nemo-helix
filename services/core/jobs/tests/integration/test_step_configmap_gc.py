@@ -151,7 +151,7 @@ def make_backend(
         backend._core_v1,
         backend._batch_v1,
         namespace,
-        lambda job, step, workspace, attempt: terminal,
+        lambda job, step, workspace, attempt, step_id: terminal,
     )
     return backend
 
