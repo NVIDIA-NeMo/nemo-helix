@@ -33,6 +33,7 @@ it.each([
       default_extra_body: { temperature: 0.5 },
       default_extra_headers: { 'X-Default': 'value' },
       required_extra_body: { stream: true },
+      request_path_rewrite_rules: { default_prefix: '/custom/v1', model_prefix_overrides: [] },
       required_extra_headers: { 'X-Required': 'value' },
       model_deployment_id: `${DEFAULT_WORKSPACE}/deployment`,
       status: 'READY',
@@ -77,6 +78,7 @@ it.each([
         default_extra_body: provider.default_extra_body,
         default_extra_headers: provider.default_extra_headers,
         required_extra_body: provider.required_extra_body,
+        request_path_rewrite_rules: provider.request_path_rewrite_rules,
         required_extra_headers: provider.required_extra_headers,
         model_deployment_id: provider.model_deployment_id,
       });
