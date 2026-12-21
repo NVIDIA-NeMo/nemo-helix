@@ -179,6 +179,7 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
           label="Tasks"
           disabled={isSubmitting}
           loading={tasksPending}
+          slotLoading="Loading tasks…"
           items={items}
           placeholder="Select tasks..."
           emptyStateMessage="No tasks in this workspace."

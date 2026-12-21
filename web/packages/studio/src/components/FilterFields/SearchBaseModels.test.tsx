@@ -117,8 +117,19 @@ describe('SearchBaseModels', () => {
       await userEvent.click(screen.getByPlaceholderText('Search base models...'));
 
       expect(await screen.findByRole('listbox')).toHaveAttribute('aria-busy', 'true');
-      expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+      expect(screen.getAllByText('Searching base models…')).not.toHaveLength(0);
       expect(screen.queryByTestId('nv-spinner-spinner')).not.toBeInTheDocument();
+    });
+
+    it('shows the loading row while the search waits for the debounce', async () => {
+      // The debounced value still lags behind what the user typed.
+      render(<SearchBaseModels {...defaultProps} />, { wrapper: createWrapper() });
+
+      await userEvent.type(screen.getByPlaceholderText('Search base models...'), 'llama');
+
+      const listbox = await screen.findByRole('listbox');
+      expect(listbox).toHaveAttribute('aria-busy', 'true');
+      expect(listbox).not.toHaveAttribute('data-empty-message', 'Start typing to search...');
     });
 
     it('does not show the loading row when not fetching', async () => {
@@ -127,7 +138,7 @@ describe('SearchBaseModels', () => {
       await userEvent.click(screen.getByPlaceholderText('Search base models...'));
 
       expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
-      expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
+      expect(screen.queryByText('Searching base models…')).not.toBeInTheDocument();
     });
   });
 
@@ -219,7 +230,7 @@ describe('SearchBaseModels', () => {
 
       render(<SearchBaseModels {...defaultProps} />, { wrapper: createWrapper() });
 
-      fireEvent.click(screen.getByPlaceholderText('Search base models...'));
+      await userEvent.type(screen.getByPlaceholderText('Search base models...'), 'search-term');
 
       await waitFor(() =>
         expect(screen.getByRole('listbox')).toHaveAttribute(
@@ -239,7 +250,7 @@ describe('SearchBaseModels', () => {
 
       render(<SearchBaseModels {...propsWithAllSelected} />, { wrapper: createWrapper() });
 
-      fireEvent.click(screen.getByPlaceholderText('Search base models...'));
+      await userEvent.type(screen.getByPlaceholderText('Search base models...'), 'search-term');
 
       await waitFor(() =>
         expect(screen.getByRole('listbox')).toHaveAttribute(

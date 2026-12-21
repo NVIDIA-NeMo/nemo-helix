@@ -84,7 +84,7 @@ describe('EntitiesSection', () => {
     const listbox = await screen.findByRole('listbox');
     expect(listbox).toHaveAttribute('aria-busy', 'true');
     expect(listbox).toHaveAttribute('data-empty-message', 'No matching labels.');
-    expect(screen.getAllByText('Loading options…')).not.toHaveLength(0);
+    expect(screen.getAllByText('Loading labels…')).not.toHaveLength(0);
   });
 
   it('lists the labels once they load', async () => {
@@ -97,6 +97,6 @@ describe('EntitiesSection', () => {
     await userEvent.click(screen.getByRole('combobox', { name: 'Entity Labels' }));
 
     expect(await screen.findByRole('listbox')).not.toHaveAttribute('aria-busy', 'true');
-    expect(screen.queryByText('Loading options…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Loading labels…')).not.toBeInTheDocument();
   });
 });
