@@ -62,10 +62,10 @@ export const useChatReasoning = ({
     () => ({
       choices,
       loading,
-      value: reasoning,
+      value: reasoning ? chosen : undefined,
       onChange: (setting?: ReasoningSetting) => setChoice({ resetKey, setting }),
     }),
-    [choices, loading, reasoning, resetKey]
+    [choices, chosen, loading, reasoning, resetKey]
   );
 
   return { selectProps, reasoning };

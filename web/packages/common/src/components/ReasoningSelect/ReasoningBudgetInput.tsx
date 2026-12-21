@@ -36,6 +36,11 @@ export const ReasoningBudgetInput: FC<ReasoningBudgetInputProps> = ({
     }
   };
 
+  const shown =
+    value?.max_tokens === undefined
+      ? undefined
+      : Math.min(value.max_tokens, budget.maximum ?? Number.POSITIVE_INFINITY);
+
   return (
     <Stack gap="density-xs">
       <FieldLabel
@@ -47,7 +52,7 @@ export const ReasoningBudgetInput: FC<ReasoningBudgetInputProps> = ({
         placeholder="Model default"
         min={budget.minimum?.toString() ?? '1'}
         max={budget.maximum?.toString()}
-        value={value?.max_tokens?.toString() ?? ''}
+        value={shown?.toString() ?? ''}
         onValueChange={setBudget}
         onBlur={clampTypedBudget}
         disabled={disabled}

@@ -38,6 +38,24 @@ describe('ReasoningSelect', () => {
     expect(onChange).toHaveBeenCalledWith(undefined);
   });
 
+  it('drops the budget when Model default is picked', async () => {
+    const onChange = vi.fn();
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([
+          { thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 8192 } },
+        ])}
+        value={{ enabled: true, max_tokens: 2048 }}
+        onChange={onChange}
+      />
+    );
+
+    await userEvent.click(screen.getByRole('combobox', { name: /Reasoning/ }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Model default' }));
+
+    expect(onChange).toHaveBeenCalledWith(undefined);
+  });
+
   it('is left out when the model has no known reasoning controls', () => {
     render(<ReasoningSelect onChange={vi.fn()} />);
 
@@ -144,6 +162,18 @@ describe('ReasoningSelect token cap', () => {
     await userEvent.click(screen.getByRole('combobox', { name: /Reasoning/ }));
     await userEvent.click(await screen.findByRole('option', { name: 'Off' }));
     expect(onChange).toHaveBeenLastCalledWith({ enabled: false });
+  });
+
+  it('shows a stored cap above the maximum at the maximum', () => {
+    render(
+      <ReasoningSelect
+        choices={reasoningChoices([{ budget }])}
+        value={{ max_tokens: 9000 }}
+        onChange={vi.fn()}
+      />
+    );
+
+    expect(capInput()).toHaveValue(8192);
   });
 
   it('is hidden while reasoning is off', () => {

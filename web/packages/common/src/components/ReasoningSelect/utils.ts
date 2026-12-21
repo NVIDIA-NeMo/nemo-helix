@@ -32,7 +32,7 @@ export const withBudget = (
   setting: ReasoningSetting | undefined,
   maxTokens: number | undefined
 ): ReasoningSetting | undefined => {
-  if (maxTokens === undefined || settingKey(setting) === OFF_KEY) {
+  if (!setting || maxTokens === undefined || settingKey(setting) === OFF_KEY) {
     return setting;
   }
   return { ...setting, max_tokens: maxTokens };

@@ -386,7 +386,7 @@ describe('ModelChatPanel — reasoning', () => {
     );
   });
 
-  it('keeps the reasoning budget below Max Tokens in the input and the request', async () => {
+  it('keeps the reasoning budget below Max Tokens in the request', async () => {
     serveReasoning({ thinking_toggle: 'enable_thinking', budget: { field: 'b', maximum: 32768 } });
     renderPanel('nvidia/llama-70b');
     await reasoningLoaded();
@@ -395,9 +395,21 @@ describe('ModelChatPanel — reasoning', () => {
 
     act(() => lastSelectProps().paramsReasoning?.onChange({ enabled: true, max_tokens: 2048 }));
 
-    expect(lastSelectProps().paramsReasoning?.value).toEqual({ enabled: true, max_tokens: 511 });
     expect(modelChatSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ reasoning: { enabled: true, max_tokens: 511 } })
+    );
+  });
+
+  it("keeps a budget typed under the model's minimum in the input while sending the minimum", async () => {
+    serveReasoning({ thinking_toggle: 'enable_thinking', budget: { field: 'b', minimum: 128 } });
+    renderPanel('nvidia/llama-70b');
+    await reasoningLoaded();
+
+    act(() => lastSelectProps().paramsReasoning?.onChange({ enabled: true, max_tokens: 2 }));
+
+    expect(lastSelectProps().paramsReasoning?.value).toEqual({ enabled: true, max_tokens: 2 });
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ reasoning: { enabled: true, max_tokens: 128 } })
     );
   });
 
@@ -446,7 +458,9 @@ describe('ModelChatPanel — reasoning', () => {
 
     rerender(panel('nvidia/other-model'));
     rerender(panel('nvidia/llama-70b'));
+    await reasoningLoaded();
 
+    expect(lastSelectProps().paramsReasoning?.value).toBeUndefined();
     expect(modelChatSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ model: 'llama-70b', reasoning: undefined })
     );
