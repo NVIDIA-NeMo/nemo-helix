@@ -1140,7 +1140,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(whole / relative, destination, follow_symlinks=False)
 
-    # Harbor 0.24's per-service hooks. ``service=None`` or ``main`` is the sandbox itself, through the methods
+    # Harbor's per-service hooks. Harbor calls them to collect an artifact a task declares on a helper
+    # (`[[artifacts]] service = "api"`). They're overridden because Harbor's defaults target local Docker Compose:
+    # they pack a folder with `tar czf` as root and fail the whole folder on an absolute symlink, which doesn't work
+    # on a backend whose helpers run as a non-root user. Only this environment is affected; the OpenSandbox
+    # environment has its own hooks. ``service=None`` or ``main`` is the sandbox itself, through the methods
     # above; any other service is a helper, reached through the backend's ``ServiceAccess``. ``service_is_dir`` and
     # ``stop_service`` are Harbor's own: the first runs ``test -d`` through ``service_exec``, and the second raises,
     # since no backend can stop one container of a running sandbox, so Harbor logs it and collects with the main
