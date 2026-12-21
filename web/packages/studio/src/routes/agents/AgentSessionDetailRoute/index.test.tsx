@@ -11,27 +11,30 @@ import { renderRoute, screen } from '@studio/tests/util/render';
 
 vi.mock('@studio/components/IntakeDetail/useSessionTrajectories');
 
-describe('AgentSessionDetailRoute breadcrumb', () => {
+const renderSessionRoute = () =>
+  renderRoute(undefined, {
+    history: getAgentSessionRoute('ws', 'calc', 'uuid-a'),
+    routes: [
+      {
+        path: ROUTES.workspace.agentSession,
+        element: (
+          <>
+            <Breadcrumbs />
+            <AgentSessionDetailRoute />
+          </>
+        ),
+      },
+    ],
+  });
+
+describe('AgentSessionDetailRoute', () => {
   it("returns to the agent's Traces tab on the Sessions view", async () => {
     vi.mocked(useSessionTrajectories).mockReturnValue({
       isSessionLoading: true,
       isTracesLoading: true,
       trajectories: [{ trace: { id: 'trace-a' } as Trace, spans: [] }],
     } as unknown as ReturnType<typeof useSessionTrajectories>);
-    renderRoute(undefined, {
-      history: getAgentSessionRoute('ws', 'calc', 'uuid-a'),
-      routes: [
-        {
-          path: ROUTES.workspace.agentSession,
-          element: (
-            <>
-              <Breadcrumbs />
-              <AgentSessionDetailRoute />
-            </>
-          ),
-        },
-      ],
-    });
+    renderSessionRoute();
 
     expect(await screen.findByRole('link', { name: 'Sessions' })).toHaveAttribute(
       'href',
@@ -41,5 +44,15 @@ describe('AgentSessionDetailRoute breadcrumb', () => {
       'href',
       getAgentDetailRoute('ws', 'calc')
     );
+  });
+
+  it('explains a session without traces when Intake has no summary', async () => {
+    vi.mocked(useSessionTrajectories).mockReturnValue({
+      sessionError: { response: { status: 404 } },
+      trajectories: [],
+    } as unknown as ReturnType<typeof useSessionTrajectories>);
+    renderSessionRoute();
+
+    expect(await screen.findByText(/No traces found for this session/)).toBeInTheDocument();
   });
 });

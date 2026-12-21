@@ -181,7 +181,7 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
           subheader="Session Not Found"
           message={
             routeContext?.kind === 'agent'
-              ? 'No traces were recorded for this session. Traces appear once the agent answers a message and its telemetry reaches Intake.'
+              ? 'No traces found for this session. Traces appear once the agent answers a message and its telemetry reaches Intake. The session may also have been deleted, or you may not have permission to view it.'
               : 'The session does not exist or you do not have permission to view it.'
           }
         />
