@@ -346,6 +346,37 @@ describe('Run analysis modal', () => {
     expect(body.evaluation_id).toBe('baseline-2');
   });
 
+  it('runs an agent with no config once both models are picked, saving them with periodic analysis off', async () => {
+    const configUrl = mockApiUrl(getCompassGetAnalysisConfigQueryKey, ':workspace', ':agent');
+    const savedPair = { default_model: 'default/first-slow', fast_model: 'default/first-fast' };
+    server.use(
+      http.get(configUrl, () => HttpResponse.json({ detail: 'Not found' }, { status: 404 })),
+      http.post(`${configUrl}/enable`, () =>
+        HttpResponse.json({ ...mockAnalysisConfig, ...savedPair, enabled: true })
+      ),
+      http.post(`${configUrl}/disable`, () =>
+        HttpResponse.json({ ...mockAnalysisConfig, ...savedPair, enabled: false })
+      )
+    );
+    const { user, dialog } = await openModal();
+
+    expect(
+      dialog.getByText(
+        `Pick the models Compass uses for "react-agent". They're saved to the agent's insights settings.`
+      )
+    ).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeDisabled();
+
+    await user.type(dialog.getByLabelText('Default model'), savedPair.default_model);
+    expect(dialog.getByRole('button', { name: 'Run insight analysis' })).toBeDisabled();
+    await user.type(dialog.getByLabelText('Fast model'), savedPair.fast_model);
+    const body = await submit(user, dialog);
+
+    expect(body.default_model).toBe(savedPair.default_model);
+    expect(body.fast_model).toBe(savedPair.fast_model);
+    expect(configWrites.map((write) => write.split('/').pop())).toEqual(['enable', 'disable']);
+  });
+
   it('closes after the run is queued', async () => {
     const { user, dialog } = await openModal();
 

@@ -41,16 +41,20 @@ vi.mock('@studio/api/useTriggerInsightsRun', () => ({
   useTriggerInsightsRun: vi.fn(),
 }));
 
+const PICKED_MODELS = { default_model: 'demo-epa/picked-slow', fast_model: 'demo-epa/picked-fast' };
+
 vi.mock('@studio/routes/agents/AgentDetailRoute/analysis/RunAnalysisModal', () => ({
   RunAnalysisModal: ({
     agent,
     onRun,
   }: {
     agent: string;
-    onRun: (variables: { agent: string }) => void;
+    onRun: (variables: { agent: string; overrides: typeof PICKED_MODELS }) => void;
   }) => (
     <div role="dialog">
-      <button onClick={() => onRun({ agent })}>Run insight analysis</button>
+      <button onClick={() => onRun({ agent, overrides: PICKED_MODELS })}>
+        Run insight analysis
+      </button>
     </div>
   ),
 }));
@@ -255,7 +259,15 @@ describe('AnalysisConfigPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Run analysis now' }));
     await user.click(screen.getByRole('button', { name: 'Run insight analysis' }));
 
-    expect(mutateRun).toHaveBeenCalledWith({ agent: 'email-security-triage' }, expect.anything());
+    expect(mutateRun).toHaveBeenCalledWith(
+      {
+        agent: 'email-security-triage',
+        overrides: PICKED_MODELS,
+        options: { storedConfig: config() },
+      },
+      expect.anything()
+    );
+    expect(save).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('Queued analysis run "analysis-run-1".');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
@@ -290,8 +302,63 @@ describe('AnalysisConfigPanel', () => {
     expect(screen.getByRole('button', { name: /Run analysis now/ })).toBeDisabled();
   });
 
-  it('disables Run analysis now when the agent has no analysis config', () => {
+  it('saves the picked models with periodic analysis off before the first run', async () => {
+    const user = userEvent.setup();
     useConfig.mockReturnValue(queryResult(undefined));
+    const saved = config({ enabled: false, ...PICKED_MODELS });
+    save.mockResolvedValue(saved);
+    mockTriggerRun({
+      result: { agent: 'email-security-triage', status: 'started', jobName: 'analysis-run-1' },
+    });
+
+    renderPanel('email-security-triage');
+
+    await user.click(screen.getByRole('button', { name: 'Run analysis now' }));
+    await user.click(screen.getByRole('button', { name: 'Run insight analysis' }));
+
+    await waitFor(() => expect(mutateRun).toHaveBeenCalled());
+    expect(save).toHaveBeenCalledWith(
+      'demo-epa',
+      'email-security-triage',
+      { enabled: false, defaultModel: 'demo-epa/picked-slow', fastModel: 'demo-epa/picked-fast' },
+      undefined
+    );
+    expect(mutateRun).toHaveBeenCalledWith(
+      {
+        agent: 'email-security-triage',
+        overrides: PICKED_MODELS,
+        options: { storedConfig: saved },
+      },
+      expect.anything()
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['analysis-config', 'demo-epa', 'email-security-triage'],
+    });
+    expect(toast.success).toHaveBeenCalledWith('Queued analysis run "analysis-run-1".');
+  });
+
+  it('does not start the first run when saving its models fails', async () => {
+    const user = userEvent.setup();
+    useConfig.mockReturnValue(queryResult(undefined));
+    save.mockRejectedValue(new Error('Model not found.'));
+
+    renderPanel('email-security-triage');
+
+    await user.click(screen.getByRole('button', { name: 'Run analysis now' }));
+    await user.click(screen.getByRole('button', { name: 'Run insight analysis' }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Model not found.'));
+    expect(mutateRun).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('disables Run analysis now when the config cannot be read', () => {
+    useConfig.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: { response: { status: 500 } },
+    } as ConfigQueryResult);
 
     renderPanel('email-security-triage');
 

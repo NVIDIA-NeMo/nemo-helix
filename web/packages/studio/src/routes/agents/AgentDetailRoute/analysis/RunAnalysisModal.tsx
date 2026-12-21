@@ -35,7 +35,8 @@ interface RunAnalysisFormFields {
 interface RunAnalysisModalProps {
   workspace: string;
   agent: string;
-  config: AnalysisConfig;
+  /** Absent before the agent's first run; the picked models are then required and saved. */
+  config?: AnalysisConfig;
   running: boolean;
   onClose: () => void;
   onRun: (variables: TriggerInsightsRunVariables) => void;
@@ -72,8 +73,8 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
     control,
     name: ['preset', 'custom', 'defaultModel', 'fastModel'],
   });
-  const runDefaultModel = defaultModel || config.default_model || '';
-  const runFastModel = fastModel || config.fast_model || '';
+  const runDefaultModel = defaultModel || config?.default_model || '';
+  const runFastModel = fastModel || config?.fast_model || '';
 
   // Intake fills an evaluation's agent_names up to a minute after ingest, so reread on every open.
   const { data: evaluations } = useListEvaluations(
@@ -181,11 +182,16 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
           workspace={workspace}
           agent={agent}
           unresolved={false}
+          firstRun={!config}
           defaultModel={defaultModel}
           fastModel={fastModel}
           onDefaultModelChange={(value) => setValue('defaultModel', value)}
           onFastModelChange={(value) => setValue('fastModel', value)}
-          stored={{ defaultModel: config.default_model, fastModel: config.fast_model }}
+          stored={
+            config
+              ? { defaultModel: config.default_model, fastModel: config.fast_model }
+              : undefined
+          }
         />
       </Stack>
     </FormModal>

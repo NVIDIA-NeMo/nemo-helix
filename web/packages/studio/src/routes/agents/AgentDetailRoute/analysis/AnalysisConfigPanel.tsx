@@ -107,8 +107,42 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
     }
   };
 
-  const handleRun = (variables: TriggerInsightsRunVariables) => {
-    triggerRun.mutate(variables, {
+  const saveFirstRunModels = async ({
+    agent: runAgent,
+    overrides,
+  }: TriggerInsightsRunVariables) => {
+    setSaving(true);
+    try {
+      return await saveAnalysisConfig(
+        workspace,
+        runAgent,
+        {
+          enabled: false,
+          defaultModel: overrides?.default_model ?? '',
+          fastModel: overrides?.fast_model ?? '',
+        },
+        undefined
+      );
+    } catch (saveError) {
+      toast.error(
+        saveError instanceof Error ? saveError.message : 'Failed to save the analysis models.'
+      );
+      return undefined;
+    } finally {
+      await queryClient.invalidateQueries({
+        queryKey: getCompassGetAnalysisConfigQueryKey(workspace, runAgent),
+      });
+      setSaving(false);
+    }
+  };
+
+  const handleRun = async (variables: TriggerInsightsRunVariables) => {
+    const storedConfig = config ?? (await saveFirstRunModels(variables));
+    if (!storedConfig) {
+      return;
+    }
+    const runVariables = { ...variables, options: { ...variables.options, storedConfig } };
+    triggerRun.mutate(runVariables, {
       onSuccess: ({ status, jobName, message }) => {
         if (status === 'started') {
           toast.success(`Queued analysis run "${jobName}".`);
@@ -158,7 +192,7 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
               size="small"
               onClick={() => setRunModalOpen(true)}
               loading={triggerRun.isPending}
-              disabled={!config || blocksNewRun || triggerRun.isPending}
+              disabled={isLoading || (isError && !notFound) || blocksNewRun || triggerRun.isPending}
             >
               Run analysis now
             </Button>
@@ -174,14 +208,14 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
         )
       }
     >
-      {runModalOpen && config ? (
+      {runModalOpen ? (
         <RunAnalysisModal
           workspace={workspace}
           agent={agent}
           config={config}
-          running={triggerRun.isPending}
+          running={saving || triggerRun.isPending}
           onClose={() => setRunModalOpen(false)}
-          onRun={handleRun}
+          onRun={(variables) => void handleRun(variables)}
         />
       ) : null}
       {isLoading ? (
@@ -243,8 +277,8 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
         </Stack>
       ) : notFound ? (
         <Text className="text-secondary" kind="body/regular/sm">
-          Analysis is not enabled for this agent. Choose Edit to enable it, or run{' '}
-          <code>nemo compass analysis enable --agent {agent}</code>.
+          Analysis is not set up for this agent. Choose Run analysis now to pick its models and run
+          it once, or Edit to turn on periodic analysis.
         </Text>
       ) : (
         <Grid cols={{ base: 1, md: 2 }} gap="4">

@@ -16,6 +16,8 @@ export interface InsightsModelPairFieldsProps {
   agent?: string;
   /** True once the stored config lookup settled without producing a config. */
   unresolved: boolean;
+  /** True when the agent has no stored config yet, so the picked pair is saved as its config. */
+  firstRun?: boolean;
   defaultModel: string;
   fastModel: string;
   onDefaultModelChange: (value: string) => void;
@@ -81,6 +83,29 @@ const ModelField: FC<ModelFieldProps> = ({ workspace, label, value, onChange, st
   );
 };
 
+interface PairHelpOptions {
+  agent?: string;
+  unresolved: boolean;
+  firstRun: boolean;
+  hasStored: boolean;
+}
+
+const pairHelp = ({ agent, unresolved, firstRun, hasStored }: PairHelpOptions): string => {
+  if (unresolved) {
+    return 'The stored model pair could not be read, so both models are required for this run.';
+  }
+  if (firstRun) {
+    return `Pick the models Compass uses for "${agent}". They're saved to the agent's insights settings.`;
+  }
+  if (hasStored) {
+    return `Leave a model on Default to use the stored analysis config for "${agent}". A choice here applies to this run only.`;
+  }
+  if (agent) {
+    return `Prefilled from the stored analysis config for "${agent}". Changing either one applies to this run only.`;
+  }
+  return 'Applied to every agent in this import, replacing each stored analysis config pair. Leave unset to keep each stored value.';
+};
+
 /**
  * Shows the default/fast pair the analysis run will use and lets either half be replaced for this
  * run without editing the stored config. Without `stored`, the pickers are prefilled by the caller.
@@ -89,6 +114,7 @@ export const InsightsModelPairFields: FC<InsightsModelPairFieldsProps> = ({
   workspace,
   agent,
   unresolved,
+  firstRun = false,
   defaultModel,
   fastModel,
   onDefaultModelChange,
@@ -97,13 +123,7 @@ export const InsightsModelPairFields: FC<InsightsModelPairFieldsProps> = ({
 }) => (
   <Stack gap="density-md">
     <Text className="text-secondary" kind="body/regular/xs">
-      {unresolved
-        ? 'The stored model pair could not be read, so both models are required for this run.'
-        : stored
-          ? `Leave a model on Default to use the stored analysis config for "${agent}". A choice here applies to this run only.`
-          : agent
-            ? `Prefilled from the stored analysis config for "${agent}". Changing either one applies to this run only.`
-            : 'Applied to every agent in this import, replacing each stored analysis config pair. Leave unset to keep each stored value.'}
+      {pairHelp({ agent, unresolved, firstRun, hasStored: !!stored })}
     </Text>
 
     <ModelField
