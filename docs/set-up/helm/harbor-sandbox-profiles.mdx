@@ -177,6 +177,7 @@ By default a profile's sandboxes run on the platform's OpenSandbox server. A pro
 - A backend that can only apply its platform's network rules to every sandbox refuses every task unless the profile sets `platform_egress: true`. With it, `public` tasks run under the platform's rules, whatever they allow, and submit refuses `no-network` and `allowlist` tasks with `network_mode_unsupported`, since nothing would enforce them. Users see `platform rules` in the profile's NETWORK column. Don't set `platform_egress` for a backend that sets egress per sandbox: it refuses every task.
 - `nemo evals runs sandbox-profiles network` doesn't preview backend profiles yet.
 - If the backend can't make a task's working directory writable, the task fails before its sandbox is created.
+- For a task with a separate verifier, the backend checks the verifier's sandbox too before the agent's is created. If it refuses the verifier's, the trial fails with the backend's reason before the agent runs.
 - If the agent or verifier must run as a user the backend can't run as, the trial fails when that user runs its first command. For the verifier, that's after the agent has already run.
 
 ```yaml
