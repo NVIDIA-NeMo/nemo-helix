@@ -24,8 +24,10 @@ import { FailedRecordsPanel } from '@studio/routes/AnonymizerJobDetailRoute/comp
 import { JobSummaryPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/JobSummaryPanel';
 import { ResultsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPanel';
 import { ResultsPreviewPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPreviewPanel';
+import { RewriteMetricsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/RewriteMetricsPanel';
 import {
   ANONYMIZER_POLLING_INTERVAL_MS,
+  isRewriteJob,
   jobSource,
   jobStrategy,
 } from '@studio/routes/AnonymizerJobDetailRoute/util';
@@ -71,6 +73,7 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
       });
 
       const artifactUrl = results?.data?.[0]?.artifact_url;
+      const isRewrite = job ? isRewriteJob(job) : false;
 
       useBreadcrumbs({
         items: [
@@ -130,7 +133,14 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                 ) : null}
                 {isTerminal && artifactUrl ? (
                   <>
-                    <ResultsPreviewPanel workspace={workspace} artifactUrl={artifactUrl} />
+                    {isRewrite ? (
+                      <RewriteMetricsPanel workspace={workspace} artifactUrl={artifactUrl} />
+                    ) : null}
+                    <ResultsPreviewPanel
+                      workspace={workspace}
+                      artifactUrl={artifactUrl}
+                      isRewrite={isRewrite}
+                    />
                     <FailedRecordsPanel workspace={workspace} artifactUrl={artifactUrl} />
                   </>
                 ) : null}

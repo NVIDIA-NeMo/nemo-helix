@@ -14,6 +14,14 @@ export interface EntityReplacement {
   readonly synthetic: string;
 }
 
+export interface EntityDisposition {
+  readonly value: string;
+  readonly label: string;
+  readonly sensitivity: string;
+  readonly protection: string;
+  readonly reason: string;
+}
+
 export interface TextSegment {
   readonly text: string;
   readonly label?: string;
@@ -25,4 +33,5 @@ export interface AnonymizerRecord {
   readonly originalSegments: readonly TextSegment[];
   readonly replacedSegments: readonly TextSegment[];
   readonly replacements: readonly EntityReplacement[];
+  readonly dispositions: readonly EntityDisposition[];
 }
