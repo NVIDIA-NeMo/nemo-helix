@@ -997,6 +997,31 @@ jobs:
             report.xml
             ${{ runner.temp }}/e2e-services-logs/
 
+      # Use stable test names in Datadog while retaining the original GitHub artifact.
+      - name: Prepare Python e2e report for Datadog
+        id: datadog_report
+        if: >-
+          ${{ !cancelled() && github.event_name == 'push' &&
+              github.ref == 'refs/heads/main' && vars.DATADOG_SITE != '' &&
+              hashFiles('report.xml') != '' }}
+        continue-on-error: true
+        run: uv run --no-cache .github/scripts/normalize_e2e_junit.py report.xml report-datadog.xml
+
+      # Report test results after pytest fails while preserving the E2E conclusion.
+      - name: Upload Python e2e results to Datadog
+        if: ${{ !cancelled() && steps.datadog_report.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: DataDog/junit-upload-github-action@a8b8ef95fb1c5d5faa639953f37cbeb45c1e9a97 # v4.0.0
+        with:
+          api_key: ${{ secrets.DATADOG_API_KEY }}
+          site: ${{ vars.DATADOG_SITE }}
+          files: report-datadog.xml
+          auto-discovery: 'false'
+          service: nemo-helix-e2e
+          env: ci
+          extra-args: --skip-git-metadata-upload --xpath-tag test.suite=/testcase/@classname
+
   # E2E tests that run on the subprocess harness but need the prebuilt
   # DeepAgents image available in the local Docker daemon. Marked
   # `needs_agents_e2e_image`; the plain python-e2e-test job skips them because
