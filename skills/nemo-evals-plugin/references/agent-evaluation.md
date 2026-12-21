@@ -242,6 +242,11 @@ OpenSandbox can run trusted, built-in Gym components together with Evaluator in
 `nhx-gym-tasks`. The latter is the colocated compatibility path, not a separate
 submission interface.
 
+On Kubernetes, colocated Gym job pods pay a cold pull of `nhx-gym-tasks` (~100 s)
+on each fresh node's first job. Before a large run that fans out across fresh
+nodes, pre-warm the image with a DaemonSet; see
+[Pre-warm the image before a large run](https://docs.nvidia.com/nemo-helix/documentation/evaluate-models/agent-eval/gym-runner#pre-warm-the-image-before-a-large-run).
+
 A custom environment supplies Gym component configuration, code, and
 dependencies that are not built into the platform's Gym runtime image. Package
 those files in a FileSet with `purpose=environment`, place
