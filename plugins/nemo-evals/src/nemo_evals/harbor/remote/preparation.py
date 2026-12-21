@@ -18,10 +18,12 @@ from typing import Literal, Protocol, Self, get_args
 
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.harbor.compose.models import ComposeError, ComposeTask
+from nemo_evals.harbor.compose.sandbox_services import check_sandbox_services_task, sandbox_services_notices
 from nemo_evals.harbor.compose.spec import check_compose_task
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, ResourceClass
 from nemo_evals.harbor.remote.sandbox_policy import (
     compose_resources_violation,
+    sandbox_services_violation,
     task_gpus_violation,
     task_network_violation,
     task_resources_violation,
@@ -206,8 +208,9 @@ class ImageBuildPreparer:
     ) -> PreparationCheck:
         """Reject non-Harbor tasks, tasks whose sandboxes (agent or separate verifier) ask for GPUs the profile
         doesn't have or exceed its ceilings, tasks narrower than public on a profile that uses its platform's network
-        rules, compose tasks on a backend profile, and compose files that can't run as a pod. A compose file's
-        notices are returned with an accepted task.
+        rules, and compose files that can't run as a pod or, on a backend profile, as the backend's helpers (every
+        compose file, unless the profile sets ``max_helper_services``). A compose file's notices are returned with
+        an accepted task.
 
         Build roles can't show compose: a compose file whose only service is ``main`` builds just ``main``.
         So the archive is still read, for its compose file only.
@@ -290,17 +293,11 @@ def _check_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> Pr
     """Reject a compose task that can't run as a pod, or whose services declare more than the policy allows.
 
     The parser's own message is the detail, so users see which key of which file is the problem. An accepted task
-    carries the parser's notices. A sandbox backend runs single-container tasks only, so a profile on one refuses
-    every compose task before anything is built.
+    carries the parser's notices. On a profile with a sandbox backend the task must fit the backend's generic spec
+    (see :func:`_check_backend_compose`) instead of a pod.
     """
     if policy.backend is not None:
-        return _rejected(
-            code="multi_container_not_yet_supported",
-            detail=(
-                f"sandbox profile {policy.profile!r} runs on the {policy.backend!r} sandbox backend, which runs "
-                "single-container tasks only; this task has a compose file"
-            ),
-        )
+        return _check_backend_compose(task, policy)
 
     try:
         services = check_compose_task(task)
@@ -309,6 +306,34 @@ def _check_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> Pr
     if (violation := compose_resources_violation(services, policy)) is not None:
         return _rejected(code="resources_exceed_policy", detail=violation)
     return PreparationCheck(notices=task.notices)
+
+
+def _check_backend_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> PreparationCheck:
+    """Reject a compose task a sandbox backend's spec can't carry, or with more helpers or shared memory than the
+    profile allows.
+
+    Helpers are opt-in: a profile without ``max_helper_services`` refuses every compose task, as profiles did before
+    backends could run helpers, because only the profile's operator knows whether its backend runs them. A task
+    refused here costs nothing; one the backend refuses has already been built. The backend checks its own limits
+    again when it creates the sandbox.
+    """
+    if policy.max_helper_services is None:
+        return _rejected(
+            code="multi_container_not_yet_supported",
+            detail=(
+                f"sandbox profile {policy.profile!r} runs on the {policy.backend!r} sandbox backend and doesn't allow "
+                "helper containers (max_helper_services), so it runs single-container tasks only; this task has a "
+                "compose file"
+            ),
+        )
+
+    try:
+        services = check_sandbox_services_task(task)
+    except ComposeError as exc:
+        return _rejected(code="invalid_compose_file", detail=str(exc))
+    if (violation := sandbox_services_violation(services, policy)) is not None:
+        return _rejected(code="resources_exceed_policy", detail=violation)
+    return PreparationCheck(notices=[*task.notices, *sandbox_services_notices(task)])
 
 
 def _rejected(*, code: PreparationErrorCode, detail: str) -> PreparationCheck:

@@ -18,9 +18,10 @@ import logging
 import os
 from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar
 
+from harbor.models.task.config import ArtifactConfig, TaskConfig
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.harbor.agent_setup_egress import (
     INNER_AGENT_KWARG,
@@ -30,6 +31,8 @@ from nemo_evals.harbor.agent_setup_egress import (
 )
 from nemo_evals.harbor.backend_sweep import delete_labelled_sandboxes
 from nemo_evals.harbor.compose.models import ComposeError
+from nemo_evals.harbor.compose.parser import parse_compose
+from nemo_evals.harbor.compose.sandbox_services import to_sandbox_services
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
 from nemo_evals.harbor.remote.network import agent_setup_hosts, trusted_hosts
 from nemo_evals.harbor.remote.profile import resource_defaults
@@ -59,6 +62,8 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import (
 from nhx_evals_sdk.agent_eval.runtimes.harbor.tasks import HARBOR_TASK_DIR_KEY
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_sandbox.compose_env import externalize_env
+from nhx_sandbox.core.backend import SandboxServices
+from nhx_sandbox.harbor_opensandbox_services import MAIN_SERVICE
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -150,6 +155,8 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     # The task's ``compose_services`` with its env values as templates, set by ``_prepared_tasks`` for
     # ``_configure_harbor_runtime``.
     _compose_services: dict[str, Any] | None = None
+    # On a sandbox backend, the task's ``SandboxServices`` as plain data instead, its env values also templates.
+    _sandbox_services: dict[str, Any] | None = None
 
     def run(self, config: dict, *, ctx: JobContext, async_client: AsyncNemoClient) -> dict:
         """Run the task Job's one task and persist its result bundle.
@@ -203,20 +210,32 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
         return task_job_name(self._task_spec.run_id, self._task_spec.task_index)
 
     def _prepared_tasks(self, tasks: list[AgentEvalTask]) -> None:
+        """Read each task's compose services for the runtime, then point the task at its prepared images.
+
+        The services are read before binding: binding sets ``docker_image``, which would make the parser drop
+        ``main``'s ENTRYPOINT when it has to guess it from the Dockerfile. Their variables go into this process's
+        environment and the config keeps templates: Harbor persists the config, and the values are the task's own,
+        not credentials the caller passed.
+        """
         environment = self._task_spec.environment
         verifier = environment.verifier.image_ref if environment.verifier is not None else None
         for task in tasks:
             task_dir = Path(str(task.metadata[HARBOR_TASK_DIR_KEY]))
-            # Derive the services before binding: binding sets docker_image, which would make the parser drop
-            # main's ENTRYPOINT when it has to guess it from the Dockerfile.
-            services = prepared_compose_services(task_dir, environment)
-            # The services' variables go into this process's environment and the config keeps templates: Harbor
-            # persists the config, and the values are the task's own, not credentials the caller passed.
-            self._compose_services = externalize_env(services, os.environ) if services is not None else None
+            if self._task_spec.sandbox_policy.backend is not None:
+                helpers = prepared_sandbox_services(task_dir, environment)
+                self._sandbox_services = (
+                    externalize_env(helpers.model_dump(mode="json"), os.environ) if helpers is not None else None
+                )
+            else:
+                services = prepared_compose_services(task_dir, environment)
+                self._compose_services = externalize_env(services, os.environ) if services is not None else None
             bind_task_image(task_dir, environment.agent.image_ref, verifier_image_ref=verifier)
 
     def _configure_harbor_runtime(self, config: HarborRuntimeConfig, ctx: JobContext) -> HarborRuntimeConfig:
-        return configure_runtime(config, ctx, self._task_spec, self._compose_services)
+        """Select the run's sandbox environment, passing it the services ``_prepared_tasks`` read."""
+        return configure_runtime(
+            config, ctx, self._task_spec, self._compose_services, sandbox_services=self._sandbox_services
+        )
 
     def _trial_progress_scope(
         self, config: HarborRuntimeConfig, ctx: JobContext, async_client: AsyncNemoClient | None
@@ -298,6 +317,63 @@ def prepared_compose_services(task_dir: Path, environment: PreparedHarborEnviron
     return spec
 
 
+def prepared_sandbox_services(task_dir: Path, environment: PreparedHarborEnvironment) -> SandboxServices | None:
+    """The task's helpers for a sandbox backend, each on the image the run prepared for it; None without a compose
+    file.
+
+    Only an ``entrypoint`` the compose file sets on ``main`` counts, as at submit: a backend starts ``main`` idle
+    whatever its image's ``ENTRYPOINT``, as it does a single-container task.
+
+    Raises:
+        ComposeError: The task's compose file can't run on a sandbox backend.
+        ValueError: The prepared images are not for the task's services.
+    """
+    task = parse_compose(task_dir, read_entrypoint=False)
+    if task is None:
+        return None
+    images = {name: image.image_ref for name, image in environment.compose_images.items()}
+    services = to_sandbox_services(task, images)
+    if (names := {service.name for service in services.services}) != set(images):
+        raise ValueError(
+            f"the task's compose services {sorted(names)} are not the services the run prepared images for "
+            f"{sorted(images)}"
+        )
+    return services
+
+
+def helper_writable_paths(spec: HarborTaskJobSpec, helpers: list[str]) -> dict[str, list[str]]:
+    """The folders each of ``helpers`` must write for the artifacts the task's ``task.toml`` collects from it.
+
+    Harbor collects an artifact from the helper it names, so the helper has to write it, and a backend whose helpers
+    have a read-only filesystem must be asked for the folder up front: the environment never sees the task's
+    artifacts. A folder is the source's parent when the source looks like a file (it has a suffix, the test Harbor
+    falls back on), else the source itself. Entries for ``main``, plain strings (which always mean ``main``) and
+    relative sources (which Harbor refuses for helpers) ask nothing of a helper. Harbor only reports an artifact
+    from a service the task doesn't have, so such an entry is left out rather than failing the trial.
+    """
+    folders: dict[str, list[str]] = {}
+    for artifact in _task_artifacts(spec):
+        if not isinstance(artifact, ArtifactConfig) or artifact.service in (None, MAIN_SERVICE):
+            continue
+        if artifact.service not in helpers or not artifact.source.startswith("/"):
+            continue
+        path = PurePosixPath(artifact.source)
+        folder = str(path.parent if path.suffix else path)
+        if folder not in folders.setdefault(artifact.service, []):
+            folders[artifact.service].append(folder)
+    return folders
+
+
+def _task_artifacts(spec: HarborTaskJobSpec) -> list[str | ArtifactConfig]:
+    """The artifact entries of the task's ``task.toml``: its own and each step's."""
+    artifacts: list[str | ArtifactConfig] = []
+    for task in spec.spec.tasks:
+        if isinstance(task.spec, ResolvedHarborTaskDefinition):
+            config = TaskConfig.model_validate(task.spec.config)
+            artifacts += [*config.artifacts, *(artifact for step in config.steps or [] for artifact in step.artifacts)]
+    return artifacts
+
+
 def image_entrypoints(environment: PreparedHarborEnvironment) -> dict[str, list[str]]:
     """Each prepared sandbox image's own ``ENTRYPOINT``, by reference, for the images Builder recorded it for.
 
@@ -350,6 +426,8 @@ def configure_runtime(
     ctx: JobContext,
     spec: HarborTaskJobSpec,
     compose_services: dict[str, Any] | None = None,
+    *,
+    sandbox_services: dict[str, Any] | None = None,
 ) -> HarborRuntimeConfig:
     """Select the run's sandbox environment, with its frozen policy, labels and one trial at a time.
 
@@ -366,7 +444,8 @@ def configure_runtime(
     ``max_sandbox_lifetime_s``. TODO: the controller deletes them on stop.
 
     A compose task's services go to the environment as ``compose_services``, and each image's own ``ENTRYPOINT``
-    as ``image_entrypoints``.
+    as ``image_entrypoints``. On a backend they go as ``sandbox_services`` instead (see
+    :func:`prepared_sandbox_services`).
     """
     policy = spec.sandbox_policy
     deadline = spec.execution_deadline_at
@@ -376,7 +455,7 @@ def configure_runtime(
     # A backend run has no OpenSandbox connection, and everything below is OpenSandbox's.
     connection = policy.connection
     if connection is None:
-        return _backend_runtime(config, ctx, spec, deadline)
+        return _backend_runtime(config, ctx, spec, deadline, sandbox_services)
 
     # The profile's operator turned the egress check off: this cluster's sandboxes have no sidecar to ask.
     unenforced = policy.egress_verification == "off"
@@ -441,18 +520,24 @@ def configure_runtime(
 
 
 def _backend_runtime(
-    config: HarborRuntimeConfig, ctx: JobContext, spec: HarborTaskJobSpec, deadline: datetime
+    config: HarborRuntimeConfig,
+    ctx: JobContext,
+    spec: HarborTaskJobSpec,
+    deadline: datetime,
+    sandbox_services: dict[str, Any] | None = None,
 ) -> HarborRuntimeConfig:
     """Run the task's trials in ``AgentChannelBackendEnvironment`` on the policy's backend, one at a time.
 
     The sandboxes get what an OpenSandbox run's get: the same lifetime and deadline, labels, network rules, agent
-    channel, sizing and disk caps. Three things differ:
+    channel, sizing and disk caps. Four things differ:
 
     - Each sandbox also carries this attempt's label, so the Job's sweeps can tell attempts apart.
     - Each image's recorded ``WORKDIR`` is passed on, so a backend that can't make it writable refuses the task
       before creating its sandbox.
     - There's no setup window opening extra hosts while the agent installs: the agent installs under the sandbox's
       own rules.
+    - A compose task's helpers go as ``services``, the backend-neutral ``SandboxServices``, with their env values
+      as templates, and the folders Harbor collects from each helper as ``helper_writable_paths``.
 
     The skills directory is asked for only when the run gives the agent skills, because a backend that limits
     writes refuses a directory nothing will use.
@@ -485,6 +570,11 @@ def _backend_runtime(
     }
     if workdirs := image_workdirs(spec.environment):
         kwargs["image_workdirs"] = workdirs
+    if sandbox_services is not None:
+        kwargs["services"] = sandbox_services
+        helpers = [helper["name"] for helper in sandbox_services["services"]]
+        if folders := helper_writable_paths(spec, helpers):
+            kwargs["helper_writable_paths"] = folders
 
     environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
     return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
