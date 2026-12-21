@@ -182,9 +182,8 @@ async def validate_workspace_not_deleting(
 ) -> None:
     """Validate that a workspace exists and is not being deleted.
 
-    Always checks workspace existence. For the deletion-stage check, service
-    principals are allowed through (for cleanup), but all other requests
-    receive 404 as if the workspace doesn't exist.
+    Always checks workspace existence. Only direct service calls can access a
+    workspace during deletion for cleanup. Other requests receive 404.
 
     Args:
         missing_workspace_status: HTTP status code to return when the workspace
@@ -198,8 +197,8 @@ async def validate_workspace_not_deleting(
             raise _workspace_does_not_exist(workspace)
         raise HTTPException(status_code=missing_workspace_status, detail=f"Workspace '{workspace}' not found")
 
-    # Service principals can access workspaces being deleted (for cleanup)
-    if ws._deletion_stage is not None and auth_client.principal.caller_kind != "service_principal":
+    principal = auth_client.principal
+    if ws._deletion_stage is not None and (principal.caller_kind != "service_principal" or principal.is_delegated):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Workspace '{workspace}' not found",
