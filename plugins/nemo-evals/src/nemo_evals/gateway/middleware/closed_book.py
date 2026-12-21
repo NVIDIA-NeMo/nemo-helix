@@ -33,6 +33,7 @@ from nemo_helix_plugin.inference_middleware import (
     MiddlewareCall,
     ModelProviderInferenceTarget,
     NemoInferenceMiddleware,
+    UnsupportedDirectInferenceTargetError,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -349,6 +350,13 @@ class ClosedBookMiddleware(NemoInferenceMiddleware):
             return self.get_inference_url_and_model(model)
         except KeyError:
             raise _unresolved_model(ctx, model) from None
+        except UnsupportedDirectInferenceTargetError:
+            raise _refusal(
+                ctx,
+                model,
+                "unsupported_provider",
+                f"Model {model!r} is served by an AWS provider, which closed-book does not support.",
+            ) from None
 
 
 def _unresolved_model(ctx: InferenceMiddlewareContext, model: object) -> InferenceMiddlewareError:

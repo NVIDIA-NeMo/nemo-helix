@@ -36,8 +36,9 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceMiddlewareContext,
     InferenceRequest,
     InferenceResponse,
-    ModelProviderInferenceTarget,
     NemoInferenceMiddleware,
+    ServedModel,
+    UnsupportedDirectInferenceTargetError,
 )
 from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans, Span
 
@@ -104,15 +105,16 @@ def _middleware(reader: TrialTokenReader, sink: Sink, *, routed: bool = False) -
     middleware = TrialRecordingMiddleware()
     middleware._recorder = CallRecorder(reader, sink, flush_interval_sec=60)
 
-    def target(model_entity_id: str, append_v1_suffix: bool = True) -> ModelProviderInferenceTarget:
-        return ModelProviderInferenceTarget(
-            model_provider_gateway_url="http://igw/provider",
+    def served(model_entity_id: str) -> ServedModel:
+        return ServedModel(
             served_model_name=SERVED_MODELS.get(model_entity_id, "route"),
             calls_back_as_caller=routed,
         )
 
     cache = MagicMock(spec=InferenceMiddlewareCacheAccessor)
-    cache.get_inference_url_and_model.side_effect = target
+    cache.get_served_model.side_effect = served
+    # Direct targets are refused for providers whose requests the gateway signs; recording must not need one.
+    cache.get_inference_url_and_model.side_effect = UnsupportedDirectInferenceTargetError("no direct target")
     middleware._inject_cache(cache)
     return middleware
 

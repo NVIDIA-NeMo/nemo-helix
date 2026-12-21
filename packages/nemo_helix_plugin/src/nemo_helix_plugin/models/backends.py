@@ -5,6 +5,7 @@
 
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, TypeAdapter, ValidationInfo, field_validator
 
@@ -89,7 +90,9 @@ def _reject_duplicate_connection_forms(schema: dict[str, Any]) -> None:
     }
 
 
-def _discriminate_backend_config(schema: dict[str, Any]) -> None:
+def _enforce_backend_config_by_type(schema: dict[str, Any]) -> None:
+    # Mostly for OpenAPI spec generation: the published schema then says which config each backend_type takes.
+    # The server enforces the same pairing in ModelProviderConnection.parse_backend_config.
     properties = schema.get("properties", {})
     if "backend_type" not in properties:
         return
@@ -112,7 +115,7 @@ def _discriminate_backend_config(schema: dict[str, Any]) -> None:
 
 def connection_schema(schema: dict[str, Any]) -> None:
     _preserve_nullable_fields(schema)
-    _discriminate_backend_config(schema)
+    _enforce_backend_config_by_type(schema)
 
 
 def create_connection_schema(schema: dict[str, Any]) -> None:
@@ -120,7 +123,7 @@ def create_connection_schema(schema: dict[str, Any]) -> None:
     _require_connection(schema)
     _scope_connection_requirements_to_http(schema)
     _reject_duplicate_connection_forms(schema)
-    _discriminate_backend_config(schema)
+    _enforce_backend_config_by_type(schema)
 
 
 def update_connection_schema(schema: dict[str, Any]) -> None:
@@ -128,12 +131,20 @@ def update_connection_schema(schema: dict[str, Any]) -> None:
     _require_connection(schema)
     _require_host_for_legacy_fields(schema)
     _scope_connection_requirements_to_http(schema)
-    _discriminate_backend_config(schema)
+    _enforce_backend_config_by_type(schema)
 
 
 class ModelProviderBackendType(StrEnum):
     GENERIC_HTTP = "generic_http"
     AWS_BEDROCK_RUNTIME = "aws_bedrock_runtime"
+
+
+_AWS_BACKEND_TYPES = frozenset({ModelProviderBackendType.AWS_BEDROCK_RUNTIME})
+
+
+def is_aws_backend_type(backend_type: str | None) -> bool:
+    """Whether a backend type, given as an enum member or its wire value, is an AWS backend."""
+    return backend_type in _AWS_BACKEND_TYPES
 
 
 class GenericHTTPBackendConfig(BaseModel):
@@ -180,14 +191,18 @@ class BedrockRuntimeBackendConfig(BaseModel):
     def validate_endpoint_url(cls, value: str | None) -> str | None:
         if value is not None:
             url = TypeAdapter(HttpUrl).validate_python(value)
+            # HttpUrl repairs hostless forms such as "https:example.com"; the stored string would stay unrepaired.
             if (
-                url.scheme != "https"
+                not urlsplit(value).netloc
+                or url.scheme != "https"
                 or url.username
                 or url.password
                 or url.query is not None
                 or url.fragment is not None
             ):
-                raise ValueError("endpoint_url must be HTTPS without credentials, query parameters, or a fragment")
+                raise ValueError(
+                    "endpoint_url must be an HTTPS URL with a host, without credentials, query parameters, or a fragment"
+                )
         return value
 
 
@@ -255,7 +270,7 @@ class ModelProviderConnection(BaseModel):
 
     def validate_connection(self, *, allow_mirrors: bool = False) -> None:
         """Require a connection; only updates may submit populated compatibility mirrors."""
-        if self.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+        if is_aws_backend_type(self.backend_type):
             if self.has_legacy_connection:
                 raise ValueError("AWS backends do not accept legacy HTTP connection fields; use backend_config")
             if getattr(self, "calls_back_as_caller", False):

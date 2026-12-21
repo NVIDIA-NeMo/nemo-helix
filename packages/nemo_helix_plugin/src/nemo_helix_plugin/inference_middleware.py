@@ -442,6 +442,20 @@ class InferenceAccessRequest:
 
 
 @dataclass
+class ServedModel:
+    """How the selected provider serves a model entity, for any provider backend.
+
+    Returned by :meth:`NemoInferenceMiddleware.get_served_model`.
+    """
+
+    served_model_name: str
+    """The raw model ID the backend expects in ``body["model"]``."""
+
+    calls_back_as_caller: bool = False
+    """Whether the provider calls models back with its caller's credentials."""
+
+
+@dataclass
 class ModelProviderInferenceTarget:
     """Provider URL, model name, and request policy for a direct inference call.
 
@@ -700,6 +714,8 @@ class InferenceMiddlewareCacheAccessor(Protocol):
         append_v1_suffix: bool = True,
     ) -> ModelProviderInferenceTarget: ...
 
+    def get_served_model(self, model_entity_id: str) -> ServedModel: ...
+
     def get_backend_format(self, virtual_model_id: str, model_entity_id: str) -> BackendFormat | None: ...
 
     def get_openai_compatible_inference_url_and_model(
@@ -731,6 +747,14 @@ class InferenceMiddlewareError(Exception):
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
+
+
+class UnsupportedDirectInferenceTargetError(ValueError):
+    """The model's provider cannot be called directly with static headers.
+
+    Raised by :meth:`NemoInferenceMiddleware.get_inference_url_and_model` for a provider whose
+    requests the gateway signs, such as an AWS provider.
+    """
 
 
 class InferenceMiddlewareUnavailableError(InferenceMiddlewareError):
@@ -1018,11 +1042,29 @@ class NemoInferenceMiddleware(ABC):
         Raises:
             RuntimeError: If called before IGW has injected the cache.
             KeyError: If ``model_entity_id`` is not in the cache.
+            UnsupportedDirectInferenceTargetError: If the gateway signs the provider's requests,
+                as it does for AWS providers. Use :meth:`get_served_model` to read how such a
+                provider serves the model.
             ValueError: If the provider's stored ``auth_header_format`` is invalid.
         """
         return self._get_cache("get_inference_url_and_model").get_inference_url_and_model(
             model_entity_id, append_v1_suffix
         )
+
+    def get_served_model(self, model_entity_id: str) -> ServedModel:
+        """Return the served model name and callback policy for ``model_entity_id``.
+
+        Reads the same provider as :meth:`get_inference_url_and_model` and works for every
+        provider backend, because it resolves no URL, headers, or credentials.
+
+        Args:
+            model_entity_id: ``"workspace/name"`` of the model entity.
+
+        Raises:
+            RuntimeError: If called before IGW has injected the cache.
+            KeyError: If ``model_entity_id`` is not in the cache.
+        """
+        return self._get_cache("get_served_model").get_served_model(model_entity_id)
 
     def get_backend_format(self, virtual_model_id: str, model_entity_id: str) -> BackendFormat | None:
         """Return the backend API format for ``model_entity_id`` within a VirtualModel route.

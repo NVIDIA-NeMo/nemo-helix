@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.inference_middleware import BackendFormat
-from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, is_aws_backend_type
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import ModelEntity, ModelMetadata, ModelProvider, ServedModelMapping
 from nhx.common.entities.utils import parse_adapters_suffix, parse_model_entity_ref
@@ -62,7 +62,7 @@ class ModelProviderInfo:
     def middleware_provider(self) -> ModelProvider:
         """Detached legacy-shaped view for the middleware provider contract."""
         provider = self.model_provider
-        if provider.backend_type != ModelProviderBackendType.GENERIC_HTTP:
+        if is_aws_backend_type(provider.backend_type):
             # AWS has no static direct-host/auth representation. Preserve backend identity.
             return provider.model_copy(deep=True)
         return provider.model_copy(
