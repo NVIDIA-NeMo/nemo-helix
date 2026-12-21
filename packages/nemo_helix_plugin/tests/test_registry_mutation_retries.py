@@ -6,7 +6,7 @@ import pytest
 from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.deployable_plugins.client import AsyncDeployablePluginsClient, DeployablePluginsClient
-from nemo_helix_plugin.deployable_plugins.management import EnableRequest, InstallRequest
+from nemo_helix_plugin.deployable_plugins.management import EnableRequest, InstallationPrecondition, InstallRequest
 
 
 @pytest.mark.parametrize("operation", ["install", "disable", "uninstall"])
@@ -29,9 +29,9 @@ def test_ambiguous_write_never_retried_by_sync_client(operation: str) -> None:
                     body=InstallRequest(url="https://publisher.test/plugin", manifest_sha256="a" * 64, consent=True)
                 )
             elif operation == "disable":
-                client.set_plugin_enabled(name="phoenix", body=EnableRequest(enabled=False))
+                client.set_plugin_enabled(name="phoenix", body=EnableRequest(enabled=False, if_revision="reviewed"))
             else:
-                client.uninstall_plugin(name="phoenix")
+                client.uninstall_plugin(name="phoenix", query_params=InstallationPrecondition(if_revision="reviewed"))
     assert len(calls) == 1
 
 
@@ -49,5 +49,5 @@ async def test_async_client_obeys_same_veto() -> None:
         ) as client,
     ):
         with pytest.raises(NemoTransportError):
-            await client.uninstall_plugin(name="phoenix")
+            await client.uninstall_plugin(name="phoenix", query_params=InstallationPrecondition(if_revision="reviewed"))
     assert calls == ["DELETE"]

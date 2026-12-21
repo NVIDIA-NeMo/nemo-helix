@@ -39,9 +39,17 @@ class _Installation(NemoEntity, entity_type=PLUGIN_INSTALLATION_ENTITY_TYPE):
             raise ValueError("Installation does not match the approved manifest digest")
         return self
 
+    @property
+    def revision(self) -> str:
+        return f"{self.id}:{self.db_version}"
+
+    def require_revision(self, expected: str) -> None:
+        if expected != self.revision:
+            raise ConsentMismatch("Installation changed; inspect the current revision")
+
     def view(self) -> InstallationView:
         preview, digest = review_manifest(self.snapshot)
-        return InstallationView(manifest=preview, manifest_sha256=digest, enabled=self.enabled)
+        return InstallationView(manifest=preview, manifest_sha256=digest, enabled=self.enabled, revision=self.revision)
 
 
 class InstallationRegistry:
@@ -77,13 +85,15 @@ class InstallationRegistry:
     async def get(self, name: str) -> InstallationView:
         return (await self._get(name)).view()
 
-    async def set_enabled(self, name: str, enabled: bool) -> InstallationView:
+    async def set_enabled(self, name: str, enabled: bool, if_revision: str) -> InstallationView:
         record = await self._get(name)
+        record.require_revision(if_revision)
         if record.enabled != enabled:
             record.enabled = enabled
             record = await self._client.update(record)  # compares the fetched db_version
         return record.view()
 
-    async def remove(self, name: str) -> None:
+    async def remove(self, name: str, if_revision: str) -> None:
         record = await self._get(name)
+        record.require_revision(if_revision)
         await self._client.delete_by_id(_Installation, record.id, expected_db_version=record.db_version)

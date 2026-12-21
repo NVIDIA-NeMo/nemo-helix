@@ -117,14 +117,22 @@ async def get_installation(
 async def set_plugin_enabled(
     name: PluginName, body: EnableRequest, registry: InstallationRegistry = Depends(get_registry)
 ) -> InstallationView:
-    return await registry.set_enabled(name, body.enabled)
+    try:
+        return await registry.set_enabled(name, body.enabled, body.if_revision)
+    except ConsentMismatch as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.delete("/installations/{name}", status_code=204)
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[InstallationPerms.ADMIN])
-async def uninstall_plugin(name: PluginName, registry: InstallationRegistry = Depends(get_registry)) -> Response:
-    await registry.remove(name)
+async def uninstall_plugin(
+    name: PluginName, if_revision: str, registry: InstallationRegistry = Depends(get_registry)
+) -> Response:
+    try:
+        await registry.remove(name, if_revision)
+    except ConsentMismatch as exc:
+        raise HTTPException(409, str(exc)) from exc
     return Response(status_code=204)
 
 
