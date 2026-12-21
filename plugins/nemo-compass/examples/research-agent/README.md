@@ -84,6 +84,7 @@ uv run nemo setup
 
 ```bash
 uv run nemo agents register --name research-agent \
+  --config-format nat-workflow-v1 \
   --agent-config workflow.yml \
   --description "Tavily-powered research agent"
 uv run nemo agents deploy --agent research-agent

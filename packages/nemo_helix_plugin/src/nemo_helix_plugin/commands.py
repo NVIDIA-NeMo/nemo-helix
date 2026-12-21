@@ -466,6 +466,9 @@ def _add_submit_command(
             typer.echo(typer_ctx.get_help())
             raise typer.Exit(code=1)
 
+        if job_cls.deprecation_message:
+            typer.echo(f"Warning: {job_cls.deprecation_message}", err=True)
+
         renderer_resolved: type[CLIRenderer] | None = None
         if not _output_format_is_json(typer_ctx):
             if renderer_cls is not None:

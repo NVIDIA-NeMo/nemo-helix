@@ -770,7 +770,7 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     assert kwargs == {"capture_output": True, "text": True, "check": False}
     assert install_dir.is_dir()
     assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == f"{wheels_dir},{tmp_path / 'server-wheels'}"
-    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == runtime.DEFAULT_PACKAGE_INDEX_URL
+    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == (tmp_path / "server-wheels").as_uri()
     # Child processes and the already-running host both prefer staged packages over image packages.
     assert runtime.os.environ["PYTHONPATH"] == f"{install_dir}{runtime.os.pathsep}/image/packages"
     assert runtime._import_path()[0] == str(install_dir)
@@ -779,10 +779,28 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
 
 
+def test_server_find_links_omits_rebuilt_wheel_only_from_locked_installs(tmp_path, monkeypatch):
+    pool = tmp_path / "server-wheels"
+    pool.mkdir()
+    built = "antlr4_python3_runtime-4.9.3-py3-none-any.whl"
+    (pool / runtime.SERVER_LOCKS_MARKER).write_text(f"exclude-wheel {built}\n")
+    (pool / "antlr4-python3-runtime-4.9.3.tar.gz").touch()
+    _stage_wheelhouse(tmp_path, monkeypatch)
+    (tmp_path / "wheels" / built).touch()
+    package = runtime._load_runtime_environment_package(str(tmp_path), required=True)
+    assert isinstance(package, WheelsV1Package)
+
+    view, source_pool = runtime._server_find_links(package)
+
+    assert source_pool == pool
+    assert not (view / built).exists()
+    assert (view / "a_dep-1.0-py3-none-any.whl").samefile(tmp_path / "wheels/a_dep-1.0-py3-none-any.whl")
+    assert (tmp_path / "wheels" / built) in package.wheel_files
+
+
 @pytest.mark.parametrize(("pool", "index_url"), [(False, None), (True, "https://mirror.example/simple")])
-def test_the_default_index_is_only_set_for_a_pool_without_an_operator_index(
-    tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url
-):
+def test_online_wheels_keep_the_operator_index(tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url):
+    monkeypatch.setenv(runtime.UV_OFFLINE_ENV_KEY, "0")
     for key in runtime.UV_INDEX_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
     if index_url:

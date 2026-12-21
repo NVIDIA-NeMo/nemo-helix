@@ -63,7 +63,7 @@ The two differ in exactly two ways, both handled for you:
 | | `wheels-v1` | `native-v1` |
 |---|---|---|
 | `wheels/` | full closure vendored | absent — resolved from a package index at job start |
-| `server-wheels/` | the versions each image-resident server's own `uv.lock` pins that `wheels/` lacks | absent |
+| `server-wheels/` | artifacts needed by individual server locks, including environment servers; a source-only lock gets its original hashed source archive even if `wheels/` has a locally built wheel | absent |
 | `policy_model.yaml` | `configs/` | beside the packaged server's `configs/` (the format requires a Gym server prefix) |
 | Cluster egress at job start | not needed | **required** (`NHX_RL_SANDBOX_ALLOW_INTERNET`) |
 

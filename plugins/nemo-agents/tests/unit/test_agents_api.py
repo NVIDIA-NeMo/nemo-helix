@@ -180,13 +180,17 @@ class TestRegisterAgent:
         mock_entity_client.create.assert_not_called()
         mock_files_client.get_fileset.assert_not_called()
 
-    def test_register_returns_201(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
-        saved = _make_agent("calc", description="calculator", config={"llms": {}})
-        mock_entity_client.create = AsyncMock(return_value=saved)
+    def test_register_explicit_nat_workflow(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        mock_entity_client.create.side_effect = lambda agent: agent
 
         resp = client.post(
             "/apis/agents/v2/workspaces/default/agents",
-            json={"name": "calc", "description": "calculator", "config": {"llms": {}}},
+            json={
+                "name": "calc",
+                "description": "calculator",
+                "config": {"llms": {}},
+                "config_format": NAT_WORKFLOW_CONFIG_FORMAT,
+            },
         )
 
         assert resp.status_code == 201
@@ -228,7 +232,9 @@ class TestRegisterAgent:
         assert created_entity.name == "calc"
         assert created_entity.workspace == "default"
 
-    @pytest.mark.parametrize("config", [None, {"llms": {}}, _fabric_agent_config()])
+    @pytest.mark.parametrize(
+        "config", [None, {"config_format": NAT_WORKFLOW_CONFIG_FORMAT, "llms": {}}, _fabric_agent_config()]
+    )
     @pytest.mark.parametrize("fileset", ["agent-source", "other/agent-source"])
     def test_register_stores_references(
         self,
@@ -257,6 +263,8 @@ class TestRegisterAgent:
         if config is None:
             assert agent.config == {}
             assert agent.config_format == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+        else:
+            assert agent.config_format == config["config_format"]
 
     @pytest.mark.parametrize(
         ("error", "status_code"),
@@ -285,8 +293,9 @@ class TestRegisterAgent:
         mock_entity_client.create.assert_not_called()
 
     @pytest.mark.parametrize("explicit_format", [False, True])
+    @pytest.mark.parametrize("nested_format", [False, True])
     def test_register_validates_platform_agent_config(
-        self, client: TestClient, mock_entity_client: AsyncMock, explicit_format: bool
+        self, client: TestClient, mock_entity_client: AsyncMock, explicit_format: bool, nested_format: bool
     ) -> None:
         async def _save_agent(agent: Agent) -> Agent:
             agent._id = f"agent-{agent.name}-id"
@@ -295,6 +304,8 @@ class TestRegisterAgent:
 
         mock_entity_client.create = AsyncMock(side_effect=_save_agent)
         config = _fabric_agent_config()
+        if not nested_format:
+            del config["config_format"]
         body = {"name": "fabric-agent", "description": "Fabric-backed agent", "config": config}
         if explicit_format:
             body["config_format"] = NEMO_AGENTS_SPEC_CONFIG_FORMAT
@@ -310,6 +321,17 @@ class TestRegisterAgent:
         assert created_entity.config["config_format"] == NEMO_AGENTS_SPEC_CONFIG_FORMAT
         assert created_entity.config["environment"]["provider"] == "local"
         assert resp.json()["config_format"] == NEMO_AGENTS_SPEC_CONFIG_FORMAT
+
+    def test_untagged_workflow_does_not_bypass_fabric_validation(
+        self, client: TestClient, mock_entity_client: AsyncMock
+    ) -> None:
+        resp = client.post(
+            "/apis/agents/v2/workspaces/default/agents",
+            json={"name": "calc", "config": {"workflow": {"_type": "react_agent"}}},
+        )
+        assert resp.status_code == 400
+        assert "nat-workflow-v1" in resp.json()["detail"]
+        mock_entity_client.create.assert_not_called()
 
     def test_register_invalid_platform_agent_config_returns_400(
         self, client: TestClient, mock_entity_client: AsyncMock

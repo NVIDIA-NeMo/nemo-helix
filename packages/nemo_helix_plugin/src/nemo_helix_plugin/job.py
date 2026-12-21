@@ -101,6 +101,12 @@ class NemoJob(_NamedPlugin):
         Human-readable description shown in ``nemo plugins list`` and CLI
         help.
 
+    .. attribute:: deprecation_message
+        :type: str | None
+
+        Optional migration guidance printed to stderr when the generated
+        CLI submits this job. Leave unset for active jobs.
+
     .. attribute:: container
         :type: str
 
@@ -169,6 +175,7 @@ class NemoJob(_NamedPlugin):
 
     name: ClassVar[str]
     description: ClassVar[str] = ""
+    deprecation_message: ClassVar[str | None] = None
     profile_help: ClassVar[str | None] = None  # replaces the generic ``--profile`` help in the submit CLI
     container: ClassVar[str] = "cpu-tasks"
     execution_provider: ClassVar[str] = "cpu"

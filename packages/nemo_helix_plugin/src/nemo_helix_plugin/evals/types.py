@@ -74,6 +74,7 @@ class AgentEvalJob(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: str = ""
+    attempt_id: str | None = None
     description: str | None = None
     project: str | None = None
     workspace: str | None = None

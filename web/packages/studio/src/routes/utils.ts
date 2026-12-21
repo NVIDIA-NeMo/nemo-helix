@@ -23,7 +23,11 @@ import {
   VIRTUAL_MODELS_ROUTE_ENABLED,
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
-import { ACTION_SEARCH_PARAM, TAB_SEARCH_PARAM } from '@studio/routes/agents/AgentDetailRoute/tabs';
+import {
+  ACTION_SEARCH_PARAM,
+  TAB_SEARCH_PARAM,
+  VIEW_SEARCH_PARAM,
+} from '@studio/routes/agents/AgentDetailRoute/tabs';
 import type { NewAgentTab } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import {
@@ -765,6 +769,12 @@ const getAgentTabRoute = (workspace: string, agentName: string | undefined, tab:
   agentName
     ? `${getAgentDetailRoute(workspace, agentName)}?${TAB_SEARCH_PARAM}=${tab}`
     : getAgentsListRoute(workspace);
+
+export const getAgentSessionsTabRoute = (workspace: string, agentName: string) =>
+  `${getAgentTabRoute(workspace, agentName, 'traces')}&${VIEW_SEARCH_PARAM}=sessions`;
+
+export const getAgentSessionRoute = (workspace: string, agentName: string, sessionId: string) =>
+  generatePath(ROUTES.workspace.agentSession, { workspace, agentName, sessionId });
 
 export const getAgentEvaluationsTabRoute = (workspace: string, agentName: string) => {
   return `${getAgentDetailRoute(workspace, agentName)}?tab=evaluations`;

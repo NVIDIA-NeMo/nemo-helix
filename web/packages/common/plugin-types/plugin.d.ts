@@ -3,7 +3,7 @@
 import * as React$2 from "react";
 import React$1, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelReasoning, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
+import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData, ReasoningBudget } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
 import { VariantProps } from "class-variance-authority";
 import { ModelCapability } from "@nemo/sdk/generated/platform/schema/ModelCapability";
@@ -435,6 +435,29 @@ interface MessageContentProps {
   markdownTableOptions?: MarkdownTableOptions;
   renderAsMarkdown?: boolean;
 }
+//#endregion
+//#region src/components/ReasoningSelect/types.d.ts
+/** The inference gateway's unified `reasoning` request field. */
+interface ReasoningSetting {
+  enabled?: boolean;
+  effort?: string;
+  max_tokens?: number;
+}
+/** The reasoning settings a chat can offer; efforts exclude `none`, which Off covers. */
+interface ReasoningChoices {
+  efforts: string[];
+  canTurnOff: boolean;
+  canTurnOn: boolean;
+  budget?: ReasoningBudget;
+}
+interface ReasoningSelectProps {
+  /** Absent when the model's reasoning controls are unknown. */
+  choices?: ReasoningChoices;
+  loading?: boolean;
+  value?: ReasoningSetting;
+  onChange: (value: ReasoningSetting | undefined) => void;
+  disabled?: boolean;
+}
 declare namespace shared_d_exports {
   export { AllModels, ChatModel, ComparisonFilter, CompoundFilter, ErrorObject, FunctionDefinition, FunctionParameters, Metadata, Reasoning, ReasoningEffort, ResponseFormatJSONObject, ResponseFormatJSONSchema, ResponseFormatText, ResponsesModel };
 }
@@ -679,6 +702,8 @@ interface AssistantChatProps {
    * Optional prompt data used for system prompt and inference parameter defaults.
    */
   promptData?: PromptData;
+  /** The inference gateway's reasoning setting, sent with every request when set. */
+  reasoning?: ReasoningSetting;
   /**
    * Optional OpenAI-compatible tools for the request.
    */
@@ -10864,22 +10889,6 @@ interface InferenceParametersProps {
   fieldMetadata?: Partial<Record<InferenceParameterField, Partial<FieldMetadata>>>;
   /** The fields to show, for callers whose request only carries some of them. Defaults to all. */
   fields?: readonly InferenceParameterField[];
-}
-//#endregion
-//#region src/components/ReasoningSelect/types.d.ts
-/** The inference gateway's unified `reasoning` request field. */
-interface ReasoningSetting {
-  enabled?: boolean;
-  effort?: string;
-  max_tokens?: number;
-}
-interface ReasoningSelectProps {
-  /** The selected model's reasoning controls; absent when the model has none known. */
-  controls?: ModelReasoning;
-  loading?: boolean;
-  value?: ReasoningSetting;
-  onChange: (value: ReasoningSetting | undefined) => void;
-  disabled?: boolean;
 }
 //#endregion
 //#region src/components/ModelSelectV2/types.d.ts

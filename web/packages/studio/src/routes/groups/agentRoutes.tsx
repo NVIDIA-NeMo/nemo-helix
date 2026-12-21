@@ -7,7 +7,7 @@ import { AGENT_OPTIMIZATIONS_ENABLED, MONITOR_ENABLED } from '@studio/constants/
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { lazyRoute } from '@studio/routes/lazyRoute';
-import { getAgentMonitorRoute } from '@studio/routes/utils';
+import { gateIntakeRoutes, getAgentMonitorRoute } from '@studio/routes/utils';
 import type { RouteObject } from 'react-router';
 
 const AgentsListRoute = lazyRoute(() =>
@@ -18,6 +18,11 @@ const AgentsListRoute = lazyRoute(() =>
 const AgentDetailRoute = lazyRoute(() =>
   import('@studio/routes/agents/AgentDetailRoute').then((m) => ({
     default: m.AgentDetailRoute,
+  }))
+);
+const AgentSessionDetailRoute = lazyRoute(() =>
+  import('@studio/routes/agents/AgentSessionDetailRoute').then((m) => ({
+    default: m.AgentSessionDetailRoute,
   }))
 );
 const AgentEvaluationNewRoute = lazyRoute(() =>
@@ -82,6 +87,11 @@ export const agentRoutes: RouteObject[] = [
     element: <AgentDetailRoute />,
     errorElement: <RouteErrorPanel title="Agent details" />,
   },
+  ...gateIntakeRoutes({
+    path: ROUTES.workspace.agentSession,
+    element: <AgentSessionDetailRoute />,
+    errorElement: <RouteErrorPanel title="Agent session" />,
+  }),
 ];
 
 /** WorkspaceSideNav builds the Agents row itself, so it takes the page's preload from here. */

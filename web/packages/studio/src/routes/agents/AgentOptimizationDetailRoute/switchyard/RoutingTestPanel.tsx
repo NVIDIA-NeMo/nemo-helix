@@ -25,6 +25,7 @@ import {
   chatParamMetadataWithMaxTokens,
   mergeChatParams,
 } from '@studio/components/chat/params';
+import { useChatReasoning } from '@studio/components/chat/useChatReasoning';
 import {
   routeSettingText,
   routingStrategyTitle,
@@ -118,6 +119,11 @@ export interface RoutingTestPanelProps {
 export const RoutingTestPanel: FC<RoutingTestPanelProps> = ({ workspace, route }) => {
   const { virtualModel } = route;
   const [inferenceParams, setInferenceParams] = useState(() => chatParamDefaults(PARAM_METADATA));
+  const { selectProps: reasoningSelectProps, reasoning } = useChatReasoning({
+    modelUrns: [route.capable, route.efficient],
+    resetKey: virtualModel,
+    maxTokens: inferenceParams.max_tokens ?? PARAM_METADATA.max_tokens.default,
+  });
   // Kept per VirtualModel, so switching routes and back keeps what was already observed.
   const [responsesByModel, setResponsesByModel] = useState<Record<string, RoutedResponse[]>>({});
   const responses = useMemo(
@@ -180,6 +186,7 @@ export const RoutingTestPanel: FC<RoutingTestPanelProps> = ({ workspace, route }
             }
             fields={CHAT_INFERENCE_PARAM_FIELDS}
             fieldMetadata={PARAM_METADATA}
+            reasoning={reasoningSelectProps}
           />
         </Flex>
 
@@ -191,6 +198,7 @@ export const RoutingTestPanel: FC<RoutingTestPanelProps> = ({ workspace, route }
               workspace={workspace}
               assistantName={virtualModel}
               promptData={{ inference_params: inferenceParams }}
+              reasoning={reasoning}
               onMessageComplete={onMessageComplete}
             />
           </Block>

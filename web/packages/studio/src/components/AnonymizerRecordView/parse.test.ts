@@ -5,6 +5,7 @@ import {
   buildAnonymizerRecord,
   buildReplacedEntities,
   outputColumn,
+  parseDispositions,
   parseEntities,
   parseReplacements,
   toSegments,
@@ -15,6 +16,7 @@ import {
   ORIGINAL,
   replacements,
   REPLACED,
+  rewriteEvaluationRow,
   traceRow,
 } from '@studio/components/AnonymizerRecordView/testFixtures';
 
@@ -52,6 +54,31 @@ describe('parseReplacements', () => {
     expect(
       parseReplacements({ replacements: [{ original: 'a', label: 'b', synthetic: 7 }] })
     ).toEqual([]);
+  });
+});
+
+describe('parseDispositions', () => {
+  const nameDisposition = {
+    value: 'Bobby',
+    label: 'first_name',
+    sensitivity: 'high',
+    protection: 'replace',
+    reason: 'Names the person.',
+  };
+
+  it('reads the wrapped disposition list', () => {
+    expect(parseDispositions(rewriteEvaluationRow._sensitivity_disposition)[0]).toEqual(
+      nameDisposition
+    );
+  });
+
+  it('reads a bare list and skips entries without a value', () => {
+    const [first] = rewriteEvaluationRow._sensitivity_disposition.sensitivity_disposition;
+    expect(parseDispositions([first, { entity_label: 'age' }])).toEqual([nameDisposition]);
+  });
+
+  it('is empty when the record has no disposition', () => {
+    expect(buildAnonymizerRecord(traceRow, 'biography').dispositions).toEqual([]);
   });
 });
 

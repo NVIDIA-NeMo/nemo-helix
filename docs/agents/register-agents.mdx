@@ -152,16 +152,39 @@ stores an explicit model:
 The API rejects a `nemo-agents-spec-v1` config that still holds the placeholder, because nothing
 fills it in at deploy time.
 
-Config files must contain a YAML mapping; `{}` is accepted as an empty config.
-API and SDK registration use `config.config_format` when the outer `config_format`
-is omitted. If both are supplied, they must match. Nonempty configs without a
-format retain the legacy `nat-workflow-v1` default.
+### Choosing a config format
+
+The CLI, API, and Python SDK default to Fabric (`nemo-agents-spec-v1`) for new
+registrations, including empty configs. The CLI reads `config_format` from the
+YAML file. The API and SDK use `config.config_format` when the outer
+`config_format` is omitted. If you specify both, they must match.
+Local `nemo agents run`, `invoke --agent-config`, and `package` use the same
+Fabric default. Keep the tag in `agent.yaml` for Studio uploads.
+
+Existing NeMo Agent Toolkit (NAT) agents keep their workflows. Pass
+`--config-format nat-workflow-v1` when registering, redeploying, running,
+invoking locally, or packaging a raw NAT workflow. This keeps the file usable
+with NAT's own CLI.
+
+```bash
+nemo agents register --name react-agent --config-format nat-workflow-v1 \
+  --agent-config plugins/nemo-agents/examples/react-agent/react-agent.yml
+```
+
+For the API or SDK, set the registration's `config_format` to `nat-workflow-v1`.
+An untagged NAT workflow now fails Fabric validation. Changing the tag alone
+cannot convert a NAT workflow to Fabric.
+
+`nemo agents evaluate` is deprecated. For a Fabric agent, use
+[`nemo evals agent-evaluate` with a registered agent](/documentation/evaluate-models/agent-eval/fabric-runner#evaluate-an-agent-registered-on-the-platform).
+The Evaluator runs the registered definition afresh. It requires an AgentEval
+spec with tasks and a target, and cannot consume a NAT evaluation YAML file.
 
 ### `agent.yaml` Reference
 
 | Field | Purpose |
 |---|---|
-| `config_format` | Always `nemo-agents-spec-v1`. |
+| `config_format` | `nemo-agents-spec-v1` for Fabric. This is the registration default. |
 | `name`, `description` | Agent metadata. |
 | `helix_registration` | Optional fields of the Agent itself rather than harness config: `reference` (see [Register with References](#register-with-references)), and `context_schema`, `default_input`, and `post_run_actions` (see [Declare How an Agent Runs](/documentation/agents/execute-agents-as-jobs#declare-how-an-agent-runs)). `nemo agents register` sends them as the agent's own fields; they are not stored in its config or passed to the harness. |
 | `default_harness`, `harnesses` | The harness that runs the agent. Each entry sets a `kind` (`deepagents`, `claude`, `codex`, `hermes`, `nooa-bench-agent`, `remote-agent`), plus optional `settings` and a harness-specific `model`. |
@@ -179,13 +202,6 @@ format retain the legacy `nat-workflow-v1` default.
 
 See the [examples directory](https://github.com/NVIDIA-NeMo/nemo-helix/tree/main/plugins/nemo-agents/examples/nemo-agent-config)
 for a config per harness.
-
-<Note>
-`nemo agents register` also accepts legacy NeMo Agent Toolkit (NAT) workflow configs
-(`config_format: nat-workflow-v1`, the default for nonempty configs when `config_format` is omitted). Use
-`nemo-agents-spec-v1` for new agents; registered-agent evaluation targets and the optimization
-strategies require it.
-</Note>
 
 For the built-in Mini-SWE-Agent 2.x harness, install `nemo-helix[nemo-agents-plugin-mini-swe-agent]`
 or, from a source checkout, `nemo-agents-plugin[mini-swe-agent]`. The public

@@ -49,7 +49,7 @@ spec:
       containers:
         - name: nhx-core
           securityContext:
-            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.core.controller.securityContext) | nindent 12 }}
+            {{- include "nemo-common.securityContext" (dict "global" .Values.securityContext "local" .Values.core.controller.securityContext "defaultSeccomp" "RuntimeDefault") | nindent 12 }}
           image: {{ include "nhx-core.image" . | quote }}
           imagePullPolicy: {{ .Values.core.image.pullPolicy }}
           args:

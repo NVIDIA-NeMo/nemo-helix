@@ -226,7 +226,7 @@ class AgentConfig(BaseModel):
     # Read by the CLI at registration; the harness never sees it.
     helix_registration: AgentRegistration | None = None
 
-    config_format: Literal["nemo-agents-spec-v1"]
+    config_format: Literal["nemo-agents-spec-v1"] = "nemo-agents-spec-v1"
     name: str
     description: str = ""
     default_harness: str | None = None

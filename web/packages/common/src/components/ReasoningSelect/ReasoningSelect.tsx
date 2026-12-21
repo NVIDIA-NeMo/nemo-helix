@@ -16,16 +16,16 @@ import { FormField, Select, Stack } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 
 export const ReasoningSelect: FC<ReasoningSelectProps> = ({
-  controls,
+  choices,
   loading = false,
   value,
   onChange,
   disabled = false,
 }) => {
-  const options = controls ? reasoningOptions(controls) : [toOption('Model default')];
+  const options = choices ? reasoningOptions(choices) : [toOption('Model default')];
   const selected = settingKey(value);
   const showSelect = loading || options.length > 1;
-  const budget = controls?.budget;
+  const budget = choices?.budget;
   if (!showSelect && !budget) {
     return null;
   }

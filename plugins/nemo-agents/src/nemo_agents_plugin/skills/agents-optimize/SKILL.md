@@ -28,20 +28,26 @@ so quality regressions are caught before promotion.
 
 1. **Pick an agent.** Run `nemo agents list` and prompt the user to choose one
    to optimize. Use the rest of this skill on that single agent.
-2. **Establish a baseline.** Look for prior evaluation results from
-   `nemo agents evaluate`. If none exist but the agent has an eval
-   dataset+config, run one and save the result. If no eval dataset exists,
+2. **Establish a baseline.** Look for prior evaluation results. For a
+   registered Fabric agent, use `nemo evals agent-evaluate --spec-file <spec>`
+   with the agent's name in `target.source.agent`. Reserve the deprecated
+   `nemo agents evaluate` command for existing NAT eval configs. If there
+   is no baseline, run the appropriate evaluation and save the result.
+   If no eval dataset exists,
    suggest the user create one — recent telemetry can usually be turned into
    a small dataset.
 3. **Run the analysis steps below**, emit suggestions, and persist them.
 4. **Present suggestions** to the user and let them pick which to apply.
-5. **After applying any change**, re-run evaluation and compare to the baseline.
-   Surface deltas (per-evaluator average score, wallclock, token cost) and
-   confirm before promoting traffic.
-6. **Apply via the create-sibling-and-deploy pattern.** Agents v2 has no PATCH
-   on `/agents/<name>`, so model swaps and config edits go through:
-   create a sibling agent → deploy it → run an eval against the sibling →
-   delete old deployments so traffic flows to the new version.
+5. **Compare the change to the baseline.** For model swaps and config edits,
+   create and deploy a sibling agent. Repeat the evaluation and report changes
+   in per-evaluator scores, wall time, and token cost.
+6. **Verify the deployment before promotion.** AgentEval runs the registered
+   Fabric definition independently of the deployment. Run
+   `nemo agents deployments wait <deployment>`, then
+   `nemo agents invoke --agent-deployment <deployment> --input "<baseline prompt>"`
+   against that same sibling deployment. Stop if either check fails or the
+   response differs from the expected behavior. Get user confirmation before
+   switching traffic or retiring the old deployment.
 
 ## Analysis steps
 
@@ -73,24 +79,23 @@ model is in use, suggest creating a `random_routing` virtual model with an
   and investigate before deploying the sibling agent. Catches misconfigured
   probabilities, wrong entity IDs in middleware config, and other middleware-
   silently-bypassed failure modes.
-- Set `model` on the suggestion to the current source model. Suggested
-  follow-up actions: `nemo agents evaluate --agent <agent> --eval-config <yaml>`
-  against the routed VM before promoting.
+- Set `model` on the suggestion to the current source model. Repeat the
+  baseline evaluation against the routed VM before promoting.
 
 This is pure config inspection — no telemetry download required.
 
 ### 2. Prompt + hyperparameter tuning
 
 If `nemo agents optimize run-strategy` has not been run for this agent since the last
-snapshot, suggest running it. The job sweeps prompts and hyperparameters via
-`nat optimize` against the agent's eval dataset.
+snapshot, suggest running it for a Fabric agent. The config-tuning strategy
+sweeps prompts and hyperparameters against the agent's eval dataset.
 
 Suggested actions:
 
 - `nemo agents optimize prepare-fileset --source <bundle-dir> --optimize-config <bundle-relative-yaml> --fileset <name>`
 - `nemo agents optimize run-strategy --strategy config-tuning --agent <name> --optimize-config-fileset <workspace/name> --optimize-config <config-path-in-fileset>`
 - After it completes, apply the new prompt + hyperparameters to a sibling
-  agent, deploy it, and run `nemo agents evaluate` to compare.
+  agent and repeat the AgentEval run with the sibling as `target.source.agent`.
 
 ### 3. New model scan
 
@@ -101,11 +106,10 @@ profile (skip guardrails / safety / GLiNER models).
 
 Each suggestion sets `model` to the new model name and includes:
 
-- Create a sibling agent pointing at `<new-model>`, then run
-  `nemo agents evaluate --agent <sibling> --eval-config <yaml>` to
-  compare against the current model on the baseline dataset. There is no
-  `--model` override flag on `evaluate`; the model swap goes through the
-  sibling agent, or by editing the eval-config YAML.
+- Create a sibling agent pointing at `<new-model>`. Preserve the original
+  `config_format` and compare the sibling on the baseline dataset. For
+  registered Fabric agents change `target.source.agent` to the sibling in
+  the AgentEval spec. The registered reference has no model override.
 - `nemo garak targets create <target> -d '{"model": "<new-model>", "type": "<type>"}'` then
   `nemo garak audit --spec '{"config": "default/<config>", "target": "default/<target>"}'`
   to verify the new model is robust against jailbreaks before promotion.
@@ -247,8 +251,9 @@ Rules — these MUST be followed when emitting an `apply` block:
   - `POST /apis/agents/v2/workspaces/<ws>/deployments` — deploy
     `suggestion.agent` OR a name declared by an earlier `POST /agents` step
     in this apply
-  - `POST /apis/agents/v2/workspaces/<ws>/jobs/evaluate` — submit an
-    evaluate-agent platform job. `body.spec.agent` must be a platform agent
+  - `POST /apis/agents/v2/workspaces/<ws>/jobs/evaluate` — submit a legacy
+    NAT evaluation only. For Fabric, keep the AgentEval command in
+    `suggested_actions`. `body.spec.agent` must be a platform agent
     ref equal to `suggestion.agent` or a name declared by an earlier
     `POST /agents` step in the same apply. Endpoint URLs and cross-workspace
     refs are rejected.
@@ -264,19 +269,19 @@ Rules — these MUST be followed when emitting an `apply` block:
 If you cannot construct a safe, fully-qualified payload, omit `apply`. The
 textual `suggested_actions` remain available as a fallback.
 
-#### Example: routing/smaller-model swap
+#### Legacy NAT routing and smaller-model examples
 
 Multi-step — create the sibling, then deploy it:
 
 ```json
-{"type":"model_optimization","title":"Consider smaller model for support-bot","detail":"Agent uses 70B; 4B Nemotron is available.","suggested_actions":["nemo agents evaluate ...","switchyard for automatic routing"],"apply":[{"method":"POST","path":"/apis/agents/v2/workspaces/default/agents","body":{"name":"support-bot-nemotron-mini-4b","config":{"llms":{"llm":{"model_name":"nvidia-nemotron-mini-4b"}}}}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/deployments","body":{"agent":"support-bot-nemotron-mini-4b"}}]}
+{"type":"model_optimization","title":"Consider smaller model for support-bot","detail":"Agent uses 70B; 4B Nemotron is available.","suggested_actions":["nemo agents evaluate ...","switchyard for automatic routing"],"apply":[{"method":"POST","path":"/apis/agents/v2/workspaces/default/agents","body":{"name":"support-bot-nemotron-mini-4b","config_format":"nat-workflow-v1","config":{"llms":{"llm":{"model_name":"nvidia-nemotron-mini-4b"}}}}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/deployments","body":{"agent":"support-bot-nemotron-mini-4b"}}]}
 ```
 
 Three-step — create sibling, deploy, evaluate so quality is measurable before
 promoting:
 
 ```json
-{"type":"model_optimization","title":"Validate smaller-model swap for support-bot","detail":"Agent uses 70B; 4B Nemotron is available. The third step queues an evaluation against the sibling so quality is measurable before promoting it.","apply_description":"Creates 'support-bot-nemotron-mini-4b', deploys it, and submits an evaluate-agent job using the eval config in fileset 'support-bot-eval'.","suggested_actions":["nemo agents evaluate ...","switchyard for automatic routing"],"apply":[{"method":"POST","path":"/apis/agents/v2/workspaces/default/agents","body":{"name":"support-bot-nemotron-mini-4b","config":{"llms":{"llm":{"model_name":"nvidia-nemotron-mini-4b"}}}}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/deployments","body":{"agent":"support-bot-nemotron-mini-4b"}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/jobs/evaluate","body":{"spec":{"agent":"support-bot-nemotron-mini-4b","eval_config":"eval.yaml","eval_config_fileset":"support-bot-eval","output":"support-bot-eval-out"}}}]}
+{"type":"model_optimization","title":"Validate smaller-model swap for support-bot","detail":"Agent uses 70B; 4B Nemotron is available. The third step queues an evaluation against the sibling so quality is measurable before promoting it.","apply_description":"Creates 'support-bot-nemotron-mini-4b', deploys it, and submits an evaluate-agent job using the eval config in fileset 'support-bot-eval'.","suggested_actions":["nemo agents evaluate ...","switchyard for automatic routing"],"apply":[{"method":"POST","path":"/apis/agents/v2/workspaces/default/agents","body":{"name":"support-bot-nemotron-mini-4b","config_format":"nat-workflow-v1","config":{"llms":{"llm":{"model_name":"nvidia-nemotron-mini-4b"}}}}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/deployments","body":{"agent":"support-bot-nemotron-mini-4b"}},{"method":"POST","path":"/apis/agents/v2/workspaces/default/jobs/evaluate","body":{"spec":{"agent":"support-bot-nemotron-mini-4b","eval_config":"eval.yaml","eval_config_fileset":"support-bot-eval","output":"support-bot-eval-out"}}}]}
 ```
 
 Notes when emitting the eval step:
@@ -301,7 +306,9 @@ nemo models list --filter.name nemotron   # find Nemotron candidates
 
 # Optimization commands.
 # The optimize command's --optimize-config value must be relative to the staged fileset root.
-nemo agents evaluate --agent <name> --eval-config <yaml>
+nemo evals agent-evaluate --spec-file <agent-eval-spec>
+# Deprecated, for existing NAT evaluation configs only
+nemo agents evaluate --agent <name> --eval-config <nat-yaml>
 nemo agents optimize prepare-fileset --source <bundle-dir> --optimize-config <bundle-relative-yaml> --fileset <name>
 nemo agents optimize run-strategy --strategy config-tuning --agent <name> --optimize-config-fileset <workspace/name> --optimize-config <config-path-in-fileset>
 
@@ -332,7 +339,7 @@ nemo garak audit --spec '{"config": "default/<config>", "target": "default/<targ
 
 **Requires execution:**
 
-- **Establishing a baseline** (`nemo agents evaluate`) when none exists.
+- **Establishing a baseline** when none exists.
 - **Comparing post-change quality** — re-run the same evaluation on the
   sibling agent and diff against the baseline before promoting.
 
@@ -344,9 +351,8 @@ nemo garak audit --spec '{"config": "default/<config>", "target": "default/<targ
   404 (or `agents[<selected>]` absent) → first run for this agent, no
   `new_model_scan` suggestions. Other agents' entries in the file are
   preserved on save.
-- Look up the latest evaluation result for the selected agent. Run
-  `nemo agents evaluate` if no baseline exists and a dataset+config is
-  available; otherwise suggest the user create one.
+- Look up the latest evaluation result for the selected agent. Follow
+  step 2 to establish a missing baseline.
 - Fetch agents and models in parallel
   (`nemo agents list`, `nemo models list --all-pages`).
 - Reason about routing/smaller-model fit, prompt optimization, and
@@ -360,8 +366,8 @@ nemo garak audit --spec '{"config": "default/<config>", "target": "default/<targ
 - Merge + upload suggestions JSONL
   (`nemo files upload <path> nemo-agent-optimizer --remote-path optimizer_suggestions.jsonl`).
 - Summarize key suggestions for the user. Let them pick which to apply.
-- After each applied change, re-run evaluation and surface the delta vs.
-  baseline before promoting.
+- After each change, compare against the baseline and verify the deployed
+  sibling before asking to promote traffic (steps 5–6).
 
 ## Related skills
 
