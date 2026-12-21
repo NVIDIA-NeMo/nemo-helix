@@ -21,6 +21,10 @@ from sandboxed_gym.config import K8S_LABEL_VALUE_RE
 from sandboxed_gym.egress import EgressAllowlist
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
+#: The Gym commit the Gym host and tasks images install (``docker/locks/nhx-gym-{host,tasks}/pyproject.toml``).
+#: Evals requires a host to report it, so an older ``sandbox_runtime_image`` cannot skip the rollout contract.
+PINNED_GYM_REVISION = "b4c8b03daf3f531ee0e43ab6bcbbd0306c013e25"
+
 DEFAULT_JOB_ID = "nemo-rl-job"
 DEFAULT_RUNTIME_HTTP_PORT = 8080
 DEFAULT_MAX_ROLLOUT_BYTES = 268_435_456  # 256 MiB

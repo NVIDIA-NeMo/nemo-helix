@@ -7,6 +7,7 @@ import {
   groupModelsByWorkspace,
   isBaseModel,
   isServedByBaseModel,
+  modelMaxTokensLimit,
   toInferenceModelEntityId,
   toInferenceModelName,
 } from '@nemo/common/src/utils/models';
@@ -30,6 +31,26 @@ const createAdapter = (overrides: Partial<Adapter> = {}): Adapter => ({
   fileset: 'test-namespace/test-adapter',
   finetuning_type: FinetuningType.lora,
   ...overrides,
+});
+
+describe('modelMaxTokensLimit', () => {
+  it("uses the model's output limit", () => {
+    expect(modelMaxTokensLimit({ max_output_tokens: 65536, context_length: 1048576 }, 4096)).toBe(
+      65536
+    );
+  });
+
+  it('falls back to the ceiling for a model with a large context window', () => {
+    expect(modelMaxTokensLimit({ context_length: 1048576 }, 4096)).toBe(4096);
+  });
+
+  it('stays within a context window smaller than the ceiling', () => {
+    expect(modelMaxTokensLimit({ context_length: 2048 }, 4096)).toBe(2048);
+  });
+
+  it('falls back to the ceiling for a model with no metadata', () => {
+    expect(modelMaxTokensLimit(undefined, 4096)).toBe(4096);
+  });
 });
 
 describe('toInferenceModelName', () => {

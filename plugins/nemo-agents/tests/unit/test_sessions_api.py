@@ -210,6 +210,17 @@ class TestListSessions:
             "created_by": OWNER_PRINCIPAL_ID,
         }
 
+    def test_list_filters_by_status(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        mock_entity_client.list.return_value = _list_response(_make_session())
+
+        response = client.get(f"{BASE}?filter[status]=expired")
+
+        assert response.status_code == 200
+        assert mock_entity_client.list.await_args.kwargs["filter_obj"] == {
+            "status": "expired",
+            "created_by": OWNER_PRINCIPAL_ID,
+        }
+
     def test_list_rejects_unknown_filter(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
         response = client.get(f"{BASE}?filter[unknown]=value")
 

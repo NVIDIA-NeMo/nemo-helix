@@ -107,6 +107,7 @@ type UseAssistantChatRuntimeOptions = Pick<
   | 'onEmptyChange'
   | 'onReset'
   | 'promptData'
+  | 'reasoning'
   | 'tools'
   | 'extraHeaders'
   | 'workspace'
@@ -118,6 +119,7 @@ export const useAssistantChatRuntime = ({
   workspace,
   baseURL,
   promptData,
+  reasoning,
   tools,
   extraHeaders,
   disabled = false,
@@ -201,6 +203,7 @@ export const useAssistantChatRuntime = ({
           messages: getOpenAIMessages(conversationMessages, promptData?.system_prompt),
           max_tokens: promptData?.inference_params?.max_tokens,
           temperature: promptData?.inference_params?.temperature,
+          reasoning,
           stream: true,
           stream_options: { include_usage: true },
           tools: tools?.length ? tools : undefined,
@@ -376,6 +379,7 @@ export const useAssistantChatRuntime = ({
       promptData?.inference_params?.max_tokens,
       promptData?.inference_params?.temperature,
       promptData?.system_prompt,
+      reasoning,
       setThreadMessages,
       tools,
       updateAssistantMessage,

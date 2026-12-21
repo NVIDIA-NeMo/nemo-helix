@@ -153,3 +153,13 @@ def test_resolved_config_is_derived_never_submitted_and_required_to_run() -> Non
     AgentEvalSpec.model_validate({"tasks": [_RESOLVED_TASK], "target": resolved.model_dump(mode="json")})
     assert registered_agent_config(resolved) == resolved.resolved_config
     assert agent_files(resolved) == FilesetRef(root="dev/agent-files-0123abcd4567")
+
+
+def test_gym_input_schema_documents_routing_and_scoring():
+    props = AgentEvalInputSpec.model_json_schema()["$defs"]["GymRunnerTarget"]["properties"]
+    assert "environment verifier" in props["bind_resources_server"]["description"]
+    assert "literal in sandbox" in props["hydra_params"]["description"]
+    assert "model_server" in props["hydra_params"]["description"]
+    assert "execute_only" in props["reward_key"]["description"]
+    assert "nonblank" in props["scoring"]["description"]
+    assert props["scoring"]["enum"] == ["gym", "external"]

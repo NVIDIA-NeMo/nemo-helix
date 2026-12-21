@@ -180,6 +180,7 @@ export const ROUTES = {
     members: `/workspaces/:${P.workspace}/members`,
     agentsList: `/workspaces/:${P.workspace}/agents`,
     agentDetail: `/workspaces/:${P.workspace}/agents/:${P.agentName}`,
+    agentSession: `/workspaces/:${P.workspace}/agents/:${P.agentName}/sessions/:${P.sessionId}`,
     agentEvaluationNew: `/workspaces/:${P.workspace}/agents/:${P.agentName}/evaluations/new`,
     agentDeploymentsList: `/workspaces/:${P.workspace}/agent-deployments`,
     agentDeploymentDetail: `/workspaces/:${P.workspace}/agent-deployments/:${P.agentDeploymentName}`,

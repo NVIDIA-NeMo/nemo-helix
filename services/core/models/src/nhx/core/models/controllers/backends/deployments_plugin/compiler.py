@@ -427,11 +427,19 @@ def compile_model_deployment(
             name=names.scratch,
             workspace=resolved.deployment.workspace,
             size=_SCRATCH_VOLUME_SIZE,
-            backendConfig=VolumeBackendConfig(k8s=K8sVolumeConfig(storageClass=config.default_storage_class)),
+            backendConfig=VolumeBackendConfig(
+                # A new docker volume is root-owned 0755 and docker has no fs_group, so the LoRA sidecar
+                # (the non-root nhx-api image user) couldn't create its XDG dir at the volume root. Only
+                # LoRA needs this; the other scratch users keep their existing setup.
+                docker=DockerVolumeConfig(initChmod="0777", initImage=_busybox_image(config))
+                if lora_enabled and resolved.runtime == Runtime.DOCKER
+                else None,
+                k8s=K8sVolumeConfig(storageClass=config.default_storage_class),
+            ),
         )
         mounts.append(VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT))
     if lora_enabled:
-        # Ensure the LoRA cache and staging dirs exist before the server/sidecar start.
+        # Ensure the LoRA cache, staging and sidecar XDG dirs exist and are writable (reused volumes may hold root-owned ones) before the server/sidecar start.
         init_containers.append(
             Container(
                 name="lora-cache-init",
@@ -439,7 +447,8 @@ def compile_model_deployment(
                 command=[
                     "sh",
                     "-c",
-                    f"mkdir -p {_LORA_MOUNT} {_LORA_STAGING} && chmod -R 777 {_LORA_MOUNT} {_LORA_STAGING}",
+                    f"mkdir -p {_LORA_MOUNT} {_LORA_STAGING} {_LORA_SIDECAR_XDG_HOME} && "
+                    f"chmod -R 777 {_LORA_MOUNT} {_LORA_STAGING} {_LORA_SIDECAR_XDG_HOME}",
                 ],
                 volumeMounts=[VolumeMount(name=names.scratch, mountPath=_SCRATCH_MOUNT)],
             )

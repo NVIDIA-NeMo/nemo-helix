@@ -29,6 +29,7 @@ def extract_agent_metadata(
     agent_version: str | None = None,
     agent_author: str | None = None,
     build_env: dict[str, str] | None = None,
+    config_format: str | None = None,
 ) -> dict[str, str]:
     """Extract OCI label values for an agent image.
 
@@ -59,6 +60,8 @@ def extract_agent_metadata(
     pyproject_data = _load_pyproject(pyproject)
     config_text = agent_config.read_text(encoding="utf-8") if agent_config.exists() else ""
     config_data = _parse_config(config_text)
+    if config_format is not None:
+        config_data.setdefault("config_format", config_format)
 
     # Git commands and timestamp resolution all operate against the project's
     # repo, not the CLI's cwd. Without this, running the packager from `~`

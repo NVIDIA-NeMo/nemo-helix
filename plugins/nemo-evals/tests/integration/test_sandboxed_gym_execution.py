@@ -152,7 +152,7 @@ class _StubGymHostHandler(BaseHTTPRequestHandler):
                 NG_TASK_INDEX: example[NG_TASK_INDEX],
                 NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX],
                 "reward": float(example[NG_TASK_INDEX]),
-                "response": f"answer-{example[NG_TASK_INDEX]}",
+                "response": {"output": f"answer-{example[NG_TASK_INDEX]}"},
             }
             for example in payload["examples"]
         ]

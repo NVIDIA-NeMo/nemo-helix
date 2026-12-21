@@ -4,8 +4,9 @@
 """The remote build step: what a build service's client implements, and the driver that runs it.
 
 A step image for a service holds a client that implements :class:`RemoteBuildService`, and a console script that
-calls :func:`step_main` with a factory for it. The driver packs each context, has the service build and publish it,
-and completes the image's row through the builder's routes, as the in-cluster push step does.
+calls :func:`step_main` with a factory for it. The driver packs each context (for a copy, one holding only
+``FROM <image>``), has the service build and publish it, and completes the image's row through the builder's routes,
+as the in-cluster push step does.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig
 from nemo_builder_plugin.identity import DIGEST_PATTERN
 from nemo_builder_plugin.run.fetch import ArchiveRefused
 from nemo_builder_plugin.run.push import Builder
-from nemo_builder_plugin.run.remote_context import ContextRefused, pack_context
+from nemo_builder_plugin.run.remote_context import ContextRefused, pack_context, pack_copy
 from nemo_builder_plugin.run.utils import job_identity, read_step_config
 from nemo_builder_plugin.steps import REMOTE_CREDENTIAL_ENV, RemoteBuildImage, RemoteBuildStepConfig
 from nemo_helix_plugin.client.adapter import client_from_platform
@@ -68,8 +69,9 @@ class RemoteBuild:
     timeout_seconds: int
     #: ``builder.remote.settings``, which the builder doesn't read.
     settings: Mapping[str, str] = field(default_factory=dict)
-    #: The spec's labels. ``role: helper`` marks an image that isn't a workload's main container, such as a sidecar,
-    #: for which a client may skip checks that start the image as a main container. Ignore labels you don't know.
+    #: The spec's labels, set by whoever requested the build and opaque to the builder; a client may act on those it
+    #: knows. ``role: helper`` marks an image that isn't a workload's main container, such as a sidecar, for which a
+    #: client may skip checks that start the image as a main container. Ignore labels you don't know.
     labels: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -205,11 +207,11 @@ class RemoteBuildDriver:
         return 1 if failures else 0
 
     def build_one(self, image: RemoteBuildImage, scratch: Path) -> None:
-        scratch.mkdir(parents=True)
-        try:
-            context = pack_context(self._files, image.source, workspace=self._workspace, scratch=scratch)
-        except (ContextRefused, ArchiveRefused) as exc:
-            raise ImageFailed(f"refusing the context: {exc}") from None
+        """Pack ``image``'s context, have the service build and publish it, then complete its row.
+
+        Raises :class:`ImageFailed` for what fails this image alone, so the caller goes on to the rest of the set.
+        """
+        context = self._pack(image, scratch)
         build = RemoteBuild(
             key=idempotency_key(self._job_uid, image.name),
             context=context,
@@ -247,6 +249,17 @@ class RemoteBuildDriver:
             sanitize_for_log(status.reference),
             sanitize_for_log(self.redact(str(dict(status.attributes)))),
         )
+
+    def _pack(self, image: RemoteBuildImage, scratch: Path) -> Path:
+        """Pack the context the service builds ``image`` from: its fetched source, or for a copy only ``FROM``."""
+        scratch.mkdir(parents=True)
+        try:
+            if image.base_image is not None:
+                return pack_copy(image.base_image, scratch=scratch)
+            assert image.source is not None  # RemoteBuildImage sets exactly one of the two
+            return pack_context(self._files, image.source, workspace=self._workspace, scratch=scratch)
+        except (ContextRefused, ArchiveRefused) as exc:
+            raise ImageFailed(f"refusing the context: {exc}") from None
 
     def _call(self, what: str, call: Callable[[], _T]) -> _T:
         for attempt in range(1, self.CALL_TRIES + 1):

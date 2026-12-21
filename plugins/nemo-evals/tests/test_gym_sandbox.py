@@ -11,6 +11,7 @@ cannot ride into user-supplied environment code.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -53,6 +54,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobStorageConfig,
 )
 from nhx_sandbox import harbor_opensandbox_services as opensandbox_services
+from sandboxed_gym.host.models import PINNED_GYM_REVISION
 from sandboxed_gym.runtime.gym_host_runtime import ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY
 
 
@@ -67,6 +69,14 @@ def target(**overrides: Any) -> GymRunnerTarget:
         component=fields.pop("agent"), config=fields.pop("agent_config"), instance=fields.pop("agent_ref_name", None)
     )
     return GymRunnerTarget(source=source, **fields)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("count_failure_classes_as_zero", ["agent_error"]), ("count_missing_rollouts_as_zero", True)]
+)
+def test_gym_target_rejects_aggregate_only_scoring_options(key, value) -> None:
+    with pytest.raises(ValueError, match=key):
+        target(hydra_params={key: value})
 
 
 def capable_config(**overrides: Any) -> EvaluatorConfig:
@@ -214,7 +224,10 @@ def test_the_binding_is_keyed_on_the_agent_instance_without_an_environment_too()
     config = gym_global_config(target(agent="langgraph_agent", agent_ref_name="rewoo_agent"))
 
     assert "langgraph_agent" not in config, "the component name must not key the binding on its own"
-    assert config["rewoo_agent"]["responses_api_agents"]["langgraph_agent"]["resources_server"]["name"] == "mcqa"
+    assert config["rewoo_agent"]["responses_api_agents"]["langgraph_agent"]["resources_server"] == {
+        "type": "resources_servers",
+        "name": "mcqa",
+    }
 
 
 def test_custom_environment_omits_agent_config_when_the_package_supplies_the_agent() -> None:
@@ -293,6 +306,33 @@ def test_sandbox_server_protocol_reaches_the_opensandbox_host_provider() -> None
 
     assert plan is not None
     assert plan.host_provider_options == {"connection": {"protocol": "http"}}
+
+
+@pytest.mark.parametrize("options", [{}, {"required_gym_revision": None}, {"required_gym_revision": "stale"}])
+def test_worker_pins_opensandbox_revision_after_plan_round_trip(options, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A published service wheel can lack the pin or serialize a different one from the task image.
+    with monkeypatch.context() as service:
+        service.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace())
+        serialized = capable_plan(sandbox_host_provider_options=options).serialized()
+
+    plan = SandboxPlan.model_validate_json(serialized)
+    payload = serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
+    assert payload["sandbox"]["host_provider_options"]["required_gym_revision"] == PINNED_GYM_REVISION
+    assert plan.host_provider_options == options
+
+
+def test_only_opensandbox_workers_require_revision_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The published nemo-sandboxed-gym 0.2.0 has no PINNED_GYM_REVISION.
+    monkeypatch.setattr("nemo_evals.jobs.gym_sandbox.gym_host_models", SimpleNamespace(DEFAULT_HOST_TTL_S=14400))
+
+    assert resolve_sandbox_plan(capable_config(sandboxed_gym_default=False), target()) is None
+    docker = capable_plan(sandbox_host_provider="docker")
+    payload = serve_config(target(), docker, job_id="job-1", sandbox_id="job-1")
+    assert "required_gym_revision" not in payload["sandbox"]["host_provider_options"]
+
+    plan = capable_plan(sandbox_host_provider_options={"required_gym_revision": "unverified"})
+    with pytest.raises(SandboxUnavailableError, match="Upgrade the Gym task image"):
+        serve_config(target(), plan, job_id="job-1", sandbox_id="job-1")
 
 
 def test_sandbox_server_protocol_does_not_change_the_docker_host_provider() -> None:
@@ -1490,7 +1530,7 @@ def test_the_generated_instance_and_config_drive_the_host_composition() -> None:
     generated = "responses_api_agents/nemo_registered_agent/configs/registered_calc.yaml"
     assert config["config_paths"][0] == generated
     assert config["registered_calc"]["responses_api_agents"]["nemo_registered_agent"] == {
-        "resources_server": {"name": "mcqa"}
+        "resources_server": {"type": "resources_servers", "name": "mcqa"}
     }
     selection = config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY]
     assert (selection["agent_instance"], selection["agent_config"]) == ("registered_calc", generated)
@@ -1729,7 +1769,10 @@ async def test_the_runner_arms_the_job_reaper_on_its_own_thread_before_starting_
     assert armed == [
         (
             "job-1-uid",
-            {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options},
+            {
+                "host_provider": plan.host_provider,
+                "host_provider_options": {"required_gym_revision": PINNED_GYM_REVISION},
+            },
             caller,
         )
     ]
@@ -1910,9 +1953,15 @@ async def test_a_run_reaps_its_jobs_leftover_sandboxes_before_starting_a_host(
 
     await runner.run_tasks([])
 
-    # One sweep, with this job's unique id and the plan's provider settings, finished before the host was created.
+    # The sweep uses the same provider settings as the host, including the worker's revision.
     assert reaps == [
-        ("job-1-uid", {"host_provider": plan.host_provider, "host_provider_options": plan.host_provider_options})
+        (
+            "job-1-uid",
+            {
+                "host_provider": plan.host_provider,
+                "host_provider_options": {"required_gym_revision": PINNED_GYM_REVISION},
+            },
+        )
     ]
     assert order == ["start:1"]
 
@@ -1988,3 +2037,86 @@ def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
     spec = built_host_spec(plan, sandbox_id="unique-job-id")
     assert spec.environment_mount.pvc_claim == "unique-job-id"
     assert spec.workspace_mount.pvc_claim == "unique-job-id"
+
+
+def test_named_codex_keeps_policy_and_literal_metadata_keys():
+    agent = {
+        "model_server": {"type": "responses_api_models", "name": "policy_model"},
+        "openai_api_key": "${oc.env:KEY}",
+    }
+    params = {
+        "deepswe_codex_agent": {"responses_api_agents": {"codex_agent": agent}},
+        "labels": {"istio.io/dataplane-mode": "ambient"},
+        "openai_api_key": "${oc.env:KEY}",
+    }
+    config = gym_global_config(target(agent="codex_agent", agent_ref_name="deepswe_codex_agent", hydra_params=params))
+    assert config["labels"] == {"istio.io/dataplane-mode": "ambient"}
+    assert config["deepswe_codex_agent"]["responses_api_agents"]["codex_agent"] == {
+        **agent,
+        "resources_server": {"type": "resources_servers", "name": "mcqa"},
+    }
+    assert "codex_agent" not in config and "resources_server" not in agent
+
+
+@pytest.mark.parametrize("scoring", ["gym", "external"])
+async def test_sandbox_attribution_and_omissions_from_dataset_to_trial(tmp_path, scoring):
+    from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+    from nhx_evals_sdk.agent_eval.runtimes.gym import discover_gym_tasks
+    from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import SandboxedGymAgentTaskRunner, SandboxedGymRuntimeConfig
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig
+    from sandboxed_gym.runtime.gym_host_runtime import _collect_rollout_results
+
+    dataset = tmp_path / "dataset.jsonl"
+    rows = [
+        {"responses_create_params": {"input": "first"}, "_ng_rollout_id": "1-0"},
+        {"responses_create_params": {"input": "second"}, "_ng_rollout_id": "0-0"},
+        {"responses_create_params": {"input": "skip"}, "_ng_omitted": True, "_ng_failure_counts_as_zero": True},
+    ]
+    dataset.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    tasks = discover_gym_tasks(dataset)
+
+    class Dispatcher:
+        def run_examples(self, examples, **options):
+            async def dispatch(row):
+                i = row["_ng_task_index"]
+                assert "_ng_rollout_id" not in row
+                if i == 2:
+                    return row, {"_ng_no_persist": True}
+                return row, {
+                    "_ng_task_index": 1 - i,
+                    "_ng_rollout_index": 2,
+                    "_ng_attempt_index": 3,
+                    "reward": (0.7, 0.9)[i],
+                    "response": {"output": str(i)},
+                }
+
+            return [dispatch(row) for row in reversed(examples)]
+
+    async def collect(examples):
+        examples[1]["_ng_attempt_index"] = 1
+        for i, name in enumerate(("0-0", "1-0-a1")):
+            (tmp_path / f"{name}.capture.jsonl").write_text(json.dumps({"model_call_id": str(i)}))
+        return await _collect_rollout_results(examples, None, Dispatcher(), str(tmp_path), 1024, True)
+
+    runner = SandboxedGymAgentTaskRunner(
+        config=SandboxedGymRuntimeConfig(rollout_url="http://host", scoring=scoring), collect=collect
+    )
+    trials = await runner.run_tasks(tasks, AgentEvalRunConfig(work_dir=tmp_path))
+    by_id = {trial.id: trial for trial in trials}
+    for i, suffix in enumerate(("", "-a1")):
+        trial = by_id[f"{tasks[i].id}:0{suffix}"]
+        assert trial.output and trial.output.response == {"output": str(i)}
+        assert trial.metadata["reward"] == ((0.7, 0.9)[i] if scoring == "gym" else None)
+        assert trial.evidence
+        ref = trial.evidence.require("ng_trajectory").ref
+        assert ref is not None
+        capture = Path(ref)
+        assert capture.name == f"{i}-0{suffix}.capture.jsonl"
+        assert json.loads(capture.read_text()) == {"model_call_id": str(i)}
+    omitted = by_id[f"{tasks[2].id}:0"]
+    assert omitted.error and omitted.error.type == "skipped" and omitted.metadata["reward"] is None
+    assert omitted.evidence and not omitted.evidence.get("ng_trajectory")
+    if scoring == "gym":
+        result = await AgentEvaluator().run(tasks=tasks, trials=trials)
+        score = next(s for s in result.summary.scores.scores if s.name == "gym_reward.reward")
+        assert score.count == 2 and score.mean == pytest.approx(0.8)

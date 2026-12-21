@@ -317,28 +317,40 @@ describe('FilesetFilePickerCore uploads', () => {
     expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
   });
 
-  it.each([
-    ['still loading', 'Loading files…', () => new Promise<never>(() => {})],
-    ['failed to load', "Couldn't load files", () => Promise.reject(new Error('boom'))],
-  ])(
-    'offers no upload while the file listing is %s',
-    async (_case, emptyMessage, listing: () => ReturnType<ListFilesetFiles>) => {
-      listFilesetFiles.mockImplementation(listing);
-      render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
-      await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
+  it('offers no upload while the file listing is still loading', async () => {
+    listFilesetFiles.mockImplementation(() => new Promise<never>(() => {}));
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
 
-      await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
-      await waitFor(() =>
-        expect(
-          screen
-            .getAllByRole('listbox')
-            .some((listbox) => listbox.getAttribute('data-empty-message') === emptyMessage)
-        ).toBe(true)
-      );
+    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('listbox')
+          .some((listbox) => listbox.getAttribute('aria-busy') === 'true')
+      ).toBe(true)
+    );
 
-      expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
-    }
-  );
+    expect(screen.getAllByText('Loading files…')).not.toHaveLength(0);
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+  });
+
+  it('offers no upload while the file listing failed to load', async () => {
+    listFilesetFiles.mockImplementation(() => Promise.reject(new Error('boom')));
+    render(withQueryClient(<Harness initial={picked} uploadFile={uploadFile} />));
+    await waitFor(() => expect(retrieveFileset).toHaveBeenCalled());
+
+    await userEvent.click(await screen.findByRole('combobox', { name: 'File' }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('listbox')
+          .some((listbox) => listbox.getAttribute('data-empty-message') === "Couldn't load files")
+      ).toBe(true)
+    );
+
+    expect(screen.queryByLabelText('Upload a file')).not.toBeInTheDocument();
+  });
 
   it('does not select or allow another upload while a cancelled one finishes', async () => {
     const onValue = vi.fn();

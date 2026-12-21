@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 from nemo_builder_plugin.run import remote_context
-from nemo_builder_plugin.run.remote_context import ContextRefused, pack_context
+from nemo_builder_plugin.run.remote_context import ContextRefused, pack_context, pack_copy
 from nemo_builder_plugin.steps import ContextSource, WorkLayout
 from nemo_helix_plugin.files.client import FilesClient
 from test_fetch import _client
@@ -138,3 +138,29 @@ def _with_fetched(monkeypatch: pytest.MonkeyPatch, change: Callable[[Path], None
         return count
 
     monkeypatch.setattr(remote_context, "fetch_source", fetched)
+
+
+COPIED = f"docker.io/library/alpine@sha256:{'e' * 64}"
+
+
+def test_a_copy_packs_one_dockerfile_from_its_image_the_same_every_time(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    packed = pack_copy(COPIED, scratch=tmp_path / "a")
+    members = _members(packed)
+    assert list(members) == ["Dockerfile"]
+    assert (members["Dockerfile"].uid, members["Dockerfile"].mtime, members["Dockerfile"].mode) == (0, 0, 0o644)
+    with tarfile.open(packed) as tar:
+        handle = tar.extractfile("Dockerfile")
+        assert handle is not None and handle.read() == f"FROM {COPIED}\n".encode()
+    assert not (tmp_path / "a" / "work").exists()
+    assert packed.read_bytes() == pack_copy(COPIED, scratch=tmp_path / "b").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "reference", ["", f"{COPIED}\nRUN id", f"{COPIED} AS base", "--platform=linux/arm64", f"{COPIED}\t"]
+)
+def test_a_copy_of_anything_but_one_reference_is_refused(tmp_path: Path, reference: str) -> None:
+    with pytest.raises(ContextRefused, match="not a single image reference"):
+        pack_copy(reference, scratch=tmp_path)
+    assert not (tmp_path / "context.tar.gz").exists()

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""EvaluateAgentJob — evaluate a NAT agent workflow against a dataset.
+"""Deprecated NAT workflow evaluation. Use ``nemo evals agent-evaluate`` for Fabric agents.
 
 Registered under the ``nemo.jobs`` entry-point group as ``agents.evaluate``.
 
@@ -59,7 +59,10 @@ logger = logging.getLogger(__name__)
 
 
 class EvaluateAgentSpec(BaseModel):
-    """Spec for an agent evaluation job.
+    """Spec for the deprecated NAT evaluation job.
+
+    For registered Fabric agents, use ``nemo evals agent-evaluate`` with
+    an AgentEval spec and the agent reference in ``target.source.agent``.
 
     Field declaration order also drives the auto-generated CLI flag
     order — keep the most-frequently-set knobs first.
@@ -80,10 +83,8 @@ class EvaluateAgentSpec(BaseModel):
             to the downloaded fileset's contents.
         eval_config_fileset: Optional fileset reference (``name`` or
             ``workspace/name``) that pre-stages the eval YAML and any
-            sibling files (e.g. dataset).  Used by platform-managed
-            submissions where the ``agents.evaluate-agent`` function
-            uploads everything before submitting; local CLI runs leave
-            this ``None`` and let ``eval_config`` be a real local path.
+            sibling files (e.g. dataset). Without a fileset, the job
+            must be able to read ``eval_config`` on its execution host.
         output: Where to put the eval outputs.  Accepts either a local
             directory path (``./out``, ``/abs/out``, ``~/out``) or an
             NeMo Helix fileset reference (``"name"`` or ``"workspace/name"``).
@@ -144,13 +145,19 @@ EVAL_TIMEOUT_SECONDS = 60 * 60
 
 
 class EvaluateAgentJob(NemoJob):
-    """Evaluate a NAT agent workflow against a dataset.
+    """Deprecated job for evaluating a NAT agent workflow against a dataset.
 
     Entry point: ``agents.evaluate = nemo_agents_plugin.jobs.evaluate_agent:EvaluateAgentJob``
     """
 
     name: ClassVar[str] = "evaluate"
-    description: ClassVar[str] = "Evaluate an agent workflow against a dataset as a scheduled platform job."
+    description: ClassVar[str] = (
+        "Evaluate a NAT workflow (deprecated). For registered Fabric agents, use nemo evals agent-evaluate."
+    )
+    deprecation_message: ClassVar[str] = (
+        "nemo agents evaluate is deprecated. For registered Fabric agents, use nemo evals agent-evaluate "
+        "with an AgentEval spec and the agent reference in target.source.agent."
+    )
     container: ClassVar[str] = "cpu-tasks"
     spec_schema: ClassVar[type[BaseModel]] = EvaluateAgentSpec
     input_spec_schema: ClassVar[type[BaseModel]] = EvaluateAgentSpec
@@ -263,6 +270,7 @@ class EvaluateAgentJob(NemoJob):
         Returns:
             Dict with ``status`` and ``returncode`` keys.
         """
+        logger.warning(self.deprecation_message)
         cfg = EvaluateAgentSpec.model_validate(config)
 
         # Catch CalledProcessError outside the `with` so _resolve_output's

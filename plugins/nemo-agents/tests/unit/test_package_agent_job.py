@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import yaml
+from nemo_agents_plugin.container.template import UNRESOLVED_CONTRACT_VERSION, WHEEL_ENV, WHEEL_LATEST
 from nemo_agents_plugin.entities import NAT_WORKFLOW_CONFIG_FORMAT, NEMO_AGENTS_SPEC_CONFIG_FORMAT, Agent
 from nemo_agents_plugin.jobs.package_agent import (
     PACKAGE_RESULT_NAME,
@@ -30,6 +31,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     DockerJobExecutionProfile,
     DockerJobExecutionProfileConfig,
     SubprocessJobExecutionProfile,
+    SubprocessJobExecutionProfileConfig,
 )
 from nemo_helix_plugin.refs import FilesetRef
 from packaging.requirements import Requirement
@@ -205,7 +207,16 @@ class TestToSpec:
         assert (spec.tag, spec.allow_root, spec.python_version) == ("custom:1.0", True, "3.12")
 
 
+_DEV_VERSION = "0.12.0.post12.dev0+21de6cd5c8"
+
+
 class TestCompile:
+    @pytest.fixture(autouse=True)
+    def _released_contract(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(WHEEL_ENV, raising=False)
+        monkeypatch.delenv("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", raising=False)
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: "0.12.0")
+
     async def _compile(self, **kwargs: Any) -> Any:
         return await PackageAgentJob.compile(
             workspace="default",
@@ -274,6 +285,62 @@ class TestCompile:
         error = NemoResponseValidationError(httpx.Response(200, json=[{"backend": "unknown"}]), ValueError("bad"))
         with _patch_profiles(error):
             with pytest.raises(NemoResponseValidationError):
+                await self._compile()
+
+    async def test_dev_contract_without_a_wheel_fails_at_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match=r"unreleased nemo-helix \(0\.12\.0\.post12"):
+                await self._compile()
+
+    @pytest.mark.parametrize("host_version", [_DEV_VERSION, "0.0.0"])
+    async def test_dev_contract_with_a_wheel_compiles(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_version: str
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: host_version)
+        monkeypatch.setenv(WHEEL_ENV, str(tmp_path / "nemo_helix-0.12.0-py3-none-any.whl"))
+        with _patch_profiles([_subprocess_profile()]):
+            await self._compile()
+
+    @pytest.mark.parametrize(
+        "profile_env",
+        [
+            {WHEEL_ENV: "/dist/nemo_helix-0.12.0-py3-none-any.whl"},
+            {"NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION": "1"},
+        ],
+    )
+    async def test_dev_contract_honors_the_profile_env(
+        self, monkeypatch: pytest.MonkeyPatch, profile_env: dict
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        profile = SubprocessJobExecutionProfile(
+            profile="default", config=SubprocessJobExecutionProfileConfig(env=profile_env)
+        )
+        with _patch_profiles([profile]):
+            await self._compile()
+
+    async def test_host_unpublished_opt_out_is_not_honored(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.template.get_contract_version", lambda: _DEV_VERSION)
+        monkeypatch.setenv("NEMO_AGENTS_ALLOW_UNPUBLISHED_CONTRACT_VERSION", "1")
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match="unreleased nemo-helix"):
+                await self._compile()
+
+    async def test_unresolved_contract_fails_at_submit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "nemo_agents_plugin.container.template.get_contract_version", lambda: UNRESOLVED_CONTRACT_VERSION
+        )
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match="can't determine its installed nemo-helix version"):
+                await self._compile()
+
+    async def test_latest_without_a_built_wheel_fails_at_submit(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr("nemo_agents_plugin.container.builder._source_checkout_dist_dir", lambda: tmp_path / "dist")
+        monkeypatch.setenv(WHEEL_ENV, WHEEL_LATEST)
+        with _patch_profiles([_subprocess_profile()]):
+            with pytest.raises(HelixJobCompilationError, match="wheel configured for image builds is missing"):
                 await self._compile()
 
     async def test_missing_sdk_does_not_promise_a_retry(self) -> None:

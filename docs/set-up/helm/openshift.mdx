@@ -32,22 +32,40 @@ securityContext:
     drop:
       - ALL
 
-# Remove component-level fsGroup defaults so they do not override SCC allocation.
+# Remove component-level UID, GID and fsGroup defaults so they do not override SCC allocation.
 api:
   podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
     fsGroup: null
 core:
   controller:
     podSecurityContext:
+      runAsUser: null
+      runAsGroup: null
       fsGroup: null
 envoyProxy:
   podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
     fsGroup: null
+platformSeedJob:
+  podSecurityContext:
+    runAsUser: null
+    runAsGroup: null
+secrets:
+  defaultEncryptionKey:
+    generated:
+      podSecurityContext:
+        runAsUser: null
+        runAsGroup: null
 ```
 
 <Note>
 
 Remove any fixed `runAsUser`, `runAsGroup`, or `fsGroup` overrides from your other values files, including PostgreSQL overrides. Verify that each enabled image supports an arbitrary non-root UID and that mounted directories are writable by the SCC-assigned UID or group. These security settings alone do not guarantee image or storage compatibility. If an image requires a fixed UID, use an image compatible with your namespace allocation or consult your cluster administrator about a suitably scoped SCC; do not grant `anyuid` as a blanket workaround.
+
+Do not use `api.fixVolumeOwnership` with this values file: it needs the fixed `runAsUser` and `runAsGroup` that these overrides remove, and its init container runs as root, which restricted SCCs do not admit. If existing `/data` files are root-owned and not writable by the SCC-assigned UID, have your cluster administrator run a one-off pod to `chgrp -R <gid>` them to the namespace's assigned group and `chmod -R g=u`, then upgrade.
 
 </Note>
 
