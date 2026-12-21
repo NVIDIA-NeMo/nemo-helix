@@ -123,16 +123,15 @@ describe('Run analysis modal', () => {
     expect(dialog.queryByText(/ETHOS\.md/)).not.toBeInTheDocument();
   });
 
-  it('defaults to the full trace history', async () => {
+  it('defaults to the last two weeks', async () => {
     const { user, dialog } = await openModal();
 
     expect(dialog.getByRole('combobox', { name: 'Traces to analyze' })).toHaveTextContent(
-      'All history'
+      'Last 2 weeks'
     );
-    expect(dialog.getByText("Analyzes the agent's full trace history.")).toBeInTheDocument();
     const body = await submit(user, dialog);
 
-    expect(body).not.toHaveProperty('since');
+    expectAbout(body.since, Date.now() - 14 * DAY_MS);
     expect(body).toMatchObject({
       agent: 'react-agent',
       default_model: mockAnalysisConfig.default_model,
@@ -246,27 +245,55 @@ describe('Run analysis modal', () => {
     expectAbout(body.since, Date.now() - 7 * DAY_MS);
   });
 
-  it('sends a custom lower bound read in local time', async () => {
+  it('sends no lower bound for All history', async () => {
     const { user, dialog } = await openModal();
 
-    await pickPreset(user, dialog, 'Custom');
-    const input = dialog.getByLabelText('Analyze traces since', { selector: 'input' });
-    await user.clear(input);
-    await user.type(input, '2026-10-01T08:30');
+    await pickPreset(user, dialog, 'All history');
+    expect(dialog.getByText("Analyzes the agent's full trace history.")).toBeInTheDocument();
     const body = await submit(user, dialog);
 
-    expect(body.since).toBe(new Date('2026-10-01T08:30').toISOString());
+    expect(body).not.toHaveProperty('since');
   });
 
-  it('refuses a custom lower bound in the future', async () => {
+  it('sends a month back for Last month', async () => {
+    const { user, dialog } = await openModal();
+
+    await pickPreset(user, dialog, 'Last month');
+    const body = await submit(user, dialog);
+
+    const monthAgo = new Date();
+    monthAgo.setMonth(monthAgo.getMonth() - 1);
+    expectAbout(body.since, monthAgo.getTime());
+  });
+
+  it('sends local midnight of a picked custom date', async () => {
     const { user, dialog } = await openModal();
 
     await pickPreset(user, dialog, 'Custom');
-    const input = dialog.getByLabelText('Analyze traces since', { selector: 'input' });
-    await user.clear(input);
-    await user.type(input, `${new Date().getFullYear() + 1}-01-01T00:00`);
+    expect(dialog.getByText('Pick a date on or before today.')).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
 
-    expect(dialog.getByText('Enter a date and time in the past.')).toBeInTheDocument();
+    await user.type(
+      dialog.getByLabelText('Analyze traces since', { selector: 'input[type="text"]' }),
+      '2026-10-01'
+    );
+    await user.tab();
+    const body = await submit(user, dialog);
+
+    expect(body.since).toBe(new Date(2026, 9, 1).toISOString());
+  });
+
+  it('refuses a custom date after today', async () => {
+    const { user, dialog } = await openModal();
+
+    await pickPreset(user, dialog, 'Custom');
+    await user.type(
+      dialog.getByLabelText('Analyze traces since', { selector: 'input[type="text"]' }),
+      `${new Date().getFullYear() + 1}-01-01`
+    );
+    await user.tab();
+
+    expect(dialog.getByText('Pick a date on or before today.')).toBeInTheDocument();
     expect(dialog.getByRole('button', { name: 'Get Insights' })).toBeDisabled();
   });
 

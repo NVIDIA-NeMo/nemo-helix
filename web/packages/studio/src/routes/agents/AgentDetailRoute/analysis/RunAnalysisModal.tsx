@@ -2,35 +2,51 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSelect';
-import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { useCompassGetStatusesAnalysisRunStatus } from '@nemo/sdk/generated/compass/compass-analysis-run-statuses';
 import type { AnalysisConfig } from '@nemo/sdk/generated/compass/schema';
 import { useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
-import { Stack, Text } from '@nvidia/foundations-react-core';
+import { DatePicker, FormField, Stack, Text } from '@nvidia/foundations-react-core';
 import { isQualifiedModelRef } from '@studio/api/insightsAnalysis';
 import type { TriggerInsightsRunVariables } from '@studio/api/useTriggerInsightsRun';
 import { InsightsModelPairFields } from '@studio/components/ImportTracesModal/InsightsModelPairFields';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import {
-  DAY_MS,
   type SincePreset,
   sinceFor,
-  toDateTimeLocalValue,
 } from '@studio/routes/agents/AgentDetailRoute/analysis/analysisSince';
 import { formatDateTime } from '@studio/util/date';
 import type { FC } from 'react';
-import { useForm, useWatch } from 'react-hook-form';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 
 const ALL_TRACES = '__all__';
 
 interface RunAnalysisFormFields {
   preset: SincePreset;
-  custom: string;
+  custom?: Date;
   evaluation: string;
   defaultModel: string;
   fastModel: string;
 }
+
+interface SinceHelpInputs {
+  since?: string;
+  invalidCustom: boolean;
+  missingCursor: boolean;
+}
+
+const sinceHelp = ({ since, invalidCustom, missingCursor }: SinceHelpInputs) => {
+  if (invalidCustom) {
+    return 'Pick a date on or before today.';
+  }
+  if (missingCursor) {
+    return 'The last periodic analysis time could not be read. Pick another range.';
+  }
+  if (since) {
+    return `Analyzes traces that started since ${formatDateTime(since)}.`;
+  }
+  return "Analyzes the agent's full trace history.";
+};
 
 interface RunAnalysisModalProps {
   workspace: string;
@@ -62,8 +78,7 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
 
   const { control, handleSubmit, setValue } = useForm<RunAnalysisFormFields>({
     defaultValues: {
-      preset: 'all',
-      custom: toDateTimeLocalValue(new Date(Date.now() - DAY_MS)),
+      preset: 'two-weeks',
       evaluation: ALL_TRACES,
       defaultModel: '',
       fastModel: '',
@@ -101,6 +116,8 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
       : []),
     { value: 'day', children: 'Last 24 hours' },
     { value: 'week', children: 'Last 7 days' },
+    { value: 'two-weeks', children: 'Last 2 weeks' },
+    { value: 'month', children: 'Last month' },
     { value: 'custom', children: 'Custom' },
   ];
 
@@ -142,22 +159,26 @@ export const RunAnalysisModal: FC<RunAnalysisModalProps> = ({
           items={presetItems}
           formFieldProps={{
             slotLabel: 'Traces to analyze',
-            slotHelp: invalidCustom
-              ? 'Enter a date and time in the past.'
-              : missingCursor
-                ? 'The last periodic analysis time could not be read. Pick another range.'
-                : since
-                  ? `Analyzes traces that started since ${formatDateTime(since)}.`
-                  : "Analyzes the agent's full trace history.",
+            slotHelp: sinceHelp({ since, invalidCustom, missingCursor }),
           }}
         />
 
         {preset === 'custom' ? (
-          <ControlledTextInput
-            useControllerProps={{ control, name: 'custom' }}
-            label="Analyze traces since"
-            type="datetime-local"
-            max={toDateTimeLocalValue(new Date())}
+          <Controller
+            control={control}
+            name="custom"
+            render={({ field }) => (
+              <FormField slotLabel="Analyze traces since">
+                <DatePicker
+                  defaultValue={field.value}
+                  onValueChange={field.onChange}
+                  placeholder="yyyy-mm-dd"
+                  format="yyyy-MM-dd"
+                  disabledMatcher={{ after: new Date() }}
+                  endMonth={new Date()}
+                />
+              </FormField>
+            )}
           />
         ) : null}
 
