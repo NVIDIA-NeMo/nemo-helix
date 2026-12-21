@@ -75,14 +75,31 @@ Files
     copies the whole directory and filters it here, rather than trusting a file listing that a
     backend may cut short.
 
+Compose tasks
+    This environment never reads a Compose file, since each backend would then parse Compose and
+    refuse different keys. The runner turns the task's file into a ``SandboxServices`` and passes it
+    as the ``services`` kwarg; the backend runs those helpers next to the main container, or its
+    ``check`` refuses them. A task with a Compose file and no ``services`` is refused, and so is
+    ``services`` for a task without one. Only the agent's sandbox gets helpers: Harbor passes the
+    same kwargs to a separate verifier, whose definition has no Compose file. Harbor stores kwargs
+    with the job's results, so an env value in ``services`` may be a ``${NEMO_COMPOSE_ENV_<n>}``
+    template that this process's environment fills in (see ``nhx_sandbox.compose_env``).
+
+    A backend starts the main container idle, so the check Compose would run against it, if the task
+    has one, is run here after the sandbox starts. Harbor's per-service hooks reach helpers through
+    the backend's ``ServiceAccess``: a command runs in the helper, and a folder is packed by the
+    helper's own ``tar`` into its ``/tmp``, read as one file and unpacked here. Folders Harbor
+    collects from a helper come in the ``helper_writable_paths`` kwarg, because Harbor doesn't give
+    an environment the task's artifact list, and each such helper is asked to write them and ``/tmp``.
+
 What isn't supported
-    Compose tasks (backends can't run helper containers yet), GPU types (backends take a GPU count
-    only), streamed output, and changing egress after the sandbox starts. Each is refused rather
-    than half-done.
+    Compose overlays (``extra_docker_compose``), stopping one service (Harbor then collects with the
+    main container still running), GPU types (backends take a GPU count only), streamed output, and
+    changing egress after the sandbox starts. Each is refused rather than half-done.
 
 Every trial in a process shares one backend instance per configuration, so a backend's setup, such
 as reading a provider's catalog, runs once rather than once per trial. Works with Harbor 0.20 and
-0.24.
+0.24; the per-service hooks exist only on 0.24.
 """
 
 from __future__ import annotations
@@ -92,12 +109,14 @@ import contextlib
 import ipaddress
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
 import stat
 import tempfile
 import time
+import uuid
 from collections.abc import Awaitable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -109,16 +128,21 @@ from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPol
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
 from nhx_sandbox.backends.registry import backend_names, create_backend
-from nhx_sandbox.core.archive import download_dir, upload_dir
+from nhx_sandbox.compose_env import expand_sandbox_env
+from nhx_sandbox.core.archive import download_dir, unpack_regular_into, upload_dir
 from nhx_sandbox.core.backend import (
     ExecRequest,
+    HelperService,
     PlatformEgress,
     Resources,
     SandboxBackend,
     SandboxPhase,
     SandboxRef,
+    SandboxServices,
     SandboxSpec,
+    ServiceAccess,
     WorkloadNeeds,
+    require_absolute_path,
 )
 from nhx_sandbox.core.backend import (
     ExecResult as BackendExecResult,
@@ -133,9 +157,15 @@ from nhx_sandbox.core.termination import (
     write_termination,
 )
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
-from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES
+from nhx_sandbox.harbor_opensandbox_services import COMPOSE_FILENAMES, MAIN_SERVICE
 from nhx_sandbox.harbor_sessions import sandbox_role
 from nhx_sandbox.opensandbox_policy import canonical_egress_target, egress_target_covers
+
+try:
+    from harbor.environments.base import ServiceOperationsUnsupportedError
+except ImportError:
+    # Harbor 0.20 has no per-service operations, so nothing there catches this error by type.
+    ServiceOperationsUnsupportedError = RuntimeError
 
 __all__ = ["ENVIRONMENT_TYPE", "IMPORT_PATH", "SandboxBackendEnvironment"]
 
@@ -154,8 +184,15 @@ DEFAULT_SKILLS_DIR = "/harbor/skills"
 USER_PROBE_TIMEOUT_SEC = 60
 # How long creating Harbor's log directories may take. It's instant; the bound only has to fit backends' ceilings.
 LOG_DIRS_TIMEOUT_SEC = 60
+# How long one run of the main container's readiness check may take, and how long to wait between runs. The whole
+# wait is bounded by the ready timeout; a single run is bounded so a hung check is retried rather than waited on.
+READINESS_COMMAND_TIMEOUT_SEC = 60
+READINESS_INTERVAL_SEC = 2.0
 # The longest command this environment sends itself, which ``check`` weighs before anything is created.
-SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC)
+SETUP_COMMAND_TIMEOUT_SEC = max(USER_PROBE_TIMEOUT_SEC, LOG_DIRS_TIMEOUT_SEC, READINESS_COMMAND_TIMEOUT_SEC)
+# Where a helper packs a folder Harbor collects from it: the same place Harbor's own transfers use. It's outside the
+# folder being packed, which GNU tar would otherwise report as changed while it read it.
+HELPER_PACK_DIR = "/tmp"
 # Harbor's own test for a variable that holds a credential (``harbor.utils.env._SENSITIVE_KEY_RE``): it masks
 # these in ``config.json``, and NeMo Evals puts every credential under such a name. Copied because it's private.
 SENSITIVE_ENV_NAME = re.compile(r"(KEY|SECRET|TOKEN(?!S)|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE)
@@ -191,6 +228,54 @@ def _is_address(target: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _parse_services(services: dict[str, Any] | str | None) -> SandboxServices | None:
+    """``services`` as Harbor passes it, JSON text or a mapping, checked against ``SandboxServices``, with each
+    ``${NEMO_COMPOSE_ENV_<n>}`` env value filled in from this process's environment.
+
+    Filled in after validation, so a malformed spec's error shows the templates and never a value.
+
+    Raises:
+        ValueError: It doesn't describe valid services (pydantic's message says what's wrong), or a template names
+            a variable this process doesn't have.
+    """
+    if services is None:
+        return None
+    if isinstance(services, str):
+        parsed = SandboxServices.model_validate_json(services)
+    else:
+        parsed = SandboxServices.model_validate(services)
+    return expand_sandbox_env(parsed, os.environ)
+
+
+def _checked_helper_paths(
+    services: SandboxServices | None, paths: Mapping[str, Sequence[str]]
+) -> dict[str, tuple[str, ...]]:
+    """``helper_writable_paths``, refused unless every key names one of the task's helpers and every folder is absolute.
+
+    Raises:
+        ValueError: A folder is for a helper the task doesn't have, or is relative.
+    """
+    known = {helper.name for helper in services.services} if services is not None else set()
+    if unknown := sorted(set(paths) - known):
+        raise ValueError(f"helper_writable_paths names helpers the task's services don't have: {unknown}")
+    for folders in paths.values():
+        for folder in folders:
+            require_absolute_path(folder)
+    return {name: tuple(folders) for name, folders in paths.items()}
+
+
+def _covered_by_volume(helper: HelperService, folder: str) -> bool:
+    """Whether a writable volume the helper mounts already holds ``folder``, so it needs no storage of its own."""
+    return any(
+        not mount.read_only and PurePosixPath(folder).is_relative_to(mount.path) for mount in helper.volume_mounts
+    )
+
+
+def _output_tail(result: ExecResult | BackendExecResult) -> str:
+    """The end of a command's error output, or of its output when it wrote no errors, short enough for a message."""
+    return (result.stderr or result.stdout or "").strip()[-2000:]
 
 
 class _BackendTerminationDiagnostics:
@@ -256,6 +341,14 @@ class SandboxBackendEnvironment(BaseEnvironment):
             the job gives no skills, Harbor never writes there, and asking would make such a backend refuse the
             task. Harbor passes this to a separate verifier's sandbox too, but uploads skills only to the
             agent's, so only the agent's sandbox asks.
+        services: The task's helper containers, a ``SandboxServices`` as JSON text or a mapping, since Harbor
+            copies kwargs into trial configs as plain data. Required for a task with a Compose file, refused for
+            one without, and used for the agent's sandbox only. An env value may be a ``${NEMO_COMPOSE_ENV_<n>}``
+            template, filled in from this process's environment, so Harbor never stores the value.
+        helper_writable_paths: Folders each helper must write, keyed by helper name, such as the folders of
+            the task's artifacts that name a helper. A folder one of the helper's writable
+            volumes already holds is left out. A helper with any is also asked for ``/tmp``, where its folders
+            are packed for collection.
 
     Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
     """
@@ -282,6 +375,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_workdirs: dict[str, str] | None = None,
         extra_writable_paths: list[str] | None = None,
         inject_skills: bool = False,
+        services: dict[str, Any] | str | None = None,
+        helper_writable_paths: dict[str, list[str]] | None = None,
         **kwargs: Any,
     ) -> None:
         """Store the settings, then let ``BaseEnvironment`` check the task against them."""
@@ -289,6 +384,13 @@ class SandboxBackendEnvironment(BaseEnvironment):
         if backend not in backend_names():
             installed = ", ".join(backend_names()) or "none"
             raise ValueError(f"no sandbox backend named {backend!r} is installed (installed: {installed})")
+
+        # Parsed for every sandbox, so a malformed value fails here, but kept for the agent's only: a separate
+        # verifier gets the same kwargs, and its definition has no Compose file.
+        parsed_services = _parse_services(services)
+        self._helper_writable_paths = _checked_helper_paths(parsed_services, helper_writable_paths or {})
+        is_agent = sandbox_role(session_id, trial_paths.trial_dir.name) == "agent"
+        self._services = parsed_services if is_agent else None
 
         # BaseEnvironment's constructor runs validators that read these, so they're set before it.
         self._backend_name = backend
@@ -322,6 +424,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         self._sandbox_user: tuple[str, ...] | None = None
         self._sandbox_user_lock = asyncio.Lock()
         self._warned_root = False
+        self._warned_helper_root = False
         super().__init__(environment_dir, environment_name, session_id, trial_paths, task_env_config, *args, **kwargs)
 
     @staticmethod
@@ -336,15 +439,17 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """What Harbor may ask of this environment, decided before any backend exists.
 
         Harbor checks a task against these while it constructs the environment, which is before the
-        backend is created, so they can't come from the backend. GPUs and every network mode are
-        allowed here and left to the backend's ``check``; Compose, streaming and changing egress after
-        start are never supported. Fields the installed Harbor doesn't have are left out.
+        backend is created, so they can't come from the backend. GPUs, every network mode and Compose
+        are allowed here and left to the backend's ``check``; streaming and changing egress after start
+        are never supported. Compose counts only when the runner passed the task's ``services``, since
+        Harbor allows artifacts and collect steps that name helpers only on a Compose-capable
+        environment. Fields the installed Harbor doesn't have are left out.
         """
         wanted = {
             "gpus": True,
             "disable_internet": True,
             "mounted": False,
-            "docker_compose": False,
+            "docker_compose": self._services is not None,
             "stream": False,
             "dynamic_network_policy": False,
             "network_allowlist": True,
@@ -366,11 +471,27 @@ class SandboxBackendEnvironment(BaseEnvironment):
 
     @override
     def _validate_definition(self) -> None:
-        """Require a prebuilt image, and refuse what backends can't express yet: Compose tasks and GPU types."""
-        if any((self.environment_dir / name).exists() for name in COMPOSE_FILENAMES):
+        """Require a prebuilt image, and refuse what this environment can't express.
+
+        That's a Compose task without the runner's ``services``, ``services`` without a Compose task, Compose
+        overlays, and GPU types.
+        """
+        has_compose = any((self.environment_dir / name).exists() for name in COMPOSE_FILENAMES)
+        if has_compose and self._services is None:
             raise ValueError(
-                "SandboxBackendEnvironment runs single-container tasks only; this task has a Compose file, and "
-                "sandbox backends can't run helper containers yet."
+                "SandboxBackendEnvironment can't read a Compose file; this task has one, so the runner must pass "
+                "its helper containers as the services kwarg."
+            )
+        if self._services is not None and not has_compose:
+            raise ValueError(
+                "SandboxBackendEnvironment was given helper services for a task without a Compose file; they "
+                "would run containers the task doesn't define."
+            )
+        # Harbor merges overlays into the Compose file it runs; this environment never reads Compose files.
+        if getattr(self, "extra_docker_compose_paths", None):
+            raise ValueError(
+                "SandboxBackendEnvironment can't apply Compose overlays (extra_docker_compose); the runner must "
+                "pass the merged helpers as the services kwarg instead."
             )
         if getattr(self.task_env_config, "gpu_types", None):
             raise ValueError(
@@ -603,7 +724,37 @@ class SandboxBackendEnvironment(BaseEnvironment):
             ttl_s=ttl_s,
             ready_timeout_s=self._ready_timeout_sec,
             writable_paths=self._writable_paths(),
+            services=self._sandbox_services(),
         )
+
+    def _sandbox_services(self) -> SandboxServices | None:
+        """The task's helpers, each also asked to write the folders Harbor collects from it."""
+        if self._services is None:
+            return None
+        helpers = [self._with_collected_folders(helper) for helper in self._services.services]
+        return self._services.model_copy(update={"services": helpers})
+
+    def _with_collected_folders(self, helper: HelperService) -> HelperService:
+        """``helper``, also asked to write the folders Harbor collects from it, and ``/tmp`` to pack them in.
+
+        Collecting a folder packs it into ``/tmp`` first (see ``_download_helper_dir``), which a helper with a
+        read-only filesystem couldn't write otherwise. A folder one of the helper's writable volumes already holds is
+        left out: asking for it again would give it storage of its own on some backends and hide what the volume
+        shares.
+        """
+        folders = self._helper_writable_paths.get(helper.name, ())
+        if not folders:
+            return helper
+
+        wanted = dict.fromkeys([*folders, HELPER_PACK_DIR])
+        extra = [
+            folder
+            for folder in wanted
+            if folder not in helper.writable_paths and not _covered_by_volume(helper, folder)
+        ]
+        if not extra:
+            return helper
+        return helper.model_copy(update={"writable_paths": (*helper.writable_paths, *extra)})
 
     @override
     async def start(self, force_build: bool) -> None:
@@ -623,7 +774,11 @@ class SandboxBackendEnvironment(BaseEnvironment):
         spec = await self._spec(backend, self._ttl_s())
 
         # Asked before create, so a task the backend can't run leaves nothing behind to clean up.
-        needs = WorkloadNeeds(lifetime_s=spec.ttl_s, longest_command_s=SETUP_COMMAND_TIMEOUT_SEC)
+        needs = WorkloadNeeds(
+            lifetime_s=spec.ttl_s,
+            longest_command_s=SETUP_COMMAND_TIMEOUT_SEC,
+            multi_container=spec.services is not None,
+        )
         if reasons := await backend.check(spec, needs):
             raise UnsupportedOperation(
                 f"This task can't run on the {self._backend_name} sandbox backend: {'; '.join(reasons)}"
@@ -638,7 +793,39 @@ class SandboxBackendEnvironment(BaseEnvironment):
         self._record_started(self._ref, spec, started_at)
 
         await self._create_log_dirs()
+        await self._wait_for_main_readiness()
         await self._upload_environment_dir_after_start()
+
+    async def _wait_for_main_readiness(self) -> None:
+        """Run the main container's readiness check until it passes, as Compose waits for a healthy service.
+
+        A backend promises a main container that runs commands, not one that has run a check against itself, so
+        nothing else runs it. Without the wait, the agent could start against a half-ready container and fail for
+        the environment's sake.
+
+        Raises:
+            RuntimeError: The check didn't pass within the ready timeout; the message has its last output.
+        """
+        if self._services is None or not self._services.main_readiness:
+            return
+
+        command = shlex.join(self._services.main_readiness)
+        deadline = time.monotonic() + self._ready_timeout_sec
+        while True:
+            # Each run gets what's left of the wait, capped, so the last one can't overrun the ready timeout.
+            left = deadline - time.monotonic()
+            result = await self._exec(command, timeout_sec=max(1, min(READINESS_COMMAND_TIMEOUT_SEC, int(left))))
+            if result.exit_code == 0 and not result.timed_out:
+                return
+
+            if time.monotonic() + READINESS_INTERVAL_SEC > deadline:
+                output = _output_tail(result)
+                outcome = "timed out" if result.timed_out else f"exited {result.exit_code}"
+                raise RuntimeError(
+                    f"The main container wasn't ready within {self._ready_timeout_sec:g}s: its readiness check "
+                    f"({command}) last {outcome}" + (f": {output}" if output else "")
+                )
+            await asyncio.sleep(READINESS_INTERVAL_SEC)
 
     async def _create_log_dirs(self) -> None:
         """Create Harbor's log directories, writable by everyone because the agent and verifier may run as
@@ -952,6 +1139,202 @@ class SandboxBackendEnvironment(BaseEnvironment):
                 destination = target / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(whole / relative, destination, follow_symlinks=False)
+
+    # Harbor 0.24's per-service hooks. ``service=None`` or ``main`` is the sandbox itself, through the methods
+    # above; any other service is a helper, reached through the backend's ``ServiceAccess``. ``service_is_dir`` and
+    # ``stop_service`` are Harbor's own: the first runs ``test -d`` through ``service_exec``, and the second raises,
+    # since no backend can stop one container of a running sandbox, so Harbor logs it and collects with the main
+    # container still running.
+
+    async def service_exec(
+        self,
+        command: str,
+        *,
+        service: str | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_sec: int | None = None,
+        user: str | int | None = None,
+    ) -> ExecResult:
+        """Run ``command`` in ``service``. A helper's command gets neither main's working directory nor its env."""
+        if service is None or service == MAIN_SERVICE:
+            return await self.exec(command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user)
+        result = await self._helper_exec(service, command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user)
+        return ExecResult(stdout=result.stdout, stderr=result.stderr, return_code=result.exit_code)
+
+    async def service_download_file(
+        self, source_path: str, target_path: Path | str, *, service: str | None = None
+    ) -> None:
+        """Copy the file ``source_path`` in ``service`` to ``target_path`` here."""
+        if service is None or service == MAIN_SERVICE:
+            await self.download_file(source_path, target_path)
+            return
+
+        require_absolute_path(source_path)
+        access, ref = self._helper_access(service)
+        data = await self._call(access.service_read_file(ref, service, source_path))
+        target = Path(target_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    async def service_download_dir(
+        self, source_dir: str, target_dir: Path | str, *, service: str | None = None
+    ) -> None:
+        """Copy the folder ``source_dir`` in ``service`` to ``target_dir`` here."""
+        if service is None or service == MAIN_SERVICE:
+            await self.download_dir(source_dir, target_dir)
+            return
+        await self._download_helper_dir(service, source_dir, Path(target_dir), exclude=())
+
+    async def service_download_dir_with_exclusions(
+        self,
+        *,
+        source_dir: str,
+        target_dir: Path | str,
+        exclude: list[str],
+        service: str | None = None,
+    ) -> None:
+        """Copy the folder ``source_dir`` in ``service`` here, leaving out what ``exclude`` matches.
+
+        The patterns go to the helper's ``tar`` as ``--exclude`` flags, as in Harbor's own version, so they mean the
+        same as on any other environment. Harbor's version would pack with ``gzip`` as root under a 10-minute
+        timeout; this one needs neither ``gzip`` nor root, leaves the timeout to the backend, and removes the packed
+        file even when reading it fails.
+        """
+        if service is None or service == MAIN_SERVICE:
+            await super().service_download_dir_with_exclusions(
+                source_dir=source_dir, target_dir=target_dir, exclude=exclude, service=service
+            )
+            return
+        await self._download_helper_dir(service, source_dir, Path(target_dir), exclude=tuple(exclude))
+
+    def _helper_access(self, service: str) -> tuple[ServiceAccess, SandboxRef]:
+        """The backend as ``ServiceAccess``, and the sandbox, or why ``service`` can't be reached.
+
+        Raises:
+            ServiceOperationsUnsupportedError: The backend can't reach helpers, or the task has no helper by that
+                name. Harbor logs this and goes on, as for any environment without per-service operations.
+        """
+        backend, ref = self._require()
+        if not backend.capabilities.service_access or not isinstance(backend, ServiceAccess):
+            raise ServiceOperationsUnsupportedError(
+                f"The {self._backend_name} sandbox backend can't reach helper containers, so it can't run commands "
+                f"in or collect files from service {service!r}"
+            )
+        names = [helper.name for helper in self._services.services] if self._services is not None else []
+        if service not in names:
+            raise ServiceOperationsUnsupportedError(
+                f"Service {service!r} isn't one of this sandbox's helpers ({', '.join(names) or 'none'})"
+            )
+        return backend, ref
+
+    def _helper_user(self, user: str | int | None) -> str | int | None:
+        """The user to ask for in a helper: the requested one, except root on a backend that never runs as root.
+
+        Harbor asks for root in its own helper steps, such as checking whether an artifact is a folder. A helper runs
+        as its image's user, which is what wrote the artifact, so those steps run as that user instead, with a single
+        warning, as in the main container. The task's ``default_user`` is the main container's agent or verifier
+        identity and means nothing in a helper, so it isn't applied.
+        """
+        backend, _ = self._require()
+        if user is None or str(user) not in ("root", "0") or backend.capabilities.exec_as_root:
+            return user
+        if not self._warned_helper_root:
+            self._warned_helper_root = True
+            self.logger.warning(
+                "The %s sandbox backend never runs commands as root, so commands in helper containers run as the "
+                "helper's own user.",
+                self._backend_name,
+            )
+        return None
+
+    async def _helper_exec(
+        self,
+        service: str,
+        command: str,
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_sec: float | None = None,
+        user: str | int | None = None,
+    ) -> BackendExecResult:
+        """Run ``command`` in the helper ``service`` with only ``env``: the helper's own env is in the spec.
+
+        Raises:
+            UnsupportedOperation: ``env`` holds credentials the backend may keep where others can read them.
+        """
+        access, ref = self._helper_access(service)
+        backend, _ = self._require()
+        self._refuse_credentials(backend, env or {})
+        if cwd is not None:
+            require_absolute_path(cwd)
+        request = ExecRequest(
+            command=command,
+            cwd=cwd,
+            env=dict(env or {}),
+            timeout_s=float(timeout_sec) if timeout_sec else None,
+            user=self._helper_user(user),
+        )
+        return await self._call(access.service_exec(ref, service, request))
+
+    async def _download_helper_dir(
+        self, service: str, source_dir: str, target: Path, *, exclude: Sequence[str]
+    ) -> None:
+        """Pack ``source_dir`` with the helper's own ``tar`` into its ``/tmp``, read that one file, and unpack it here.
+
+        ``ServiceAccess`` reads single files only, because a helper's image may hold nothing more than a shell and
+        coreutils. The pack has no timeout of its own: the backend's limit for a helper command applies, and Harbor
+        gives none. The packed file gets a unique name, so two downloads can't clash, and it's removed afterwards
+        whatever happened. Only folders and regular files are unpacked, and a member whose name leads out of
+        ``target`` fails the download.
+
+        Raises:
+            RuntimeError: ``tar`` failed in the helper; the message has its output.
+            tarfile.TarError: The archive was malformed or tried to leave ``target``.
+        """
+        require_absolute_path(source_dir)
+        access, ref = self._helper_access(service)  # Refused here, before there's anything to clean up.
+
+        packed = f"{HELPER_PACK_DIR}/.nhx-collect-{uuid.uuid4().hex}.tar"
+        excludes = "".join(f" --exclude={shlex.quote(pattern)}" for pattern in exclude)
+        try:
+            result = await self._helper_exec(
+                service, f"tar cf {shlex.quote(packed)}{excludes} -C {shlex.quote(source_dir)} ."
+            )
+            if result.exit_code != 0:
+                raise RuntimeError(
+                    f"Could not pack {source_dir} in service {service!r} (exit {result.exit_code}): "
+                    f"{_output_tail(result)}"
+                )
+            archive = await self._call(access.service_read_file(ref, service, packed))
+        finally:
+            await self._remove_helper_file(service, packed)
+
+        skipped = await asyncio.to_thread(unpack_regular_into, archive, target)
+        if skipped:
+            self.logger.warning(
+                "Skipped %d links or special files in %s from service %r, which carry no content: %s",
+                len(skipped),
+                source_dir,
+                service,
+                ", ".join(skipped[:20]),
+            )
+
+    async def _remove_helper_file(self, service: str, path: str) -> None:
+        """Remove ``path`` in the helper, best effort: a leftover file in its ``/tmp`` costs space, not results."""
+        try:
+            removed = await self._helper_exec(service, f"rm -f {shlex.quote(path)}")
+        except Exception:  # noqa: BLE001 - the download's own outcome matters more than the cleanup's
+            self.logger.warning("Could not remove %s in service %r", path, service, exc_info=True)
+            return
+        if removed.exit_code != 0:
+            self.logger.warning(
+                "Could not remove %s in service %r (exit %s): %s",
+                path,
+                service,
+                removed.exit_code,
+                _output_tail(removed),
+            )
 
 
 def _with_timezone(moment: datetime) -> datetime:
