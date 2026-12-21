@@ -74,11 +74,19 @@ def sanitize_error_response(status: int, headers: Mapping[str, str], body: str) 
 class MantleDefaultEndpointUnavailable(Exception):
     """No documented default hostname for the resolved AWS partition."""
 
+    def __init__(self, region: str, partition: str) -> None:
+        super().__init__(region, partition)
+        self.region = region
+        self.partition = partition
+
 
 def sanitize_exception(exc: Exception) -> str:
     """Never expose SDK/transport messages, which can contain signed request headers."""
     if isinstance(exc, MantleDefaultEndpointUnavailable):
-        return "Mantle default endpoint resolution is unavailable for this partition; configure backend_config.endpoint_url"
+        return (
+            f"Mantle has no default endpoint for region {exc.region} in partition {exc.partition}; "
+            "configure backend_config.endpoint_url"
+        )
     if isinstance(exc, ClientError):
         error = exc.response.get("Error", {})
         metadata = exc.response.get("ResponseMetadata", {})
@@ -150,8 +158,9 @@ class AWSBackendSession:
             # AWS documents this origin for commercial and GovCloud regions:
             # https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html
             # https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html
-            if session.get_partition_for_region(region) not in ("aws", "aws-us-gov"):
-                raise MantleDefaultEndpointUnavailable()
+            partition = session.get_partition_for_region(region)
+            if partition not in ("aws", "aws-us-gov"):
+                raise MantleDefaultEndpointUnavailable(region, partition)
             return f"https://bedrock-mantle.{region}.api.aws", region
 
     async def sign(self, request: NextRequestInfo, region: str, service: str = "bedrock") -> NextRequestInfo:
